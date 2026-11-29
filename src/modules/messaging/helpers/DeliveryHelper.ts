@@ -22,6 +22,7 @@ export class DeliveryHelper {
     if (results.includes("gone")) {
       DeliveryHelper.sendAttendance(payload.churchId, payload.conversationId).catch((e) => console.error("DeliveryHelper.sendAttendance failed:", e));
     }
+    return connections.length;
   };
 
   static sendMessages = async (connections: Connection[], payload: PayloadInterface) => {
