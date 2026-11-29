@@ -11,6 +11,7 @@ export class HeadcountController extends AttendanceBaseController {
     return this.actionWrapper(req, res, async (au) => {
       if (!au.checkAccess(Permissions.attendance.view)) return this.json({}, 401);
       const data = await this.repos.headcount.load(au.churchId, id);
+      if (!data) return this.json({ error: "Headcount not found" }, 404);
       return this.repos.headcount.convertToModel(au.churchId, data);
     });
   }
