@@ -14,6 +14,10 @@ import { DeliveryHelper } from "../../helpers/DeliveryHelper.js";
 import { Conversation, Message } from "../../models/index.js";
 
 const sendMock = DeliveryHelper.sendConversationMessages as jest.Mock;
+// The timer reads Date.now(); a stubbed clock that only moves inside the step under test makes every logged duration exact.
+let now = 0;
+const advance = (ms: number) => { now += ms; };
+
 const liveConv: Conversation = { id: "CONV0000042", churchId: "CHU0000042", contentType: "streamingLive", contentId: "SVC0000042", allowAnonymousPosts: true, visibility: "public", postCount: 5120 };
 
 function makeController(statsMs: number) {
@@ -21,7 +25,7 @@ function makeController(statsMs: number) {
     conversation: {
       loadById: jest.fn(async () => liveConv),
       convertToModel: (c: Conversation) => c,
-      updateStats: jest.fn(() => new Promise<void>((resolve) => setTimeout(resolve, statsMs)))
+      updateStats: jest.fn(async () => { advance(statsMs); })
     },
     message: {
       save: jest.fn(async (m: Message) => ({ ...m, id: "MSG0000042" })),
@@ -46,6 +50,8 @@ const slowLines = () => logSpy.mock.calls.map((c) => String(c[0])).filter((l) =>
 
 beforeEach(() => {
   process.env.SLOW_REQUEST_MS = "50";
+  now = 1_000_000;
+  jest.spyOn(Date, "now").mockImplementation(() => now);
   sendMock.mockReset();
   sendMock.mockResolvedValue(37);
   logSpy = jest.spyOn(console, "log").mockImplementation(() => undefined);
@@ -64,11 +70,11 @@ describe("SLOW_MESSAGE timing line", () => {
     expect(result).toEqual([expect.objectContaining({ id: "MSG0000042", content: "secret words", personId: "PER0000042" })]);
     const lines = slowLines();
     expect(lines).toHaveLength(1);
-    expect(lines[0]).toMatch(/^SLOW_MESSAGE \/messaging\/messages \d+ms messages=1 posts=5120 connections=37 roomConnections=37 /);
-    const statsMs = Number(/ stats=1x\/(\d+)ms/.exec(lines[0])?.[1]);
-    expect(statsMs).toBeGreaterThanOrEqual(70);
-    expect(lines[0]).toMatch(/ save=1x\/\d+ms/);
-    expect(lines[0]).toMatch(/ delivery=1x\/\d+ms/);
+    expect(lines[0].startsWith("SLOW_MESSAGE /messaging/messages 80ms messages=1 posts=5120 connections=37 roomConnections=37 ")).toBe(true);
+    const tokens = lines[0].split(" ");
+    expect(tokens).toContain("stats=1x/80ms");
+    expect(tokens).toContain("save=1x/0ms");
+    expect(tokens).toContain("delivery=1x/0ms");
   });
 
   it("logs the anonymous send route the same way", async () => {
@@ -76,12 +82,12 @@ describe("SLOW_MESSAGE timing line", () => {
     await controller.send({ body: body() } as express.Request<{}, {}, Message[]>, emptyRes);
     const lines = slowLines();
     expect(lines).toHaveLength(1);
-    expect(lines[0]).toMatch(/^SLOW_MESSAGE \/messaging\/messages\/send \d+ms messages=1 posts=5120 connections=37 /);
+    expect(lines[0].startsWith("SLOW_MESSAGE /messaging/messages/send 80ms messages=1 posts=5120 connections=37 ")).toBe(true);
+    expect(lines[0].split(" ")).toContain("stats=1x/80ms");
   });
 
   it("logs nothing for a fast post", async () => {
-    process.env.SLOW_REQUEST_MS = "60000";
-    const { controller } = makeController(0);
+    const { controller } = makeController(10);
     await controller.save({ body: body() } as express.Request<{}, {}, Message[]>, emptyRes);
     expect(slowLines()).toHaveLength(0);
   });
@@ -96,9 +102,14 @@ describe("SLOW_MESSAGE timing line", () => {
 
   it("still logs when the post is refused part-way", async () => {
     const { controller, repos } = makeController(0);
-    repos.conversation.loadById.mockImplementation(() => new Promise((resolve) => setTimeout(() => resolve({ ...liveConv, allowAnonymousPosts: false }), 80)));
+    repos.conversation.loadById.mockImplementation(async () => {
+      advance(80);
+      return { ...liveConv, allowAnonymousPosts: false };
+    });
     const result = (await controller.send({ body: body() } as express.Request<{}, {}, Message[]>, emptyRes)) as { status: number };
     expect(result.status).toBe(401);
-    expect(slowLines()[0]).toMatch(/^SLOW_MESSAGE \/messaging\/messages\/send \d+ms messages=1 conv=1x\/\d+ms$/);
+    const lines = slowLines();
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toBe("SLOW_MESSAGE /messaging/messages/send 80ms messages=1 conv=1x/80ms");
   });
 });
