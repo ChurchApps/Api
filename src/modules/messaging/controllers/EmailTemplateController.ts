@@ -167,7 +167,7 @@ export class EmailTemplateController extends MessagingBaseController {
         const member = eligible[i];
         const person = { firstName: member.firstName, lastName: member.lastName, displayName: member.displayName, email: member.email };
         const resolvedSubject = MergeFieldHelper.resolve(subject, person, church);
-        const resolvedBody = MergeFieldHelper.resolve(htmlContent, person, church);
+        const resolvedBody = MergeFieldHelper.resolve(htmlContent, person, church, undefined, { html: true });
 
         try {
           await TransactionalEmailHelper.sendTransactional(from, member.email, churchName || "B1", appUrl, resolvedSubject, resolvedBody, "ChurchEmailTemplate.html", replyTo, logoUrl);
@@ -209,7 +209,7 @@ export class EmailTemplateController extends MessagingBaseController {
     if (!reserved) return false;
     const sender = { firstName: au.firstName || "", lastName: au.lastName || "", displayName: [au.firstName, au.lastName].filter(Boolean).join(" "), email: au.email };
     try {
-      await TransactionalEmailHelper.sendTransactional(from, au.email, church.name || "B1", "", MergeFieldHelper.resolve(subject, sender, church), MergeFieldHelper.resolve(htmlContent, sender, church), "ChurchEmailTemplate.html", undefined, logoUrl);
+      await TransactionalEmailHelper.sendTransactional(from, au.email, church.name || "B1", "", MergeFieldHelper.resolve(subject, sender, church), MergeFieldHelper.resolve(htmlContent, sender, church, undefined, { html: true }), "ChurchEmailTemplate.html", undefined, logoUrl);
       await ChurchEmailLimiter.settle(au.churchId, reserved[0], true);
       return true;
     } catch (err) {

@@ -147,7 +147,7 @@ class MessagingModuleGatewayDb implements MessagingModuleGateway {
     const church = { name: churchName };
     // The receipt table belongs in the body; a subject only gets the plain fields.
     const subject = MergeFieldHelper.resolve(subjectOverride || template.subject || "", recipient, church, { ...extras, receipt: "" });
-    const body = MergeFieldHelper.resolve(template.htmlContent || "", recipient, church, extras);
+    const body = MergeFieldHelper.resolve(template.htmlContent || "", recipient, church, extras, { html: true });
     await NotificationHelper.createNotifications([personId], churchId, "email", templateId, subject, undefined, undefined, {
       category: "announcements",
       deliveryStartLevel: 2,
