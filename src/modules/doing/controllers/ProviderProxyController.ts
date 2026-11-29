@@ -2,7 +2,8 @@ import { controller, httpPost } from "inversify-express-utils";
 import express from "express";
 import { DoingBaseController } from "./DoingBaseController.js";
 import { Permissions } from "../../../shared/helpers/index.js";
-import { getProvider, ContentProviderAuthData } from "@churchapps/content-providers";
+import { ContentProviderAuthData } from "@churchapps/content-providers";
+import { CustomProviderResolver } from "../helpers/CustomProviderResolver.js";
 import { ProviderAuthHelper } from "../helpers/ProviderAuthHelper.js";
 
 interface ProxyRequestBody {
@@ -33,8 +34,8 @@ export class ProviderProxyController extends DoingBaseController {
     return ProviderAuthHelper.getAuth(this.repos, churchId, ministryId, providerId);
   }
 
-  private getProviderOrError(providerId: string): Provider {
-    const provider = getProvider(providerId) as unknown as Provider | null;
+  private async getProviderOrError(churchId: string, providerId: string): Promise<Provider> {
+    const provider = (await CustomProviderResolver.resolveProvider(churchId, providerId)) as unknown as Provider | null;
     if (!provider) {
       const err: Error & { status?: number } = new Error(`Unknown provider: ${providerId}`);
       err.status = 400;
@@ -60,7 +61,7 @@ export class ProviderProxyController extends DoingBaseController {
         return this.json({ error: "Missing required parameters: providerId" }, 400);
       }
 
-      const provider = this.getProviderOrError(providerId);
+      const provider = await this.getProviderOrError(au.churchId, providerId);
       const auth = providerRequiresAuth(provider)
         ? await this.getAuthForProvider(au.churchId, ministryId, providerId)
         : null;
@@ -81,7 +82,7 @@ export class ProviderProxyController extends DoingBaseController {
         return this.json({ error: "Missing required parameters: providerId, path" }, 400);
       }
 
-      const provider = this.getProviderOrError(providerId);
+      const provider = await this.getProviderOrError(au.churchId, providerId);
       if (typeof provider.getPresentations !== "function") return this.json({ error: "Provider does not support presentations" }, 400);
       const auth = providerRequiresAuth(provider)
         ? await this.getAuthForProvider(au.churchId, ministryId, providerId)
@@ -103,7 +104,7 @@ export class ProviderProxyController extends DoingBaseController {
         return this.json({ error: "Missing required parameters: providerId, path" }, 400);
       }
 
-      const provider = this.getProviderOrError(providerId);
+      const provider = await this.getProviderOrError(au.churchId, providerId);
       const auth = providerRequiresAuth(provider)
         ? await this.getAuthForProvider(au.churchId, ministryId, providerId)
         : null;
@@ -130,7 +131,7 @@ export class ProviderProxyController extends DoingBaseController {
         return this.json({ error: "Missing required parameters: providerId, path" }, 400);
       }
 
-      const provider = this.getProviderOrError(providerId);
+      const provider = await this.getProviderOrError(au.churchId, providerId);
       const auth = providerRequiresAuth(provider)
         ? await this.getAuthForProvider(au.churchId, ministryId, providerId)
         : null;
@@ -155,7 +156,7 @@ export class ProviderProxyController extends DoingBaseController {
         return this.json({ error: "Missing required parameters: providerId, path" }, 400);
       }
 
-      const provider = this.getProviderOrError(providerId);
+      const provider = await this.getProviderOrError(au.churchId, providerId);
       const auth = providerRequiresAuth(provider)
         ? await this.getAuthForProvider(au.churchId, ministryId, providerId)
         : null;
