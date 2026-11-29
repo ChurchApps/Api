@@ -48,3 +48,13 @@ describe("AttendanceRecordController.my", () => {
     expect(repos.attendance.loadForPerson).not.toHaveBeenCalled();
   });
 });
+
+describe("AttendanceRecordController.load", () => {
+  // Prod 2026-11-24: GET /attendance/attendancerecords with no personId mapped over a null result and answered 500.
+  it("answers 400 when personId is missing", async () => {
+    const { controller, repos } = makeController({ churchId: "c1", personId: "me", checkAccess: () => true });
+    const result = (await controller.load(asReq({ query: {} }), res)) as JsonResult;
+    expect(result.status).toBe(400);
+    expect(repos.attendance.loadForPerson).not.toHaveBeenCalled();
+  });
+});
