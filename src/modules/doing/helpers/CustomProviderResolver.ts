@@ -104,6 +104,11 @@ function isSafeCloudManifest(manifest: ProviderManifest): boolean {
   return manifest.hosts.every((host) => isSafeRemoteHost(host));
 }
 
+/** Provider secrets are the platform's own (setProviderSecret), so a church's manifest may not name any. */
+function readsPlatformSecrets(manifest: ProviderManifest): boolean {
+  return (Array.isArray(manifest.secrets) && manifest.secrets.length > 0) || !!manifest.auth?.clientSecret;
+}
+
 export function parseCustomProvidersSetting(raw?: string | null): CustomContentProviderEntry[] {
   if (!raw) return [];
   try {
@@ -200,7 +205,7 @@ export class CustomProviderResolver {
     }
   }
 
-  private static async loadIsolatedProvider(cacheKey: string, expectedProviderId: string, url: string, opts: { allowUnverified: boolean; sha256?: string }): Promise<IProvider | null> {
+  private static async loadIsolatedProvider(cacheKey: string, expectedProviderId: string, url: string, opts: { allowUnverified: boolean; churchScoped?: boolean; sha256?: string }): Promise<IProvider | null> {
     if (typeof fetchProviderConfig !== "function") return null;
     if (!isSafeManifestUrl(url)) return null;
 
@@ -229,7 +234,7 @@ export class CustomProviderResolver {
           setBounded(this.providerCache, cacheKey, null, SETTING_CACHE_TTL_MS);
           return null;
         }
-        if (!isSafeCloudManifest(loaded.manifest)) {
+        if (!isSafeCloudManifest(loaded.manifest) || (opts.churchScoped && readsPlatformSecrets(loaded.manifest))) {
           setBounded(this.providerCache, cacheKey, null, PROVIDER_CACHE_TTL_MS);
           return null;
         }
@@ -267,7 +272,7 @@ export class CustomProviderResolver {
       const entries = await this.loadChurchEntries(churchId);
       const match = entries.find((e) => e.id === providerId);
       if (match) {
-        const provider = await this.loadIsolatedProvider(`church:${churchId}|${providerId}|${match.url}`, providerId, match.url, { allowUnverified: true });
+        const provider = await this.loadIsolatedProvider(`church:${churchId}|${providerId}|${match.url}`, providerId, match.url, { allowUnverified: true, churchScoped: true });
         if (provider) return provider;
       }
     }
