@@ -1,7 +1,6 @@
 export { Campaign } from "./Campaign.js";
 export { Donation } from "./Donation.js";
 export { DonationBatch } from "./DonationBatch.js";
-export { DonationSummary } from "./DonationSummary.js";
 export { DonationSummaryDonation } from "./DonationSummaryDonation.js";
 export { Fund } from "./Fund.js";
 export { FundDonation } from "./FundDonation.js";
