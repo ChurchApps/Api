@@ -8,8 +8,10 @@ const PUBLIC_CHURCH_FOLDERS = ["membership", "settings", "streamingLive", "galle
 // Staff-only records: never public, downloaded only through a signed link (see PersonFileStorage).
 const PRIVATE_CONTENT_TYPES = ["person"];
 
+// The contentType column compares case-, accent- and trailing-space-insensitively, so "Person" finds person rows.
 export function isPrivateFile(file: { contentType?: string } | null | undefined): boolean {
-  return PRIVATE_CONTENT_TYPES.includes(file?.contentType || "");
+  const contentType = (file?.contentType || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toLowerCase();
+  return PRIVATE_CONTENT_TYPES.includes(contentType);
 }
 
 export function isPublicFile(file: { contentType?: string } | null | undefined): boolean {

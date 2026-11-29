@@ -118,8 +118,10 @@ export class FileController extends ContentBaseController {
   @httpGet("/:contentType/:contentId")
   public async getByContent(@requestParam("contentType") contentType: string, @requestParam("contentId") contentId: string, req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
-      if (isPrivateFile({ contentType }) && !au.checkAccess(Permissions.people.view)) return this.json({}, 401);
-      return await this.repos.file.loadForContent(au.churchId, contentType, contentId);
+      const canViewPeople = au.checkAccess(Permissions.people.view);
+      if (isPrivateFile({ contentType }) && !canViewPeople) return this.json({}, 401);
+      const files = await this.repos.file.loadForContent(au.churchId, contentType, contentId);
+      return canViewPeople ? files : files.filter((f) => !isPrivateFile(f));
     });
   }
 
