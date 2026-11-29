@@ -61,6 +61,18 @@ describe("EmailTemplateController.send", () => {
     ]);
   });
 
+  it("escapes the person's merge fields in the HTML body, for the recipients and the sender's copy", async () => {
+    people[0].firstName = "<b>Donald</b>";
+    try {
+      await makeController().send(sendReq({ subject: "Hi {{firstName}}", htmlContent: "<p>Hello {{firstName}}</p>", personIds: ["p1"], sendCopy: true }), res);
+    } finally {
+      people[0].firstName = "Donald";
+    }
+    expect(sendTransactional.mock.calls[0][4]).toBe("Hi <b>Donald</b>");
+    expect(sendTransactional.mock.calls[0][5]).toBe("<p>Hello &lt;b&gt;Donald&lt;/b&gt;</p>");
+    expect(sendTransactional.mock.calls[1][5]).toBe("<p>Hello Pat</p>");
+  });
+
   it("leaves the logo off when the stored one isn't https", async () => {
     await makeController("http://x.org/logo.png").send(sendReq({ subject: "Hi", htmlContent: "<p>Hello</p>", personIds: ["p1"] }), res);
     expect(sendTransactional.mock.calls[0][8]).toBeUndefined();

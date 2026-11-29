@@ -72,6 +72,14 @@ describe("MessagingModuleGateway.sendTemplatedEmail", () => {
     expect(options.emailByPerson.p1).toEqual({ subject: "Hi Pat", html: "<p>Welcome Pat to Grace Church</p>" });
   });
 
+  it("escapes person, church and gift merge fields in the HTML body but not in the subject", async () => {
+    loadByIdMock.mockResolvedValue({ subject: "Hi {{firstName}} {{fund}}", htmlContent: "<p>{{firstName}} {{lastName}} {{churchName}} {{fund}}</p>{{receipt}}" });
+    await getMessagingModuleGateway().sendTemplatedEmail("c1", "p1", "t1", { email: "pat@example.com", firstName: "<a href=\"x\">Pat</a>", lastName: "O'Brien & Co" }, "A<B", undefined, { fund: "<i>Missions</i>", receipt: "<table>r</table>" });
+    const options = createNotificationsMock.mock.calls[0][7];
+    expect(options.emailByPerson.p1.html).toBe("<p>&lt;a href=&quot;x&quot;&gt;Pat&lt;/a&gt; O&#39;Brien &amp; Co A&lt;B &lt;i&gt;Missions&lt;/i&gt;</p><table>r</table>");
+    expect(options.emailByPerson.p1.subject).toBe("Hi <a href=\"x\">Pat</a> <i>Missions</i>");
+  });
+
   // #1259: contentId is the email template id, so a "task" row sent the bell click to a missing task.
   it("does not label the template notification as a task", async () => {
     loadByIdMock.mockResolvedValue({ subject: "Thanks", htmlContent: "<p>Body</p>" });

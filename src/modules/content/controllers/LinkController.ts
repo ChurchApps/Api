@@ -7,7 +7,11 @@ import { AuthenticatedUser } from "@churchapps/apihelper";
 
 // Links on a person's record are staff-only: never listed through the public or member link routes.
 const PERSON_LINK_CATEGORY = "personLink";
-const isPersonLink = (link: { category?: string } | null | undefined) => link?.category === PERSON_LINK_CATEGORY;
+// The category column compares case-, accent- and trailing-space-insensitively, so compare loosely here too and
+// drop person rows from every category read: another spelling of the category still matches them in the database.
+const looseCategory = (category: string | undefined) => (category || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toLowerCase();
+const isPersonCategory = (category: string | undefined) => looseCategory(category) === PERSON_LINK_CATEGORY.toLowerCase();
+const isPersonLink = (link: { category?: string } | null | undefined) => isPersonCategory(link?.category);
 
 @controller("/content/links")
 export class LinkController extends ContentBaseController {
@@ -18,11 +22,11 @@ export class LinkController extends ContentBaseController {
   public async loadFiltered(@requestParam("churchId") churchId: string, req: express.Request, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
       const category = req.query.category?.toString();
-      if (category === PERSON_LINK_CATEGORY) return [];
+      if (isPersonCategory(category)) return [];
       const siteId = (typeof req.query.siteId === "string" ? req.query.siteId : "");
-      const links = category
+      const links = (category
         ? await this.repos.link.loadByCategory(churchId, category, siteId)
-        : (await this.repos.link.loadAll(churchId, siteId)).filter((l: Link) => !isPersonLink(l));
+        : await this.repos.link.loadAll(churchId, siteId)).filter((l: Link) => !isPersonLink(l));
 
       // Filter links based on visibility (except "team" which needs client-side check)
       const viewer = au.churchId === churchId ? au : {};
@@ -61,10 +65,10 @@ export class LinkController extends ContentBaseController {
   public async loadAnon(@requestParam("churchId") churchId: string, req: express.Request, res: express.Response): Promise<unknown> {
     return this.actionWrapperAnon(req, res, async () => {
       const category = req.query.category?.toString();
-      if (category === PERSON_LINK_CATEGORY) return [];
+      if (isPersonCategory(category)) return [];
       const siteId = (typeof req.query.siteId === "string" ? req.query.siteId : "");
-      if (!category) return (await this.repos.link.loadAll(churchId, siteId)).filter((l: Link) => !isPersonLink(l));
-      else return await this.repos.link.loadByCategory(churchId, category, siteId);
+      const links = category ? await this.repos.link.loadByCategory(churchId, category, siteId) : await this.repos.link.loadAll(churchId, siteId);
+      return links.filter((l: Link) => !isPersonLink(l));
     });
   }
 
@@ -82,14 +86,14 @@ export class LinkController extends ContentBaseController {
   public async loadAll(req: express.Request, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
       const category = req.query?.category?.toString();
-      if (category === PERSON_LINK_CATEGORY) {
+      if (isPersonCategory(category)) {
         if (!au.checkAccess(Permissions.people.view)) return this.json({}, 401);
         const personId = req.query.linkData?.toString();
         if (!personId) return [];
-        return this.repos.link.convertAllToModel(au.churchId, await this.repos.link.loadByCategoryAndData(au.churchId, category, personId));
+        return this.repos.link.convertAllToModel(au.churchId, await this.repos.link.loadByCategoryAndData(au.churchId, PERSON_LINK_CATEGORY, personId));
       }
       const siteId = (typeof req.query.siteId === "string" ? req.query.siteId : "");
-      const data = category ? await this.repos.link.loadByCategory(au.churchId, category, siteId) : (await this.repos.link.loadAll(au.churchId, siteId)).filter((l: Link) => !isPersonLink(l));
+      const data = (category ? await this.repos.link.loadByCategory(au.churchId, category, siteId) : await this.repos.link.loadAll(au.churchId, siteId)).filter((l: Link) => !isPersonLink(l));
       return this.repos.link.convertAllToModel(au.churchId, data);
     });
   }
