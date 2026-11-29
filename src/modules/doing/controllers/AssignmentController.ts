@@ -101,7 +101,8 @@ export class AssignmentController extends DoingBaseController {
   @httpGet("/plan/ids")
   public async getByPlanIds(req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
-      const planIdsString = req.query.planIds as string;
+      const planIdsString = req.query.planIds;
+      if (typeof planIdsString !== "string" || planIdsString === "") return this.json({ error: "planIds is required" }, 400);
       const planIds = planIdsString.split(",");
       return redactDeclineReasons(await this.repos.assignment.loadByPlanIds(au.churchId, planIds) as Assignment[], au.personId, au.checkAccess(Permissions.plans.edit));
     });
