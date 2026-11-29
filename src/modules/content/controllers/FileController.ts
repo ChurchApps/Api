@@ -418,7 +418,8 @@ export class FileController extends ContentBaseController {
     }
 
     if (file.fileContents) {
-      const base64 = file.fileContents.split(",")[1];
+      // a data url ("data:<type>;base64,<bytes>") or bare base64, as the size checks above accept
+      const base64 = file.fileContents.split(",").pop() || "";
       const buffer = Buffer.from(base64, "base64");
       const stored = await storage.provider.store(key, file.fileType, buffer);
       if (isByos) {

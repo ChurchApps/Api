@@ -118,14 +118,9 @@ export class AttendanceRecordController extends AttendanceBaseController {
   public async load(req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
       const personId = req.query.personId === undefined ? "" : req.query.personId.toString();
-      let result: AttendanceRecordRow[] = null;
-
-      if (personId !== "") {
-        if (!au.checkAccess(Permissions.attendance.view)) return this.json({}, 401);
-        else {
-          result = await this.repos.attendance.loadForPerson(au.churchId, personId);
-        }
-      }
+      if (personId === "") return this.json({ error: "personId is required" }, 400);
+      if (!au.checkAccess(Permissions.attendance.view)) return this.json({}, 401);
+      const result: AttendanceRecordRow[] = await this.repos.attendance.loadForPerson(au.churchId, personId);
       const records = this.repos.attendance.convertAllToModel(au.churchId, result);
       if (records) await CheckedInByHelper.attachNames(au.churchId, records);
       return records;
