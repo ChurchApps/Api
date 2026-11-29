@@ -38,6 +38,7 @@ export class GalleryController extends ContentBaseController {
 
   // Non-editors may only add images, under an unguessable name so they can't overwrite existing gallery images.
   private getUploadKey(au: AuthenticatedUser, folder: string, requestedName: string, contentType?: string): { key?: string; error?: string } {
+    if (typeof folder !== "string" || !folder || typeof requestedName !== "string" || !requestedName) return { error: "folder and fileName are required" };
     let fileName = path.basename(requestedName);
     if (!au.checkAccess(Permissions.content.edit)) {
       const ext = path.extname(fileName).toLowerCase();
