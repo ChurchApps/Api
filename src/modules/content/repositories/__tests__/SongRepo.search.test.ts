@@ -63,4 +63,25 @@ describe("SongRepo.search", () => {
     const columns = calls.filter((c) => c.method === "select").flatMap((c) => c.args[0]);
     expect(columns).toContain("a.name as arrangementName");
   });
+
+  // Issue #1726: only songs was scoped to the church, so MySQL scanned every
+  // church's arrangement keys before filtering. Each join must carry churchId.
+  it("scopes the arrangement and key joins to the church", async () => {
+    const { proxy, calls } = recordingDb();
+    (getDb as jest.Mock).mockReturnValue(proxy);
+    await new SongRepo().search("c1", "amazing grace");
+    const joinConditions = (table: string) => {
+      const join = calls.find((c) => c.method === "innerJoin" && c.args[0] === table);
+      expect(typeof join?.args[1]).toBe("function");
+      const { proxy: jb, calls: jbCalls } = recordingDb();
+      (join?.args[1] as (j: unknown) => unknown)(jb);
+      return jbCalls;
+    };
+    const a = joinConditions("arrangements as a");
+    expect(a).toContainEqual({ method: "onRef", args: ["a.songId", "=", "s.id"] });
+    expect(a).toContainEqual({ method: "on", args: ["a.churchId", "=", "c1"] });
+    const ak = joinConditions("arrangementKeys as ak");
+    expect(ak).toContainEqual({ method: "onRef", args: ["ak.arrangementId", "=", "a.id"] });
+    expect(ak).toContainEqual({ method: "on", args: ["ak.churchId", "=", "c1"] });
+  });
 });

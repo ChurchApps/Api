@@ -1868,6 +1868,17 @@
     }
    ],
    "schemaChanges": 3
+  },
+  "2026-11-30_arrangementKeys_churchId_arrangementId_index": {
+   "checks": [
+    {
+     "kind": "index",
+     "table": "arrangementKeys",
+     "index": "idx_arrangementKeys_churchId_arrangementId",
+     "present": true
+    }
+   ],
+   "schemaChanges": 1
   }
  },
  "giving": {

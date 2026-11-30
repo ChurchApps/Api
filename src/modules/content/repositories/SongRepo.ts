@@ -50,8 +50,10 @@ export class SongRepo {
   public async search(churchId: string, query: string, limit: number = SongRepo.searchLimit) {
     const q = "%" + query.replace(/ /g, "%") + "%";
     return getDb().selectFrom("songs as s")
-      .innerJoin("arrangements as a", "a.songId", "s.id")
-      .innerJoin("arrangementKeys as ak", "ak.arrangementId", "a.id")
+      // Scope every join to the church so MySQL starts from this church's
+      // arrangements instead of scanning every church's arrangement keys.
+      .innerJoin("arrangements as a", (join) => join.onRef("a.songId", "=", "s.id").on("a.churchId", "=", churchId))
+      .innerJoin("arrangementKeys as ak", (join) => join.onRef("ak.arrangementId", "=", "a.id").on("ak.churchId", "=", churchId))
       .innerJoin("songDetails as sd", "sd.id", "s.songDetailId")
       .selectAll("sd")
       .select(["ak.id as arrangementKeyId", "ak.keySignature as arrangementKeySignature", "ak.shortDescription", "a.name as arrangementName"])
