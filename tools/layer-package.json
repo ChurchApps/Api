@@ -12,6 +12,7 @@
     "@aws-sdk/lib-storage": "^3.862.0",
     "@churchapps/apihelper": "^0.8.0",
     "@churchapps/content-providers": "^0.7.0",
+    "@churchapps/customizations": "^0.1.0",
     "@churchapps/helpers": "^1.11.1",
     "@churchapps/texting": "^0.3.0",
     "@codegenie/serverless-express": "^4.15.0",

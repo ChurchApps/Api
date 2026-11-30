@@ -61,6 +61,23 @@ export class WebhookDispatcher {
     }
   }
 
+  // Queue one delivery to one webhook, whatever events it subscribes to: a customization button
+  // (triggerWebhook action) names the webhook directly. Unlike emit(), errors reach the caller.
+  public static async deliverTo(churchId: string, hook: Webhook, event: string, payload: unknown): Promise<string> {
+    const repos = await RepoManager.getRepos<MembershipRepos>("membership");
+    const data = await WebhookDispatcher.enrich(repos, churchId, event, payload);
+    const envelope = { event, churchId, occurredAt: new Date().toISOString(), data };
+    const delivery = await repos.webhookDelivery.create({
+      churchId,
+      webhookId: hook.id,
+      event,
+      payload: formatForConnector(hook.connectorType, envelope),
+      status: "pending",
+      attemptCount: 0
+    });
+    return delivery.id;
+  }
+
   // Payloads that only carry ids get human-readable names added. Runs only when a
   // matching subscription exists, so unsubscribed churches never pay the lookups.
   private static ENRICH: Record<string, { person?: boolean; group?: boolean; form?: boolean }> = {
@@ -74,7 +91,8 @@ export class WebhookDispatcher {
     "donation.updated": { person: true },
     "form.submission.created": { person: true, form: true },
     "list.member.added": { person: true },
-    "list.member.removed": { person: true }
+    "list.member.removed": { person: true },
+    "customization.action": { person: true }
   };
 
   private static async enrich(repos: EnrichRepos, churchId: string, event: string, payload: unknown): Promise<unknown> {

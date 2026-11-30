@@ -14,6 +14,9 @@ export { Name } from "./Name.js";
 export { Person } from "./Person.js";
 export { PersonField } from "./PersonField.js";
 export { PersonFieldValue } from "./PersonFieldValue.js";
+export { CustomField } from "./CustomField.js";
+export { CustomFieldValue } from "./CustomFieldValue.js";
+export { ChurchCustomization } from "./ChurchCustomization.js";
 export { SearchCondition } from "./SearchCondition.js";
 
 export { AccessLog } from "./AccessLog.js";

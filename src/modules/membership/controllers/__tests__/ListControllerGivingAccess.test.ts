@@ -6,7 +6,12 @@ jest.mock("../../helpers/index", () => {
   const actual = jest.requireActual("../../helpers/ListRuleHelper");
   return {
     Permissions: { people: { view: "peopleView", edit: "peopleEdit" }, donations: { view: "donationsView" } },
-    ListRuleHelper: { usesGiving: actual.ListRuleHelper.usesGiving.bind(actual.ListRuleHelper), getPeopleIds, evaluate }
+    ListRuleHelper: {
+      usesGiving: actual.ListRuleHelper.usesGiving.bind(actual.ListRuleHelper),
+      usesRestrictedFields: actual.ListRuleHelper.usesRestrictedFields.bind(actual.ListRuleHelper),
+      getPeopleIds,
+      evaluate
+    }
   };
 });
 jest.mock("../../../../shared/modules/index", () => ({ getAttendanceModuleGateway: jest.fn(), getGivingModuleGateway: jest.fn() }));
@@ -36,7 +41,8 @@ function setup(granted: string[]) {
   const au = { id: "u1", personId: "per1", churchId: "c1", checkAccess: (p: string) => granted.includes(p) };
   const repos = {
     list: { load: jest.fn(async (_c: string, id: string) => storedLists[id]), save: jest.fn(async (l: List) => ({ ...l, id: l.id || "new" })) },
-    person: { loadByIds: jest.fn(async (): Promise<unknown[]> => [{ id: "p1" }]), convertAllToModelWithPermissions: jest.fn((_c: string, d: unknown[]) => d) }
+    person: { loadByIds: jest.fn(async (): Promise<unknown[]> => [{ id: "p1" }]), convertAllToModelWithPermissions: jest.fn((_c: string, d: unknown[]) => d) },
+    customField: { loadByIds: jest.fn(async (): Promise<unknown[]> => []), convertAllToModel: (rows: unknown[]) => rows }
   };
   const controller = new ListController();
   Object.assign(controller, {

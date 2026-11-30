@@ -13,10 +13,10 @@ jest.mock("@churchapps/apihelper", () => ({ __esModule: true, UniqueIdHelper: { 
 import { getMembershipModuleGateway } from "../MembershipModuleGateway.js";
 import { PersonFieldValueRepo } from "../../../modules/membership/repositories/PersonFieldValueRepo.js";
 
-interface ValueRow { id: string; churchId: string; personId: string; fieldId: string; value: string }
+interface ValueRow { id: string; churchId: string; entityType: string; entityId: string; fieldId: string; fieldKey: string; value: string }
 
 // Church c1 owns field f1 and person p1; field f2 and person p9 belong to church c2.
-const FIELDS = [{ id: "f1", churchId: "c1", name: "Baptized", fieldType: "Yes/No" }, { id: "f2", churchId: "c2", name: "Other church", fieldType: "Textbox" }];
+const FIELDS = [{ id: "f1", churchId: "c1", keyName: "baptized", name: "Baptized", fieldType: "Yes/No" }, { id: "f2", churchId: "c2", keyName: "other", name: "Other church", fieldType: "Textbox" }];
 const PEOPLE = [{ id: "p1", churchId: "c1" }, { id: "p9", churchId: "c2" }];
 
 // Answers the selects the gateway and PersonFieldValueRepo run, and records every statement.
@@ -29,8 +29,10 @@ function setup(existing: ValueRow[] = []) {
       let rows: unknown[] = [];
       if (q.sql.startsWith("select") && q.sql.includes("`people`")) {
         rows = PEOPLE.filter((p) => q.parameters.includes(p.churchId) && q.parameters.includes(p.id));
-      } else if (q.sql.startsWith("select") && q.sql.includes("`personFieldValues`")) {
-        rows = existing.filter((v) => q.parameters.includes(v.churchId) && q.parameters.includes(v.personId) && q.parameters.includes(v.fieldId));
+      } else if (q.sql.startsWith("select") && q.sql.includes("`customFields`")) {
+        rows = FIELDS.filter((f) => q.parameters.includes(f.churchId) && q.parameters.includes(f.id)).map((f) => ({ keyName: f.keyName }));
+      } else if (q.sql.startsWith("select") && q.sql.includes("`customFieldValues`")) {
+        rows = existing.filter((v) => q.parameters.includes(v.churchId) && q.parameters.includes(v.entityId) && q.parameters.includes(v.fieldId));
       }
       return { rows: rows as R[] };
     },
@@ -69,29 +71,30 @@ describe("MembershipModuleGateway.setPersonField", () => {
     expect(queries).toHaveLength(0);
   });
 
-  it("inserts a value row the first time a custom field is set", async () => {
+  // Person field values live in customFieldValues (entityType "person"); one upsert on the
+  // (churchId, entityType, entityId, fieldId) unique key covers both first write and update.
+  it("upserts a value row when a custom field is set", async () => {
     const { writes, loadField } = setup();
     await getMembershipModuleGateway().setPersonField("c1", "p1", "personField_f1", "True");
     expect(loadField).toHaveBeenCalledWith("c1", "f1");
     expect(writes()).toHaveLength(1);
-    expect(writes()[0].sql).toContain("insert into `personFieldValues`");
-    expect(writes()[0].parameters).toEqual(["newValueId", "c1", "p1", "f1", "True"]);
+    expect(writes()[0].sql).toBe("insert into `customFieldValues` (`id`, `churchId`, `entityType`, `entityId`, `fieldId`, `fieldKey`, `value`) values (?, ?, ?, ?, ?, ?, ?) on duplicate key update `fieldKey` = VALUES(`fieldKey`), `value` = VALUES(`value`)");
+    expect(writes()[0].parameters).toEqual(["newValueId", "c1", "person", "p1", "f1", "baptized", "True"]);
   });
 
   it("updates the person's existing row instead of adding a second one", async () => {
-    const { writes } = setup([{ id: "v1", churchId: "c1", personId: "p1", fieldId: "f1", value: "False" }]);
+    const { writes } = setup([{ id: "v1", churchId: "c1", entityType: "person", entityId: "p1", fieldId: "f1", fieldKey: "baptized", value: "False" }]);
     await getMembershipModuleGateway().setPersonField("c1", "p1", "personField_f1", "True");
     expect(writes()).toHaveLength(1);
-    expect(writes()[0].sql).toBe("update `personFieldValues` set `personId` = ?, `fieldId` = ?, `value` = ? where `id` = ? and `churchId` = ?");
-    expect(writes()[0].parameters).toEqual(["p1", "f1", "True", "v1", "c1"]);
+    expect(writes()[0].sql).toContain("on duplicate key update `fieldKey` = VALUES(`fieldKey`), `value` = VALUES(`value`)");
   });
 
   it("clears the row when the value is blank, as the person edit form does", async () => {
-    const { writes } = setup([{ id: "v1", churchId: "c1", personId: "p1", fieldId: "f1", value: "True" }]);
+    const { writes } = setup([{ id: "v1", churchId: "c1", entityType: "person", entityId: "p1", fieldId: "f1", fieldKey: "baptized", value: "True" }]);
     await getMembershipModuleGateway().setPersonField("c1", "p1", "personField_f1", "");
     expect(writes()).toHaveLength(1);
-    expect(writes()[0].sql).toContain("delete from `personFieldValues`");
-    expect(writes()[0].parameters).toEqual(["v1", "c1"]);
+    expect(writes()[0].sql).toBe("delete from `customFieldValues` where `churchId` = ? and `entityType` = ? and `entityId` = ? and `fieldId` in (?)");
+    expect(writes()[0].parameters).toEqual(["c1", "person", "p1", "f1"]);
   });
 
   it("rejects another church's field id and writes nothing", async () => {

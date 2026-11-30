@@ -103,7 +103,9 @@ export class GdprErasureHelper {
     await Promise.all([
       db.deleteFrom("groupMembers").where("personId", "=", personId).where("churchId", "=", churchId).execute(),
       db.deleteFrom("visibilityPreferences").where("personId", "=", personId).where("churchId", "=", churchId).execute(),
-      db.deleteFrom("memberPermissions").where("memberId", "=", personId).where("churchId", "=", churchId).execute()
+      db.deleteFrom("memberPermissions").where("memberId", "=", personId).where("churchId", "=", churchId).execute(),
+      // Custom field values hold whatever the church recorded about the person.
+      db.deleteFrom("customFieldValues").where("churchId", "=", churchId).where("entityType", "=", "person").where("entityId", "=", personId).execute()
     ]);
   }
 

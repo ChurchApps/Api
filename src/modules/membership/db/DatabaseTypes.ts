@@ -3,7 +3,7 @@ import type {
   FormSubmission, Group, GroupJoinRequest, GroupMember, GroupMemberHistory, Household, JobRun, List, ListMember, LoginAttempt, MemberPermission,
   HouseholdPickupPerson,
   OAuthClient, OAuthCode, OAuthDeviceCode, OAuthRelaySession, OAuthToken,
-  PersonField, PersonFieldValue,
+  PersonField, PersonFieldValue, CustomField, CustomFieldValue, ChurchCustomization,
   Question, Role, RoleMember, RolePermission, Setting, Site, User, UserChurch, UserMfa,
   VisibilityPreference, Webhook, WebhookDelivery
 } from "../models/index.js";
@@ -91,6 +91,9 @@ export interface MembershipDatabase {
   people: PeopleTable;
   personFields: PersonField;
   personFieldValues: PersonFieldValue;
+  customFields: Omit<CustomField, "config">;
+  customFieldValues: CustomFieldValue;
+  churchCustomizations: ChurchCustomization;
   questions: Omit<Question, "showIf"> & { removed?: boolean; showIf?: string | null };
   roles: Role;
   roleMembers: Omit<RoleMember, "user">;

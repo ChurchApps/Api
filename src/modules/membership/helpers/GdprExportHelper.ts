@@ -1,4 +1,7 @@
+import type { AuthenticatedUser } from "@churchapps/apihelper";
 import type { Repos } from "../repositories/index.js";
+import { CustomFieldHelper } from "./CustomFieldHelper.js";
+import { CustomFieldPermissionHelper } from "./CustomFieldPermissionHelper.js";
 import {
   getGivingModuleGateway,
   getAttendanceModuleGateway,
@@ -9,6 +12,8 @@ import {
 
 export interface GdprExportOptions {
   includeConfidentialNotes?: boolean;
+  /** The caller: custom field values whose config.permissions.view they lack are left out. Without it, every restricted field is. */
+  au?: AuthenticatedUser;
 }
 
 // The membership repo methods the export reads; the full Repos satisfies it.
@@ -19,6 +24,7 @@ interface MembershipRepos {
   groupJoinRequest: Pick<Repos["groupJoinRequest"], "loadForPerson">;
   visibilityPreference: Pick<Repos["visibilityPreference"], "loadForPerson">;
   personFieldValue: Pick<Repos["personFieldValue"], "loadForPerson">;
+  customField: Pick<Repos["customField"], "loadByChurch" | "convertAllToModel">;
   memberPermission: Pick<Repos["memberPermission"], "loadFormsByPerson">;
   formSubmission: Pick<Repos["formSubmission"], "loadForContent">;
   answer: Pick<Repos["answer"], "loadForFormSubmission">;
@@ -68,7 +74,7 @@ export class GdprExportHelper {
       membershipRepos.groupMember.loadForPerson(churchId, personId),
       membershipRepos.groupJoinRequest.loadForPerson(churchId, personId),
       membershipRepos.visibilityPreference.loadForPerson(churchId, personId),
-      membershipRepos.personFieldValue.loadForPerson(churchId, personId),
+      this.loadVisibleFieldValues(churchId, personId, membershipRepos, options.au),
       membershipRepos.memberPermission.loadFormsByPerson(churchId, personId),
       this.loadFormSubmissions(churchId, personId, membershipRepos),
       giving.loadDonationsByPerson(churchId, personId),
@@ -131,6 +137,17 @@ export class GdprExportHelper {
       eventBookings,
       documents
     };
+  }
+
+  private static async loadVisibleFieldValues(churchId: string, personId: string, membershipRepos: MembershipRepos, au: AuthenticatedUser | undefined) {
+    const [values, fieldRows] = await Promise.all([
+      membershipRepos.personFieldValue.loadForPerson(churchId, personId),
+      membershipRepos.customField.loadByChurch(churchId, "person", true)
+    ]);
+    const visible = new Set(membershipRepos.customField.convertAllToModel(fieldRows)
+      .filter((f) => (au ? CustomFieldPermissionHelper.canViewField(au, f) : !CustomFieldHelper.fieldPermissions(f).view))
+      .map((f) => f.id));
+    return values.filter((v) => visible.has(v.fieldId));
   }
 
   private static async loadFormSubmissions(churchId: string, personId: string, membershipRepos: MembershipRepos) {
