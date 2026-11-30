@@ -293,6 +293,10 @@ export class EventController extends ContentBaseController {
         roomIds: req.body.roomIds || [],
         resources: req.body.resources || []
       };
+      // Days already deleted from an existing series should not report conflicts.
+      if (proposed.eventId && proposed.recurrenceRule) {
+        proposed.exceptionDates = (await this.repos.eventException.loadForEvents(au.churchId, [proposed.eventId])).map((e) => e.exceptionDate);
+      }
       const { windowStart, windowEnd } = ConflictHelper.computeWindow(proposed.start);
       const resourceIds = proposed.resources.map((r) => r.resourceId);
       const church = await getMembershipModuleGateway().loadChurch(au.churchId);

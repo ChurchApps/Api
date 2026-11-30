@@ -122,7 +122,7 @@ export class EventBookingRepo {
       .where("eventBookings.roomId", "in", roomIds)
       .where("eventBookings.status", "!=", "rejected");
     if (excludeEventId) query = query.where("eventBookings.eventId", "!=", excludeEventId);
-    return query.execute();
+    return this.withExceptionDates(churchId, await query.execute());
   }
 
   public async loadActiveForResources(churchId: string, resourceIds: string[], excludeEventId?: string): Promise<EventBookingDetails[]> {
@@ -135,7 +135,7 @@ export class EventBookingRepo {
       .where("eventBookings.resourceId", "in", resourceIds)
       .where("eventBookings.status", "!=", "rejected");
     if (excludeEventId) query = query.where("eventBookings.eventId", "!=", excludeEventId);
-    return query.execute();
+    return this.withExceptionDates(churchId, await query.execute());
   }
 
   // Non-rejected bookings for the availability calendar: recurring events are always
@@ -162,7 +162,19 @@ export class EventBookingRepo {
       ]));
     if (roomId) query = query.where("eventBookings.roomId", "=", roomId);
     if (resourceId) query = query.where("eventBookings.resourceId", "=", resourceId);
-    return query.execute();
+    return this.withExceptionDates(churchId, await query.execute());
+  }
+
+  // Days deleted from a recurring series free its rooms and resources, so each row carries its event's exception dates.
+  private async withExceptionDates(churchId: string, rows: EventBookingDetails[]): Promise<EventBookingDetails[]> {
+    const eventIds = [...new Set(rows.filter((r) => r.eventRecurrenceRule).map((r) => r.eventId))];
+    if (eventIds.length === 0) return rows;
+    const exceptions = await getDb().selectFrom("eventExceptions").select(["eventId", "exceptionDate"])
+      .where("churchId", "=", churchId)
+      .where("eventId", "in", eventIds)
+      .execute();
+    for (const row of rows) row.eventExceptionDates = exceptions.filter((e) => e.eventId === row.eventId).map((e) => e.exceptionDate);
+    return rows;
   }
 
   // Cross-church: pending bookings never included in a digest, joined with the
