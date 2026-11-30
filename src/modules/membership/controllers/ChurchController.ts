@@ -138,6 +138,17 @@ export class ChurchController extends MembershipBaseController {
     });
   }
 
+  // The caller's own church, for clients (e.g. Zapier) that hold only a token and need a display name.
+  @httpGet("/current")
+  public async current(req: express.Request, res: express.Response): Promise<unknown> {
+    return this.actionWrapper(req, res, async (au) => {
+      const data = au.churchId ? await this.repos.church.loadById(au.churchId) : null;
+      if (!data) return this.json({}, 404);
+      const church = this.repos.church.convertToModel(data);
+      return { id: church.id, name: church.name, subDomain: church.subDomain };
+    });
+  }
+
   @httpGet("/:id")
   public async get(@requestParam("id") id: string, req: express.Request<{}, {}, RegistrationRequest>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
