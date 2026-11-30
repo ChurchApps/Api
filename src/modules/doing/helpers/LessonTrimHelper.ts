@@ -1,8 +1,9 @@
-import { getProvider, ContentProviderAuthData, Instructions, InstructionItem } from "@churchapps/content-providers";
+import { ContentProviderAuthData, Instructions, InstructionItem } from "@churchapps/content-providers";
 import { NotificationService } from "../../../shared/helpers/NotificationService.js";
 import { getMembershipModuleGateway } from "../../../shared/modules/index.js";
 import { Plan, PlanItem } from "../models/index.js";
 import { Repos } from "../repositories/index.js";
+import { CustomProviderResolver } from "./CustomProviderResolver.js";
 import { ProviderAuthHelper } from "./ProviderAuthHelper.js";
 import { AppUrlHelper } from "../../../shared/helpers/AppUrlHelper.js";
 
@@ -247,7 +248,7 @@ export class LessonTrimHelper {
 
   public static async loadInstructions(repos: Repos, churchId: string, plan: Plan): Promise<Instructions | null> {
     if (!plan.providerId || !plan.providerPlanId) return null;
-    const provider = getProvider(plan.providerId) as unknown as ProviderLike | null;
+    const provider = (await CustomProviderResolver.resolveProvider(churchId, plan.providerId)) as unknown as ProviderLike | null;
     if (!provider?.getInstructions || provider.authTypes?.includes("network_discovery")) return null;
     const needsAuth = typeof provider.requiresAuth === "function" ? provider.requiresAuth() : !!provider.requiresAuth;
     const auth = needsAuth ? await ProviderAuthHelper.getAuth(repos, churchId, plan.ministryId, plan.providerId) : null;

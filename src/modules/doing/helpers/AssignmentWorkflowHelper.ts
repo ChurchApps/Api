@@ -314,7 +314,12 @@ export class AssignmentWorkflowHelper {
       links += ` · <a href="${esc(url("accept"))}">Accept</a> · <a href="${esc(url("decline"))}">Decline</a>`;
     }
     const channel = config.channel === "sms" ? "sms" : "email";
-    const result = await getMessagingModuleGateway().sendServingWorkflowMessage(task.churchId, assignment.personId, task.id, channel, person, { subject: `Serving request: ${summary}`, html: `<p>${esc(summary)}</p><p>${esc(message)}</p><p>${links}</p>`, text: `${summary}\n${message}\n${planUrl}` }, church?.name || "B1");
+    // Several people can share one address, so say who the request is for.
+    const name = person.displayName || person.firstName || "";
+    const firstName = (person.firstName || person.displayName || "").trim().split(" ")[0];
+    const subject = name ? `Serving request for ${name}: ${summary}` : `Serving request: ${summary}`;
+    const greetingHtml = firstName ? `<p>Hi ${esc(firstName)},</p>` : "";
+    const result = await getMessagingModuleGateway().sendServingWorkflowMessage(task.churchId, assignment.personId, task.id, channel, person, { subject, html: `${greetingHtml}<p>${esc(summary)}</p><p>${esc(message)}</p><p>${links}</p>`, text: `${summary}\n${message}\n${planUrl}` }, church?.name || "B1");
     StepActionHelper.appendHistory(task, `${channel === "sms" ? "Text" : "Email"}: ${result}`);
   }
 }

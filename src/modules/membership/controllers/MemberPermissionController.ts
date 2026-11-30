@@ -44,6 +44,7 @@ export class MemberPermissionController extends MembershipBaseController {
   @httpPost("/")
   public async save(req: express.Request<{}, {}, MemberPermission[]>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
+      if (!Array.isArray(req.body)) return this.json({ error: "Expected an array of member permissions" }, 400);
       const promises: Promise<MemberPermission>[] = [];
       for (const memberPermission of req.body) {
         if (memberPermission.id) {

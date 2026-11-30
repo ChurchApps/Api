@@ -559,6 +559,27 @@ describe("NotificationHelper.sendEmailNotifications direct messages", () => {
     spy.mockRestore();
   });
 
+  it("names the volunteer in a serving request email so a shared inbox can tell who it is for", async () => {
+    const repos = {
+      notification: {
+        loadUndelivered: jest.fn(async (): Promise<Notification[]> => [{ id: "N3", churchId: "CHU1", personId: "PER_B", contentType: "assignment", contentId: "PLAN1", message: "Volunteer Requests: Sunday AM - Greeter. Please log in and confirm.", category: "serving_schedule" }]),
+        save: jest.fn(async (n: Notification) => n)
+      },
+      notificationPreference: { loadByPersonIds: jest.fn(async () => [{ personId: "PER_B", churchId: "CHU1", emailFrequency: "individual" }]) },
+      notificationPreferenceOverride: { loadByPersonIds: jest.fn(async (): Promise<NotificationPreferenceOverride[]> => []) },
+      deliveryLog: { save: jest.fn(async () => ({})) }
+    };
+    NotificationHelper.init(asRepos(repos));
+    const spy = jest.spyOn(NotificationHelper, "getEmailData").mockResolvedValue([{ id: "PER_B", email: "family@example.com", firstName: "Donald", displayName: "Donald Clark" }]);
+
+    await NotificationHelper.sendEmailNotifications("individual");
+
+    expect(sendTemplatedEmailMock).toHaveBeenCalledTimes(1);
+    expect(sendTemplatedEmailMock.mock.calls[0][4]).toBe("New Notification: Volunteer Request for Donald Clark");
+    expect(sendTemplatedEmailMock.mock.calls[0][5]).toContain("<p>Hi Donald,</p>");
+    spy.mockRestore();
+  });
+
   it("falls back to the bare support address when the church lookup fails", async () => {
     loadChurchMock.mockRejectedValueOnce(new Error("db down"));
     const repos = {

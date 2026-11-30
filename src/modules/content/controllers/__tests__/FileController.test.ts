@@ -230,6 +230,17 @@ describe("FileController arrangement chart PDFs", () => {
     expect(repos.file.save).toHaveBeenCalledWith(expect.objectContaining({ fileType: "application/pdf", size: 15 }));
   });
 
+  // Prod 2026-11-24: POST /content/files with raw base64 (no "data:...;base64," prefix) hit Buffer.from(undefined) and answered 500.
+  it("stores raw base64 contents that have no data-url prefix", async () => {
+    const store = jest.fn(async () => "k");
+    (StorageResolver.forChurch as jest.Mock).mockResolvedValue({ name: "churchapps", provider: { store } });
+    const { controller, repos } = makeWriteController();
+    const contents = Buffer.from("%PDF-1.7\n%chart").toString("base64");
+    await controller.save({ body: [{ contentType: "arrangement", contentId: "a1", fileType: "application/pdf", size: 1, fileName: "chart.pdf", fileContents: contents }] } as express.Request, {} as express.Response);
+    expect(store).toHaveBeenCalledWith("/c1/files/arrangement/a1/chart.pdf", "application/pdf", Buffer.from("%PDF-1.7\n%chart"));
+    expect(repos.file.save).toHaveBeenCalledWith(expect.objectContaining({ size: 15 }));
+  });
+
   it("rejects a file declared as PDF whose bytes are not a PDF", async () => {
     const { controller, repos } = makeWriteController();
     const result = await controller.save({ body: [{ contentType: "arrangement", contentId: "a1", fileType: "application/pdf", size: 20, fileName: "chart.pdf", fileContents: pdfData("<html><script>x</script>") }] } as express.Request, {} as express.Response);

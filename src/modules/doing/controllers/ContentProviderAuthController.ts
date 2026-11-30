@@ -3,7 +3,8 @@ import express from "express";
 import { DoingBaseController } from "./DoingBaseController.js";
 import { ContentProviderAuth } from "../models/index.js";
 import { Permissions } from "../../../shared/helpers/index.js";
-import { getProvider, getProviderConfig, TokenHelper, ContentProviderAuthData, ContentProviderConfig } from "@churchapps/content-providers";
+import { TokenHelper, ContentProviderAuthData, ContentProviderConfig } from "@churchapps/content-providers";
+import { CustomProviderResolver } from "../helpers/CustomProviderResolver.js";
 
 @controller("/doing/contentProviderAuths")
 export class ContentProviderAuthController extends DoingBaseController {
@@ -122,7 +123,7 @@ export class ContentProviderAuthController extends DoingBaseController {
       const { ministryId, providerId, code, codeVerifier, redirectUri } = req.body;
       if (!providerId || !code || !codeVerifier || !redirectUri) return this.json({ error: "Missing required parameters" }, 400);
 
-      const provider = getProvider(providerId) as { exchangeCodeForTokens?: (code: string, codeVerifier: string, redirectUri: string) => Promise<ContentProviderAuthData | null> } | null;
+      const provider = (await CustomProviderResolver.resolveProvider(au.churchId, providerId)) as { exchangeCodeForTokens?: (code: string, codeVerifier: string, redirectUri: string) => Promise<ContentProviderAuthData | null> } | null;
       if (!provider?.exchangeCodeForTokens) return this.json({ error: "Provider does not support code exchange" }, 400);
 
       const tokens = await provider.exchangeCodeForTokens(code, codeVerifier, redirectUri);
@@ -169,7 +170,7 @@ export class ContentProviderAuthController extends DoingBaseController {
       };
       const tokenHelper = new TokenHelper();
       if (tokenHelper.isAuthValid(auth)) return ContentProviderAuthController.redact(this.repos.contentProviderAuth.convertToModel(au.churchId, authRecord));
-      const config = getProviderConfig(providerId) as ContentProviderConfig | null;
+      const config = (await CustomProviderResolver.resolveProviderConfig(au.churchId, providerId)) as ContentProviderConfig | null;
       if (!config || !auth.refresh_token) return this.json({ error: "Cannot refresh" }, 400);
       const refreshed = await tokenHelper.refreshToken(config, auth);
       if (!refreshed) return this.json({ error: "Refresh failed" }, 400);

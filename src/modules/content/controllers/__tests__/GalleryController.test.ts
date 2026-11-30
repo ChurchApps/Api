@@ -47,6 +47,16 @@ beforeEach(() => {
 });
 
 describe("GalleryController.getUploadUrl", () => {
+  // Prod 2026-11-24: a request with no fileName reached path.basename(undefined) and answered 500.
+  it("answers 400 when fileName or folder is missing", async () => {
+    const { controller } = makeController({ access: ["contentEdit"] });
+    const noName = (await controller.getUploadUrl({ body: { folder: "0" } } as express.Request, {} as express.Response)) as GalleryResult;
+    const noFolder = (await controller.getUploadUrl({ body: { fileName: "1.jpg" } } as express.Request, {} as express.Response)) as GalleryResult;
+    expect(noName.status).toBe(400);
+    expect(noFolder.status).toBe(400);
+    expect(AwsHelper.S3PresignedUrl).not.toHaveBeenCalled();
+  });
+
   it("issues a presigned url for a content admin", async () => {
     const { controller } = makeController({ access: ["contentEdit"] });
     const result = (await controller.getUploadUrl({ body: { folder: "0", fileName: "1.jpg" } } as express.Request, {} as express.Response)) as GalleryResult;

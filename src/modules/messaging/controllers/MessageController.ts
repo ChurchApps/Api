@@ -5,6 +5,7 @@ import { MessagingBaseController } from "./MessagingBaseController.js";
 import { Conversation, Message } from "../models/index.js";
 import { DeliveryHelper } from "../helpers/DeliveryHelper.js";
 import { NotificationHelper } from "../helpers/NotificationHelper.js";
+import { MessagePostTimer } from "../helpers/MessagePostTimer.js";
 import { Permissions } from "../../../shared/helpers/Permissions.js";
 
 const contentRoom = (contentType?: string, contentId?: string) =>
@@ -37,67 +38,74 @@ export class MessageController extends MessagingBaseController {
   @httpPost("/send")
   public async send(req: express.Request<{}, {}, Message[]>, res: express.Response): Promise<unknown> {
     return this.actionWrapperAnon(req, res, async () => {
-      const promises: Promise<Message>[] = [];
-      for (const message of req.body) {
-        const convData = await this.repos.conversation.loadById(message.churchId, message.conversationId);
-        const conv = convData ? this.repos.conversation.convertToModel(convData) : null;
-        if (!conv?.id || conv.allowAnonymousPosts !== true || !this.isAnonPublicConversation(conv) || this.isNote(conv.contentType)) return this.json({ error: "Anonymous posting not allowed" }, 401);
-        message.id = undefined;
-        message.personId = null;
-        message.churchId = conv.churchId;
-      }
-      req.body.forEach((message) => {
-        promises.push(
-          this.repos.message.save(message).then(async (savedMessage) => {
-            console.debug("[chat-push] message saved", {
-              route: "/messaging/messages/send",
-              churchId: savedMessage.churchId,
-              conversationId: savedMessage.conversationId,
-              messageId: savedMessage.id,
-              senderPersonId: savedMessage.personId || null,
-              messageType: savedMessage.messageType || "comment"
-            });
-            if (!savedMessage.personId) {
-              console.debug("[chat-push] anonymous send route saved message without personId", {
+      const timer = new MessagePostTimer("/messaging/messages/send");
+      try {
+        timer.count("messages", req.body?.length);
+        const promises: Promise<Message>[] = [];
+        for (const message of req.body) {
+          const convData = await timer.timed("conv", () => this.repos.conversation.loadById(message.churchId, message.conversationId));
+          const conv = convData ? this.repos.conversation.convertToModel(convData) : null;
+          if (!conv?.id || conv.allowAnonymousPosts !== true || !this.isAnonPublicConversation(conv) || this.isNote(conv.contentType)) return this.json({ error: "Anonymous posting not allowed" }, 401);
+          message.id = undefined;
+          message.personId = null;
+          message.churchId = conv.churchId;
+        }
+        req.body.forEach((message) => {
+          promises.push(
+            timer.timed("save", () => this.repos.message.save(message)).then(async (savedMessage) => {
+              console.debug("[chat-push] message saved", {
                 route: "/messaging/messages/send",
                 churchId: savedMessage.churchId,
                 conversationId: savedMessage.conversationId,
-                messageId: savedMessage.id
+                messageId: savedMessage.id,
+                senderPersonId: savedMessage.personId || null,
+                messageType: savedMessage.messageType || "comment"
               });
-            }
-            // Load conversation and update stats in parallel - updateStats doesn't
-            // depend on the result of loadById.
-            const [conversation] = await Promise.all([
-              this.repos.conversation.loadById(message.churchId, message.conversationId),
-              this.repos.conversation.updateStats(message.conversationId)
-            ]);
-            const conv = this.repos.conversation.convertToModel(conversation);
+              if (!savedMessage.personId) {
+                console.debug("[chat-push] anonymous send route saved message without personId", {
+                  route: "/messaging/messages/send",
+                  churchId: savedMessage.churchId,
+                  conversationId: savedMessage.conversationId,
+                  messageId: savedMessage.id
+                });
+              }
+              // Load conversation and update stats in parallel - updateStats doesn't
+              // depend on the result of loadById.
+              const [conversation] = await Promise.all([
+                timer.timed("load", () => this.repos.conversation.loadById(message.churchId, message.conversationId)),
+                timer.timed("stats", () => this.repos.conversation.updateStats(message.conversationId))
+              ]);
+              const conv = this.repos.conversation.convertToModel(conversation);
+              timer.count("posts", conv?.postCount);
 
-            // Fan out real-time delivery and notification escalation concurrently -
-            // both are independent side-effects that each make their own AWS/DB calls.
-            const room = contentRoom(conv?.contentType, conv?.contentId);
-            await Promise.all([
-              DeliveryHelper.sendConversationMessages({
-                churchId: message.churchId,
-                conversationId: message.conversationId,
-                action: "message",
-                data: savedMessage
-              }),
-              room ? DeliveryHelper.sendConversationMessages({
-                churchId: message.churchId,
-                conversationId: room,
-                action: "conversationActivity",
-                data: { contentType: conv.contentType, contentId: conv.contentId, conversationId: conv.id, kind: "message" }
-              }) : Promise.resolve(),
-              NotificationHelper.checkShouldNotify(conv, savedMessage, savedMessage.personId || "anonymous")
-            ]);
+              // Fan out real-time delivery and notification escalation concurrently -
+              // both are independent side-effects that each make their own AWS/DB calls.
+              const room = contentRoom(conv?.contentType, conv?.contentId);
+              await Promise.all([
+                timer.timed("delivery", () => DeliveryHelper.sendConversationMessages({
+                  churchId: message.churchId,
+                  conversationId: message.conversationId,
+                  action: "message",
+                  data: savedMessage
+                })).then((n) => timer.count("connections", n)),
+                room ? timer.timed("room", () => DeliveryHelper.sendConversationMessages({
+                  churchId: message.churchId,
+                  conversationId: room,
+                  action: "conversationActivity",
+                  data: { contentType: conv.contentType, contentId: conv.contentId, conversationId: conv.id, kind: "message" }
+                })).then((n) => timer.count("roomConnections", n)) : Promise.resolve(),
+                timer.timed("notify", () => NotificationHelper.checkShouldNotify(conv, savedMessage, savedMessage.personId || "anonymous"))
+              ]);
 
-            return savedMessage;
-          })
-        );
-      });
-      const result = await Promise.all(promises);
-      return this.repos.message.convertAllToModel(result);
+              return savedMessage;
+            })
+          );
+        });
+        const result = await Promise.all(promises);
+        return this.repos.message.convertAllToModel(result);
+      } finally {
+        timer.finish();
+      }
     });
   }
 
@@ -138,82 +146,89 @@ export class MessageController extends MessagingBaseController {
   @httpPost("/")
   public async save(req: express.Request<{}, {}, Message[]>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
-      const previous = new Map<string, Message>();
-      for (const message of req.body) {
-        const conv = this.repos.conversation.convertToModel(await this.repos.conversation.loadById(au.churchId, message.conversationId));
-        if (this.isNote(conv?.contentType) && !(await this.canUseNotes(au, conv, "post"))) return this.json({}, 401);
-        // New posts need posting rights; an edit's author already participated, so it keeps the author-or-staff rule below.
-        if (!message.id && (!conv?.id || !(await this.canPost(au, conv)))) return this.json({}, 401);
-        if (message.id) {
-          // Editing is author-or-staff only - leaders get delete, not rewrite - and authorship is never reassignable.
-          const existing = await this.repos.message.loadById(au.churchId, message.id);
-          const isOwner = !!existing?.personId && existing.personId === au.personId;
-          if (!isOwner && !au.checkAccess(Permissions.content.edit)) return this.json({}, 401);
-          message.personId = existing?.personId ?? null;
-          message.displayName = existing?.displayName;
-          previous.set(message.id, existing);
+      const timer = new MessagePostTimer("/messaging/messages");
+      try {
+        timer.count("messages", req.body?.length);
+        const previous = new Map<string, Message>();
+        for (const message of req.body) {
+          const conv = this.repos.conversation.convertToModel(await timer.timed("conv", () => this.repos.conversation.loadById(au.churchId, message.conversationId)));
+          if (this.isNote(conv?.contentType) && !(await this.canUseNotes(au, conv, "post"))) return this.json({}, 401);
+          // New posts need posting rights; an edit's author already participated, so it keeps the author-or-staff rule below.
+          if (!message.id && (!conv?.id || !(await timer.timed("canPost", () => this.canPost(au, conv))))) return this.json({}, 401);
+          if (message.id) {
+            // Editing is author-or-staff only - leaders get delete, not rewrite - and authorship is never reassignable.
+            const existing = await this.repos.message.loadById(au.churchId, message.id);
+            const isOwner = !!existing?.personId && existing.personId === au.personId;
+            if (!isOwner && !au.checkAccess(Permissions.content.edit)) return this.json({}, 401);
+            message.personId = existing?.personId ?? null;
+            message.displayName = existing?.displayName;
+            previous.set(message.id, existing);
+          }
         }
-      }
-      const promises: Promise<Message>[] = [];
-      req.body.forEach((message) => {
-        message.churchId = au.churchId;
-        if (!message.personId && au?.personId) message.personId = au.personId;
-        if (!message.id) message.displayName = [au?.firstName, au?.lastName].filter(Boolean).join(" ") || message.displayName;
-        const shouldNotify = !message.id && message.messageType !== "subscription";
-        promises.push(
-          this.repos.message.save(message).then(async (savedMessage) => {
-            console.debug("[chat-push] message saved", {
-              route: "/messaging/messages",
-              churchId: savedMessage.churchId,
-              conversationId: savedMessage.conversationId,
-              messageId: savedMessage.id,
-              senderPersonId: savedMessage.personId || null,
-              authPersonId: au.personId || null,
-              messageType: savedMessage.messageType || "comment"
-            });
-            // Load conversation and update stats in parallel - updateStats doesn't
-            // depend on the result of loadById.
-            const [conversation] = await Promise.all([
-              this.repos.conversation.loadById(message.churchId, message.conversationId),
-              this.repos.conversation.updateStats(message.conversationId)
-            ]);
-            const conv = this.repos.conversation.convertToModel(conversation);
-            const existing = message.id ? previous.get(message.id) : null;
-
-            // Fan out real-time delivery, notification escalation and the note audit row concurrently -
-            // they are independent side-effects that each make their own AWS/DB calls.
-            const room = contentRoom(conv?.contentType, conv?.contentId);
-            await Promise.all([
-              DeliveryHelper.sendConversationMessages({
-                churchId: message.churchId,
-                conversationId: message.conversationId,
-                action: "message",
-                data: savedMessage
-              }),
-              room ? DeliveryHelper.sendConversationMessages({
-                churchId: message.churchId,
-                conversationId: room,
-                action: "conversationActivity",
-                data: { contentType: conv.contentType, contentId: conv.contentId, conversationId: conv.id, kind: "message" }
-              }) : Promise.resolve(),
-              shouldNotify ? NotificationHelper.checkShouldNotify(conv, savedMessage, savedMessage.personId || "anonymous") : Promise.resolve(),
-              this.logNoteAudit(req, au, conv, existing ? "note_updated" : "note_saved", {
-                op: existing ? "update" : "create",
-                before: existing ? { content: existing.content, displayName: existing.displayName, timeSent: existing.timeSent } : null,
-                after: { content: savedMessage.content, displayName: savedMessage.displayName },
-                messageId: savedMessage.id,
+        const promises: Promise<Message>[] = [];
+        req.body.forEach((message) => {
+          message.churchId = au.churchId;
+          if (!message.personId && au?.personId) message.personId = au.personId;
+          if (!message.id) message.displayName = [au?.firstName, au?.lastName].filter(Boolean).join(" ") || message.displayName;
+          const shouldNotify = !message.id && message.messageType !== "subscription";
+          promises.push(
+            timer.timed("save", () => this.repos.message.save(message)).then(async (savedMessage) => {
+              console.debug("[chat-push] message saved", {
+                route: "/messaging/messages",
+                churchId: savedMessage.churchId,
                 conversationId: savedMessage.conversationId,
-                contentType: conv?.contentType,
-                contentId: conv?.contentId
-              })
-            ]);
+                messageId: savedMessage.id,
+                senderPersonId: savedMessage.personId || null,
+                authPersonId: au.personId || null,
+                messageType: savedMessage.messageType || "comment"
+              });
+              // Load conversation and update stats in parallel - updateStats doesn't
+              // depend on the result of loadById.
+              const [conversation] = await Promise.all([
+                timer.timed("load", () => this.repos.conversation.loadById(message.churchId, message.conversationId)),
+                timer.timed("stats", () => this.repos.conversation.updateStats(message.conversationId))
+              ]);
+              const conv = this.repos.conversation.convertToModel(conversation);
+              timer.count("posts", conv?.postCount);
+              const existing = message.id ? previous.get(message.id) : null;
 
-            return savedMessage;
-          })
-        );
-      });
-      const result = await Promise.all(promises);
-      return this.repos.message.convertAllToModel(result);
+              // Fan out real-time delivery, notification escalation and the note audit row concurrently -
+              // they are independent side-effects that each make their own AWS/DB calls.
+              const room = contentRoom(conv?.contentType, conv?.contentId);
+              await Promise.all([
+                timer.timed("delivery", () => DeliveryHelper.sendConversationMessages({
+                  churchId: message.churchId,
+                  conversationId: message.conversationId,
+                  action: "message",
+                  data: savedMessage
+                })).then((n) => timer.count("connections", n)),
+                room ? timer.timed("room", () => DeliveryHelper.sendConversationMessages({
+                  churchId: message.churchId,
+                  conversationId: room,
+                  action: "conversationActivity",
+                  data: { contentType: conv.contentType, contentId: conv.contentId, conversationId: conv.id, kind: "message" }
+                })).then((n) => timer.count("roomConnections", n)) : Promise.resolve(),
+                shouldNotify ? timer.timed("notify", () => NotificationHelper.checkShouldNotify(conv, savedMessage, savedMessage.personId || "anonymous")) : Promise.resolve(),
+                timer.timed("audit", () => this.logNoteAudit(req, au, conv, existing ? "note_updated" : "note_saved", {
+                  op: existing ? "update" : "create",
+                  before: existing ? { content: existing.content, displayName: existing.displayName, timeSent: existing.timeSent } : null,
+                  after: { content: savedMessage.content, displayName: savedMessage.displayName },
+                  messageId: savedMessage.id,
+                  conversationId: savedMessage.conversationId,
+                  contentType: conv?.contentType,
+                  contentId: conv?.contentId
+                }))
+              ]);
+
+              return savedMessage;
+            })
+          );
+        });
+        const result = await Promise.all(promises);
+        return this.repos.message.convertAllToModel(result);
+      } finally {
+        timer.finish();
+      }
     });
   }
 

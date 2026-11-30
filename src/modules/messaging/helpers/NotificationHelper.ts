@@ -965,7 +965,7 @@ export class NotificationHelper {
 
         console.log("[NotificationHelper.sendEmailNotifications] Person " + pref.personId + ": email=" + (emailData?.email || "NOT FOUND") + ", notifications=" + notifications.length + ", replyTo=" + (senderEmail || "none"));
         if (emailData?.email && notifications.length > 0) {
-          promises.push(this.sendEmailNotification(emailData.email, notifications, senderEmail));
+          promises.push(this.sendEmailNotification(emailData.email, notifications, senderEmail, emailData));
         }
       }
     }
@@ -1051,14 +1051,14 @@ export class NotificationHelper {
     if (!peopleIds.length) return [];
     const membershipRepos = await RepoManager.getRepos<MembershipRepos>("membership");
     const people: ForeignPersonRow[] = await membershipRepos.person.loadByIdsOnly(peopleIds);
-    return people.map((p) => ({ id: p.id, email: p.email }));
+    return people.map((p) => ({ id: p.id, email: p.email, firstName: p.firstName, displayName: p.displayName }));
   };
 
   private static escapeHtml(value: unknown): string {
     return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   }
 
-  static sendEmailNotification = async (email: string, notifications: Notification[], senderEmail?: string) => {
+  static sendEmailNotification = async (email: string, notifications: Notification[], senderEmail?: string, recipient?: { firstName?: string; displayName?: string }) => {
     const addresses = (email || "").split(/[;,\s]+/).map((s) => s.trim()).filter((s) => s.includes("@"));
     if (addresses.length === 0) return;
 
@@ -1076,10 +1076,13 @@ export class NotificationHelper {
         content = NotificationHelper.escapeHtml(firstNotification.message);
       } else if (firstNotification.message.includes("Volunteer Requests:")) {
         const match = firstNotification.message.match(/Volunteer Requests:\s*(.*?)\s*Please log in and confirm/);
-        title = "New Notification: Volunteer Request";
+        // Several people can share one address, so say who the request is for.
+        const firstName = (recipient?.firstName || recipient?.displayName || "").trim().split(" ")[0];
+        title = "New Notification: Volunteer Request" + (recipient?.displayName ? " for " + recipient.displayName : "");
         content = [
           "<h3>New Notification</h3>",
           "<h4>Volunteer Request</h4>",
+          firstName ? "<p>Hi " + NotificationHelper.escapeHtml(firstName) + ",</p>" : "",
           "<h4>" + NotificationHelper.escapeHtml(match ? match[1].trim() : firstNotification.message) + "</h4>",
           (/^https?:\/\//i.test(firstNotification.link || "")
             ? "<a href='" + NotificationHelper.escapeHtml(firstNotification.link) + "' target='_blank'><button style='background-color: #0288d1; border:2px solid #0288d1; border-radius: 5px; color:white; cursor: pointer; padding: 5px'>View Details</button></a>"

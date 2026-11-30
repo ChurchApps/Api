@@ -1,6 +1,7 @@
-import { getProviderConfig, TokenHelper, ContentProviderAuthData, ContentProviderConfig, setProviderSecret } from "@churchapps/content-providers";
+import { TokenHelper, ContentProviderAuthData, ContentProviderConfig, setProviderSecret } from "@churchapps/content-providers";
 import { ContentProviderAuth } from "../models/index.js";
 import { Repos } from "../repositories/index.js";
+import { CustomProviderResolver } from "./CustomProviderResolver.js";
 
 setProviderSecret("gocurriculum", process.env.GOCURRICULUM_CLIENT_SECRET || "");
 setProviderSecret("gocurriculumFeeds", process.env.GOCURRICULUM_FEEDS || "");
@@ -62,7 +63,7 @@ export class ProviderAuthHelper {
             if (freshAuth && !tokenHelper.isTokenExpired(freshAuth)) return freshAuth;
           }
 
-          const config = getProviderConfig(providerId) as ContentProviderConfig | null;
+          const config = (await CustomProviderResolver.resolveProviderConfig(churchId, providerId)) as ContentProviderConfig | null;
           if (!config) return null;
           const refreshedAuth = await tokenHelper.refreshToken(config, expiredAuth);
           if (!refreshedAuth) return null;

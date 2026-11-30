@@ -1,9 +1,10 @@
 import crypto from "crypto";
-import { getProvider, navigateToPath, ContentProviderAuthData, InstructionItem, Instructions } from "@churchapps/content-providers";
+import { navigateToPath, ContentProviderAuthData, InstructionItem, Instructions } from "@churchapps/content-providers";
 import { getMembershipModuleGateway } from "../../../shared/modules/index.js";
 import { slowRequestThreshold } from "../../../shared/helpers/SlowRequestLogger.js";
 import { Plan, PlanItem, PlanType, PlaylistItem, ScheduleEntry, ScreenGroup } from "../models/index.js";
 import { Repos } from "../repositories/index.js";
+import { CustomProviderResolver } from "./CustomProviderResolver.js";
 import { ProviderAuthHelper } from "./ProviderAuthHelper.js";
 import { ScreenScheduleHelper } from "./ScreenScheduleHelper.js";
 import { SignageFeedHelper, SignageFile } from "./SignageFeedHelper.js";
@@ -69,6 +70,7 @@ interface Provider {
 interface BuildContext {
   repos: Repos;
   churchId: string;
+  providers: Map<string, Promise<Provider | null>>;
   files: Map<string, Promise<ProviderFile[] | null>>;
   instructions: Map<string, Promise<Instructions | null>>;
   folderTitles: Map<string, Promise<string>>;
@@ -99,7 +101,7 @@ export class ScreenManifestHelper {
 
   // A slow build logs `SLOW_MANIFEST <ms>ms ...` with per-step call counts and the slowest call, keyed by step and provider id only.
   static async build(repos: Repos, churchId: string, screenGroupId: string, now = new Date()): Promise<ScreenManifest | null> {
-    const ctx: BuildContext = { repos, churchId, files: new Map(), instructions: new Map(), folderTitles: new Map(), auth: new Map(), timings: new Map(), counts: { entries: 0, occurrences: 0, items: 0 } };
+    const ctx: BuildContext = { repos, churchId, providers: new Map(), files: new Map(), instructions: new Map(), folderTitles: new Map(), auth: new Map(), timings: new Map(), counts: { entries: 0, occurrences: 0, items: 0 } };
     const start = Date.now();
     const pending = setTimeout(() => console.log(`SLOW_MANIFEST_PENDING ${Date.now() - start}ms waiting=${this.describeWaiting(ctx)} done=${this.describeSteps(ctx)}`), this.pendingLogMs);
     pending.unref?.();
@@ -225,12 +227,19 @@ export class ScreenManifestHelper {
     return ctx.auth.get(key);
   }
 
+  private static resolveProvider(ctx: BuildContext, providerId: string): Promise<Provider | null> {
+    if (!ctx.providers.has(providerId)) {
+      ctx.providers.set(providerId, CustomProviderResolver.resolveProvider(ctx.churchId, providerId) as Promise<Provider | null>);
+    }
+    return ctx.providers.get(providerId)!;
+  }
+
   private static requiresAuth(provider: Provider): boolean {
     return typeof provider.requiresAuth === "function" ? provider.requiresAuth() : provider.requiresAuth;
   }
 
-  private static providerNeedsAuth(providerId: string): boolean {
-    const provider = getProvider(providerId) as unknown as Provider | null;
+  private static async providerNeedsAuth(ctx: BuildContext, providerId: string): Promise<boolean> {
+    const provider = await this.resolveProvider(ctx, providerId);
     return !!provider && this.requiresAuth(provider);
   }
 
@@ -242,7 +251,7 @@ export class ScreenManifestHelper {
 
   private static async loadProviderFiles(ctx: BuildContext, providerId: string, path: string, ministryId: string | null): Promise<ProviderFile[] | null> {
     try {
-      const provider = getProvider(providerId) as unknown as Provider | null;
+      const provider = await this.resolveProvider(ctx, providerId);
       if (!provider) return null;
       const needsAuth = this.requiresAuth(provider);
       const auth = needsAuth ? await this.providerAuth(ctx, providerId, ministryId) : null;
@@ -264,7 +273,7 @@ export class ScreenManifestHelper {
 
   private static async loadProviderInstructions(ctx: BuildContext, providerId: string, path: string, ministryId: string | null): Promise<Instructions | null> {
     try {
-      const provider = getProvider(providerId) as unknown as Provider | null;
+      const provider = await this.resolveProvider(ctx, providerId);
       if (!provider?.getInstructions) return null;
       const needsAuth = this.requiresAuth(provider);
       const auth = needsAuth ? await this.providerAuth(ctx, providerId, ministryId) : null;
@@ -302,7 +311,7 @@ export class ScreenManifestHelper {
   private static async toItem(ctx: BuildContext, file: ProviderFile, providerId: string | undefined, providerPath: string | undefined, fileId: string | undefined, keyUrl: string | undefined, ministryId: string | null = null): Promise<ManifestItem> {
     const resolve = ScreenScheduleHelper.resolveType(providerId);
     const mediaType = file.mediaType || ScreenScheduleHelper.mediaTypeFromUrl(file.url);
-    const ephemeralUrl = resolve === "url" && !!providerId && !!fileId && this.providerNeedsAuth(providerId);
+    const ephemeralUrl = resolve === "url" && !!providerId && !!fileId && await this.providerNeedsAuth(ctx, providerId);
     const direct = providerId && fileId && TOKEN_URLS[providerId] ? await this.directDownload(ctx, providerId, fileId, ministryId) : null;
     return {
       cacheKey: ScreenScheduleHelper.cacheKey(providerId, fileId, ephemeralUrl ? undefined : keyUrl),
@@ -325,7 +334,7 @@ export class ScreenManifestHelper {
     const result = await Promise.all(((playlist.items || []) as PlaylistItem[]).map(async (item) => {
       const fileId = item.fileId || item.id;
       let url = item.url;
-      if (item.providerId && item.providerPath && ScreenScheduleHelper.resolveType(item.providerId) === "url" && this.providerNeedsAuth(item.providerId)) {
+      if (item.providerId && item.providerPath && ScreenScheduleHelper.resolveType(item.providerId) === "url" && await this.providerNeedsAuth(ctx, item.providerId)) {
         const match = (await this.providerFiles(ctx, item.providerId, item.providerPath, null))?.find((f) => f.id === fileId);
         if (match?.url) url = match.url;
       }
@@ -371,7 +380,7 @@ export class ScreenManifestHelper {
   }
 
   private static async loadFolderTitle(ctx: BuildContext, providerId: string, path: string): Promise<string> {
-    const provider = getProvider(providerId) as unknown as Provider | null;
+    const provider = await this.resolveProvider(ctx, providerId);
     const segments = path.split("/").filter(Boolean);
     const last = segments[segments.length - 1];
     let fallback = provider?.name || providerId;

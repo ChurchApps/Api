@@ -174,6 +174,14 @@ it("records skipped/blocked delivery and retains the follow-up case", async () =
   expect(JSON.parse(f.tasks[0].data).history).toEqual(expect.arrayContaining([expect.objectContaining({ message: "Text: blocked (no_provider)" })]));
 });
 
+it("names the volunteer in the serving request email subject and greeting", async () => {
+  const f = fixture();
+  await Followup.issuePlan("c1", "plan1", f.repos);
+  const email = delivery.mock.calls.map((c) => c[5] as { subject: string; html: string; text: string }).find((m) => m.subject.includes("Serving request"));
+  expect(email.subject).toBe("Serving request for Sample Volunteer: Sample Service · Greeter · 2030-04-07");
+  expect(email.html).toMatch(/^<p>Hi Sample,<\/p>/);
+});
+
 it("repairs a failure after durable issuance but before card creation", async () => {
   const f = fixture(); f.repos.task.save.mockRejectedValueOnce(new Error("transient DB failure"));
   await expect(Followup.issuePlan("c1", "plan1", f.repos)).rejects.toThrow("transient");

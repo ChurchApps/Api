@@ -106,3 +106,13 @@ describe("HeadcountController reads and deletes", () => {
     expect(repos.headcount.delete).toHaveBeenCalledWith("c1", "hc1");
   });
 });
+
+describe("HeadcountController.get", () => {
+  // Prod 2026-11-24: GET /attendance/headcounts/<unknown id> read .id of the null row and answered 500.
+  it("answers 404 for an id that is not in the church", async () => {
+    const { controller, repos } = makeController();
+    repos.headcount.load.mockResolvedValueOnce(null);
+    const result = (await controller.get("missing", asReq({}), res)) as JsonResult;
+    expect(result.status).toBe(404);
+  });
+});
