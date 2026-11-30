@@ -150,6 +150,8 @@ export class BaseController extends CustomBaseController {
     // Read-only searches sent as POST (filters in the body); they change nothing.
     "/membership/people/search": { optOut: true },
     "/membership/people/advancedSearch": { optOut: true },
+    "/membership/customfieldvalues/query": { optOut: true },
+    "/membership/customizations/validate": { optOut: true },
     "/membership/churches/search": { optOut: true },
     "/content/stock/search": { optOut: true }
   };

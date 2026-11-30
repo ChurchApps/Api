@@ -11,6 +11,9 @@ import {
   PersonRepo,
   PersonFieldRepo,
   PersonFieldValueRepo,
+  CustomFieldRepo,
+  CustomFieldValueRepo,
+  ChurchCustomizationRepo,
   AnswerRepo,
   FormRepo,
   FormSubmissionRepo,
@@ -47,6 +50,9 @@ export class Repos {
   public person: PersonRepo;
   public personField: PersonFieldRepo;
   public personFieldValue: PersonFieldValueRepo;
+  public customField: CustomFieldRepo;
+  public customFieldValue: CustomFieldValueRepo;
+  public churchCustomization: ChurchCustomizationRepo;
   public answer: AnswerRepo;
   public form: FormRepo;
   public formSubmission: FormSubmissionRepo;
@@ -99,6 +105,9 @@ export class Repos {
     this.person = new PersonRepo();
     this.personField = new PersonFieldRepo();
     this.personFieldValue = new PersonFieldValueRepo();
+    this.customField = new CustomFieldRepo();
+    this.customFieldValue = new CustomFieldValueRepo();
+    this.churchCustomization = new ChurchCustomizationRepo();
     this.answer = new AnswerRepo();
     this.form = new FormRepo();
     this.formSubmission = new FormSubmissionRepo();

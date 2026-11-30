@@ -512,6 +512,12 @@ export class PersonController extends MembershipBaseController {
         let data: Record<string, unknown>[] = await this.repos.person.loadAll(au.churchId);
         const fieldConditions = conditions.filter((c) => typeof c.field === "string" && c.field.startsWith("personField_"));
         const standardConditions = conditions.filter((c) => !(typeof c.field === "string" && c.field.startsWith("personField_")));
+        if (fieldConditions.length) {
+          // Matching on a custom field reveals its values: full People View plus the field's own view permission.
+          if (!au.checkAccess(Permissions.people.view)) return this.json({}, 403);
+          const fieldIds = [...new Set(fieldConditions.map((c) => c.field.substring("personField_".length)))];
+          if ((await ListRuleHelper.hiddenFields(au.churchId, fieldIds, au, this.repos)).length) return this.json({}, 403);
+        }
         if (fieldConditions.length) data = await ListRuleHelper.filterByFieldConditions(au.churchId, data, fieldConditions, this.repos);
         const timeZone = PersonConditionHelper.usesThisMonth(standardConditions) ? (await this.repos.church.loadById(au.churchId))?.timeZone : undefined;
         data = PersonConditionHelper.apply(data, standardConditions, timeZone);

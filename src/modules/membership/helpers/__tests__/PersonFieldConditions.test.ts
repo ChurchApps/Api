@@ -18,13 +18,10 @@ jest.mock("@churchapps/apihelper", () => ({ __esModule: true, UniqueIdHelper: { 
 import { ListRuleHelper } from "../ListRuleHelper";
 import { PersonConditionHelper } from "../PersonConditionHelper";
 import { PersonFieldValueRepo } from "../../repositories/PersonFieldValueRepo";
+import { InMemoryMembershipDb } from "../../__mocks__/InMemoryMembershipDb";
+import { getDb } from "../../db/index";
 import type { PersonField, PersonFieldValue, SearchCondition } from "../../models/index.js";
 import type { Repos } from "../../repositories/index.js";
-import type { Selectable } from "kysely";
-import type { MembershipDatabase } from "../../db/DatabaseTypes.js";
-
-type PersonFieldValueRow = Selectable<MembershipDatabase["personFieldValues"]>;
-
 function mockRepos(field: PersonField | null, values: PersonFieldValue[]) {
   return Object.assign({} as Repos, {
     personField: { load: jest.fn().mockResolvedValue(field) },
@@ -108,55 +105,41 @@ describe("advancedSearch personField branch (AND-intersection)", () => {
   });
 });
 
+// Person field values now live in customFieldValues (entityType "person"); upsert keeps its legacy contract.
 describe("PersonFieldValueRepo.upsert (blank clears the row)", () => {
-  afterEach(() => jest.restoreAllMocks());
+  let memDb: InMemoryMembershipDb;
+  const rows = () => memDb.rows("customFieldValues");
+
+  beforeEach(async () => {
+    memDb = new InMemoryMembershipDb();
+    (getDb as jest.Mock).mockReturnValue(memDb);
+    await memDb.insertInto("customFields").values({ id: "f1", churchId: "ch1", entityType: "person", keyName: "shirt", name: "Shirt", fieldType: "text", configJson: null, source: "ui", packId: null, archived: false, sort: 0 }).execute();
+  });
 
   it("creates a new row when no value exists yet", async () => {
-    const repo = new PersonFieldValueRepo();
-    jest.spyOn(repo, "loadForPersonField").mockResolvedValue(null);
-    const save = jest.spyOn(repo, "save").mockImplementation(async (m: PersonFieldValue) => m);
-    const del = jest.spyOn(repo, "delete").mockResolvedValue(undefined);
-
-    await repo.upsert("ch1", "p1", "f1", "hello");
-
-    expect(save).toHaveBeenCalledWith(expect.objectContaining({ id: undefined, personId: "p1", fieldId: "f1", value: "hello" }));
-    expect(del).not.toHaveBeenCalled();
+    const saved = await new PersonFieldValueRepo().upsert("ch1", "p1", "f1", "hello");
+    expect(saved).toEqual({ churchId: "ch1", personId: "p1", fieldId: "f1", value: "hello" });
+    expect(rows()).toEqual([expect.objectContaining({ entityType: "person", entityId: "p1", fieldId: "f1", fieldKey: "shirt", value: "hello" })]);
   });
 
   it("updates the existing row when a value already exists", async () => {
     const repo = new PersonFieldValueRepo();
-    jest.spyOn(repo, "loadForPersonField").mockResolvedValue({ id: "v9" } as PersonFieldValueRow);
-    const save = jest.spyOn(repo, "save").mockImplementation(async (m: PersonFieldValue) => m);
-    const del = jest.spyOn(repo, "delete").mockResolvedValue(undefined);
-
-    await repo.upsert("ch1", "p1", "f1", "updated");
-
-    expect(save).toHaveBeenCalledWith(expect.objectContaining({ id: "v9", value: "updated" }));
-    expect(del).not.toHaveBeenCalled();
+    await repo.upsert("ch1", "p1", "f1", "hello");
+    const updated = await repo.upsert("ch1", "p1", "f1", "updated");
+    expect(updated).toMatchObject({ value: "updated" });
+    expect(rows()).toHaveLength(1);
   });
 
   it("deletes the existing row when the value is blank", async () => {
     const repo = new PersonFieldValueRepo();
-    jest.spyOn(repo, "loadForPersonField").mockResolvedValue({ id: "v9" } as PersonFieldValueRow);
-    const save = jest.spyOn(repo, "save").mockImplementation(async (m: PersonFieldValue) => m);
-    const del = jest.spyOn(repo, "delete").mockResolvedValue(undefined);
-
-    await repo.upsert("ch1", "p1", "f1", "");
-
-    expect(del).toHaveBeenCalledWith("ch1", "v9");
-    expect(save).not.toHaveBeenCalled();
+    await repo.upsert("ch1", "p1", "f1", "hello");
+    expect(await repo.upsert("ch1", "p1", "f1", "")).toBeNull();
+    expect(rows()).toEqual([]);
   });
 
   it("does nothing when clearing a value that never existed", async () => {
-    const repo = new PersonFieldValueRepo();
-    jest.spyOn(repo, "loadForPersonField").mockResolvedValue(null);
-    const save = jest.spyOn(repo, "save").mockImplementation(async (m: PersonFieldValue) => m);
-    const del = jest.spyOn(repo, "delete").mockResolvedValue(undefined);
-
-    await repo.upsert("ch1", "p1", "f1", "");
-
-    expect(save).not.toHaveBeenCalled();
-    expect(del).not.toHaveBeenCalled();
+    expect(await new PersonFieldValueRepo().upsert("ch1", "p1", "f1", "")).toBeNull();
+    expect(rows()).toEqual([]);
   });
 });
 

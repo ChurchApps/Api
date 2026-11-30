@@ -15,7 +15,7 @@ export class GdprController extends MembershipBaseController {
       if (!au.checkAccess(Permissions.people.edit)) return this.denyAccess(["Access denied"]);
       const personId = req.params.personId;
       const includeConfidentialNotes = au.checkAccess(Permissions.people.viewConfidentialNotes);
-      return GdprExportHelper.exportPersonData(au.churchId, personId, this.repos, { includeConfidentialNotes });
+      return GdprExportHelper.exportPersonData(au.churchId, personId, this.repos, { includeConfidentialNotes, au });
     });
   }
 

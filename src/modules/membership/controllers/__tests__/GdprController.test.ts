@@ -35,11 +35,11 @@ describe("GdprController.exportPerson", () => {
 
   it("exports without confidential notes for a plain people-edit caller", async () => {
     await makeController(["peopleEdit"]).exportPerson(asRequest({ params: { personId: "p1" } }), res);
-    expect(exportPersonData).toHaveBeenCalledWith("c1", "p1", { repos: true }, { includeConfidentialNotes: false });
+    expect(exportPersonData).toHaveBeenCalledWith("c1", "p1", { repos: true }, { includeConfidentialNotes: false, au: expect.objectContaining({ churchId: "c1" }) });
   });
 
   it("exports with confidential notes when the caller holds that permission", async () => {
     await makeController(["peopleEdit", "peopleViewConfidentialNotes"]).exportPerson(asRequest({ params: { personId: "p1" } }), res);
-    expect(exportPersonData).toHaveBeenCalledWith("c1", "p1", { repos: true }, { includeConfidentialNotes: true });
+    expect(exportPersonData).toHaveBeenCalledWith("c1", "p1", { repos: true }, { includeConfidentialNotes: true, au: expect.objectContaining({ churchId: "c1" }) });
   });
 });

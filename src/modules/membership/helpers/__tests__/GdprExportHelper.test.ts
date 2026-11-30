@@ -44,7 +44,14 @@ const buildRepos = () => ({
   groupMember: { loadForPerson: jest.fn().mockResolvedValue([{ id: "gm1" }]) },
   groupJoinRequest: { loadForPerson: jest.fn().mockResolvedValue([{ id: "gjr1" }]) },
   visibilityPreference: { loadForPerson: jest.fn().mockResolvedValue([{ id: "vp1" }]) },
-  personFieldValue: { loadForPerson: jest.fn().mockResolvedValue([{ id: "pfv1", value: "Blue" }]) },
+  personFieldValue: { loadForPerson: jest.fn().mockResolvedValue([{ id: "pfv1", fieldId: "color", value: "Blue" }, { id: "pfv2", fieldId: "bg", value: "Cleared" }]) },
+  customField: {
+    loadByChurch: jest.fn().mockResolvedValue([
+      { id: "color", entityType: "person", keyName: "color", configJson: null },
+      { id: "bg", entityType: "person", keyName: "bg_check", configJson: JSON.stringify({ permissions: { view: "MembershipApi.People.View Confidential Notes" } }) }
+    ]),
+    convertAllToModel: (rows: { configJson: string | null }[]) => rows.map((r) => ({ ...r, config: r.configJson ? JSON.parse(r.configJson) : null }))
+  },
   memberPermission: { loadFormsByPerson: jest.fn().mockResolvedValue([{ id: "mp1" }]) },
   formSubmission: { loadForContent: jest.fn().mockResolvedValue([{ id: "fs1" }]) },
   answer: { loadForFormSubmission: jest.fn().mockResolvedValue([{ id: "ans1", value: "Yes" }]) }
@@ -61,7 +68,8 @@ describe("GdprExportHelper.exportPersonData", () => {
     expect(result.person).toEqual({ id: "p1", householdId: "h1" });
     expect(result.household).toEqual({ id: "h1", name: "Smith" });
     expect(result.groupJoinRequests).toEqual([{ id: "gjr1" }]);
-    expect(result.customFieldValues).toEqual([{ id: "pfv1", value: "Blue" }]);
+    // No caller given: restricted fields are left out.
+    expect(result.customFieldValues).toEqual([{ id: "pfv1", fieldId: "color", value: "Blue" }]);
     expect(result.memberPermissions).toEqual([{ id: "mp1" }]);
     expect(result.subscriptions).toEqual([{ id: "s1", funds: [{ fundId: "f1", amount: 10 }] }]);
     expect(result.paymentMethods).toEqual([{ id: "pm1", displayName: "Visa ****4242" }]);
@@ -97,6 +105,14 @@ describe("GdprExportHelper.exportPersonData", () => {
     expect(messagingGateway.loadPersonNotes).toHaveBeenCalledWith("c1", "p1", ["person", "personConfidential"]);
     expect(result.confidentialNotesIncluded).toBe(true);
     expect(result.notes.map((n) => n.contentType)).toEqual(["person", "personConfidential"]);
+  });
+
+  it("exports a restricted custom field only to a caller who may view it", async () => {
+    const user = (perms: string[]) => ({ permissions: perms, checkAccess: (p: { apiName?: string; contentType: string; action: string }) => perms.includes(`${p.apiName ? p.apiName + "_" : ""}${p.contentType}__${p.action}`) });
+    const plain = await GdprExportHelper.exportPersonData("c1", "p1", buildRepos(), { au: user(["People__Edit"]) as never });
+    expect(plain.customFieldValues.map((v) => v.id)).toEqual(["pfv1"]);
+    const confidential = await GdprExportHelper.exportPersonData("c1", "p1", buildRepos(), { au: user(["People__Edit", "People__View Confidential Notes"]) as never });
+    expect(confidential.customFieldValues.map((v) => v.id)).toEqual(["pfv1", "pfv2"]);
   });
 
   it("skips the household lookup when the person has none", async () => {

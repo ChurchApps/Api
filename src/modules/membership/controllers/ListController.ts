@@ -18,6 +18,11 @@ export class ListController extends MembershipBaseController {
     return ListRuleHelper.usesGiving(au.churchId, rules, this.repos);
   }
 
+  // Rules on a custom field with config.permissions.view need that permission (the list would reveal its values).
+  private async fieldsBlocked(au: AuthenticatedUser, rules: ListRuleGroup | undefined) {
+    return ListRuleHelper.usesRestrictedFields(au.churchId, rules, au, this.repos);
+  }
+
   @httpGet("/:id")
   public async get(@requestParam("id") id: string, req: express.Request, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
@@ -36,6 +41,7 @@ export class ListController extends MembershipBaseController {
       if (!list || !this.canView(list, au.personId)) return this.json({ error: "Not found" }, 404);
       if (!list.rules) return this.json({ error: "List has no rules" }, 400);
       if (await this.givingBlocked(au, list.rules)) return this.json({}, 401);
+      if (await this.fieldsBlocked(au, list.rules)) return this.json({}, 403);
       const personIds = await ListRuleHelper.getPeopleIds(au.churchId, list, this.repos);
       const data = await this.repos.person.loadByIds(au.churchId, personIds);
       return this.repos.person.convertAllToModelWithPermissions(au.churchId, data, au.checkAccess(Permissions.people.edit));
@@ -48,6 +54,7 @@ export class ListController extends MembershipBaseController {
       if (!au.checkAccess(Permissions.people.view)) return this.json({}, 401);
       if (!req.body?.rules) return this.json({ error: "rules is required" }, 400);
       if (await this.givingBlocked(au, req.body.rules)) return this.json({}, 401);
+      if (await this.fieldsBlocked(au, req.body.rules)) return this.json({}, 403);
       const personIds = await ListRuleHelper.evaluate(au.churchId, req.body.rules, req.body.householdInclusion, this.repos, undefined, au.personId);
       const data = await this.repos.person.loadByIds(au.churchId, personIds);
       return this.repos.person.convertAllToModelWithPermissions(au.churchId, data, au.checkAccess(Permissions.people.edit));
@@ -68,6 +75,7 @@ export class ListController extends MembershipBaseController {
       if (!au.checkAccess(Permissions.people.edit)) return this.json({}, 401);
       for (const list of req.body) {
         if (await this.givingBlocked(au, list.rules)) return this.json({}, 401);
+        if (await this.fieldsBlocked(au, list.rules)) return this.json({}, 403);
         list.churchId = au.churchId;
         if (!list.id) list.createdByPersonId = au.personId;
         else {

@@ -16,6 +16,10 @@ function fieldValueController(access: string[]) {
     personFieldValue: {
       loadForField: jest.fn(async () => rows),
       convertAllToModel: jest.fn((_churchId: string, data: PersonFieldValue[]) => data.map((d) => ({ ...d })))
+    },
+    customField: {
+      loadById: jest.fn(async (_c: string, id: string) => (id === "f1" ? { id: "f1", churchId: "c1", entityType: "person", keyName: "first_visit", configJson: null } : null)),
+      convertToModel: (row: unknown) => row
     }
   };
   const au = { id: "u1", churchId: "c1", checkAccess: (perm: string) => access.includes(perm) };

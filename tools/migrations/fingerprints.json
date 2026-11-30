@@ -232,13 +232,6 @@
      "kind": "table",
      "table": "apiKeys",
      "present": true
-    },
-    {
-     "kind": "columnType",
-     "table": "oAuthTokens",
-     "column": "scopes",
-     "type": "varchar(500)",
-     "nullable": true
     }
    ],
    "schemaChanges": 2
@@ -449,25 +442,25 @@
     {
      "kind": "column",
      "table": "forms",
-     "column": "autoCreatePerson",
-     "present": true
-    },
-    {
-     "kind": "column",
-     "table": "forms",
      "column": "displayMode",
      "present": true
     },
     {
      "kind": "column",
      "table": "forms",
-     "column": "followUpBody",
+     "column": "autoCreatePerson",
      "present": true
     },
     {
      "kind": "column",
      "table": "forms",
      "column": "followUpSubject",
+     "present": true
+    },
+    {
+     "kind": "column",
+     "table": "forms",
+     "column": "followUpBody",
      "present": true
     },
     {
@@ -484,25 +477,25 @@
     {
      "kind": "column",
      "table": "groups",
-     "column": "maxAgeMonths",
-     "present": true
-    },
-    {
-     "kind": "column",
-     "table": "groups",
-     "column": "maxGrade",
-     "present": true
-    },
-    {
-     "kind": "column",
-     "table": "groups",
      "column": "minAgeMonths",
      "present": true
     },
     {
      "kind": "column",
      "table": "groups",
+     "column": "maxAgeMonths",
+     "present": true
+    },
+    {
+     "kind": "column",
+     "table": "groups",
      "column": "minGrade",
+     "present": true
+    },
+    {
+     "kind": "column",
+     "table": "groups",
+     "column": "maxGrade",
      "present": true
     },
     {
@@ -818,6 +811,54 @@
    ],
    "schemaChanges": 1
   },
+  "2026-10-18_seed_server_admins": {
+   "checks": [],
+   "schemaChanges": 0
+  },
+  "2026-10-21_oauth_pkce": {
+   "checks": [
+    {
+     "kind": "columnType",
+     "table": "oAuthClients",
+     "column": "redirectUris",
+     "type": "text",
+     "nullable": true
+    },
+    {
+     "kind": "column",
+     "table": "oAuthClients",
+     "column": "selfRegistered",
+     "present": true
+    },
+    {
+     "kind": "columnType",
+     "table": "oAuthCodes",
+     "column": "scopes",
+     "type": "varchar(1000)",
+     "nullable": true
+    },
+    {
+     "kind": "column",
+     "table": "oAuthCodes",
+     "column": "codeChallenge",
+     "present": true
+    },
+    {
+     "kind": "column",
+     "table": "oAuthCodes",
+     "column": "codeChallengeMethod",
+     "present": true
+    },
+    {
+     "kind": "columnType",
+     "table": "oAuthTokens",
+     "column": "scopes",
+     "type": "varchar(1000)",
+     "nullable": true
+    }
+   ],
+   "schemaChanges": 6
+  },
   "2026-10-22_oauth_token_replaced_by": {
    "checks": [
     {
@@ -851,12 +892,37 @@
    ],
    "schemaChanges": 1
   },
+  "2026-10-26_user_mfa": {
+   "checks": [
+    {
+     "kind": "table",
+     "table": "userMfa",
+     "present": true
+    }
+   ],
+   "schemaChanges": 1
+  },
+  "2026-11-01_remove_everyone_checkin": {
+   "checks": [],
+   "schemaChanges": 0
+  },
   "2026-11-23_person_sms_opted_out": {
    "checks": [
     {
      "kind": "column",
      "table": "people",
      "column": "smsOptedOut",
+     "present": true
+    }
+   ],
+   "schemaChanges": 1
+  },
+  "2026-11-23_question_show_if": {
+   "checks": [
+    {
+     "kind": "column",
+     "table": "questions",
+     "column": "showIf",
      "present": true
     }
    ],
@@ -873,16 +939,25 @@
    ],
    "schemaChanges": 1
   },
-  "2026-11-23_question_show_if": {
+  "2026-11-28_church_customizations": {
    "checks": [
     {
-     "kind": "column",
-     "table": "questions",
-     "column": "showIf",
+     "kind": "table",
+     "table": "churchCustomizations",
+     "present": true
+    },
+    {
+     "kind": "table",
+     "table": "customFieldValues",
+     "present": true
+    },
+    {
+     "kind": "table",
+     "table": "customFields",
      "present": true
     }
    ],
-   "schemaChanges": 1
+   "schemaChanges": 3
   }
  },
  "attendance": {
@@ -941,13 +1016,7 @@
     {
      "kind": "column",
      "table": "visits",
-     "column": "checkedOutBy",
-     "present": true
-    },
-    {
-     "kind": "column",
-     "table": "visits",
-     "column": "checkedOutById",
+     "column": "securityCode",
      "present": true
     },
     {
@@ -959,7 +1028,13 @@
     {
      "kind": "column",
      "table": "visits",
-     "column": "securityCode",
+     "column": "checkedOutBy",
+     "present": true
+    },
+    {
+     "kind": "column",
+     "table": "visits",
+     "column": "checkedOutById",
      "present": true
     },
     {
@@ -976,13 +1051,13 @@
     {
      "kind": "column",
      "table": "visits",
-     "column": "checkedInById",
+     "column": "checkinType",
      "present": true
     },
     {
      "kind": "column",
      "table": "visits",
-     "column": "checkinType",
+     "column": "checkedInById",
      "present": true
     },
     {
@@ -1009,19 +1084,13 @@
     {
      "kind": "column",
      "table": "serviceTimes",
-     "column": "checkinCloseMinutes",
-     "present": true
-    },
-    {
-     "kind": "column",
-     "table": "serviceTimes",
-     "column": "checkinOpenMinutes",
-     "present": true
-    },
-    {
-     "kind": "column",
-     "table": "serviceTimes",
      "column": "dayOfWeek",
+     "present": true
+    },
+    {
+     "kind": "column",
+     "table": "serviceTimes",
+     "column": "startTime",
      "present": true
     },
     {
@@ -1033,7 +1102,13 @@
     {
      "kind": "column",
      "table": "serviceTimes",
-     "column": "startTime",
+     "column": "checkinOpenMinutes",
+     "present": true
+    },
+    {
+     "kind": "column",
+     "table": "serviceTimes",
+     "column": "checkinCloseMinutes",
      "present": true
     }
    ],
@@ -1207,13 +1282,19 @@
     {
      "kind": "column",
      "table": "events",
+     "column": "registrationEnabled",
+     "present": true
+    },
+    {
+     "kind": "column",
+     "table": "events",
      "column": "capacity",
      "present": true
     },
     {
      "kind": "column",
      "table": "events",
-     "column": "formId",
+     "column": "registrationOpenDate",
      "present": true
     },
     {
@@ -1225,13 +1306,7 @@
     {
      "kind": "column",
      "table": "events",
-     "column": "registrationEnabled",
-     "present": true
-    },
-    {
-     "kind": "column",
-     "table": "events",
-     "column": "registrationOpenDate",
+     "column": "formId",
      "present": true
     },
     {
@@ -1259,13 +1334,13 @@
     {
      "kind": "column",
      "table": "pages",
-     "column": "publishedAt",
+     "column": "publishedJSON",
      "present": true
     },
     {
      "kind": "column",
      "table": "pages",
-     "column": "publishedJSON",
+     "column": "publishedAt",
      "present": true
     }
    ],
@@ -1318,13 +1393,13 @@
     {
      "kind": "column",
      "table": "eventBookings",
-     "column": "endTime",
+     "column": "setupMinutes",
      "present": true
     },
     {
      "kind": "column",
      "table": "eventBookings",
-     "column": "setupMinutes",
+     "column": "teardownMinutes",
      "present": true
     },
     {
@@ -1336,7 +1411,7 @@
     {
      "kind": "column",
      "table": "eventBookings",
-     "column": "teardownMinutes",
+     "column": "endTime",
      "present": true
     }
    ],
@@ -1353,13 +1428,13 @@
     {
      "kind": "column",
      "table": "arrangements",
-     "column": "meter",
+     "column": "seconds",
      "present": true
     },
     {
      "kind": "column",
      "table": "arrangements",
-     "column": "seconds",
+     "column": "meter",
      "present": true
     },
     {
@@ -1392,6 +1467,12 @@
     {
      "kind": "column",
      "table": "pages",
+     "column": "visibility",
+     "present": true
+    },
+    {
+     "kind": "column",
+     "table": "pages",
      "column": "groupIds",
      "present": true
     },
@@ -1399,12 +1480,6 @@
      "kind": "column",
      "table": "pages",
      "column": "metaDescription",
-     "present": true
-    },
-    {
-     "kind": "column",
-     "table": "pages",
-     "column": "visibility",
      "present": true
     }
    ],
@@ -1492,19 +1567,25 @@
     {
      "kind": "column",
      "table": "events",
-     "column": "rsvpDisabled",
+     "column": "waitlistEnabled",
      "present": true
     },
     {
      "kind": "column",
      "table": "events",
-     "column": "waitlistEnabled",
+     "column": "rsvpDisabled",
      "present": true
     },
     {
      "kind": "column",
      "table": "registrationMembers",
      "column": "registrationTypeId",
+     "present": true
+    },
+    {
+     "kind": "column",
+     "table": "registrations",
+     "column": "totalAmount",
      "present": true
     },
     {
@@ -1517,12 +1598,6 @@
      "kind": "column",
      "table": "registrations",
      "column": "couponId",
-     "present": true
-    },
-    {
-     "kind": "column",
-     "table": "registrations",
-     "column": "totalAmount",
      "present": true
     },
     {
@@ -1549,7 +1624,7 @@
     {
      "kind": "columnType",
      "table": "songDetails",
-     "column": "album",
+     "column": "title",
      "type": "varchar(255)",
      "nullable": true
     },
@@ -1563,7 +1638,7 @@
     {
      "kind": "columnType",
      "table": "songDetails",
-     "column": "title",
+     "column": "album",
      "type": "varchar(255)",
      "nullable": true
     },
@@ -1582,13 +1657,13 @@
     {
      "kind": "column",
      "table": "files",
-     "column": "externalId",
+     "column": "provider",
      "present": true
     },
     {
      "kind": "column",
      "table": "files",
-     "column": "provider",
+     "column": "externalId",
      "present": true
     },
     {
@@ -1606,13 +1681,13 @@
     {
      "kind": "column",
      "table": "storageProviders",
-     "column": "settings",
+     "column": "tokenExpiresAt",
      "present": true
     },
     {
      "kind": "column",
      "table": "storageProviders",
-     "column": "tokenExpiresAt",
+     "column": "settings",
      "present": true
     }
    ],
@@ -1667,6 +1742,27 @@
    ],
    "schemaChanges": 1
   },
+  "2026-10-17_event_notes_roles": {
+   "checks": [
+    {
+     "kind": "column",
+     "table": "events",
+     "column": "notesViewRole",
+     "present": true
+    },
+    {
+     "kind": "column",
+     "table": "events",
+     "column": "notesPostRole",
+     "present": true
+    }
+   ],
+   "schemaChanges": 2
+  },
+  "2026-10-27_hymns": {
+   "checks": [],
+   "schemaChanges": 1
+  },
   "2026-11-11_event_resolved": {
    "checks": [
     {
@@ -1684,17 +1780,27 @@
    ],
    "schemaChanges": 2
   },
+  "2026-11-12_drop_hymns": {
+   "checks": [
+    {
+     "kind": "table",
+     "table": "hymns",
+     "present": false
+    }
+   ],
+   "schemaChanges": 1
+  },
   "2026-11-18_rooms_resources_active": {
    "checks": [
     {
      "kind": "column",
-     "table": "rooms",
+     "table": "resources",
      "column": "active",
      "present": true
     },
     {
      "kind": "column",
-     "table": "resources",
+     "table": "rooms",
      "column": "active",
      "present": true
     }
@@ -1705,13 +1811,13 @@
    "checks": [
     {
      "kind": "column",
-     "table": "rooms",
+     "table": "resources",
      "column": "categoryName",
      "present": true
     },
     {
      "kind": "column",
-     "table": "resources",
+     "table": "rooms",
      "column": "categoryName",
      "present": true
     }
@@ -1881,7 +1987,7 @@
     {
      "kind": "column",
      "table": "donationBatches",
-     "column": "status",
+     "column": "closedBy",
      "present": true
     },
     {
@@ -1893,7 +1999,7 @@
     {
      "kind": "column",
      "table": "donationBatches",
-     "column": "closedBy",
+     "column": "status",
      "present": true
     }
    ],
@@ -2043,25 +2149,7 @@
     {
      "kind": "column",
      "table": "notificationPreferences",
-     "column": "allowSms",
-     "present": true
-    },
-    {
-     "kind": "column",
-     "table": "notificationPreferences",
      "column": "masterMute",
-     "present": true
-    },
-    {
-     "kind": "column",
-     "table": "notificationPreferences",
-     "column": "maxPushPerDay",
-     "present": true
-    },
-    {
-     "kind": "column",
-     "table": "notificationPreferences",
-     "column": "quietHoursEnd",
      "present": true
     },
     {
@@ -2073,7 +2161,25 @@
     {
      "kind": "column",
      "table": "notificationPreferences",
+     "column": "quietHoursEnd",
+     "present": true
+    },
+    {
+     "kind": "column",
+     "table": "notificationPreferences",
      "column": "timeZone",
+     "present": true
+    },
+    {
+     "kind": "column",
+     "table": "notificationPreferences",
+     "column": "allowSms",
+     "present": true
+    },
+    {
+     "kind": "column",
+     "table": "notificationPreferences",
+     "column": "maxPushPerDay",
      "present": true
     },
     {
@@ -2142,6 +2248,35 @@
     }
    ],
    "schemaChanges": 1
+  },
+  "2026-10-16_device_secret_status": {
+   "checks": [
+    {
+     "kind": "column",
+     "table": "devices",
+     "column": "contentType",
+     "present": true
+    },
+    {
+     "kind": "column",
+     "table": "devices",
+     "column": "contentId",
+     "present": true
+    },
+    {
+     "kind": "column",
+     "table": "devices",
+     "column": "secret",
+     "present": true
+    },
+    {
+     "kind": "column",
+     "table": "devices",
+     "column": "status",
+     "present": true
+    }
+   ],
+   "schemaChanges": 4
   },
   "2026-11-02_scheduled_notifications": {
    "checks": [
@@ -2279,19 +2414,13 @@
     {
      "kind": "column",
      "table": "tasks",
-     "column": "workflowId",
-     "present": true
-    },
-    {
-     "kind": "column",
-     "table": "tasks",
-     "column": "stepId",
-     "present": true
-    },
-    {
-     "kind": "column",
-     "table": "tasks",
      "column": "dueDate",
+     "present": true
+    },
+    {
+     "kind": "column",
+     "table": "tasks",
+     "column": "pinnedAssignment",
      "present": true
     },
     {
@@ -2309,7 +2438,13 @@
     {
      "kind": "column",
      "table": "tasks",
-     "column": "pinnedAssignment",
+     "column": "stepId",
+     "present": true
+    },
+    {
+     "kind": "column",
+     "table": "tasks",
+     "column": "workflowId",
      "present": true
     },
     {
@@ -2385,13 +2520,13 @@
     {
      "kind": "column",
      "table": "workflowTriggers",
-     "column": "triggerKind",
+     "column": "recurs",
      "present": true
     },
     {
      "kind": "column",
      "table": "workflowTriggers",
-     "column": "recurs",
+     "column": "triggerKind",
      "present": true
     },
     {
@@ -2430,12 +2565,6 @@
     {
      "kind": "column",
      "table": "plans",
-     "column": "prepared",
-     "present": true
-    },
-    {
-     "kind": "column",
-     "table": "plans",
      "column": "autoReplaceOnDecline",
      "present": true
     },
@@ -2443,6 +2572,12 @@
      "kind": "column",
      "table": "plans",
      "column": "lastAutofillRunId",
+     "present": true
+    },
+    {
+     "kind": "column",
+     "table": "plans",
+     "column": "prepared",
      "present": true
     },
     {
@@ -2484,13 +2619,13 @@
     {
      "kind": "column",
      "table": "planTypes",
-     "column": "reminderOffsets",
+     "column": "reminderMessage",
      "present": false
     },
     {
      "kind": "column",
      "table": "planTypes",
-     "column": "reminderMessage",
+     "column": "reminderOffsets",
      "present": false
     }
    ],
@@ -2560,14 +2695,28 @@
    ],
    "schemaChanges": 1
   },
-  "2026-10-22_assignment_confirmation_workflows": {
+  "2026-10-16_freeplay_scheduling": {
    "checks": [
     {
-     "kind": "column",
-     "table": "plans",
-     "column": "confirmationWorkflowId",
+     "kind": "table",
+     "table": "playlists",
      "present": true
     },
+    {
+     "kind": "table",
+     "table": "scheduleEntries",
+     "present": true
+    },
+    {
+     "kind": "table",
+     "table": "screenGroups",
+     "present": true
+    }
+   ],
+   "schemaChanges": 3
+  },
+  "2026-10-22_assignment_confirmation_workflows": {
+   "checks": [
     {
      "kind": "column",
      "table": "assignments",
@@ -2576,8 +2725,8 @@
     },
     {
      "kind": "column",
-     "table": "workflows",
-     "column": "workflowType",
+     "table": "plans",
+     "column": "confirmationWorkflowId",
      "present": true
     },
     {
@@ -2590,6 +2739,12 @@
      "kind": "column",
      "table": "tasks",
      "column": "followupKey",
+     "present": true
+    },
+    {
+     "kind": "column",
+     "table": "workflows",
+     "column": "workflowType",
      "present": true
     },
     {

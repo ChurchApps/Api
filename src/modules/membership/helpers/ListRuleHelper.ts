@@ -3,9 +3,12 @@ import { Repos } from "../repositories/index.js";
 import { getAttendanceModuleGateway, getGivingModuleGateway } from "../../../shared/modules/index.js";
 import { PersonConditionHelper } from "./PersonConditionHelper.js";
 import type { Selectable } from "kysely";
+import type { AuthenticatedUser } from "@churchapps/apihelper";
+import { CustomFieldPermissionHelper } from "./CustomFieldPermissionHelper.js";
 import type { MembershipDatabase } from "../db/DatabaseTypes.js";
 
 type PeopleRow = Selectable<MembershipDatabase["people"]>;
+const PERSON_FIELD_PREFIX = "personField_";
 
 interface EvalContext {
   churchId: string;
@@ -37,6 +40,42 @@ export class ListRuleHelper {
     }
     for (const g of rules.groups ?? []) if (await this.usesGiving(churchId, g, repos, visitedListIds)) return true;
     return false;
+  }
+
+  /** Custom person field ids a condition filters on: provider "field", or a person condition on personField_<id>. */
+  public static conditionFieldId(c: { provider?: string; entityId?: string; field?: string }): string | null {
+    if (c?.provider === "field" && c.entityId) return c.entityId;
+    if (typeof c?.field === "string" && c.field.startsWith(PERSON_FIELD_PREFIX)) return c.field.substring(PERSON_FIELD_PREFIX.length) || null;
+    return null;
+  }
+
+  private static async collectFieldIds(churchId: string, rules: ListRuleGroup | undefined, repos: Repos, ids: Set<string>, visitedListIds: Set<string>) {
+    if (!rules) return;
+    for (const c of rules.conditions ?? []) {
+      const fieldId = this.conditionFieldId(c);
+      if (fieldId) ids.add(fieldId);
+      if (c.provider === "list" && c.entityId && !visitedListIds.has(c.entityId)) {
+        visitedListIds.add(c.entityId);
+        const list = await repos.list.load(churchId, c.entityId);
+        if (list?.rules) await this.collectFieldIds(churchId, list.rules, repos, ids, visitedListIds);
+      }
+    }
+    for (const g of rules.groups ?? []) await this.collectFieldIds(churchId, g, repos, ids, visitedListIds);
+  }
+
+  /** The custom fields in `fieldIds` (of this church) whose config.permissions.view the caller lacks. */
+  public static async hiddenFields(churchId: string, fieldIds: string[], au: AuthenticatedUser, repos: Pick<Repos, "customField">): Promise<string[]> {
+    if (fieldIds.length === 0) return [];
+    const fields = repos.customField.convertAllToModel(await repos.customField.loadByIds(churchId, fieldIds));
+    return fields.filter((f) => !CustomFieldPermissionHelper.canViewField(au, f)).map((f) => f.id);
+  }
+
+  // True when the rules (or any list they reference) filter on a custom field the caller may not view: matching
+  // on it would reveal its values one query at a time.
+  public static async usesRestrictedFields(churchId: string, rules: ListRuleGroup | undefined, au: AuthenticatedUser, repos: Repos): Promise<boolean> {
+    const ids = new Set<string>();
+    await this.collectFieldIds(churchId, rules, repos, ids, new Set<string>());
+    return (await this.hiddenFields(churchId, [...ids], au, repos)).length > 0;
   }
 
   public static async evaluate(churchId: string, rules: ListRuleGroup, householdInclusion: string | undefined, repos: Repos, visitedListIds?: Set<string>, viewerPersonId?: string): Promise<string[]> {
