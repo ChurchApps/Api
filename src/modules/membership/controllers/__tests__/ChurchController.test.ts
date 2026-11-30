@@ -263,6 +263,21 @@ describe("ChurchController.get authorization", () => {
   });
 });
 
+describe("ChurchController.current", () => {
+  it("returns only the id, name and subdomain of the caller's church", async () => {
+    const { controller, repos } = churchController({ auChurchId: "c1" });
+    const result = await controller.current(req, res);
+    expect(repos.church.loadById).toHaveBeenCalledWith("c1");
+    expect(result).toEqual({ id: "c1", name: "Test Church", subDomain: "testchurch" });
+  });
+
+  it("returns 404 when the caller's church does not exist", async () => {
+    const { controller } = churchController({ auChurchId: "gone" });
+    const result = (await controller.current(req, res)) as JsonResult;
+    expect(result.status).toBe(404);
+  });
+});
+
 describe("ChurchController.loadByIds", () => {
   it("returns only public lookup fields", async () => {
     const churchesById = { c1: { id: "c1", name: "Test Church", subDomain: "testchurch", address1: "123 Main", latitude: 32.7 } };
