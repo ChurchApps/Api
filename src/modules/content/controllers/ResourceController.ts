@@ -41,6 +41,7 @@ export class ResourceController extends ContentBaseController {
       if (!au.checkAccess(Permissions.content.edit)) return this.json({}, 401);
       else {
         await this.repos.resource.delete(au.churchId, id);
+        await this.repos.eventBooking.deleteForResource(au.churchId, id);
         return this.json({});
       }
     });

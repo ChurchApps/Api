@@ -62,6 +62,14 @@ export class EventBookingRepo {
     await getDb().deleteFrom("eventBookings").where("eventId", "=", eventId).where("churchId", "=", churchId).execute();
   }
 
+  public async deleteForRoom(churchId: string, roomId: string) {
+    await getDb().deleteFrom("eventBookings").where("roomId", "=", roomId).where("churchId", "=", churchId).execute();
+  }
+
+  public async deleteForResource(churchId: string, resourceId: string) {
+    await getDb().deleteFrom("eventBookings").where("resourceId", "=", resourceId).where("churchId", "=", churchId).execute();
+  }
+
   public async load(churchId: string, id: string): Promise<EventBooking | undefined> {
     return (await getDb().selectFrom("eventBookings").selectAll().where("id", "=", id).where("churchId", "=", churchId).executeTakeFirst()) ?? null;
   }

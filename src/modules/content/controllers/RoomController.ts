@@ -41,6 +41,7 @@ export class RoomController extends ContentBaseController {
       if (!au.checkAccess(Permissions.content.edit)) return this.json({}, 401);
       else {
         await this.repos.room.delete(au.churchId, id);
+        await this.repos.eventBooking.deleteForRoom(au.churchId, id);
         return this.json({});
       }
     });
