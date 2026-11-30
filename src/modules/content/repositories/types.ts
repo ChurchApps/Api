@@ -12,6 +12,8 @@ export interface EventBookingDetails extends EventBooking {
   eventStart?: Date;
   eventEnd?: Date;
   eventRecurrenceRule?: string;
+  // Days deleted from the event's series; filled in by the repo after loading.
+  eventExceptionDates?: Date[];
   roomName?: string;
   roomApprovalGroupId?: string;
   resourceName?: string;

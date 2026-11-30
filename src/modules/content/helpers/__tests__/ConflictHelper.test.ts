@@ -230,3 +230,28 @@ describe("ConflictHelper blockout conflicts", () => {
     expect(ConflictHelper.findConflicts(proposed(), ctx)).toHaveLength(0);
   });
 });
+
+describe("ConflictHelper deleted occurrences", () => {
+  const daily = { id: "b1", eventId: "e2", roomId: "room1", eventTitle: "Daily Prayer", eventStart: d("2026-07-01T18:00:00"), eventEnd: d("2026-07-01T20:00:00"), eventRecurrenceRule: "FREQ=DAILY;COUNT=14" };
+
+  it("does not flag a room on a day deleted from another event's series", () => {
+    const ctx = baseContext({ roomBookings: [{ ...daily, eventExceptionDates: [d("2026-07-10T18:00:00")] }] });
+    expect(ConflictHelper.findConflicts(proposed(), ctx)).toHaveLength(0);
+  });
+
+  it("still flags the series on days that were not deleted", () => {
+    const ctx = baseContext({ roomBookings: [{ ...daily, eventExceptionDates: [d("2026-07-08T18:00:00")] }] });
+    expect(ConflictHelper.findConflicts(proposed(), ctx)).toHaveLength(1);
+  });
+
+  it("does not flag a proposed series on its own deleted days", () => {
+    const ctx = baseContext({ roomBookings: [{ id: "b9", eventId: "e3", roomId: "room1", eventTitle: "Concert", eventStart: d("2026-07-03T18:00:00"), eventEnd: d("2026-07-03T20:00:00") }] });
+    const series = proposed({ eventId: "e1", start: d("2026-07-01T18:00:00"), end: d("2026-07-01T20:00:00"), recurrenceRule: "FREQ=DAILY;COUNT=5", exceptionDates: [d("2026-07-03T18:00:00")] });
+    expect(ConflictHelper.findConflicts(series, ctx)).toHaveLength(0);
+  });
+
+  it("frees a resource on a day deleted from another event's series", () => {
+    const ctx = baseContext({ roomBookings: [], resourceBookings: [{ ...daily, roomId: undefined, resourceId: "res1", quantity: 2, eventExceptionDates: [d("2026-07-10T18:00:00")] }] });
+    expect(ConflictHelper.findConflicts(proposed({ roomIds: [], resources: [{ resourceId: "res1", quantity: 1 }] }), ctx)).toHaveLength(0);
+  });
+});

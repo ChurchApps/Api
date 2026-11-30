@@ -6,6 +6,8 @@ export interface ProposedBooking {
   start: Date | string;
   end: Date | string;
   recurrenceRule?: string;
+  // Days deleted from the proposed series; they book nothing.
+  exceptionDates?: Array<Date | string>;
   // Per-occurrence padding applied before/after each event occurrence (recurrence-aware).
   setupMinutes?: number;
   teardownMinutes?: number;
@@ -23,6 +25,8 @@ interface WindowSource {
   eventStart?: Date | string;
   eventEnd?: Date | string;
   eventRecurrenceRule?: string;
+  exceptionDates?: Array<Date | string>;
+  eventExceptionDates?: Array<Date | string>;
   setupMinutes?: number;
   teardownMinutes?: number;
   startTime?: Date | string;
@@ -43,6 +47,7 @@ interface BookingWithEvent {
   eventStart?: Date | string;
   eventEnd?: Date | string;
   eventRecurrenceRule?: string;
+  eventExceptionDates?: Array<Date | string>;
 }
 
 export interface ConflictContext {
@@ -207,7 +212,7 @@ export class ConflictHelper {
   private static windowsFor(src: WindowSource, ctx: ConflictContext): Occurrence[] {
     if (src.startTime && src.endTime) return [{ start: new Date(src.startTime), end: new Date(src.endTime) }];
     const occurrences = RecurrenceHelper.getOccurrences(
-      { start: src.start ?? src.eventStart, end: src.end ?? src.eventEnd, recurrenceRule: src.recurrenceRule ?? src.eventRecurrenceRule },
+      { start: src.start ?? src.eventStart, end: src.end ?? src.eventEnd, recurrenceRule: src.recurrenceRule ?? src.eventRecurrenceRule, exceptionDates: src.exceptionDates ?? src.eventExceptionDates },
       ctx.windowStart,
       ctx.windowEnd
     );
