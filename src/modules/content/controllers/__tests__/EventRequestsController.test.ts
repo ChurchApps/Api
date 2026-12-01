@@ -10,9 +10,12 @@ jest.mock("../../helpers/index", () => ({
 jest.mock("../../helpers/ApprovalHelper", () => ({ ApprovalHelper: { determineStatus: jest.fn(() => "pending") } }));
 jest.mock("../../helpers/ConflictHelper", () => ({ ConflictHelper: { findConflicts: jest.fn() } }));
 jest.mock("../../helpers/IcsHelper", () => ({ IcsHelper: { parseEvents: jest.fn() } }));
+const mockNotifyApprovers = jest.fn(async (): Promise<void> => undefined);
+jest.mock("../../helpers/EventRequestNotifier", () => ({ EventRequestNotifier: { notifyApprovers: mockNotifyApprovers } }));
 jest.mock("../../../../shared/webhooks/index", () => ({ WebhookDispatcher: { emit: jest.fn() } }));
 const mockLoadPerson = jest.fn(async (_churchId: string, personId: string): Promise<{ id: string } | null> => (personId === "p5" ? { id: "p5" } : null));
 jest.mock("../../../../shared/modules/index", () => ({ getMembershipModuleGateway: () => ({ loadGroupMembersForPerson: jest.fn(async (): Promise<{ groupId: string }[]> => []), loadPerson: mockLoadPerson }) }));
+jest.mock("../../../../shared/helpers/Environment", () => ({ Environment: {} }));
 jest.mock("../../../../shared/helpers/NotificationService", () => ({ NotificationService: { createNotifications: jest.fn() } }));
 
 import { EventController } from "../EventController.js";
@@ -109,6 +112,16 @@ describe("EventController.request hardening (M28)", () => {
     const saved = repos.event.save.mock.calls[0][0];
     expect(saved.groupId).toBeUndefined();
     expect(saved.title.length).toBe(255);
+  });
+
+  // #1734: staff who can approve hear about a new request.
+  it("notifies the approvers about the saved request and still returns it", async () => {
+    mockNotifyApprovers.mockClear();
+    const { controller, repos } = makeController();
+    repos.event.save = jest.fn(async (e: Event) => ({ ...e, id: "e1" }));
+    const result = await controller.request({ body: { title: "Youth Retreat" } } as express.Request, {} as express.Response);
+    expect(mockNotifyApprovers).toHaveBeenCalledWith("c1", "p1", expect.objectContaining({ id: "e1", title: "Youth Retreat", approvalStatus: "pending" }));
+    expect(result).toEqual({ event: expect.objectContaining({ id: "e1" }), bookings: [] });
   });
 });
 
