@@ -276,6 +276,31 @@ describe("TaskController.setConversation", () => {
     expect(repos.task.save).not.toHaveBeenCalled();
   });
 
+  // Issue #1731: a plain task's assignee starts its notes thread from the member app.
+  it("links a new notes conversation to a plain task", async () => {
+    loadConversationMock.mockImplementation(async () => ({ id: "conv4", churchId: "c1", contentType: "task", contentId: "t1" }));
+    const { controller, repos } = setup({ id: "t1", churchId: "c1", assignedToType: "person", assignedToId: "p1" });
+    const result = (await controller.setConversation("t1", req({ body: { conversationId: "conv4" } }), res)) as Task;
+    expect(repos.task.save).toHaveBeenCalledWith(expect.objectContaining({ id: "t1", conversationId: "conv4" }));
+    expect(result.conversationId).toBe("conv4");
+  });
+
+  it("refuses another task's notes conversation on a plain task", async () => {
+    loadConversationMock.mockImplementation(async () => ({ id: "conv5", churchId: "c1", contentType: "task", contentId: "t2" }));
+    const { controller, repos } = setup({ id: "t1", churchId: "c1" });
+    const result = (await controller.setConversation("t1", req({ body: { conversationId: "conv5" } }), res)) as JsonOut;
+    expect(result.status).toBe(400);
+    expect(repos.task.save).not.toHaveBeenCalled();
+  });
+
+  it("refuses a task-type conversation on a workflow card", async () => {
+    loadConversationMock.mockImplementation(async () => ({ id: "conv6", churchId: "c1", contentType: "task", contentId: "t1" }));
+    const { controller, repos } = setup({ id: "t1", churchId: "c1", workflowId: "w1", stepId: "s1" });
+    const result = (await controller.setConversation("t1", req({ body: { conversationId: "conv6" } }), res)) as JsonOut;
+    expect(result.status).toBe(400);
+    expect(repos.task.save).not.toHaveBeenCalled();
+  });
+
   it("keeps the card's existing conversation", async () => {
     const { controller, repos } = setup({ id: "t1", churchId: "c1", workflowId: "w1", stepId: "s1", conversationId: "conv0" });
     const result = (await controller.setConversation("t1", req({ body: { conversationId: "conv1" } }), res)) as Task;
