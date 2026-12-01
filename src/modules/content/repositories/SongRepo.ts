@@ -56,7 +56,7 @@ export class SongRepo {
       .innerJoin("arrangementKeys as ak", (join) => join.onRef("ak.arrangementId", "=", "a.id").on("ak.churchId", "=", churchId))
       .innerJoin("songDetails as sd", "sd.id", "s.songDetailId")
       .selectAll("sd")
-      .select(["ak.id as arrangementKeyId", "ak.keySignature as arrangementKeySignature", "ak.shortDescription", "a.name as arrangementName"])
+      .select(["ak.id as arrangementKeyId", "ak.keySignature as arrangementKeySignature", "ak.shortDescription", "a.name as arrangementName", "a.seconds as arrangementSeconds"])
       .where("s.churchId", "=", churchId)
       .where((eb) => eb.or([
         eb(sql`concat(sd.title, ' ', sd.artist)`, "like", q),
