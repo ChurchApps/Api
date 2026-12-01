@@ -8,6 +8,7 @@ import { CalendarHelper, HolidayHelper, Permissions } from "../helpers/index.js"
 import { ApprovalHelper } from "../helpers/ApprovalHelper.js";
 import { ConflictHelper, ProposedBooking } from "../helpers/ConflictHelper.js";
 import { IcsHelper } from "../helpers/IcsHelper.js";
+import { EventRequestNotifier } from "../helpers/EventRequestNotifier.js";
 import { CalendarFeedTokenHelper } from "../helpers/CalendarFeedTokenHelper.js";
 import { WebhookDispatcher } from "../../../shared/webhooks/index.js";
 import { getMembershipModuleGateway } from "../../../shared/modules/index.js";
@@ -341,6 +342,7 @@ export class EventController extends ContentBaseController {
       const roomIds = Array.isArray(req.body.roomIds) ? req.body.roomIds.slice(0, 50) : [];
       const resources = Array.isArray(req.body.resources) ? req.body.resources.slice(0, 50) : [];
       const bookings = await this.saveBookingsForEvent(au, saved.id, roomIds, resources);
+      await EventRequestNotifier.notifyApprovers(au.churchId, au.personId, saved);
       return { event: saved, bookings };
     });
   }
