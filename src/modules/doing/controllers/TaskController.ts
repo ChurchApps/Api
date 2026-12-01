@@ -388,9 +388,10 @@ export class TaskController extends DoingBaseController {
     return this.withCard(req, res, id, async (task) => {
       if (task.conversationId) return task;
       if (!req.body?.conversationId) return this.json({ message: "conversationId required" }, 400);
-      // Only the card's own notes conversation; a card's notes are read and written under its rules.
+      // Only the task's own notes conversation ("workflowCard" for a card, "task" for a plain task); its notes are read and written under the task's rules.
       const conversation = await getMessagingModuleGateway().loadConversation(task.churchId, req.body.conversationId);
-      if (conversation?.contentType !== "workflowCard" || conversation?.contentId !== task.id) return this.json({ message: "conversationId must be this card's notes" }, 400);
+      const contentType = task.workflowId ? "workflowCard" : "task";
+      if (conversation?.contentType !== contentType || conversation?.contentId !== task.id) return this.json({ message: "conversationId must be this task's notes" }, 400);
       task.conversationId = req.body.conversationId;
       const saved = await this.repos.task.save(task);
       await InternalEventBus.publish(task.churchId, "task.updated", saved);
