@@ -84,4 +84,14 @@ describe("SongRepo.search", () => {
     expect(ak).toContainEqual({ method: "onRef", args: ["ak.arrangementId", "=", "a.id"] });
     expect(ak).toContainEqual({ method: "on", args: ["ak.churchId", "=", "c1"] });
   });
+
+  // Issue #1733: a plan item took the library's length even when the church
+  // set a length on the arrangement it picked.
+  it("returns the arrangement's length alongside the library's", async () => {
+    const { proxy, calls } = recordingDb();
+    (getDb as jest.Mock).mockReturnValue(proxy);
+    await new SongRepo().search("c1", "amazing grace");
+    const columns = calls.filter((c) => c.method === "select").flatMap((c) => c.args[0]);
+    expect(columns).toContain("a.seconds as arrangementSeconds");
+  });
 });
