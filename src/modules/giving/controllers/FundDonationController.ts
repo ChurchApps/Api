@@ -41,6 +41,17 @@ export class FundDonationController extends GivingBaseController {
   @httpGet("/")
   public async getAll(req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
+      // Enter Donations reads the fund splits of gifts in an open batch; every other query needs View Donations.
+      if (req.query.batchId !== undefined) {
+        const batchId = req.query.batchId.toString();
+        if (!(await BatchAccessHelper.canSeeBatchDonations(this.repos, au, batchId))) return this.json({}, 401);
+        return this.repos.fundDonation.convertAllToModel(au.churchId, await this.repos.fundDonation.loadByBatchId(au.churchId, batchId));
+      }
+      if (req.query.donationId !== undefined && !au.checkAccess(Permissions.donations.view)) {
+        const donationId = req.query.donationId.toString();
+        if (!(await BatchAccessHelper.canSeeDonation(this.repos, au, await this.repos.donation.load(au.churchId, donationId)))) return this.json({}, 401);
+        return this.repos.fundDonation.convertAllToModel(au.churchId, await this.repos.fundDonation.loadByDonationId(au.churchId, donationId));
+      }
       if (!au.checkAccess(Permissions.donations.view)) return this.json({}, 401);
       else {
         let result;

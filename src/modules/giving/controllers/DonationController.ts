@@ -117,13 +117,12 @@ export class DonationController extends GivingBaseController {
   @httpGet("/:id")
   public async get(@requestParam("id") id: string, req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
-      if (!au.checkAccess(Permissions.donations.view)) return this.json({}, 401);
-      else {
-        const data = await this.repos.donation.load(au.churchId, id);
-        if (!data) return this.json({}, 404);
-        const result = this.repos.donation.convertToModel(au.churchId, data);
-        return result;
-      }
+      if (!BatchAccessHelper.canEnter(au) && !au.checkAccess(Permissions.donations.view)) return this.json({}, 401);
+      const data = await this.repos.donation.load(au.churchId, id);
+      // Enter Donations reads a gift only while its batch is open; a missing id is 401 too, so ids cannot be probed.
+      if (!(await BatchAccessHelper.canSeeDonation(this.repos, au, data))) return this.json({}, 401);
+      if (!data) return this.json({}, 404);
+      return this.repos.donation.convertToModel(au.churchId, data);
     });
   }
 
@@ -132,10 +131,11 @@ export class DonationController extends GivingBaseController {
     return this.actionWrapper(req, res, async (au) => {
       const personId = req.query?.personId?.toString() || "";
       const canView = au.checkAccess(Permissions.donations.view);
-      if (!canView && (!personId || personId !== au.personId)) return this.json({}, 401);
+      const canBatch = req.query.batchId !== undefined && (await BatchAccessHelper.canSeeBatchDonations(this.repos, au, req.query.batchId.toString()));
+      if (!canView && !canBatch && (!personId || personId !== au.personId)) return this.json({}, 401);
       else {
         let result;
-        if (canView && req.query.batchId !== undefined) result = await this.repos.donation.loadByBatchId(au.churchId, req.query.batchId.toString());
+        if (canBatch) result = await this.repos.donation.loadByBatchId(au.churchId, req.query.batchId.toString());
         else if (personId) result = await this.repos.donation.loadByPersonId(au.churchId, personId, canView && req.query.includeNonDeductible === "1");
         else if (req.query.startDate !== undefined || req.query.endDate !== undefined) {
           // A church's full history can pass Lambda's 6MB response limit; giving statements ask for one year.
