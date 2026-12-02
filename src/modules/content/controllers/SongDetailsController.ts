@@ -21,11 +21,12 @@ export class SongDetailsController extends ContentBaseController {
       const limit = req.query.limit ? parseInt(req.query.limit.toString(), 10) : undefined;
       const offset = req.query.offset ? parseInt(req.query.offset.toString(), 10) : undefined;
       const search = req.query.search ? req.query.search.toString() : undefined;
+      const category = req.query.category ? req.query.category.toString() : undefined;
 
-      if (limit !== undefined || offset !== undefined || search !== undefined) {
+      if (limit !== undefined || offset !== undefined || search !== undefined || category !== undefined) {
         const [songDetails, count] = await Promise.all([
-          this.repos.songDetail.loadForChurch(au.churchId, limit, offset, search),
-          this.repos.songDetail.loadCountForChurch(au.churchId, search)
+          this.repos.songDetail.loadForChurch(au.churchId, limit, offset, search, category),
+          this.repos.songDetail.loadCountForChurch(au.churchId, search, category)
         ]);
         return { songDetails, count };
       } else {

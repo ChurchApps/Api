@@ -92,12 +92,14 @@ export class SongDetailRepo {
     return (await getDb().selectFrom("songDetails").selectAll().where("praiseChartsId", "=", praiseChartsId).executeTakeFirst()) ?? null;
   }
 
-  public async loadForChurch(churchId: string, limit?: number, offset?: number, search?: string) {
+  public async loadForChurch(churchId: string, limit?: number, offset?: number, search?: string, category?: string) {
     let query = getDb().selectFrom("songs as s")
       .innerJoin("songDetails as sd", "sd.id", "s.songDetailId")
       .selectAll("sd")
-      .select(["s.id as songId", "s.churchId"])
+      .select(["s.id as songId", "s.churchId", "s.categoryName"])
       .where("s.churchId", "=", churchId);
+
+    if (category) query = query.where("s.categoryName", "=", category);
 
     if (search) {
       const q = "%" + search.replace(/ /g, "%") + "%";
@@ -119,11 +121,13 @@ export class SongDetailRepo {
     return query.execute();
   }
 
-  public async loadCountForChurch(churchId: string, search?: string) {
+  public async loadCountForChurch(churchId: string, search?: string, category?: string) {
     let query = getDb().selectFrom("songs as s")
       .innerJoin("songDetails as sd", "sd.id", "s.songDetailId")
       .select((eb) => eb.fn.count("sd.id").as("count"))
       .where("s.churchId", "=", churchId);
+
+    if (category) query = query.where("s.categoryName", "=", category);
 
     if (search) {
       const q = "%" + search.replace(/ /g, "%") + "%";
