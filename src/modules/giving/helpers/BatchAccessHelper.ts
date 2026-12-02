@@ -11,9 +11,10 @@ type BatchRepos = {
   fundDonation: Pick<FundDonationRepo, "load">;
 };
 
-// Edit Donations may change anything. Enter Donations may only add or change donations in a batch that is still open,
-// so a treasurer can close a counted batch and know it stays the way it was closed. Gifts that came through a
-// payment gateway (they carry a transactionId) stay Edit Donations only.
+// Edit Donations may change anything. Enter Donations may only read, add or change donations in a batch that is still
+// open, so a treasurer can close a counted batch and know it stays the way it was closed, and a counting team that holds
+// Enter Donations alone never sees closed batches or giving history. Gifts that came through a payment gateway
+// (they carry a transactionId) stay Edit Donations only.
 export class BatchAccessHelper {
   public static isOpen(batch: { status?: string | null } | null | undefined) {
     return !!batch && batch.status !== "closed";
@@ -21,6 +22,21 @@ export class BatchAccessHelper {
 
   public static canEnter(au: AccessUser) {
     return au.checkAccess(Permissions.donations.edit) || au.checkAccess(Permissions.donations.enter);
+  }
+
+  // Closed batches are history: they need one of the permissions that already shows giving, not just Enter Donations.
+  public static canSeeClosedBatches(au: AccessUser) {
+    return au.checkAccess(Permissions.donations.viewSummary) || au.checkAccess(Permissions.donations.view) || au.checkAccess(Permissions.donations.edit);
+  }
+
+  public static async canSeeBatchDonations(repos: BatchRepos, au: AccessUser, batchId: string | null | undefined) {
+    if (au.checkAccess(Permissions.donations.view)) return true;
+    return au.checkAccess(Permissions.donations.enter) && (await this.isBatchOpen(repos, au.churchId, batchId));
+  }
+
+  public static async canSeeDonation(repos: BatchRepos, au: AccessUser, donation: { batchId?: string } | null | undefined) {
+    if (au.checkAccess(Permissions.donations.view)) return true;
+    return !!donation && this.canSeeBatchDonations(repos, au, donation.batchId);
   }
 
   public static async isBatchOpen(repos: BatchRepos, churchId: string, batchId: string | null | undefined) {

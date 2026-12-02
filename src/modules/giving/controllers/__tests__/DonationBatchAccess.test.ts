@@ -13,7 +13,7 @@ import { Donation, DonationBatch, FundDonation } from "../../models/index.js";
 
 type JsonResult = { obj: unknown; status: number };
 const res = {} as express.Response;
-const req = (body?: unknown) => ({ body } as express.Request);
+const req = (body?: unknown, query: Record<string, string> = {}) => ({ body, query } as unknown as express.Request);
 const status = async (result: Promise<unknown>) => ((await result) as JsonResult).status;
 
 const batches: Record<string, DonationBatch> = {
@@ -35,6 +35,8 @@ function makeRepos() {
       save: jest.fn(async (b: DonationBatch) => b),
       delete: jest.fn(),
       setStatus: jest.fn(),
+      loadAll: jest.fn(async () => Object.values(batches)),
+      loadAmountsByCurrency: jest.fn(async () => new Map()),
       convertToModel: (_c: string, d: DonationBatch) => d,
       convertAllToModel: (_c: string, d: DonationBatch[]) => d
     },
@@ -43,13 +45,23 @@ function makeRepos() {
       save: jest.fn(async (d: Donation) => d),
       delete: jest.fn(),
       deleteByBatchId: jest.fn(),
+      loadByBatchId: jest.fn(async (_c: string, batchId: string) => Object.values(donations).filter((d) => d.batchId === batchId)),
+      loadByPersonId: jest.fn(async () => []),
+      loadByDateRange: jest.fn(async () => []),
+      loadAll: jest.fn(async () => Object.values(donations)),
+      convertToModel: (_c: string, d: Donation) => d,
       convertAllToModel: (_c: string, d: Donation[]) => d
     },
     fundDonation: {
       load: jest.fn(async (_c: string, id: string) => fundDonations[id] ?? null),
       save: jest.fn(async (d: FundDonation) => d),
       delete: jest.fn(),
-      convertToModel: (_c: string, d: FundDonation) => d
+      loadByBatchId: jest.fn(async (_c: string, batchId: string) => Object.values(fundDonations).filter((fd) => donations[fd.donationId!]?.batchId === batchId)),
+      loadByDonationId: jest.fn(async (_c: string, donationId: string) => Object.values(fundDonations).filter((fd) => fd.donationId === donationId)),
+      loadByFundId: jest.fn(async () => []),
+      loadAll: jest.fn(async () => Object.values(fundDonations)),
+      convertToModel: (_c: string, d: FundDonation) => d,
+      convertAllToModel: (_c: string, d: FundDonation[]) => d
     }
   };
 }
@@ -57,9 +69,10 @@ function makeRepos() {
 function make<T extends object>(Ctor: new () => T, permissions: string[]) {
   const repos = makeRepos();
   const controller = new Ctor();
-  const au = { id: "U1", churchId: "c1", checkAccess: (p: string) => permissions.includes(p) };
+  const au = { id: "U1", personId: "P1", churchId: "c1", checkAccess: (p: string) => permissions.includes(p) };
   Object.assign(controller, {
     repos,
+    loadChurchRates: jest.fn(async () => ({ currency: "usd", rates: {} })),
     actionWrapper: (_req: express.Request, _res: express.Response, action: (a: typeof au) => unknown) => action(au),
     json: (obj: unknown, status: number) => ({ obj, status })
   });
@@ -165,5 +178,59 @@ describe("Closing a batch", () => {
     const { controller, repos } = make(DonationBatchController, EDIT);
     expect(await status(controller.close("missing", req(), res))).toBe(404);
     expect(repos.donationBatch.setStatus).not.toHaveBeenCalled();
+  });
+});
+
+const ENTER_ONLY = ["n"];
+const ids = (result: unknown) => (result as { id: string }[]).map((r) => r.id);
+
+describe("Enter Donations on its own", () => {
+  it("lists open batches but not closed ones", async () => {
+    const { controller } = make(DonationBatchController, ENTER_ONLY);
+    expect(ids(await controller.getAll(req(), res))).toEqual(["open", "legacy"]);
+  });
+
+  it("cannot open a closed batch", async () => {
+    const { controller } = make(DonationBatchController, ENTER_ONLY);
+    expect(await status(controller.get("closed", req(), res))).toBe(404);
+    expect(await controller.get("open", req(), res)).toEqual(expect.objectContaining({ id: "open" }));
+  });
+
+  it("reads the gifts in an open batch only", async () => {
+    const { controller } = make(DonationController, ENTER_ONLY);
+    expect(ids(await controller.getAll(req(undefined, { batchId: "open" }), res))).toEqual(["inOpen", "online"]);
+    expect(await status(controller.getAll(req(undefined, { batchId: "closed" }), res))).toBe(401);
+    expect(await status(controller.getAll(req(undefined, { startDate: "2026-01-01", endDate: "2026-12-31" }), res))).toBe(401);
+    expect(await status(controller.getAll(req(undefined, { personId: "P2" }), res))).toBe(401);
+    expect(await status(controller.getAll(req(undefined, {}), res))).toBe(401);
+  });
+
+  it("reads one gift only while its batch is open", async () => {
+    const { controller } = make(DonationController, ENTER_ONLY);
+    expect(await controller.get("inOpen", req(), res)).toEqual(expect.objectContaining({ id: "inOpen" }));
+    expect(await status(controller.get("inClosed", req(), res))).toBe(401);
+    expect(await status(controller.get("missing", req(), res))).toBe(401);
+  });
+
+  it("reads fund splits only for gifts in an open batch", async () => {
+    const { controller } = make(FundDonationController, ENTER_ONLY);
+    expect(ids(await controller.getAll(req(undefined, { batchId: "open" }), res))).toEqual(["fdOpen"]);
+    expect(ids(await controller.getAll(req(undefined, { donationId: "inOpen" }), res))).toEqual(["fdOpen"]);
+    expect(await status(controller.getAll(req(undefined, { batchId: "closed" }), res))).toBe(401);
+    expect(await status(controller.getAll(req(undefined, { donationId: "inClosed" }), res))).toBe(401);
+    expect(await status(controller.getAll(req(undefined, { fundId: "f1" }), res))).toBe(401);
+    expect(await status(controller.getAll(req(undefined, {}), res))).toBe(401);
+  });
+
+  it("View Donation Summaries still lists closed batches", async () => {
+    const { controller } = make(DonationBatchController, ["vs", "n"]);
+    expect(ids(await controller.getAll(req(), res))).toEqual(["open", "closed", "legacy"]);
+  });
+
+  it("View Donations still reads a closed batch's gifts", async () => {
+    const { controller } = make(DonationController, ["n", "v"]);
+    expect(ids(await controller.getAll(req(undefined, { batchId: "closed" }), res))).toEqual(["inClosed"]);
+    const funds = make(FundDonationController, ["n", "v"]).controller;
+    expect(ids(await funds.getAll(req(undefined, { batchId: "closed" }), res))).toEqual(["fdClosed"]);
   });
 });

@@ -16,6 +16,7 @@ export class DonationBatchController extends GivingBaseController {
       if (!this.canSeeBatches(au)) return this.json({}, 401);
       const data = await this.repos.donationBatch.load(au.churchId, id);
       if (!data) return this.json({}, 404);
+      if (!BatchAccessHelper.isOpen(data) && !BatchAccessHelper.canSeeClosedBatches(au)) return this.json({}, 404);
       const amounts = await this.repos.donationBatch.loadAmountsByCurrency(au.churchId, id);
       const { currency, rates } = await this.loadChurchRates(au.churchId);
       return this.withConvertedTotal(this.repos.donationBatch.convertToModel(au.churchId, data), amounts.get(id) ?? [], currency, rates);
@@ -26,14 +27,15 @@ export class DonationBatchController extends GivingBaseController {
   public async getAll(req: express.Request, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
       if (!this.canSeeBatches(au)) return this.json([], 401);
-      const data = await this.repos.donationBatch.loadAll(au.churchId);
+      let data = await this.repos.donationBatch.loadAll(au.churchId);
+      if (!BatchAccessHelper.canSeeClosedBatches(au)) data = data.filter((batch) => BatchAccessHelper.isOpen(batch));
       const amounts = await this.repos.donationBatch.loadAmountsByCurrency(au.churchId);
       const { currency, rates } = await this.loadChurchRates(au.churchId);
       return data.map((batch) => this.withConvertedTotal(batch, amounts.get(batch.id!) ?? [], currency, rates));
     });
   }
 
-  // Someone who enters donations has to be able to pick the batch they are entering into.
+  // Someone who enters donations has to be able to pick the batch they are entering into (open batches only, see above).
   private canSeeBatches(au: AuthenticatedUser) {
     return au.checkAccess(Permissions.donations.viewSummary) || au.checkAccess(Permissions.donations.enter);
   }

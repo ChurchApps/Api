@@ -77,6 +77,16 @@ export class FundDonationRepo {
     return result.rows;
   }
 
+  public async loadByBatchId(churchId: string, batchId: string): Promise<FundDonationRow[]> {
+    const result = await sql<FundDonationRow>`
+      SELECT fd.*, d.currency
+      FROM fundDonations fd
+      INNER JOIN donations d ON d.id = fd.donationId AND d.churchId = fd.churchId
+      WHERE fd.churchId = ${churchId} AND d.batchId = ${batchId}
+      `.execute(getDb());
+    return result.rows;
+  }
+
   public async loadByPersonId(churchId: string, personId: string): Promise<FundDonationRow[]> {
     const result = await sql<FundDonationRow>`
       SELECT fd.*, d.currency
