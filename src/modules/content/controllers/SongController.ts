@@ -18,6 +18,13 @@ export class SongController extends ContentBaseController {
     });
   }
 
+  @httpGet("/categories")
+  public async categories(req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
+    return this.actionWrapper(req, res, async (au) => {
+      return await this.repos.song.loadCategories(au.churchId);
+    });
+  }
+
   @httpGet("/:id")
   public async get(@requestParam("id") id: string, req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {

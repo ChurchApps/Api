@@ -4,4 +4,5 @@ export class Song {
   songDetailId?: string;
   name?: string;
   dateAdded?: Date;
+  categoryName?: string;
 }

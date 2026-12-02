@@ -17,18 +17,41 @@ export class SongRepo {
       churchId: model.churchId,
       songDetailId: model.songDetailId,
       name: model.name,
-      dateAdded: model.dateAdded ? DateHelper.toMysqlDate(model.dateAdded) : model.dateAdded
+      dateAdded: model.dateAdded ? DateHelper.toMysqlDate(model.dateAdded) : model.dateAdded,
+      categoryName: SongRepo.cleanCategory(model.categoryName)
     }).execute();
     return model;
   }
 
   private async update(model: Song): Promise<Song> {
-    await getDb().updateTable("songs").set({
+    const values: Record<string, unknown> = {
       songDetailId: model.songDetailId,
       name: model.name,
       dateAdded: model.dateAdded ? DateHelper.toMysqlDate(model.dateAdded) : model.dateAdded
-    }).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    };
+    // Callers that post a song without the field (older clients, imports) must not wipe its category.
+    if (model.categoryName !== undefined) values.categoryName = SongRepo.cleanCategory(model.categoryName);
+    await getDb().updateTable("songs").set(values).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
     return model;
+  }
+
+  // A blank category stores as null so the song stays uncategorized (#1730).
+  private static cleanCategory(categoryName?: string | null): string | null {
+    return categoryName?.trim().slice(0, 50) || null;
+  }
+
+  // The church's song categories, most used first, for the Songs page chips.
+  public async loadCategories(churchId: string): Promise<string[]> {
+    const rows = await getDb().selectFrom("songs")
+      .select(["categoryName", (eb) => eb.fn.countAll().as("total")])
+      .where("churchId", "=", churchId)
+      .where("categoryName", "is not", null)
+      .where("categoryName", "<>", "")
+      .groupBy("categoryName")
+      .orderBy("total", "desc")
+      .orderBy("categoryName")
+      .execute();
+    return rows.map((r) => r.categoryName as string);
   }
 
   public async delete(churchId: string, id: string) {
@@ -77,7 +100,8 @@ export class SongRepo {
       churchId: row.churchId,
       songDetailId: row.songDetailId,
       name: row.name,
-      dateAdded: row.dateAdded
+      dateAdded: row.dateAdded,
+      categoryName: row.categoryName
     };
   }
 }

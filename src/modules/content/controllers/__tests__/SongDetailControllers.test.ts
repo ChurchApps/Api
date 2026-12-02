@@ -130,3 +130,27 @@ describe("SongDetailLinkController.getForChurch", () => {
     expect(repos.songDetailLink.loadForChurchByService).not.toHaveBeenCalled();
   });
 });
+
+// #1730: the Songs page narrows its list by category.
+describe("SongDetailsController.getAll category filter", () => {
+  it("passes ?category through to the listing and the count", async () => {
+    const { controller } = setup(SongDetailsController);
+    const songDetail = {
+      loadForChurch: jest.fn(async () => [{ id: "sd1", title: "Way Maker", categoryName: "Sunday" }]),
+      loadCountForChurch: jest.fn(async () => 1)
+    };
+    Object.assign((controller as unknown as { repos: Record<string, unknown> }).repos, { songDetail });
+    const result = await controller.getAll({ query: { limit: "20", offset: "0", category: "Sunday" } } as unknown as express.Request<{}, {}, null>, res);
+    expect(songDetail.loadForChurch).toHaveBeenCalledWith("c1", 20, 0, undefined, "Sunday");
+    expect(songDetail.loadCountForChurch).toHaveBeenCalledWith("c1", undefined, "Sunday");
+    expect(result).toEqual({ songDetails: [{ id: "sd1", title: "Way Maker", categoryName: "Sunday" }], count: 1 });
+  });
+
+  it("returns the paged shape when only a category is passed", async () => {
+    const { controller } = setup(SongDetailsController);
+    const songDetail = { loadForChurch: jest.fn(async () => []), loadCountForChurch: jest.fn(async () => 0) };
+    Object.assign((controller as unknown as { repos: Record<string, unknown> }).repos, { songDetail });
+    const result = await controller.getAll({ query: { category: "Christmas" } } as unknown as express.Request<{}, {}, null>, res);
+    expect(result).toEqual({ songDetails: [], count: 0 });
+  });
+});
