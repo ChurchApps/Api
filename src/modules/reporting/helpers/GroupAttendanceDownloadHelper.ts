@@ -7,7 +7,7 @@ type GroupMemberRow = { groupId: string; personId: string };
 type PersonRow = { id: string; displayName: string; firstName?: string; lastName?: string };
 
 export class GroupAttendanceDownloadHelper {
-  // One row per group member, one present/absent column per dated session.
+  // One row per group member or attendee, one present/absent column per dated session.
   public static combine(report: Report) {
     const result: Record<string, string>[] = [];
     const personByRow = new Map<Record<string, string>, PersonRow>();
@@ -22,20 +22,29 @@ export class GroupAttendanceDownloadHelper {
     // Sessions in query order (date, service, service time)
     const sessions: { name: string; serviceTimeId: string; sessionDate: string }[] = [];
     const seen = new Set<string>();
+    const usedNames = new Set<string>();
     attendance.forEach((a) => {
       const key = a.serviceTimeId + "//" + a.sessionDate;
       if (seen.has(key)) return;
       seen.add(key);
       // Sessions of groups with no service time are labeled by date alone.
       const service = [a.serviceName, a.serviceTimeName].filter(Boolean).join(" - ");
-      sessions.push({ name: service ? `${service} (${a.sessionDate})` : a.sessionDate, serviceTimeId: a.serviceTimeId, sessionDate: a.sessionDate });
+      const baseName = service ? `${service} (${a.sessionDate})` : a.sessionDate;
+      // Two service times can share a display name; number the repeats so one column cannot overwrite another.
+      let name = baseName;
+      for (let i = 2; usedNames.has(name); i++) name = `${baseName} #${i}`;
+      usedNames.add(name);
+      sessions.push({ name, serviceTimeId: a.serviceTimeId, sessionDate: a.sessionDate });
     });
 
     const present = new Set<string>(attendance.map((a) => [a.groupId, a.personId, a.serviceTimeId, a.sessionDate].join("//")));
 
     groups.forEach((g) => {
-      groupMembers.filter((gm) => gm.groupId === g.id).forEach((gm) => {
-        const person = people.find((p) => p.id === gm.personId);
+      // Group members plus anyone checked in to this group's sessions, each listed once.
+      const personIds = new Set<string>(groupMembers.filter((gm) => gm.groupId === g.id).map((gm) => gm.personId));
+      attendance.forEach((a) => { if (a.groupId === g.id) personIds.add(a.personId); });
+      personIds.forEach((personId) => {
+        const person = people.find((p) => p.id === personId);
         if (!person) return;
         const row: Record<string, string> = { displayName: person.displayName, groupName: g.groupName };
         sessions.forEach((s) => {

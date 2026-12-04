@@ -1,7 +1,7 @@
 {
     "keyName": "groupAttendanceDownload",
     "displayName": "Group Attendance Download",
-    "description": "Shows attendance for all Group Members",
+    "description": "Shows attendance for group members and everyone checked in",
     "queries": [
       {
         "depth": 0,
@@ -41,7 +41,7 @@
         "keyName": "people",
         "db": "membership",
         "sqlLines": [
-          "SELECT id, displayName, firstName, lastName from people where churchId=:churchId and id in ('', :peopleIds)"
+          "SELECT id, displayName, firstName, lastName from people where churchId=:churchId and (id in ('', :peopleIds) or id in ('', :attendeeIds))"
         ]
       }
     ],
@@ -86,6 +86,11 @@
         "keyName": "peopleIds",
         "source": "query",
         "sourceKey": "groupMembers.personId"
+      },
+      {
+        "keyName": "attendeeIds",
+        "source": "query",
+        "sourceKey": "main.personId"
       }
     ],
     "outputs": [
