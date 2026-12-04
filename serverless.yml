@@ -182,13 +182,16 @@ functions:
             resultTtlInSeconds: 0
 
   # Cheap token pre-check for /mcp (src/lambda/mcp-authorizer.ts). No VPC or database: Express still does the real auth.
+  # No Sentry: rejecting a token means throwing "Unauthorized", which Sentry would report as an error on every sign-in probe.
   mcpAuthorizer:
     handler: lambda-authorizer.mcpAuthorizer
     layers:
       - { Ref: DependenciesLambdaLayer }
-      - arn:aws:lambda:us-east-2:943013980633:layer:SentryNodeServerlessSDKv10:19
     memorySize: 256
     timeout: 5
+    environment:
+      NODE_OPTIONS: ""
+      SENTRY_DSN: ""
 
   socket:
     handler: lambda.socket
