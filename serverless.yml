@@ -14,11 +14,8 @@ custom:
     prod: prod
     Prod: prod
   envLower: ${self:custom.stageToLower.${self:custom.env}, self:custom.env}
-  # Custom domain that /mcp is mapped onto through the HTTP API (see McpApiMapping). Stages without one skip the mapping.
-  mcpDomain:
-    prod: api.churchapps.org
-    demo: api.demo.churchapps.org
-  mcpDomainCurrent: ${self:custom.mcpDomain.${self:custom.envLower}, ''}
+  # Public API root for this stage, used in the /mcp 401's WWW-Authenticate header (see GatewayResponseUnauthorized).
+  apiUrl: ${file(config/${self:custom.envLower}.json):apiUrl, 'http://localhost:8084'}
   serverless-offline:
     httpPort: 8084
     websocketPort: 8087
@@ -42,12 +39,6 @@ provider:
   timeout: 30
   # Stop retaining Lambda log groups forever. Log levels are set per function under resources.extensions.
   logRetentionInDays: 30
-  # HTTP API (v2) that serves /mcp only. The REST API renames WWW-Authenticate to x-amzn-remapped-www-authenticate on
-  # the way out, which hides the OAuth discovery hint MCP clients key off (ChurchAppsSupport#1318); HTTP APIs pass it through.
-  httpApi:
-    name: ${self:service}-${self:custom.envLower}-mcp
-    # 1.0 payload keeps the api-mapping prefix in event.path, so Express still sees /mcp behind the custom domain.
-    payload: "1.0"
   environment:
     STAGE: ${self:custom.env}
     # Silence dotenv's promotional 'tip' line on every cold start, including calls inside shared packages.
@@ -117,6 +108,7 @@ package:
     - "config/**"
     - "dist/**"
     - "lambda.js"
+    - "lambda-authorizer.js"
     - "package.json"
     - "!node_modules/**"
     - "!src/**"
@@ -175,10 +167,28 @@ functions:
           path: /api/{proxy+}
           method: ANY
           cors: *cors
-      # The HTTP API exists so /mcp's 401 keeps a real WWW-Authenticate header (see provider.httpApi). The api mapping strips
-      # its "mcp" key before route matching, so only a catch-all route receives the requests; Express still gets the full
-      # /mcp path from the 1.0 payload and handles CORS itself.
-      - httpApi: "*"
+      # /mcp gets its own resource so it alone sits behind mcpAuthorizer. A 401 from Lambda would have WWW-Authenticate
+      # renamed to x-amzn-remapped-www-authenticate, hiding the OAuth discovery hint MCP clients need
+      # (ChurchAppsSupport#1318); a 401 from the authorizer uses GatewayResponseUnauthorized, which keeps the header.
+      # Keeping /mcp on the REST API (not an HTTP API mapping) lets the domain use a post-quantum TLS security policy.
+      - http:
+          path: /mcp
+          method: ANY
+          cors: *cors
+          authorizer:
+            name: mcpAuthorizer
+            type: token
+            identitySource: method.request.header.Authorization
+            resultTtlInSeconds: 0
+
+  # Cheap token pre-check for /mcp (src/lambda/mcp-authorizer.ts). No VPC or database: Express still does the real auth.
+  mcpAuthorizer:
+    handler: lambda-authorizer.mcpAuthorizer
+    layers:
+      - { Ref: DependenciesLambdaLayer }
+      - arn:aws:lambda:us-east-2:943013980633:layer:SentryNodeServerlessSDKv10:19
+    memorySize: 256
+    timeout: 5
 
   socket:
     handler: lambda.socket
@@ -333,24 +343,26 @@ resources:
     SesFeedbackLambdaFunction:
       Properties:
         LoggingConfig: *lambdaLogging
-  Conditions:
-    HasMcpDomain:
-      Fn::Not:
-        - Fn::Equals:
-            - ${self:custom.mcpDomainCurrent}
-            - ""
-  Resources:
-    # Routes <domain>/mcp* to the HTTP API; everything else keeps hitting the REST API through its empty base path mapping.
-    McpApiMapping:
-      Type: "AWS::ApiGatewayV2::ApiMapping"
-      Condition: HasMcpDomain
+    McpAuthorizerLambdaFunction:
       Properties:
-        DomainName: ${self:custom.mcpDomainCurrent}
-        ApiMappingKey: mcp
-        ApiId:
-          Ref: HttpApi
-        Stage:
-          Ref: HttpApiStage
+        LoggingConfig: *lambdaLogging
+  Resources:
+    # Only mcpAuthorizer produces UNAUTHORIZED, so this 401 is only ever sent for /mcp. Headers set here reach the client
+    # unchanged, unlike a 401 from Lambda (see the /mcp event on the web function).
+    GatewayResponseUnauthorized:
+      Type: "AWS::ApiGateway::GatewayResponse"
+      Properties:
+        ResponseParameters:
+          gatewayresponse.header.Access-Control-Allow-Origin: "'*'"
+          gatewayresponse.header.Access-Control-Allow-Headers: "'*'"
+          gatewayresponse.header.Access-Control-Expose-Headers: "'WWW-Authenticate'"
+          gatewayresponse.header.WWW-Authenticate: "'Bearer resource_metadata=\"${self:custom.apiUrl}/.well-known/oauth-protected-resource\"'"
+        ResponseTemplates:
+          application/json: '{"error":"Unauthorized — MCP requires a valid bearer token (cak_* API key or JWT)."}'
+        ResponseType: UNAUTHORIZED
+        StatusCode: "401"
+        RestApiId:
+          Ref: "ApiGatewayRestApi"
 
     GatewayResponseDefault4XX:
       Type: "AWS::ApiGateway::GatewayResponse"
