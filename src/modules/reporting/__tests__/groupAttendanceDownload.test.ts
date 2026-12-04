@@ -34,6 +34,16 @@ describe("group attendance reports", () => {
   });
 });
 
+describe("groupAttendanceDownload people query", () => {
+  it("loads checked-in attendees as well as group members", () => {
+    const report = loadReport("groupAttendanceDownload");
+    expect(report.parameters.find((p: { keyName: string }) => p.keyName === "attendeeIds")).toMatchObject({ source: "query", sourceKey: "main.personId" });
+    const sql = report.queries.find((q: { keyName: string }) => q.keyName === "people").sqlLines.join("\n");
+    expect(sql).toMatch(/:peopleIds/);
+    expect(sql).toMatch(/:attendeeIds/);
+  });
+});
+
 describe("GroupAttendanceDownloadHelper.combine", () => {
   const buildReport = (): Report => ({
     queries: [
@@ -73,6 +83,35 @@ describe("GroupAttendanceDownloadHelper.combine", () => {
     expect(Object.keys(bob)).toContain("2024-03-20");
     expect(bob["2024-03-20"]).toBe("present");
     expect(Object.keys(bob).some((k) => k.includes("null"))).toBe(false);
+  });
+
+  it("lists a person checked in to a group's session who is not on its member list, as present", () => {
+    const report = buildReport();
+    report.queries[0].value.push({ serviceName: "Sunday", serviceTimeName: "9:00 AM", serviceId: "s1", serviceTimeId: "t1", groupId: "g1", personId: "p3", sessionDate: "2024-03-16" });
+    report.queries[3].value.push({ id: "p3", displayName: "Cal", firstName: "Cal", lastName: "Baker" });
+    const rows = GroupAttendanceDownloadHelper.combine(report);
+    const cal = rows.filter((r) => r.displayName === "Cal");
+    expect(cal).toHaveLength(1);
+    expect(cal[0].groupName).toBe("Choir");
+    expect(cal[0]["Sunday - 9:00 AM (2024-03-16)"]).toBe("present");
+    expect(cal[0]["Sunday - 9:00 AM (2024-03-09)"]).toBe("absent");
+  });
+
+  it("still lists a group member who never attended, as absent", () => {
+    const rows = GroupAttendanceDownloadHelper.combine(buildReport());
+    const annYouth = rows.find((r) => r.displayName === "Ann" && r.groupName === "Youth");
+    expect(annYouth).toBeDefined();
+    expect(annYouth["Sunday - 9:00 AM (2024-03-16)"]).toBe("absent");
+  });
+
+  it("keeps separate columns for two same-named sessions on one date", () => {
+    const report = buildReport();
+    report.queries[0].value.push({ serviceName: "Sunday", serviceTimeName: "9:00 AM", serviceId: "s2", serviceTimeId: "t2", groupId: "g1", personId: "p2", sessionDate: "2024-03-09" });
+    const rows = GroupAttendanceDownloadHelper.combine(report);
+    const bob = rows.find((r) => r.displayName === "Bob" && r.groupName === "Choir");
+    const columns = Object.keys(bob).filter((k) => k.includes("2024-03-09"));
+    expect(columns).toHaveLength(2);
+    expect(columns.map((c) => bob[c]).sort()).toEqual(["absent", "present"]);
   });
 
   it("sorts rows by group, then last name, first name", () => {
