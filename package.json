@@ -64,7 +64,7 @@
     "@churchapps/apihelper": "^1.1.6",
     "@churchapps/content-providers": "^0.18.3",
     "@churchapps/customizations": "^0.1.0",
-    "@churchapps/helpers": "^2.18.0",
+    "@churchapps/helpers": "^2.18.1",
     "@churchapps/texting": "^0.6.0",
     "@codegenie/serverless-express": "^4.15.0",
     "@hubspot/api-client": "^13.1.0",
