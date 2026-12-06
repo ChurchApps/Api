@@ -1,7 +1,18 @@
 const run = jest.fn();
+const status = jest.fn();
+const detect = jest.fn();
+const baseline = jest.fn();
+const env = { currentEnvironment: "test", init: jest.fn() };
 
-jest.mock("../../shared/helpers/Environment.js", () => ({ Environment: { currentEnvironment: "test", init: jest.fn() } }));
-jest.mock("../../shared/helpers/MigrationRunner.js", () => ({ MigrationRunner: { run: (...args: unknown[]) => run(...args) } }));
+jest.mock("../../shared/helpers/Environment.js", () => ({ Environment: env }));
+jest.mock("../../shared/helpers/MigrationRunner.js", () => ({
+  MigrationRunner: {
+    run: (...args: unknown[]) => run(...args),
+    status: (...args: unknown[]) => status(...args),
+    detect: (...args: unknown[]) => detect(...args),
+    baseline: (...args: unknown[]) => baseline(...args)
+  }
+}));
 jest.mock("../../shared/helpers/MigrationFiles.js", () => ({ MIGRATION_MODULES: ["membership", "attendance"] }));
 
 import { handleMigrate } from "../migrate-handler";
@@ -9,6 +20,10 @@ import { handleMigrate } from "../migrate-handler";
 describe("handleMigrate", () => {
   beforeEach(() => {
     run.mockReset();
+    status.mockReset();
+    detect.mockReset();
+    baseline.mockReset();
+    env.currentEnvironment = "test";
     jest.spyOn(console, "log").mockImplementation(() => undefined);
     jest.spyOn(console, "error").mockImplementation(() => undefined);
   });
@@ -33,5 +48,36 @@ describe("handleMigrate", () => {
   it("treats a refused module (no migration history) as a failure", async () => {
     run.mockImplementation(async (module: string) => ({ module, applied: [], error: "No migration history in this database" }));
     expect((await handleMigrate()).ok).toBe(false);
+  });
+
+  it("on demo, baselines a history-less module from its detected schema before running", async () => {
+    env.currentEnvironment = "demo";
+    status.mockImplementation(async (module: string) => ({ module, noHistory: module === "membership" }));
+    detect.mockResolvedValue({ module: "membership", migrations: [], suggested: ["2026-04-03_initial_schema"] });
+    baseline.mockImplementation(async (module: string, names: string[]) => ({ module, recorded: names }));
+    run.mockImplementation(async (module: string) => ({ module, applied: [] }));
+    const result = await handleMigrate({ autoBaseline: true });
+    expect(baseline).toHaveBeenCalledWith("membership", ["2026-04-03_initial_schema"]);
+    expect(baseline).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ ok: true, baselined: { membership: ["2026-04-03_initial_schema"] } });
+  });
+
+  it("does not baseline when detection is blocked", async () => {
+    env.currentEnvironment = "demo";
+    status.mockResolvedValue({ noHistory: true });
+    detect.mockResolvedValue({ module: "membership", migrations: [], suggested: [], blocked: "partly applied" });
+    run.mockImplementation(async (module: string) => ({ module, applied: [], error: "No migration history in this database" }));
+    const result = await handleMigrate({ autoBaseline: true });
+    expect(baseline).not.toHaveBeenCalled();
+    expect(result.ok).toBe(false);
+  });
+
+  it("ignores autoBaseline outside demo", async () => {
+    env.currentEnvironment = "prod";
+    run.mockImplementation(async (module: string) => ({ module, applied: [] }));
+    const result = await handleMigrate({ autoBaseline: true });
+    expect(status).not.toHaveBeenCalled();
+    expect(baseline).not.toHaveBeenCalled();
+    expect(result.baselined).toBeUndefined();
   });
 });
