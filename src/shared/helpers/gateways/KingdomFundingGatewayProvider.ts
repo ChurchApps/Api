@@ -1248,8 +1248,10 @@ export class KingdomFundingGatewayProvider extends AbstractExperimentalGatewayPr
       eventLog.churchId = churchId;
       eventLog.eventType = eventData?.eventType || payload?.event_type || "unknown";
       eventLog.provider = "kingdomfunding";
-      // Webhooks dedup on the NMI event id (DonateController looks it up by eventId); the charge path has only the transaction id.
-      eventLog.providerId = eventData?.providerEventId?.toString() || eventData?.id?.toString() || payload?.event_id?.toString() || "";
+      // Webhooks dedup on the NMI event id (DonateController looks it up by eventId); the charge path has only the transaction id
+      // (reference_number). No id at all → leave it unset: NULL is exempt from idx_eventLogs_church_provider, "" is not.
+      eventLog.providerId = eventData?.providerEventId?.toString() || eventData?.id?.toString() || payload?.event_id?.toString()
+        || eventData?.reference_number?.toString() || undefined;
       eventLog.message = JSON.stringify(event);
       await repos.eventLog.save(eventLog);
     } catch (err) {

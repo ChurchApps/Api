@@ -39,6 +39,8 @@ export class ArrangementController extends ContentBaseController {
     return this.actionWrapper(req, res, async (au) => {
       if (!au.checkAccess(Permissions.content.edit)) return this.json({}, 401);
       else {
+        // ?summary=1 omits lyrics: a large library's full list can exceed Lambda's 6MB response cap.
+        if (req.query.summary === "1") return await this.repos.arrangement.loadAllSummary(au.churchId);
         return await this.repos.arrangement.loadAll(au.churchId);
       }
     });

@@ -23,7 +23,8 @@ function makeController(opts: Opts = {}) {
       delete: jest.fn(async (): Promise<void> => undefined),
       loadBySongId: jest.fn(async () => opts.remaining ?? [{ id: "other" }]),
       loadAll: jest.fn(async () => (opts.freeShowIds ?? []).map((freeShowId: string) => ({ id: "a-" + freeShowId, lyrics: "long lyrics", freeShowId }))),
-      loadFreeShowIds: jest.fn(async () => opts.freeShowIds ?? [])
+      loadFreeShowIds: jest.fn(async () => opts.freeShowIds ?? []),
+      loadAllSummary: jest.fn(async () => [{ id: "a1", songId: "s1", songDetailId: "sd1", name: "Default" }])
     },
     arrangementKey: { deleteForArrangement: jest.fn(async (): Promise<void> => undefined) },
     file: {
@@ -105,5 +106,23 @@ describe("ArrangementController.getMissingFreeShowArrangements", () => {
     expect(denied.repos.arrangement.loadFreeShowIds).not.toHaveBeenCalled();
     const { controller } = makeController();
     expect((await post(controller, "a")).status).toBe(400);
+  });
+});
+
+describe("ArrangementController.getAll", () => {
+  // Prod 2026-12-04: GET /content/arrangements for a large song library returned every arrangement's lyrics,
+  // over Lambda's 6MB response cap (RequestEntityTooLarge), so B1Admin's song library export failed outright.
+  it("returns arrangements without lyrics when summary=1", async () => {
+    const { controller, repos } = makeController({ freeShowIds: ["b"] });
+    const result = (await controller.getAll({ query: { summary: "1" } } as unknown as express.Request, res)) as Arrangement[];
+    expect(repos.arrangement.loadAll).not.toHaveBeenCalled();
+    expect(repos.arrangement.loadAllSummary).toHaveBeenCalledWith("c1");
+    expect(result.every((a) => a.lyrics === undefined)).toBe(true);
+  });
+
+  it("still returns full arrangements without the flag", async () => {
+    const { controller, repos } = makeController({ freeShowIds: ["b"] });
+    await controller.getAll({ query: {} } as unknown as express.Request, res);
+    expect(repos.arrangement.loadAll).toHaveBeenCalledWith("c1");
   });
 });
