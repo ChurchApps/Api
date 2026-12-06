@@ -3,6 +3,7 @@ import express from "express";
 import type { AuthenticatedUser } from "@churchapps/apihelper";
 import { MembershipBaseController } from "./MembershipBaseController.js";
 import { ListRuleHelper, Permissions } from "../helpers/index.js";
+import { CustomFieldPermissionHelper as Perm } from "../helpers/CustomFieldPermissionHelper.js";
 import { List, ListRuleGroup } from "../models/index.js";
 
 @controller("/membership/lists")
@@ -21,6 +22,17 @@ export class ListController extends MembershipBaseController {
   // Rules on a custom field with config.permissions.view need that permission (the list would reveal its values).
   private async fieldsBlocked(au: AuthenticatedUser, rules: ListRuleGroup | undefined) {
     return ListRuleHelper.usesRestrictedFields(au.churchId, rules, au, this.repos);
+  }
+
+  // A setField action writes its custom field on every refresh, so it needs the field's own edit permission.
+  // Returns an error status, or null when every action is allowed.
+  private async actionFieldsBlocked(au: AuthenticatedUser, list: List): Promise<number | null> {
+    const prefix = "personField_";
+    const ids = [...new Set((list.actions || []).filter((a) => a?.type === "setField" && a.field?.startsWith(prefix)).map((a) => a.field!.substring(prefix.length)))];
+    if (ids.length === 0) return null;
+    const fields = this.repos.customField.convertAllToModel(await this.repos.customField.loadByIds(au.churchId, ids));
+    if (ids.some((id) => !fields.some((f) => f.id === id && f.entityType === "person"))) return 400;
+    return fields.every((f) => Perm.canEditField(au, f)) ? null : 403;
   }
 
   @httpGet("/:id")
@@ -76,6 +88,8 @@ export class ListController extends MembershipBaseController {
       for (const list of req.body) {
         if (await this.givingBlocked(au, list.rules)) return this.json({}, 401);
         if (await this.fieldsBlocked(au, list.rules)) return this.json({}, 403);
+        const actionStatus = await this.actionFieldsBlocked(au, list);
+        if (actionStatus) return this.json({}, actionStatus);
         list.churchId = au.churchId;
         if (!list.id) list.createdByPersonId = au.personId;
         else {
