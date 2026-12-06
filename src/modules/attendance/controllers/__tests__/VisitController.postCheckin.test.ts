@@ -129,6 +129,29 @@ describe("postCheckin capacity gate", () => {
   });
 });
 
+// ChurchAppsSupport#1755: a group closed after someone checked into it must not block their next check-in.
+describe("postCheckin closed group", () => {
+  const groups = [{ id: "g1", name: "Nursery", checkinClosed: true }, { id: "g2", name: "Toddlers", checkinClosed: false }];
+  const twoGroups = (): Visit[] => [{ personId: "p1", checkinType: "member", visitSessions: [{ session: { serviceTimeId: "st1", groupId: "g1" } }, { session: { serviceTimeId: "st2", groupId: "g2" } }] }];
+
+  it("saves when the closed group's session is one the person already holds today", async () => {
+    const { controller, repos } = makeController({ groups, counts: [], visits: [{ id: "v0", personId: "p1" }], visitSessions: [{ id: "vs0", visitId: "v0", sessionId: "sess1" }] });
+    repos.session.loadByGroupServiceTimeDate = jest.fn(async (_c: string, groupId: string): Promise<Session | null> => ({ id: groupId === "g1" ? "sess1" : "sess2" }));
+    const result = (await controller.postCheckin(req(twoGroups()), res)) as CheckinResult;
+    expect(result?.status).not.toBe(409);
+    expect(repos.visit.save).toHaveBeenCalled();
+  });
+
+  it("still refuses a newly picked closed group", async () => {
+    const { controller, repos } = makeController({ groups, counts: [] });
+    repos.session.loadByGroupServiceTimeDate = jest.fn(async (_c: string, groupId: string): Promise<Session | null> => ({ id: groupId === "g1" ? "sess1" : "sess2" }));
+    const result = (await controller.postCheckin(req(twoGroups()), res)) as CheckinResult;
+    expect(result.status).toBe(409);
+    expect(result.obj.groups).toEqual([{ groupId: "g1", groupName: "Nursery", reason: "capacity" }]);
+    expect(repos.visit.save).not.toHaveBeenCalled();
+  });
+});
+
 describe("postCheckin service time window", () => {
   afterEach(() => jest.useRealTimers());
   // Sunday 9:00 AM service; check-in opens 30 min before and closes 15 min after the 10:15 end.
