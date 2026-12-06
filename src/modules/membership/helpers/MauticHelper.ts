@@ -74,8 +74,8 @@ export class MauticHelper {
     if (!Environment.mauticUrl || !Environment.mauticUser || !Environment.mauticPassword) return;
 
     const companyPayload = {
-      companyname: companyName,
-      // Mautic rejects the whole company (400) when companyaddress1 is over 64 characters.
+      // Mautic rejects the whole company (400) when companyname or companyaddress1 is over 64 characters.
+      companyname: companyName?.substring(0, 64),
       companyaddress1: address?.substring(0, 64),
       companycity: city,
       companystate: state,
