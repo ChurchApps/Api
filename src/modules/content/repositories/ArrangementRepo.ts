@@ -54,6 +54,15 @@ export class ArrangementRepo {
     return getDb().selectFrom("arrangements").selectAll().where("churchId", "=", churchId).orderBy("name").execute();
   }
 
+  // Every column except lyrics, for list views and exports.
+  public async loadAllSummary(churchId: string): Promise<Arrangement[]> {
+    return getDb().selectFrom("arrangements")
+      .select([
+        "id", "churchId", "songId", "songDetailId", "name", "bpm", "seconds", "meter", "sequence", "freeShowId"
+      ])
+      .where("churchId", "=", churchId).orderBy("name").execute();
+  }
+
   public async loadBySongId(churchId: string, songId: string): Promise<Arrangement[]> {
     return getDb().selectFrom("arrangements").selectAll().where("churchId", "=", churchId).where("songId", "=", songId).execute();
   }

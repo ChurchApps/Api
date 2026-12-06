@@ -136,7 +136,8 @@ export class FileController extends ContentBaseController {
   @httpPost("/")
   public async save(req: express.Request<{}, {}, File[]>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
-      if (Array.isArray(req.body) && req.body.some((f) => isPrivateFile(f))) return this.savePersonFiles(au, req.body);
+      if (!Array.isArray(req.body) || req.body.length === 0) return this.json({ error: "Expected an array of files" }, 400);
+      if (req.body.some((f) => isPrivateFile(f))) return this.savePersonFiles(au, req.body);
       if (await this.targetsPrivateFile(au.churchId, req.body)) return this.json({}, 401);
       const isEditor = au.checkAccess(Permissions.content.edit);
       if (!isEditor && !(await this.canGroupMemberSave(au, req.body))) {

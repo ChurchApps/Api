@@ -9,7 +9,8 @@ export class PositionController extends DoingBaseController {
   @httpGet("/ids")
   public async getByIds(req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
-      const idsString = req.query.ids as string;
+      const idsString = req.query.ids;
+      if (typeof idsString !== "string" || idsString === "") return this.json({ error: "ids is required" }, 400);
       const ids = idsString.split(",");
       return await this.repos.position.loadByIds(au.churchId, ids);
     });
@@ -18,7 +19,8 @@ export class PositionController extends DoingBaseController {
   @httpGet("/plan/ids")
   public async getByPlanIds(req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
-      const planIdsString = req.query.planIds as string;
+      const planIdsString = req.query.planIds;
+      if (typeof planIdsString !== "string" || planIdsString === "") return this.json({ error: "planIds is required" }, 400);
       const planIds = planIdsString.split(",");
       return await this.repos.position.loadByPlanIds(au.churchId, planIds);
     });

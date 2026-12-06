@@ -424,3 +424,20 @@ describe("FileController FreeShow sync on Google Drive", () => {
     expect(((await controller.syncFileInfo("g2", "current.zip", {} as express.Request, {} as express.Response)) as JsonResult).status).toBe(401);
   });
 });
+
+describe("FileController.save body shape", () => {
+  // Prod 2026-12-02/03: POST /content/files with a single object (not an array) answered 500 from req.body.filter.
+  it("answers 400 when the body is a single file object instead of an array", async () => {
+    const { controller, repos } = makeController();
+    const result = (await controller.save({ body: { contentType: "website", contentId: "c1", fileName: "a.png", fileType: "image/png" } } as unknown as express.Request, {} as express.Response)) as JsonResult;
+    expect(result.status).toBe(400);
+    expect(repos.file.save).not.toHaveBeenCalled();
+  });
+
+  it("answers 400 for an empty array", async () => {
+    const { controller, repos } = makeController();
+    const result = (await controller.save({ body: [] } as unknown as express.Request, {} as express.Response)) as JsonResult;
+    expect(result.status).toBe(400);
+    expect(repos.file.save).not.toHaveBeenCalled();
+  });
+});
