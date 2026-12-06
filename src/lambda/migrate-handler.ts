@@ -8,6 +8,8 @@ export interface MigrateResult {
   modules: ModuleMigrationRun[];
   /** Per module, migrations recorded as already applied by autoBaseline. */
   baselined?: Record<string, string[]>;
+  /** Per module, why autoBaseline could not baseline it (a person must, from Server Admin). */
+  needsBaseline?: Record<string, string>;
 }
 
 export interface MigrateOptions {
@@ -32,6 +34,7 @@ export const handleMigrate = async (options: MigrateOptions = {}): Promise<Migra
   const autoBaseline = options.autoBaseline === true && Environment.currentEnvironment === "demo";
   const modules: ModuleMigrationRun[] = [];
   const baselined: Record<string, string[]> = {};
+  const needsBaseline: Record<string, string> = {};
   for (const moduleName of MIGRATION_MODULES) {
     if (autoBaseline && (await MigrationRunner.status(moduleName)).noHistory) {
       const found = await MigrationRunner.detect(moduleName);
@@ -39,7 +42,11 @@ export const handleMigrate = async (options: MigrateOptions = {}): Promise<Migra
         const result = await MigrationRunner.baseline(moduleName, found.suggested);
         if (result.recorded.length) baselined[moduleName] = result.recorded;
         console.log(`[migrate] ${moduleName}: baselined ${result.recorded.length} migration(s)${result.error ? ` - ${result.error}` : ""}`);
-      } else console.error(`[migrate] ${moduleName}: cannot baseline - ${found.error || found.blocked}`);
+      } else {
+        const detail = found.migrations.filter((m) => m.state === "partial").map((m) => `${m.name} (failing: ${m.failing.join("; ")})`).join(", ");
+        needsBaseline[moduleName] = `${found.error || found.blocked}${detail ? ` - ${detail}` : ""}`;
+        console.error(`[migrate] ${moduleName}: cannot baseline - ${needsBaseline[moduleName]}`);
+      }
     }
     const run = await MigrationRunner.run(moduleName);
     modules.push(run);
@@ -47,5 +54,8 @@ export const handleMigrate = async (options: MigrateOptions = {}): Promise<Migra
     else if (!run.error) console.log(`[migrate] ${moduleName}: up to date`);
     if (run.error) console.error(`[migrate] ${moduleName}: ${run.failed ? `${run.failed} failed - ` : ""}${run.error}`);
   }
-  return { ok: modules.every((m) => !m.error), environment: Environment.currentEnvironment, modules, ...(autoBaseline ? { baselined } : {}) };
+  // A module autoBaseline could not baseline was never migrated on deploy before either; it is
+  // reported in needsBaseline rather than failing the deploy. A migration that ran and failed still fails it.
+  const ok = modules.every((m) => !m.error || (m.module in needsBaseline && !m.failed && !m.applied.length));
+  return { ok, environment: Environment.currentEnvironment, modules, ...(autoBaseline ? { baselined, needsBaseline } : {}) };
 };
