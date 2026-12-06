@@ -67,7 +67,7 @@ jobs:
               mysql -h "$DB_HOST" -u "$DB_USER" -p"$DB_PASS" -e "
                 USE \`${DB_NAME}\`;
                 SET FOREIGN_KEY_CHECKS=0;
-                SHOW TABLES;" | tail -n +2 | xargs -I {} mysql -h "$DB_HOST" -u "$DB_USER" -p"$DB_PASS" -e "USE \`${DB_NAME}\`; TRUNCATE TABLE \`{}\`;"
+                SHOW TABLES;" | tail -n +2 | grep -vxE "kysely_migration(_lock)?" | xargs -I {} mysql -h "$DB_HOST" -u "$DB_USER" -p"$DB_PASS" -e "USE \`${DB_NAME}\`; TRUNCATE TABLE \`{}\`;"
               mysql -h "$DB_HOST" -u "$DB_USER" -p"$DB_PASS" -e "USE \`${DB_NAME}\`; SET FOREIGN_KEY_CHECKS=1;"
 
               echo "${MODULE^^}_CONNECTION_STRING=$CONNECTION_STRING" >> .env

@@ -139,7 +139,8 @@ export const timerWebhooks = async function (event, context) {
 };
 
 // Invoked by the deploy workflows after `serverless deploy`; see src/lambda/migrate-handler.ts.
-export const migrate = async function () {
+// Payload { "autoBaseline": true } baselines history-less modules first; honored on demo only.
+export const migrate = async function (event) {
   await initializeEnvironment();
-  return await handleMigrate();
+  return await handleMigrate({ autoBaseline: event?.autoBaseline === true });
 };
