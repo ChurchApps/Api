@@ -138,3 +138,23 @@ describe("KingdomFundingGatewayProvider webhook dedup key", () => {
     expect(save.mock.calls[0][0].providerId).toBe("evt_9");
   });
 });
+
+// The charge route logs NMI's direct-post response, which carries only `transactionid`.
+// An empty providerId ("") is not exempt from idx_eventLogs_church_provider, so the second
+// such charge in a church hit ER_DUP_ENTRY and its donation was never recorded.
+describe("KingdomFundingGatewayProvider charge event log key", () => {
+  const provider = new KingdomFundingGatewayProvider();
+
+  it("logs a direct charge under its NMI transaction id", async () => {
+    const save = jest.fn();
+    const chargeData = { response: "1", transactionid: "1234567890", reference_number: "1234567890", status: "active" };
+    await provider.logEvent("C1", chargeData, chargeData, { eventLog: { save } });
+    expect(save.mock.calls[0][0].providerId).toBe("1234567890");
+  });
+
+  it("leaves providerId unset (NULL, exempt from the unique index) when there is no id at all", async () => {
+    const save = jest.fn();
+    await provider.logEvent("C1", {}, {}, { eventLog: { save } });
+    expect(save.mock.calls[0][0].providerId).toBeUndefined();
+  });
+});
