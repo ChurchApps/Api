@@ -62,14 +62,27 @@ describe("handleMigrate", () => {
     expect(result).toMatchObject({ ok: true, baselined: { membership: ["2026-04-03_initial_schema"] } });
   });
 
-  it("does not baseline when detection is blocked", async () => {
+  it("reports a module it cannot baseline without failing the deploy", async () => {
     env.currentEnvironment = "demo";
     status.mockResolvedValue({ noHistory: true });
-    detect.mockResolvedValue({ module: "membership", migrations: [], suggested: [], blocked: "partly applied" });
+    detect.mockResolvedValue({
+      module: "membership",
+      suggested: [],
+      blocked: "Partly applied: 2026-10-21_oauth_pkce",
+      migrations: [{ name: "2026-10-21_oauth_pkce", state: "partial", checks: 6, failing: ["column oAuthCodes.codeChallenge"] }]
+    });
     run.mockImplementation(async (module: string) => ({ module, applied: [], error: "No migration history in this database" }));
     const result = await handleMigrate({ autoBaseline: true });
     expect(baseline).not.toHaveBeenCalled();
-    expect(result.ok).toBe(false);
+    expect(result.ok).toBe(true);
+    expect(result.needsBaseline?.membership).toMatch(/oauth_pkce \(failing: column oAuthCodes.codeChallenge\)/);
+  });
+
+  it("still fails when a migration runs and fails on demo", async () => {
+    env.currentEnvironment = "demo";
+    status.mockResolvedValue({ noHistory: false });
+    run.mockImplementation(async (module: string) => ({ module, applied: [], failed: "2026-12-01_bad", error: "Duplicate column" }));
+    expect((await handleMigrate({ autoBaseline: true })).ok).toBe(false);
   });
 
   it("ignores autoBaseline outside demo", async () => {
