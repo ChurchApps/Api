@@ -10,7 +10,7 @@ jest.mock("../../helpers/index", () => ({
   CheckinTimeZoneHelper: jest.requireActual("../../helpers/CheckinTimeZoneHelper").CheckinTimeZoneHelper
 }));
 
-const gateway = { loadChurch: jest.fn(async () => ({ id: "c1", timeZone: "America/Chicago" })), loadCampusTimeZones: jest.fn(async () => ({})), loadCampusTimeZone: jest.fn(async (): Promise<string | null> => null) };
+const gateway = { loadGroupsForCheckin: jest.fn(async (): Promise<{ id: string; name: string; checkinClosed: boolean }[]> => []), loadChurch: jest.fn(async () => ({ id: "c1", timeZone: "America/Chicago" })), loadCampusTimeZones: jest.fn(async () => ({})), loadCampusTimeZone: jest.fn(async (): Promise<string | null> => null) };
 jest.mock("../../../../shared/modules/index", () => ({ getMembershipModuleGateway: () => gateway }));
 
 import { VisitController } from "../VisitController.js";
@@ -76,5 +76,49 @@ describe("getCheckin template visit", () => {
     today.setHours(0, 0, 0, 0);
     const result = (await makeController(today).getCheckin(req, res)) as Visit[];
     expect(serviceTimeIds(result)).toEqual(["stMon", "stWed"]);
+  });
+});
+
+// ChurchAppsSupport#1755: a group closed for check-in in its settings must not ride into today's check-in.
+describe("getCheckin template visit with a closed group", () => {
+  beforeEach(() => {
+    jest.useFakeTimers({ now: new Date("2026-11-02T18:35:00-06:00"), doNotFake: ["setTimeout", "nextTick", "setImmediate"] });
+    gateway.loadGroupsForCheckin.mockResolvedValue([
+      { id: "g1", name: "Nursery", checkinClosed: false },
+      { id: "g2", name: "Toddlers", checkinClosed: true }
+    ]);
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+    gateway.loadGroupsForCheckin.mockResolvedValue([]);
+  });
+
+  const groupIds = (result: Visit[]) => result[0].visitSessions.map((vs) => vs.session.groupId);
+
+  it("drops sessions for a closed group from a visit on an earlier date", async () => {
+    const lastWeek = new Date();
+    lastWeek.setDate(lastWeek.getDate() - 7);
+    lastWeek.setHours(0, 0, 0, 0);
+    const controller = makeController(lastWeek);
+    controller.repos.serviceTime.loadByIds.mockResolvedValue([monday, { ...monday, id: "stWed" }]);
+    const result = (await controller.getCheckin(req, res)) as Visit[];
+    expect(groupIds(result)).toEqual(["g1"]);
+  });
+
+  it("drops a closed group even when no service time is scheduled", async () => {
+    const lastWeek = new Date();
+    lastWeek.setDate(lastWeek.getDate() - 7);
+    lastWeek.setHours(0, 0, 0, 0);
+    const controller = makeController(lastWeek);
+    controller.repos.serviceTime.loadByIds.mockResolvedValue([{ id: "stMon" }, { id: "stWed" }]);
+    const result = (await controller.getCheckin(req, res)) as Visit[];
+    expect(groupIds(result)).toEqual(["g1"]);
+  });
+
+  it("keeps a closed group in today's visit", async () => {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const result = (await makeController(today).getCheckin(req, res)) as Visit[];
+    expect(groupIds(result)).toEqual(["g1", "g2"]);
   });
 });

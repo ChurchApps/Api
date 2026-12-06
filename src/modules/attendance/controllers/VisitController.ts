@@ -327,9 +327,11 @@ export class VisitController extends AttendanceBaseController {
         if (!gid) return;
         targetGroupIds.add(gid);
         const stId = vs.session?.serviceTimeId;
-        if (stId && !heldSessions.has(sv.personId + "|" + vs.sessionId)) (serviceTimeGroups[stId] ?? (serviceTimeGroups[stId] = new Set())).add(gid);
-        const e = incoming[gid] ?? (incoming[gid] = { total: 0, volunteers: 0, guests: 0, nonVolunteers: 0 });
+        const held = heldSessions.has(sv.personId + "|" + vs.sessionId);
+        if (stId && !held) (serviceTimeGroups[stId] ?? (serviceTimeGroups[stId] = new Set())).add(gid);
+        const e = incoming[gid] ?? (incoming[gid] = { total: 0, volunteers: 0, guests: 0, nonVolunteers: 0, arrivals: 0 });
         e.total++;
+        if (!held) e.arrivals++;
         if (isVolunteer) e.volunteers++;
         else e.nonVolunteers++;
         if (isGuest) e.guests++;
@@ -368,9 +370,16 @@ export class VisitController extends AttendanceBaseController {
 
   // A visit from an earlier date is only a template for today's check-in. Drop its sessions for a
   // service time whose check-in is closed right now (e.g. last Wednesday's rehearsal on a Monday),
-  // or the submit would carry them and be refused as notOpen. Today's visits are held and kept whole.
+  // or for a group staff closed for check-in, or the submit would carry them and the whole batch
+  // would be refused. Today's visits are held and kept whole.
   private async dropClosedTemplateSessions(churchId: string, visits: Visit[], currentDate: Date) {
     const templates = visits.filter((v) => new Date(v.visitDate).toDateString() !== currentDate.toDateString());
+    const groupIds = [...new Set(templates.flatMap((v) => (v.visitSessions || []).map((vs) => vs.session?.groupId)).filter(Boolean))];
+    if (groupIds.length > 0) {
+      const groups = await getMembershipModuleGateway().loadGroupsForCheckin(churchId, groupIds);
+      const closedGroups = new Set(groups.filter((g) => g.checkinClosed).map((g) => g.id));
+      if (closedGroups.size > 0) templates.forEach((v) => (v.visitSessions = v.visitSessions.filter((vs) => !closedGroups.has(vs.session.groupId))));
+    }
     const serviceTimeIds = [...new Set(templates.flatMap((v) => (v.visitSessions || []).map((vs) => vs.session?.serviceTimeId)).filter(Boolean))];
     if (serviceTimeIds.length === 0) return;
     const serviceTimes = (await this.repos.serviceTime.loadByIds(churchId, serviceTimeIds)) as (GateServiceTime & { id: string; serviceId?: string })[];

@@ -21,6 +21,8 @@ export interface GateIncoming {
   volunteers: number;
   guests: number;
   nonVolunteers: number;
+  // Sessions in the batch the person does not already hold today; defaults to total.
+  arrivals?: number;
 }
 
 interface GateViolation {
@@ -97,7 +99,8 @@ export class CheckinGateHelper {
       const inc = incoming[groupId];
 
       let capacityViolated = false;
-      if (g.checkinClosed) capacityViolated = true;
+      // A closed room only turns away new arrivals, not people re-posting a place they already hold.
+      if (g.checkinClosed && (inc.arrivals ?? inc.total) > 0) capacityViolated = true;
       else if (g.capacity != null && cur.total + inc.total > g.capacity) capacityViolated = true;
       else if (g.guestCapacity != null && cur.guests + inc.guests > g.guestCapacity) capacityViolated = true;
 

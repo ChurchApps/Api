@@ -15,6 +15,16 @@ describe("CheckinGateHelper capacity", () => {
     expect(r.hard).toEqual([{ groupId: "g1", groupName: "Nursery", reason: "capacity" }]);
   });
 
+  it("does not reject a closed room for people who already hold their place in it (#1755)", () => {
+    const r = CheckinGateHelper.evaluate({
+      groups: { g1: group({ checkinClosed: true }) },
+      current: {},
+      incoming: { g1: inc({ total: 1, nonVolunteers: 1, arrivals: 0 }) },
+      ratioEnforcement: "warn"
+    });
+    expect(r.hard).toEqual([]);
+  });
+
   it("allows exactly at capacity and rejects one over (capacity=10, 9 present, +2)", () => {
     const ok = CheckinGateHelper.evaluate({ groups: { g1: group({ capacity: 10 }) }, current: { g1: cur({ total: 8 }) }, incoming: { g1: inc({ total: 2, nonVolunteers: 2 }) }, ratioEnforcement: "warn" });
     expect(ok.hard).toHaveLength(0);
