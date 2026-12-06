@@ -160,10 +160,14 @@ export class ConversationRepo {
     try {
       // Read the stats with a plain SELECT: as subqueries of the UPDATE they took shared locks on
       // messages and deadlocked with concurrent message inserts.
+      // FORCE INDEX: for ORDER BY timeSent ... LIMIT 1 MySQL prefers idx_messages_timeSent and walks the
+      // whole table's messages in time order until it meets this conversation (400k rows read, ~2 s, for
+      // a 750-post conversation in the middle of the table). The conversation's own range plus a filesort
+      // of its rows reads only those rows. Same ORDER BY, so the same first/last post.
       const stats = await sql<{ firstPostId: string | null; lastPostId: string | null; postCount: number }>`
         SELECT
-          (SELECT id FROM messages WHERE churchId=c.churchId AND conversationId=c.id ORDER BY timeSent ASC, id ASC LIMIT 1) AS firstPostId,
-          (SELECT id FROM messages WHERE churchId=c.churchId AND conversationId=c.id ORDER BY timeSent DESC, id DESC LIMIT 1) AS lastPostId,
+          (SELECT id FROM messages FORCE INDEX (idx_messages_churchId_conversationId) WHERE churchId=c.churchId AND conversationId=c.id ORDER BY timeSent ASC, id ASC LIMIT 1) AS firstPostId,
+          (SELECT id FROM messages FORCE INDEX (idx_messages_churchId_conversationId) WHERE churchId=c.churchId AND conversationId=c.id ORDER BY timeSent DESC, id DESC LIMIT 1) AS lastPostId,
           (SELECT COUNT(*) FROM messages WHERE churchId=c.churchId AND conversationId=c.id) AS postCount
         FROM conversations c
         WHERE c.id=${conversationId}

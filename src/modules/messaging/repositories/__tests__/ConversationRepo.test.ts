@@ -79,9 +79,19 @@ describe("ConversationRepo.updateStats", () => {
     const { db, queries } = capturingDb([statsRow]);
     getDb.mockReturnValue(db);
     await new ConversationRepo().updateStats("CVS1");
-    const subqueries = queries[0].sql.match(/FROM messages WHERE [^)]*/g) || [];
+    const subqueries = queries[0].sql.match(/FROM messages (?:FORCE INDEX \([^)]*\) )?WHERE [^)]*/g) || [];
     expect(subqueries).toHaveLength(3);
     for (const where of subqueries) expect(where).toContain("churchId=c.churchId AND conversationId=c.id");
+  });
+
+  // ORDER BY timeSent ... LIMIT 1 otherwise lets MySQL walk idx_messages_timeSent over every church's messages.
+  it("pins the first/last post lookups to the conversation index", async () => {
+    const { db, queries } = capturingDb([statsRow]);
+    getDb.mockReturnValue(db);
+    await new ConversationRepo().updateStats("CVS1");
+    const ordered = queries[0].sql.match(/FROM messages(?:(?!FROM messages).)*?ORDER BY timeSent/gs) || [];
+    expect(ordered).toHaveLength(2);
+    for (const q of ordered) expect(q).toContain("FROM messages FORCE INDEX (idx_messages_churchId_conversationId) WHERE");
   });
 });
 
