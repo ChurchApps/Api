@@ -20,11 +20,26 @@ interface EventRequestRef {
 
 const PUBLIC_ANON_CONTENT_TYPES = new Set(["streamingLive", "freeshow"]);
 
+// Types with their own read/post gate. The gates compare exact strings, but conversations.contentType
+// compares case- and accent-insensitively, so another spelling would load these rows past their gate.
+const GATED_CONTENT_TYPES = [
+  "person", "personConfidential", "groupNote", "eventNote", "eventRequest", "group", "groupAnnouncement", "streamingLiveHost", "privateMessage", "workflowCard"
+];
+const foldType = (contentType: string) => contentType.normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toLowerCase();
+const GATED_FOLDED = new Map(GATED_CONTENT_TYPES.map((t) => [foldType(t), t]));
+
 export class MessagingBaseController extends BaseController {
   public repos: Repos;
 
   constructor() {
     super("messaging");
+  }
+
+  // True for a spelling of a gated type that is not the type itself ("Person", "eventrequest ").
+  protected isMisspelledGatedType(contentType?: string) {
+    if (typeof contentType !== "string") return false;
+    const canonical = GATED_FOLDED.get(foldType(contentType));
+    return !!canonical && canonical !== contentType;
   }
 
   protected isPersonNote(contentType?: string) {

@@ -138,6 +138,7 @@ export class FileController extends ContentBaseController {
     return this.actionWrapper(req, res, async (au) => {
       if (!Array.isArray(req.body) || req.body.length === 0) return this.json({ error: "Expected an array of files" }, 400);
       if (req.body.some((f) => isPrivateFile(f))) return this.savePersonFiles(au, req.body);
+      if (await this.targetsPrivateFile(au.churchId, req.body)) return this.json({}, 401);
       const isEditor = au.checkAccess(Permissions.content.edit);
       if (!isEditor && !(await this.canGroupMemberSave(au, req.body))) {
         return this.json({}, 401);
@@ -270,6 +271,15 @@ export class FileController extends ContentBaseController {
         return { file: key };
       }
     });
+  }
+
+  // Person documents are only ever created (savePersonFiles), so no other save may rewrite one of their rows by id.
+  private async targetsPrivateFile(churchId: string, files: File[]): Promise<boolean> {
+    if (!Array.isArray(files)) return false;
+    for (const f of files) {
+      if (f?.id && isPrivateFile(await this.repos.file.load(churchId, f.id))) return true;
+    }
+    return false;
   }
 
   // Person documents: Edit People only, always new rows, private bytes on the default store.

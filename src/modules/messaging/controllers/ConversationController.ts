@@ -214,11 +214,12 @@ export class ConversationController extends MessagingBaseController {
       const pageNumber = parseInt((req.query.page as string) || "1", 10);
       const pageSize = Math.min(Math.max(parseInt((req.query.limit as string) || "20", 10) || 20, 1), 100);
 
-      const conversations = (await this.repos.conversation.loadForContent(
+      // contentType matches case-insensitively in MySQL, so gate each row on its stored type as well.
+      const conversations = await this.readableOnly(au, (await this.repos.conversation.loadForContent(
         churchId,
         contentType,
         contentId
-      )) as Conversation[];
+      )) as Conversation[]);
 
       const messagesByConversation = await this.repos.message.loadForConversationsPaginated(
         churchId,
@@ -240,6 +241,12 @@ export class ConversationController extends MessagingBaseController {
 
       return conversations;
     });
+  }
+
+  private async readableOnly(au: AuthenticatedUser, conversations: Conversation[]): Promise<Conversation[]> {
+    const result: Conversation[] = [];
+    for (const conv of conversations) if (await this.canReadConversation(au, conv)) result.push(conv);
+    return result;
   }
 
   private async appendReactions(conversations: Conversation[], churchId: string, personId: string) {
@@ -275,7 +282,7 @@ export class ConversationController extends MessagingBaseController {
       const data = await this.repos.conversation.loadForContent(churchId, contentType, contentId);
       const result = this.repos.conversation.convertAllToModel(data);
       if (!this.isSameChurch(this.authUser(), churchId) && result.some((conv) => !this.isAnonPublicConversation(conv))) return this.json([], 401);
-      return result;
+      return this.readableOnly(this.authUser(), result);
     });
   }
 
@@ -305,6 +312,7 @@ export class ConversationController extends MessagingBaseController {
           const isLeader = this.isGroupFeed(existing.contentType) && !!au.leaderGroupIds?.includes(existing.contentId);
           if (!this.isNote(existing.contentType) && !isLeader && !au.checkAccess(Permissions.content.edit)) return this.json({}, 401);
         }
+        if (this.isMisspelledGatedType(conversation.contentType)) return this.json({}, 400);
         if (this.isNote(conversation.contentType) && !(await this.canUseNotes(au, conversation, "post"))) return this.json({}, 401);
         // A group feed row is seeded lazily by the first poster, so seeding needs the same rights as posting.
         if (this.isGroupFeed(conversation.contentType) && !(await this.canPostToGroupFeed(au, conversation.contentType, conversation.contentId))) return this.json({}, 401);
@@ -374,6 +382,7 @@ export class ConversationController extends MessagingBaseController {
   @httpPost("/start")
   public async start(req: express.Request<{}, {}, { groupId: string; contentType: string; contentId: string; title: string; comment: string }>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
+      if (this.isMisspelledGatedType(req.body?.contentType)) return this.json({}, 400);
       if (this.isNote(req.body.contentType) && !(await this.canUseNotes(au, req.body, "post"))) return this.json({}, 401);
       if (this.isGroupFeed(req.body.contentType) && !(await this.canPostToGroupFeed(au, req.body.contentType, req.body.contentId))) return this.json({}, 401);
       if (this.isEventRequest(req.body.contentType) && !(await this.canUseEventRequest(au, req.body.contentId))) return this.json({}, 401);
@@ -430,6 +439,7 @@ export class ConversationController extends MessagingBaseController {
     if (contentType !== "streamingLive") {
       return this.actionWrapper(req, res, async (au) => {
         if (!this.isSameChurch(au, churchId)) return this.json({}, 401);
+        if (this.isMisspelledGatedType(contentType)) return this.json({}, 400);
         if (!(await this.canReadContent(au, contentType, contentId))) return this.json({}, 401);
         const conversation = await this.getOrCreate(churchId, contentType, contentId, "public", false, true);
         if (contentType === "streamingLiveHost" && conversation?.contentId) await this.getOrCreate(churchId, "streamingLive", conversation.contentId, "public", true, false);
