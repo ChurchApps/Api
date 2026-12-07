@@ -1301,9 +1301,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@churchapps/apihelper@npm:^1.1.6":
-  version: 1.1.6
-  resolution: "@churchapps/apihelper@npm:1.1.6"
+"@churchapps/apihelper@npm:^1.1.7":
+  version: 1.1.7
+  resolution: "@churchapps/apihelper@npm:1.1.7"
   dependencies:
     "@aws-sdk/client-s3": "npm:^3.862.0"
     "@aws-sdk/client-ses": "npm:^3.862.0"
@@ -1320,7 +1320,7 @@ __metadata:
     winston-cloudwatch: "npm:^6.3.0"
   peerDependencies:
     "@churchapps/helpers": ^2.0.0
-  checksum: 10c0/15b6e45d0e40bf0cde3ea548a061d97105ca0f3a5fdfcee728949432997c70de79340bbc897acff528f72c055bd155add1027cee8dc434b53e5d473e545cdcea
+  checksum: 10c0/b2010ce2a2d72aae84b8c429e0cbf5d76d669d528338243f25dbf3853f8da0f2ef453c481abf1599e78685705c3cfc0198e535131b5028437a4fab4366b75b8b
   languageName: node
   linkType: hard
 
@@ -1340,9 +1340,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@churchapps/helpers@npm:^2.18.1":
-  version: 2.18.1
-  resolution: "@churchapps/helpers@npm:2.18.1"
+"@churchapps/helpers@npm:^2.18.2":
+  version: 2.18.2
+  resolution: "@churchapps/helpers@npm:2.18.2"
   dependencies:
     dayjs: "npm:^1.11.20"
   peerDependencies:
@@ -1350,7 +1350,7 @@ __metadata:
   peerDependenciesMeta:
     rrule:
       optional: true
-  checksum: 10c0/6a8bded2e8515de111d070a12b87e73ee4d13ae7a7a6a7c34ddd3fda4bc09607f7a5c1136acce4831763b356b8a958a30a746dded6a1a3d13d668335f21243a3
+  checksum: 10c0/0287dc46f3aa1f477a5101fd44845aa90e2a5e457cdac8d2972954a949ab354d6be4489c76c3c04fde5086055105ca4405f32eae370055b6043e06f1df3ddf02
   languageName: node
   linkType: hard
 
@@ -3821,10 +3821,10 @@ __metadata:
     "@aws-sdk/client-s3": "npm:^3.862.0"
     "@aws-sdk/client-ssm": "npm:^3.862.0"
     "@aws-sdk/s3-request-presigner": "npm:3.1057.0"
-    "@churchapps/apihelper": "npm:^1.1.6"
+    "@churchapps/apihelper": "npm:^1.1.7"
     "@churchapps/content-providers": "npm:^0.18.3"
     "@churchapps/customizations": "npm:^0.1.0"
-    "@churchapps/helpers": "npm:^2.18.1"
+    "@churchapps/helpers": "npm:^2.18.2"
     "@churchapps/texting": "npm:^0.6.0"
     "@codegenie/serverless-express": "npm:^4.15.0"
     "@hubspot/api-client": "npm:^13.1.0"
