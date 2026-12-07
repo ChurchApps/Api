@@ -7,7 +7,6 @@ import { Environment } from "./shared/helpers/Environment.js";
 import { CustomAuthProvider } from "./shared/infrastructure/CustomAuthProvider.js";
 import { RepoManager } from "./shared/infrastructure/RepoManager.js";
 import cors from "cors";
-import bodyParser from "body-parser";
 import fileUpload from "express-fileupload";
 import { configureModuleRoutes, moduleRoutingLogger } from "./routes.js";
 import { isPublicDiskFilePath } from "./modules/content/helpers/PublicFileAccess.js";
@@ -91,11 +90,11 @@ export const createApp = async () => {
     } else {
       app.use(
         "/giving/donate/webhook/*",
-        bodyParser.raw({ type: "application/json" })
+        express.raw({ type: "application/json" })
       );
 
-      app.use(bodyParser.json({ limit: "50mb" }));
-      app.use(bodyParser.urlencoded({ extended: true, limit: "50mb" }));
+      app.use(express.json({ limit: "50mb" }));
+      app.use(express.urlencoded({ extended: true, limit: "50mb" }));
     }
 
     // Only the disk-store commons upload reads req.files; everywhere else multipart would just fill /tmp.

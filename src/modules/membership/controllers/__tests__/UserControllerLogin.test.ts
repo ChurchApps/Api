@@ -33,7 +33,6 @@ jest.mock("../../helpers/index", () => {
 jest.mock("../../models/index", () => ({}));
 jest.mock("../../../../shared/helpers/TransactionalEmailHelper.js", () => ({ TransactionalEmailHelper: {} }));
 jest.mock("@churchapps/apihelper", () => ({ ArrayHelper: { getOne: (arr: Record<string, unknown>[], k: string, v: unknown) => (arr || []).find((x) => x[k] === v) || null, getAll: () => [] } }));
-jest.mock("uuid", () => ({ v4: () => "guid" }));
 
 import bcrypt from "bcryptjs";
 import express from "express";

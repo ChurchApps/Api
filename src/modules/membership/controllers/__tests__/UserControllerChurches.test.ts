@@ -26,7 +26,6 @@ jest.mock("@churchapps/apihelper", () => ({
     getAll: (arr: Record<string, unknown>[], k: string, v: unknown) => (arr || []).filter((x) => x[k] === v)
   }
 }));
-jest.mock("uuid", () => ({ v4: () => "guid" }));
 
 import { UserController } from "../UserController.js";
 import type { Api, LoginUserChurch } from "../../models/index.js";

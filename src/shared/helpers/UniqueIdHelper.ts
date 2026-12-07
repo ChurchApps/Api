@@ -1,9 +1,8 @@
 import crypto from "crypto";
-import { v4 as uuidv4 } from "uuid";
 
 export class UniqueIdHelper {
   static shortId(): string {
-    return uuidv4().replace(/-/g, "").substring(0, 8);
+    return crypto.randomUUID().replace(/-/g, "").substring(0, 8);
   }
 
   static secret(): string {
@@ -11,7 +10,7 @@ export class UniqueIdHelper {
   }
 
   static uuid(): string {
-    return uuidv4();
+    return crypto.randomUUID();
   }
 
   static timestampId(): string {
