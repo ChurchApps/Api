@@ -391,13 +391,23 @@ function reviewChanges(changes, allowList) {
   const problems = [];
   // CloudFormation flags everything that reads a modified resource's attributes as a possible ("Dynamic") change.
   // A Lambda function updated in place keeps its ARN, so changes caused only by <Function>.Arn are no-ops.
-  const inPlaceFunctions = new Set(
-    changes.map((x) => x.ResourceChange).filter((c) => c.ResourceType === "AWS::Lambda::Function" && c.Action === "Modify" && c.Replacement === "False").map((c) => c.LogicalResourceId)
-  );
+  // The same holds one step further: a resource (e.g. a timer's Events rule) whose only change is such a no-op is
+  // updated in place too, so its ARN is stable as well (its Lambda permission re-reads <Rule>.Arn).
+  const all = changes.map((x) => x.ResourceChange);
+  const stableArn = new Set(all.filter((c) => c.ResourceType === "AWS::Lambda::Function" && c.Action === "Modify" && c.Replacement === "False").map((c) => c.LogicalResourceId));
   const onlyStableArnKnockOn = (c) =>
     c.Action === "Modify" &&
     c.Details?.length > 0 &&
-    c.Details.every((d) => d.Evaluation === "Dynamic" && d.ChangeSource === "ResourceAttribute" && /^(\w+)\.Arn$/.test(d.CausingEntity || "") && inPlaceFunctions.has(d.CausingEntity.split(".")[0]));
+    c.Details.every((d) => d.Evaluation === "Dynamic" && d.ChangeSource === "ResourceAttribute" && /^(\w+)\.Arn$/.test(d.CausingEntity || "") && stableArn.has(d.CausingEntity.split(".")[0]));
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const c of all) {
+      if (!stableArn.has(c.LogicalResourceId) && c.Replacement === "False" && onlyStableArnKnockOn(c)) {
+        stableArn.add(c.LogicalResourceId);
+        grew = true;
+      }
+    }
+  }
   console.log("\n=== Change set ===");
   for (const { ResourceChange: c } of changes) {
     const details = (c.Details || []).map((d) => {
@@ -407,7 +417,7 @@ function reviewChanges(changes, allowList) {
     console.log(`${c.Action.padEnd(7)} ${c.ResourceType.padEnd(32)} ${c.LogicalResourceId}${c.Replacement ? `  Replacement=${c.Replacement}` : ""}`);
     for (const d of details) console.log(`          ${d}`);
     if (onlyStableArnKnockOn(c)) {
-      console.log("          (no-op: only re-reads the ARN of a function updated in place)");
+      console.log("          (no-op: only re-reads an ARN that stays the same: updated in place)");
       continue;
     }
     const allowed = ALLOWED[c.ResourceType] || [];
