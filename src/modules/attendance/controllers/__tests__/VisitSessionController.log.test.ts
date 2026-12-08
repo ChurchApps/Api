@@ -1,21 +1,23 @@
 import "reflect-metadata";
+import assert from "node:assert/strict";
+import { describe, it, mock } from "node:test";
 import type express from "express";
-
-jest.mock("../AttendanceBaseController", () => ({ AttendanceBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } }));
-jest.mock("../../../../shared/helpers/index", () => ({ Permissions: { attendance: { edit: "e" } }, Environment: {} }));
-jest.mock("../../../../shared/modules/index", () => ({ getMembershipModuleGateway: () => ({ loadPeople: jest.fn(async () => []) }) }));
-jest.mock("../../../../shared/webhooks/index", () => ({ WebhookDispatcher: { emit: jest.fn() } }));
-jest.mock("axios", () => ({ post: jest.fn() }));
-
-import { VisitSessionController } from "../VisitSessionController.js";
 import type { Session } from "../../models/index.js";
+
+mock.module("../AttendanceBaseController.js", { exports: { AttendanceBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } } });
+mock.module("../../../../shared/helpers/index.js", { exports: { Permissions: { attendance: { edit: "e" } }, Environment: {} } });
+mock.module("../../../../shared/modules/index.js", { exports: { getMembershipModuleGateway: () => ({ loadPeople: mock.fn(async () => []) }) } });
+mock.module("../../../../shared/webhooks/index.js", { exports: { WebhookDispatcher: { emit: mock.fn() } } });
+mock.module("axios", { exports: { default: { post: mock.fn() } } });
+
+const { VisitSessionController } = await import("../VisitSessionController.js");
 
 type JsonResult = { obj: unknown; status: number };
 const asReq = (r: Partial<express.Request>) => r as express.Request;
 const res = {} as express.Response;
 
 function makeController() {
-  const repos = { session: { load: jest.fn(async (): Promise<Session | null> => null) }, visit: { loadForSessionPerson: jest.fn() } };
+  const repos = { session: { load: mock.fn(async (): Promise<Session | null> => null) }, visit: { loadForSessionPerson: mock.fn() } };
   const au = { churchId: "c1", id: "u1", leaderGroupIds: [] as string[], checkAccess: () => true };
   const controller = Object.assign(new VisitSessionController(), {
     repos,
@@ -28,21 +30,23 @@ function makeController() {
 // Production: one 500 "Cannot read properties of undefined (reading '0')" on POST /attendance/visitsessions/log
 // from a body with no visitSessions.
 describe("VisitSessionController.log", () => {
-  it.each([
+  for (const [name, body] of [
     ["no visitSessions", { personId: "p1" }],
     ["an empty visitSessions list", { personId: "p1", visitSessions: [] }],
     ["a visit session without a sessionId", { personId: "p1", visitSessions: [{}] }],
     ["no personId", { visitSessions: [{ sessionId: "s1" }] }]
-  ])("answers 400 for %s", async (_name, body) => {
-    const { controller, repos } = makeController();
-    const result = (await controller.log(asReq({ body }), res)) as JsonResult;
-    expect(result.status).toBe(400);
-    expect(repos.session.load).not.toHaveBeenCalled();
-  });
+  ] as const) {
+    it(`answers 400 for ${name}`, async () => {
+      const { controller, repos } = makeController();
+      const result = (await controller.log(asReq({ body }), res)) as JsonResult;
+      assert.equal(result.status, 400);
+      assert.equal(repos.session.load.mock.callCount(), 0);
+    });
+  }
 
   it("still answers 404 for an unknown session", async () => {
     const { controller } = makeController();
     const result = (await controller.log(asReq({ body: { personId: "p1", visitSessions: [{ sessionId: "s1" }] } }), res)) as JsonResult;
-    expect(result.status).toBe(404);
+    assert.equal(result.status, 404);
   });
 });

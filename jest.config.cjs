@@ -1,3 +1,7 @@
+// Directories already migrated to node:test (run by `yarn test:node`); Jest skips them.
+const nodeTestDirs = require('./tests/node-test-modules.json');
+const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 module.exports = {
   preset: 'ts-jest',
   testEnvironment: 'node',
@@ -5,6 +9,11 @@ module.exports = {
   testMatch: [
     '**/__tests__/**/*.ts',
     '**/?(*.)+(spec|test).ts'
+  ],
+  testPathIgnorePatterns: [
+    '/node_modules/',
+    '<rootDir>/src/__tests__/', // shared node:test helpers, not suites
+    ...nodeTestDirs.map((dir) => `<rootDir>/${escape(dir)}/`),
   ],
   transform: {
     '^.+\\.[tj]s$': ['ts-jest', {

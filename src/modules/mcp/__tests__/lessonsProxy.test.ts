@@ -1,11 +1,16 @@
-jest.mock("../../../shared/helpers/Environment.js", () => ({ Environment: { jwtSecret: "test-secret", lessonsApi: "https://api.lessons.test/" } }));
-
-import express from "express";
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, describe, it, mock, type Mock } from "node:test";
+import type express from "express";
 import jwt from "jsonwebtoken";
-import { forwardToLessons, isLessonsPath, signLessonsJwt, McpPrincipal } from "../lessonsProxy.js";
-import { makeApiCallHandler } from "../tools/apiCall.js";
-import { setExpressApp } from "../internalDispatch.js";
-import { getRouteInventory } from "../RouteInventory.js";
+import type { McpPrincipal } from "../lessonsProxy.js";
+import { assertObjectContains } from "../../../__tests__/assertHelpers.js";
+
+mock.module("../../../shared/helpers/Environment.js", { exports: { Environment: { jwtSecret: "test-secret", lessonsApi: "https://api.lessons.test/" } } });
+
+const { forwardToLessons, isLessonsPath, signLessonsJwt } = await import("../lessonsProxy.js");
+const { makeApiCallHandler } = await import("../tools/apiCall.js");
+const { setExpressApp } = await import("../internalDispatch.js");
+const { getRouteInventory } = await import("../RouteInventory.js");
 
 const principal: McpPrincipal = {
   id: "user1",
@@ -19,87 +24,89 @@ const principal: McpPrincipal = {
 
 describe("MCP lessons proxy", () => {
   const realFetch = global.fetch;
-  let fetchMock: jest.Mock;
+  let fetchMock: Mock<(url: string | URL, init?: RequestInit) => Promise<Response>>;
 
   beforeEach(() => {
-    fetchMock = jest.fn(async () => new Response(JSON.stringify([{ id: "c1" }]), { status: 200 }));
-    global.fetch = fetchMock as typeof fetch;
+    fetchMock = mock.fn(async (_url: string | URL, _init?: RequestInit) => new Response(JSON.stringify([{ id: "c1" }]), { status: 200 }));
+    global.fetch = fetchMock as unknown as typeof fetch;
   });
 
   afterEach(() => {
     global.fetch = realFetch;
   });
 
-  it.each([
+  for (const [path, expected] of [
     ["/lessons/classrooms", true],
     ["/Lessons/classrooms", true],
     ["/lessons", true],
     ["/lessonsfake/x", false],
     ["/content/lessons", false]
-  ])("isLessonsPath(%s) is %s", (path, expected) => {
-    expect(isLessonsPath(path)).toBe(expected);
-  });
+  ] as const) {
+    it(`isLessonsPath(${path}) is ${expected}`, () => {
+      assert.equal(isLessonsPath(path), expected);
+    });
+  }
 
   it("signs a short-lived JWT carrying the resolved principal", () => {
     const decoded = jwt.verify(signLessonsJwt(principal), "test-secret") as jwt.JwtPayload;
-    expect(decoded).toMatchObject({ id: "user1", churchId: "church1", personId: "person1", permissions: ["LessonsApi_Schedules__Edit"] });
-    expect(decoded.exp - decoded.iat).toBe(15 * 60);
+    assertObjectContains(decoded, { id: "user1", churchId: "church1", personId: "person1", permissions: ["LessonsApi_Schedules__Edit"] });
+    assert.equal(decoded.exp - decoded.iat, 15 * 60);
   });
 
   it("strips the /lessons prefix and forwards query, body and auth", async () => {
     const result = await forwardToLessons({ method: "POST", path: "/lessons/schedules", query: { a: 1, b: ["x", "y"] }, body: [{ id: "s1" }], principal });
-    const [url, init] = fetchMock.mock.calls[0];
-    expect(String(url)).toBe("https://api.lessons.test/schedules?a=1&b=x&b=y");
-    expect(init.method).toBe("POST");
-    expect(init.body).toBe(JSON.stringify([{ id: "s1" }]));
-    const token = init.headers.Authorization.replace("Bearer ", "");
-    expect((jwt.verify(token, "test-secret") as jwt.JwtPayload).churchId).toBe("church1");
-    expect(result).toEqual({ status: 200, body: [{ id: "c1" }], truncated: false });
+    const [url, init] = fetchMock.mock.calls[0].arguments;
+    assert.equal(String(url), "https://api.lessons.test/schedules?a=1&b=x&b=y");
+    assert.equal(init.method, "POST");
+    assert.equal(init.body, JSON.stringify([{ id: "s1" }]));
+    const token = (init.headers as Record<string, string>).Authorization.replace("Bearer ", "");
+    assert.equal((jwt.verify(token, "test-secret") as jwt.JwtPayload).churchId, "church1");
+    assert.deepEqual(result, { status: 200, body: [{ id: "c1" }], truncated: false });
   });
 
   it("stays on the lessons host whatever the path", async () => {
     await forwardToLessons({ method: "GET", path: "/lessons//evil.example/x", principal });
-    expect(new URL(String(fetchMock.mock.calls[0][0])).host).toBe("api.lessons.test");
+    assert.equal(new URL(String(fetchMock.mock.calls[0].arguments[0])).host, "api.lessons.test");
   });
 
   it("truncates bodies over 64 KB", async () => {
-    fetchMock.mockResolvedValueOnce(new Response("x".repeat(70 * 1024), { status: 200 }));
+    fetchMock.mock.mockImplementationOnce(async () => new Response("x".repeat(70 * 1024), { status: 200 }));
     const result = await forwardToLessons({ method: "GET", path: "/lessons/classrooms", principal });
-    expect(result.truncated).toBe(true);
-    expect((result.body as string).length).toBe(64 * 1024);
+    assert.equal(result.truncated, true);
+    assert.equal((result.body as string).length, 64 * 1024);
   });
 
   it("api_call sends /lessons paths to LessonsApi, not the in-process app", async () => {
-    const inProcess = jest.fn((_req: express.Request, res: express.Response) => res.json({}));
+    const inProcess = mock.fn((_req: express.Request, res: express.Response) => res.json({}));
     const inProcessHandler: (req: express.Request, res: express.Response) => express.Response = inProcess;
     setExpressApp(inProcessHandler as express.Application);
     const handler = makeApiCallHandler(() => "Bearer cak_x.y", () => "", () => principal);
     const result = await handler({ method: "GET", path: "/lessons/classrooms" });
-    expect(inProcess).not.toHaveBeenCalled();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(result.isError).toBe(false);
+    assert.equal(inProcess.mock.callCount(), 0);
+    assert.equal(fetchMock.mock.callCount(), 1);
+    assert.equal(result.isError, false);
   });
 
   it("api_call refuses /lessons paths when the session has no user", async () => {
     const handler = makeApiCallHandler(() => "Bearer x");
     const result = await handler({ method: "GET", path: "/lessons/classrooms" });
-    expect(result.isError).toBe(true);
-    expect(fetchMock).not.toHaveBeenCalled();
+    assert.equal(result.isError, true);
+    assert.equal(fetchMock.mock.callCount(), 0);
   });
 
   it("api_call does not leak forward errors", async () => {
-    fetchMock.mockRejectedValueOnce(new Error("connect ECONNREFUSED 10.0.0.5"));
-    jest.spyOn(console, "error").mockImplementation(() => {});
+    fetchMock.mock.mockImplementationOnce(async () => { throw new Error("connect ECONNREFUSED 10.0.0.5"); });
+    const consoleError = mock.method(console, "error", () => {});
     const handler = makeApiCallHandler(() => "Bearer x", () => "", () => principal);
     const result = await handler({ method: "GET", path: "/lessons/classrooms" });
-    expect(result.isError).toBe(true);
-    expect(result.content[0].text).not.toContain("10.0.0.5");
-    (console.error as jest.Mock).mockRestore();
+    assert.equal(result.isError, true);
+    assert.ok(!result.content[0].text.includes("10.0.0.5"));
+    consoleError.mock.restore();
   });
 
   it("lists LessonsApi routes in the inventory", () => {
     const paths = getRouteInventory().map((r) => r.method + " " + r.path);
-    expect(paths).toContain("GET /lessons/classrooms");
-    expect(paths).toContain("POST /lessons/schedules");
+    assert.ok(paths.includes("GET /lessons/classrooms"));
+    assert.ok(paths.includes("POST /lessons/schedules"));
   });
 });
