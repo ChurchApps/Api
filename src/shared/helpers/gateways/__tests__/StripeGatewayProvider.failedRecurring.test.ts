@@ -1,12 +1,17 @@
-// Override the global stripe automock so the invoice calls can be inspected.
-jest.mock("stripe", () => ({ __esModule: true, default: jest.fn() }));
-// Stub Environment (ESM-only import.meta.url) for ts-jest's commonjs transform.
-jest.mock("../../Environment", () => ({ Environment: { membershipApi: "http://test" } }));
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, describe, it, mock } from "node:test";
+import type { GatewayConfig } from "../IGatewayProvider.js";
+import type { Donation } from "../../../../modules/giving/models/index.js";
+import { assertCalledWith } from "../../../../__tests__/assertHelpers.js";
 
-import Stripe from "stripe";
-import { StripeGatewayProvider } from "../StripeGatewayProvider";
-import { GatewayConfig } from "../IGatewayProvider";
-import type { Donation } from "../../../../modules/giving/models";
+type AnyFn = (...args: any[]) => any; // eslint-disable-line @typescript-eslint/no-explicit-any
+// Mock the stripe constructor so the invoice calls can be inspected.
+const Stripe = mock.fn<AnyFn>();
+mock.module("stripe", { exports: { default: Stripe } });
+// Stub Environment for unit isolation.
+mock.module("../../Environment.js", { exports: { Environment: { membershipApi: "http://test" } } });
+
+const { StripeGatewayProvider } = await import("../StripeGatewayProvider.js");
 
 const config = { privateKey: "sk_test" } as GatewayConfig;
 
@@ -15,22 +20,22 @@ describe("StripeGatewayProvider failed recurring payments", () => {
 
   describe("classifyWebhookEvent", () => {
     it("classifies invoice.payment_failed as a failed donation", () => {
-      expect(provider.classifyWebhookEvent("invoice.payment_failed")).toEqual({ action: "donation", status: "failed" });
+      assert.deepEqual(provider.classifyWebhookEvent("invoice.payment_failed"), { action: "donation", status: "failed" });
     });
 
     it("still classifies invoice.paid as complete so a failed row can be promoted", () => {
-      expect(provider.classifyWebhookEvent("invoice.paid")).toEqual({ action: "donation", status: "complete" });
+      assert.deepEqual(provider.classifyWebhookEvent("invoice.paid"), { action: "donation", status: "complete" });
     });
   });
 
   describe("logDonation on a failed invoice", () => {
     const makeRepos = () => ({
-      customer: { load: jest.fn().mockResolvedValue({ personId: "per1" }) },
-      donationBatch: { getOrCreateCurrent: jest.fn().mockResolvedValue({ id: "batch1" }) },
-      donation: { save: jest.fn().mockImplementation(async (d: Donation) => ({ ...d, id: "don1" })) },
-      fundDonation: { save: jest.fn().mockResolvedValue({}) },
-      subscriptionFunds: { loadForSubscriptionLog: jest.fn().mockResolvedValue([{ id: "f1", amount: 25 }]) },
-      fund: { getOrCreateGeneral: jest.fn().mockResolvedValue({ id: "general" }) }
+      customer: { load: mock.fn(async () => ({ personId: "per1" })) },
+      donationBatch: { getOrCreateCurrent: mock.fn(async () => ({ id: "batch1" })) },
+      donation: { save: mock.fn(async (d: Donation) => ({ ...d, id: "don1" })) },
+      fundDonation: { save: mock.fn(async () => ({})) },
+      subscriptionFunds: { loadForSubscriptionLog: mock.fn(async (_c: string, _s: string) => [{ id: "f1", amount: 25 }]) },
+      fund: { getOrCreateGeneral: mock.fn(async () => ({ id: "general" })) }
     });
 
     it("records the invoice amount due and the subscription's fund split", async () => {
@@ -39,42 +44,42 @@ describe("StripeGatewayProvider failed recurring payments", () => {
 
       await provider.logDonation(config, "ch1", invoice, repos, "failed");
 
-      const saved = repos.donation.save.mock.calls[0][0];
-      expect(saved.status).toEqual("failed");
-      expect(saved.amount).toEqual(25);
-      expect(saved.transactionId).toEqual("in_1");
-      expect(saved.personId).toEqual("per1");
-      expect(repos.subscriptionFunds.loadForSubscriptionLog).toHaveBeenCalledWith("ch1", "sub_1");
-      expect(repos.fund.getOrCreateGeneral).not.toHaveBeenCalled();
+      const saved = repos.donation.save.mock.calls[0].arguments[0];
+      assert.deepEqual(saved.status, "failed");
+      assert.deepEqual(saved.amount, 25);
+      assert.deepEqual(saved.transactionId, "in_1");
+      assert.deepEqual(saved.personId, "per1");
+      assertCalledWith(repos.subscriptionFunds.loadForSubscriptionLog, "ch1", "sub_1");
+      assert.equal(repos.fund.getOrCreateGeneral.mock.callCount(), 0);
     });
   });
 
   describe("retryFailedPayment", () => {
-    let mockStripe: { invoices: { pay: jest.Mock } };
+    let mockStripe: { invoices: { pay: ReturnType<typeof mock.fn<AnyFn>> } };
 
     beforeEach(() => {
-      mockStripe = { invoices: { pay: jest.fn().mockResolvedValue({ id: "in_1", status: "paid" }) } };
-      (Stripe as unknown as jest.Mock).mockImplementation(() => mockStripe);
+      mockStripe = { invoices: { pay: mock.fn<AnyFn>(async () => ({ id: "in_1", status: "paid" })) } };
+      Stripe.mock.mockImplementation(function () { return mockStripe; });
     });
 
-    afterEach(() => jest.clearAllMocks());
+    afterEach(() => Stripe.mock.resetCalls());
 
     it("pays the invoice and reports success", async () => {
       const result = await provider.retryFailedPayment(config, { transactionId: "in_1" });
-      expect(mockStripe.invoices.pay).toHaveBeenCalledWith("in_1");
-      expect(result).toEqual({ success: true });
+      assertCalledWith(mockStripe.invoices.pay, "in_1");
+      assert.deepEqual(result, { success: true });
     });
 
     it("reports the gateway error instead of throwing", async () => {
-      mockStripe.invoices.pay.mockRejectedValue(new Error("Your card was declined."));
+      mockStripe.invoices.pay.mock.mockImplementation(async () => { throw new Error("Your card was declined."); });
       const result = await provider.retryFailedPayment(config, { transactionId: "in_1" });
-      expect(result).toEqual({ success: false, error: "Your card was declined." });
+      assert.deepEqual(result, { success: false, error: "Your card was declined." });
     });
 
     it("refuses ids that are not subscription invoices", async () => {
       const result = await provider.retryFailedPayment(config, { transactionId: "ch_1" });
-      expect(result.success).toBe(false);
-      expect(mockStripe.invoices.pay).not.toHaveBeenCalled();
+      assert.equal(result.success, false);
+      assert.equal(mockStripe.invoices.pay.mock.callCount(), 0);
     });
   });
 });

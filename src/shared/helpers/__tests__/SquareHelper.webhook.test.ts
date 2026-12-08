@@ -1,3 +1,5 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
 import crypto from "crypto";
 import { SquareHelper } from "../SquareHelper.js";
 
@@ -11,23 +13,23 @@ describe("SquareHelper.validateWebhookSignature", () => {
   const key = "whsec_test_key";
 
   it("accepts a valid HMAC-SHA256 signature", () => {
-    expect(SquareHelper.validateWebhookSignature(body, sign(url, body, key, "sha256"), url, key)).toBe(true);
+    assert.equal(SquareHelper.validateWebhookSignature(body, sign(url, body, key, "sha256"), url, key), true);
   });
 
   it("accepts a valid HMAC-SHA1 signature", () => {
-    expect(SquareHelper.validateWebhookSignature(body, sign(url, body, key, "sha1"), url, key)).toBe(true);
+    assert.equal(SquareHelper.validateWebhookSignature(body, sign(url, body, key, "sha1"), url, key), true);
   });
 
   it("rejects an empty signature, key, url, or body", () => {
     const sig = sign(url, body, key, "sha256");
-    expect(SquareHelper.validateWebhookSignature(body, "", url, key)).toBe(false);
-    expect(SquareHelper.validateWebhookSignature(body, sig, url, "")).toBe(false);
-    expect(SquareHelper.validateWebhookSignature(body, sig, "", key)).toBe(false);
-    expect(SquareHelper.validateWebhookSignature("", sig, url, key)).toBe(false);
+    assert.equal(SquareHelper.validateWebhookSignature(body, "", url, key), false);
+    assert.equal(SquareHelper.validateWebhookSignature(body, sig, url, ""), false);
+    assert.equal(SquareHelper.validateWebhookSignature(body, sig, "", key), false);
+    assert.equal(SquareHelper.validateWebhookSignature("", sig, url, key), false);
   });
 
   it("rejects a tampered body", () => {
     const sig = sign(url, body, key, "sha256");
-    expect(SquareHelper.validateWebhookSignature(body + "x", sig, url, key)).toBe(false);
+    assert.equal(SquareHelper.validateWebhookSignature(body + "x", sig, url, key), false);
   });
 });

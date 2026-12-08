@@ -1,36 +1,51 @@
-// Stub repo/db imports so the static import chain doesn't pull in Environment.ts,
-// which uses ESM-only `import.meta.url` and crashes ts-jest's commonjs transform.
-jest.mock("../../../modules/giving/repositories/GatewayRepo", () => ({ GatewayRepo: jest.fn() }));
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, describe, it, mock } from "node:test";
+import type { Gateway } from "../../../modules/giving/models/index.js";
+import { assertCalledWith, assertObjectContains, objectContains } from "../../../__tests__/assertHelpers.js";
 
-import { GatewayService } from "../GatewayService";
-import { GatewayFactory } from "../gateways";
-import { EncryptionHelper } from "@churchapps/apihelper";
-import type { Gateway } from "../../../modules/giving/models";
+type AnyFn = (...args: any[]) => any; // eslint-disable-line @typescript-eslint/no-explicit-any
+
+// Stub repo/db imports so the static import chain doesn't pull in Environment.ts.
+mock.module("../../../modules/giving/repositories/GatewayRepo.js", { exports: { GatewayRepo: mock.fn() } });
 
 // Mock dependencies
-jest.mock("../gateways", () => ({ GatewayFactory: { getProvider: jest.fn() } }));
+const GatewayFactory = { getProvider: mock.fn<AnyFn>() };
+mock.module("../gateways/index.js", { exports: { GatewayFactory } });
 
-jest.mock("@churchapps/apihelper", () => ({ EncryptionHelper: { decrypt: jest.fn((value) => `decrypted_${value}`) } }));
+const EncryptionHelper = { decrypt: mock.fn((value: string) => `decrypted_${value}`) };
+mock.module("@churchapps/apihelper", { exports: { EncryptionHelper } });
+
+const { GatewayService } = await import("../GatewayService.js");
 
 // Mock console.log to capture any unauthorized logging
-const mockConsoleLog = jest.spyOn(console, "log").mockImplementation();
-const mockConsoleError = jest.spyOn(console, "error").mockImplementation();
-const mockConsoleWarn = jest.spyOn(console, "warn").mockImplementation();
-const mockConsoleInfo = jest.spyOn(console, "info").mockImplementation();
-const mockConsoleDebug = jest.spyOn(console, "debug").mockImplementation();
+const mockConsoleLog = mock.method(console, "log", () => {});
+const mockConsoleError = mock.method(console, "error", () => {});
+const mockConsoleWarn = mock.method(console, "warn", () => {});
+const mockConsoleInfo = mock.method(console, "info", () => {});
+const mockConsoleDebug = mock.method(console, "debug", () => {});
+const consoleMocks = [mockConsoleLog, mockConsoleError, mockConsoleWarn, mockConsoleInfo, mockConsoleDebug];
+
+// expect(promise).rejects.toThrow(message): rejects with an error whose message contains `message`.
+const rejectsWith = (promise: Promise<unknown>, message: string) => assert.rejects(promise, (err: Error) => err.message.includes(message));
+// toHaveBeenCalledWith(expect.objectContaining(config), ...rest)
+const assertCalledWithConfig = (fn: { mock: { calls: { arguments: unknown[] }[] } }, config: Record<string, unknown>, ...rest: unknown[]) => {
+  assert.ok(fn.mock.calls.some((c) => c.arguments.length === rest.length + 1 && objectContains(c.arguments[0], config) && rest.every((r, i) => c.arguments[i + 1] === r)), `expected a call with ${JSON.stringify([config, ...rest])}`);
+};
+// toHaveBeenCalledWith(expect.anything(), ...rest)
+const assertCalledWithAnything = (fn: { mock: { calls: { arguments: unknown[] }[] } }, ...rest: unknown[]) => {
+  assert.ok(fn.mock.calls.some((c) => c.arguments.length === rest.length + 1 && c.arguments[0] !== null && c.arguments[0] !== undefined && rest.every((r, i) => c.arguments[i + 1] === r)));
+};
+const assertNoConsole = () => { for (const m of consoleMocks) assert.equal(m.mock.callCount(), 0); };
 
 describe("GatewayService", () => {
   beforeEach(() => {
-    jest.clearAllMocks();
+    // jest.clearAllMocks()
+    for (const m of [...consoleMocks, GatewayFactory.getProvider, EncryptionHelper.decrypt]) m.mock.resetCalls();
   });
 
   afterEach(() => {
     // Reset console mocks after each test
-    mockConsoleLog.mockClear();
-    mockConsoleError.mockClear();
-    mockConsoleWarn.mockClear();
-    mockConsoleInfo.mockClear();
-    mockConsoleDebug.mockClear();
+    for (const m of consoleMocks) m.mock.resetCalls();
   });
 
   describe("getGatewayConfig", () => {
@@ -39,10 +54,10 @@ describe("GatewayService", () => {
 
       const result = GatewayService.getGatewayConfig(mockGateway);
 
-      expect(result).toMatchObject({ publicKey: "public_test_key", privateKey: "decrypted_encrypted_private_key", webhookKey: "decrypted_encrypted_webhook_key", productId: "test_product_id" });
+      assertObjectContains(result, { publicKey: "public_test_key", privateKey: "decrypted_encrypted_private_key", webhookKey: "decrypted_encrypted_webhook_key", productId: "test_product_id" });
 
-      expect(EncryptionHelper.decrypt).toHaveBeenCalledWith("encrypted_private_key");
-      expect(EncryptionHelper.decrypt).toHaveBeenCalledWith("encrypted_webhook_key");
+      assertCalledWith(EncryptionHelper.decrypt, "encrypted_private_key");
+      assertCalledWith(EncryptionHelper.decrypt, "encrypted_webhook_key");
     });
 
     it("should not log any sensitive information", () => {
@@ -51,11 +66,7 @@ describe("GatewayService", () => {
       GatewayService.getGatewayConfig(mockGateway);
 
       // Verify no console logging occurred
-      expect(mockConsoleLog).not.toHaveBeenCalled();
-      expect(mockConsoleError).not.toHaveBeenCalled();
-      expect(mockConsoleWarn).not.toHaveBeenCalled();
-      expect(mockConsoleInfo).not.toHaveBeenCalled();
-      expect(mockConsoleDebug).not.toHaveBeenCalled();
+      assertNoConsole();
     });
 
     it("should not log private keys, secrets, or configuration objects", () => {
@@ -70,96 +81,79 @@ describe("GatewayService", () => {
         ...mockConsoleWarn.mock.calls,
         ...mockConsoleInfo.mock.calls,
         ...mockConsoleDebug.mock.calls
-      ];
+      ].map((c) => c.arguments);
 
       // Check that no console calls contain sensitive information
       allConsoleCalls.forEach(call => {
         const callString = call.join(" ");
-        expect(callString).not.toContain("secret_private_key");
-        expect(callString).not.toContain("secret_webhook_key");
-        expect(callString).not.toContain("decrypted_");
-        expect(callString.toLowerCase()).not.toContain("privatekey");
-        expect(callString.toLowerCase()).not.toContain("webhookkey");
-        expect(callString.toLowerCase()).not.toContain("config");
+        assert.ok(!callString.includes("secret_private_key"));
+        assert.ok(!callString.includes("secret_webhook_key"));
+        assert.ok(!callString.includes("decrypted_"));
+        assert.ok(!callString.toLowerCase().includes("privatekey"));
+        assert.ok(!callString.toLowerCase().includes("webhookkey"));
+        assert.ok(!callString.toLowerCase().includes("config"));
       });
     });
   });
 
   describe("deleteWebhooks", () => {
     it("should call provider deleteWebhooksByChurchId without logging sensitive data", async () => {
-      const mockProvider = { deleteWebhooksByChurchId: jest.fn().mockResolvedValue(undefined) };
+      const mockProvider = { deleteWebhooksByChurchId: mock.fn(async (..._args: unknown[]) => undefined) };
 
-      (GatewayFactory.getProvider as jest.Mock).mockReturnValue(mockProvider);
+      GatewayFactory.getProvider.mock.mockImplementation(() => mockProvider);
 
       const mockGateway = { provider: "stripe", publicKey: "public_key", privateKey: "encrypted_private_key", webhookKey: "encrypted_webhook_key", productId: "product_id" };
 
       await GatewayService.deleteWebhooks(mockGateway, "church123");
 
-      expect(mockProvider.deleteWebhooksByChurchId).toHaveBeenCalledWith(
-        expect.objectContaining({ publicKey: "public_key", privateKey: "decrypted_encrypted_private_key", webhookKey: "decrypted_encrypted_webhook_key", productId: "product_id" }),
-        "church123"
-      );
+      assertCalledWithConfig(mockProvider.deleteWebhooksByChurchId, { publicKey: "public_key", privateKey: "decrypted_encrypted_private_key", webhookKey: "decrypted_encrypted_webhook_key", productId: "product_id" }, "church123");
 
       // Verify no console logging occurred
-      expect(mockConsoleLog).not.toHaveBeenCalled();
-      expect(mockConsoleError).not.toHaveBeenCalled();
-      expect(mockConsoleWarn).not.toHaveBeenCalled();
-      expect(mockConsoleInfo).not.toHaveBeenCalled();
-      expect(mockConsoleDebug).not.toHaveBeenCalled();
+      assertNoConsole();
     });
   });
 
   describe("pauseSubscription / resumeSubscription", () => {
     it("should call provider pauseSubscription with the resolved config and subscriptionId", async () => {
-      const mockProvider = { pauseSubscription: jest.fn().mockResolvedValue(undefined) };
-      (GatewayFactory.getProvider as jest.Mock).mockReturnValue(mockProvider);
+      const mockProvider = { pauseSubscription: mock.fn(async (..._args: unknown[]) => undefined) };
+      GatewayFactory.getProvider.mock.mockImplementation(() => mockProvider);
       const mockGateway = { provider: "stripe", publicKey: "public_key", privateKey: "encrypted_private_key", webhookKey: "encrypted_webhook_key", productId: "product_id" };
 
       await GatewayService.pauseSubscription(mockGateway, "sub_123");
 
-      expect(mockProvider.pauseSubscription).toHaveBeenCalledWith(
-        expect.objectContaining({ publicKey: "public_key", privateKey: "decrypted_encrypted_private_key" }),
-        "sub_123"
-      );
+      assertCalledWithConfig(mockProvider.pauseSubscription, { publicKey: "public_key", privateKey: "decrypted_encrypted_private_key" }, "sub_123");
     });
 
     it("should call provider resumeSubscription with the resolved config and subscriptionId", async () => {
-      const mockProvider = { resumeSubscription: jest.fn().mockResolvedValue(undefined) };
-      (GatewayFactory.getProvider as jest.Mock).mockReturnValue(mockProvider);
+      const mockProvider = { resumeSubscription: mock.fn(async (..._args: unknown[]) => undefined) };
+      GatewayFactory.getProvider.mock.mockImplementation(() => mockProvider);
       const mockGateway = { provider: "stripe", publicKey: "public_key", privateKey: "encrypted_private_key", webhookKey: "encrypted_webhook_key", productId: "product_id" };
 
       await GatewayService.resumeSubscription(mockGateway, "sub_123");
 
-      expect(mockProvider.resumeSubscription).toHaveBeenCalledWith(
-        expect.objectContaining({ publicKey: "public_key", privateKey: "decrypted_encrypted_private_key" }),
-        "sub_123"
-      );
+      assertCalledWithConfig(mockProvider.resumeSubscription, { publicKey: "public_key", privateKey: "decrypted_encrypted_private_key" }, "sub_123");
     });
 
     it("should propagate a provider's not-supported error", async () => {
-      const mockProvider = { pauseSubscription: jest.fn().mockRejectedValue(new Error("PayPal does not support subscription pausing")) };
-      (GatewayFactory.getProvider as jest.Mock).mockReturnValue(mockProvider);
+      const mockProvider = { pauseSubscription: mock.fn(async () => { throw new Error("PayPal does not support subscription pausing"); }) };
+      GatewayFactory.getProvider.mock.mockImplementation(() => mockProvider);
       const mockGateway = { provider: "paypal", publicKey: "public_key", privateKey: "encrypted_private_key" };
 
-      await expect(GatewayService.pauseSubscription(mockGateway, "sub_123")).rejects.toThrow("PayPal does not support subscription pausing");
+      await rejectsWith(GatewayService.pauseSubscription(mockGateway, "sub_123"), "PayPal does not support subscription pausing");
     });
   });
 
   describe("getGatewayForChurch", () => {
-    const createRepo = (gateways: Gateway[]) => ({ loadAll: jest.fn().mockResolvedValue(gateways) });
+    const createRepo = (gateways: Gateway[]) => ({ loadAll: mock.fn(async (..._args: unknown[]) => gateways) });
 
     it("should throw when churchId is missing", async () => {
       const repo = createRepo([]);
-      await expect(GatewayService.getGatewayForChurch("", {}, repo)).rejects.toThrow(
-        "churchId is required"
-      );
+      await rejectsWith(GatewayService.getGatewayForChurch("", {}, repo), "churchId is required");
     });
 
     it("should throw when no gateways are configured", async () => {
       const repo = createRepo([]);
-      await expect(GatewayService.getGatewayForChurch("church1", {}, repo)).rejects.toThrow(
-        "No payment gateway configured"
-      );
+      await rejectsWith(GatewayService.getGatewayForChurch("church1", {}, repo), "No payment gateway configured");
     });
 
     it("should return gateway by ID when gatewayId is provided", async () => {
@@ -175,16 +169,14 @@ describe("GatewayService", () => {
         repo
       );
 
-      expect(result).toMatchObject({ id: "gateway2", provider: "paypal", environment: "production" });
-      expect(result.settings).toEqual({ webhookEnabled: false });
+      assertObjectContains(result, { id: "gateway2", provider: "paypal", environment: "production" });
+      assert.deepEqual(result.settings, { webhookEnabled: false });
     });
 
     it("should throw when gatewayId is provided but not found", async () => {
       const repo = createRepo([{ id: "gateway1", provider: "stripe", environment: "test" }]);
 
-      await expect(
-        GatewayService.getGatewayForChurch("church1", { gatewayId: "missing" }, repo)
-      ).rejects.toThrow("Gateway missing is not configured");
+      await rejectsWith(GatewayService.getGatewayForChurch("church1", { gatewayId: "missing" }, repo), "Gateway missing is not configured");
     });
 
     it("should return gateway by provider with environment preference", async () => {
@@ -196,7 +188,7 @@ describe("GatewayService", () => {
 
       const result = await GatewayService.getGatewayForChurch("church1", { provider: "stripe" }, repo);
 
-      expect(result).toMatchObject({ id: "gateway2", provider: "stripe", environment: "production" });
+      assertObjectContains(result, { id: "gateway2", provider: "stripe", environment: "production" });
     });
 
     it("should throw when multiple gateways exist for the requested provider", async () => {
@@ -206,9 +198,7 @@ describe("GatewayService", () => {
       ];
       const repo = createRepo(gateways);
 
-      await expect(
-        GatewayService.getGatewayForChurch("church1", { provider: "stripe" }, repo)
-      ).rejects.toThrow("Multiple stripe payment gateways");
+      await rejectsWith(GatewayService.getGatewayForChurch("church1", { provider: "stripe" }, repo), "Multiple stripe payment gateways");
     });
 
     it("should treat provider lookups case insensitively", async () => {
@@ -216,15 +206,13 @@ describe("GatewayService", () => {
       const repo = createRepo(gateways);
 
       const result = await GatewayService.getGatewayForChurch("church1", { provider: "stripe" }, repo);
-      expect(result).toMatchObject({ id: "gateway1", provider: "Stripe" });
+      assertObjectContains(result, { id: "gateway1", provider: "Stripe" });
     });
 
     it("should throw when provider is provided but not found", async () => {
       const repo = createRepo([{ id: "gateway1", provider: "stripe", environment: "test" }]);
 
-      await expect(
-        GatewayService.getGatewayForChurch("church1", { provider: "square" }, repo)
-      ).rejects.toThrow("No square gateway configured");
+      await rejectsWith(GatewayService.getGatewayForChurch("church1", { provider: "square" }, repo), "No square gateway configured");
     });
 
     it("should prefer production environment by default", async () => {
@@ -235,7 +223,7 @@ describe("GatewayService", () => {
       const repo = createRepo(gateways);
 
       const result = await GatewayService.getGatewayForChurch("church1", {}, repo);
-      expect(result).toMatchObject({ id: "gateway2", provider: "paypal" });
+      assertObjectContains(result, { id: "gateway2", provider: "paypal" });
     });
 
     it("should throw when multiple gateways share the same priority environment", async () => {
@@ -245,9 +233,7 @@ describe("GatewayService", () => {
       ];
       const repo = createRepo(gateways);
 
-      await expect(GatewayService.getGatewayForChurch("church1", {}, repo)).rejects.toThrow(
-        "Multiple payment gateways"
-      );
+      await rejectsWith(GatewayService.getGatewayForChurch("church1", {}, repo), "Multiple payment gateways");
     });
   });
 
@@ -255,84 +241,84 @@ describe("GatewayService", () => {
     // Capability data lives on each provider class; this only verifies delegation.
     it("returns the registered provider's capabilities", () => {
       const capabilities = { supportsVault: true, supportsOrders: true };
-      (GatewayFactory.getProvider as jest.Mock).mockReturnValue({ capabilities });
+      GatewayFactory.getProvider.mock.mockImplementation(() => ({ capabilities }));
 
-      expect(GatewayService.getProviderCapabilities("stripe")).toBe(capabilities);
-      expect(GatewayFactory.getProvider).toHaveBeenCalledWith("stripe");
+      assert.equal(GatewayService.getProviderCapabilities("stripe"), capabilities);
+      assertCalledWith(GatewayFactory.getProvider, "stripe");
     });
 
     it("accepts a gateway object and resolves by its provider name", () => {
       const capabilities = { supportsOrders: true };
-      (GatewayFactory.getProvider as jest.Mock).mockReturnValue({ capabilities });
+      GatewayFactory.getProvider.mock.mockImplementation(() => ({ capabilities }));
 
-      expect(GatewayService.getProviderCapabilities({ provider: "PayPal" })).toBe(capabilities);
-      expect(GatewayFactory.getProvider).toHaveBeenCalledWith("PayPal");
+      assert.equal(GatewayService.getProviderCapabilities({ provider: "PayPal" }), capabilities);
+      assertCalledWith(GatewayFactory.getProvider, "PayPal");
     });
 
     it("should return null for unknown provider", () => {
-      (GatewayFactory.getProvider as jest.Mock).mockImplementation(() => {
+      GatewayFactory.getProvider.mock.mockImplementation(() => {
         throw new Error("Unsupported payment gateway: unknown");
       });
-      expect(GatewayService.getProviderCapabilities("unknown")).toBeNull();
+      assert.equal(GatewayService.getProviderCapabilities("unknown"), null);
     });
 
     it("should return null for empty provider", () => {
-      expect(GatewayService.getProviderCapabilities("")).toBeNull();
+      assert.equal(GatewayService.getProviderCapabilities(""), null);
     });
   });
   describe("validateSettings", () => {
     it("should return null when gateway has no settings", () => {
       const gateway = { provider: "stripe" };
       const result = GatewayService.validateSettings(gateway);
-      expect(result).toBeNull();
+      assert.equal(result, null);
     });
 
     it("should return null when gateway settings is null", () => {
       const gateway = { provider: "stripe", settings: null };
       const result = GatewayService.validateSettings(gateway);
-      expect(result).toBeNull();
+      assert.equal(result, null);
     });
 
     it("should validate stripe settings correctly", () => {
       const gateway = { provider: "stripe", settings: { webhookEnabled: true, testMode: false, statementDescriptor: "CHURCH DONATION", paymentMethodTypes: ["card", "ach_debit"] } };
 
       const result = GatewayService.validateSettings(gateway);
-      expect(result).toEqual({ webhookEnabled: true, testMode: false, statementDescriptor: "CHURCH DONATION", paymentMethodTypes: ["card", "ach_debit"] });
+      assert.deepEqual(result, { webhookEnabled: true, testMode: false, statementDescriptor: "CHURCH DONATION", paymentMethodTypes: ["card", "ach_debit"] });
     });
 
     it("should validate paypal settings correctly", () => {
       const gateway = { provider: "paypal", settings: { webhookEnabled: true, brandName: "My Church", landingPage: "LOGIN", userAction: "PAY_NOW" } };
 
       const result = GatewayService.validateSettings(gateway);
-      expect(result).toEqual({ webhookEnabled: true, brandName: "My Church", landingPage: "LOGIN", userAction: "PAY_NOW" });
+      assert.deepEqual(result, { webhookEnabled: true, brandName: "My Church", landingPage: "LOGIN", userAction: "PAY_NOW" });
     });
 
     it("should validate square settings correctly", () => {
       const gateway = { provider: "square", settings: { webhookEnabled: false, locationId: "loc123", applicationId: "app456" } };
 
       const result = GatewayService.validateSettings(gateway);
-      expect(result).toEqual({ webhookEnabled: false, locationId: "loc123", applicationId: "app456" });
+      assert.deepEqual(result, { webhookEnabled: false, locationId: "loc123", applicationId: "app456" });
     });
 
     it("should validate epaymints settings correctly", () => {
       const gateway = { provider: "epaymints", settings: { merchantId: "merchant123", terminalId: "term456", testMode: true } };
 
       const result = GatewayService.validateSettings(gateway);
-      expect(result).toEqual({ merchantId: "merchant123", terminalId: "term456", testMode: true });
+      assert.deepEqual(result, { merchantId: "merchant123", terminalId: "term456", testMode: true });
     });
 
     it("should return null for unknown provider", () => {
       const gateway = { provider: "unknown", settings: { webhookEnabled: true } };
 
       const result = GatewayService.validateSettings(gateway);
-      expect(result).toBeNull();
+      assert.equal(result, null);
     });
 
     it("should handle provider names case insensitively", () => {
       const gateway = { provider: "STRIPE", settings: { webhookEnabled: true } };
 
       const result = GatewayService.validateSettings(gateway);
-      expect(result).toEqual({ webhookEnabled: true });
+      assert.deepEqual(result, { webhookEnabled: true });
     });
 
     it("should not log any sensitive information during validation", () => {
@@ -341,11 +327,7 @@ describe("GatewayService", () => {
       GatewayService.validateSettings(gateway);
 
       // Verify no console logging occurred
-      expect(mockConsoleLog).not.toHaveBeenCalled();
-      expect(mockConsoleError).not.toHaveBeenCalled();
-      expect(mockConsoleWarn).not.toHaveBeenCalled();
-      expect(mockConsoleInfo).not.toHaveBeenCalled();
-      expect(mockConsoleDebug).not.toHaveBeenCalled();
+      assertNoConsole();
     });
   });
 
@@ -353,25 +335,25 @@ describe("GatewayService", () => {
     const gateway = { id: "GAT1", churchId: "CHU1", provider: "kingdomfunding", privateKey: "k" } as Gateway;
 
     it("uses the provider's own lookup when it has one", async () => {
-      const activeSubscriptionIdsUsingMethod = jest.fn().mockResolvedValue(["sub_1"]);
-      (GatewayFactory.getProvider as jest.Mock).mockReturnValue({ activeSubscriptionIdsUsingMethod });
-      expect(await GatewayService.activeSubscriptionIdsUsingMethod(gateway, "pm_1", "cus_1")).toEqual(["sub_1"]);
-      expect(activeSubscriptionIdsUsingMethod).toHaveBeenCalledWith(expect.anything(), "pm_1", "cus_1");
+      const activeSubscriptionIdsUsingMethod = mock.fn(async (..._args: unknown[]) => ["sub_1"]);
+      GatewayFactory.getProvider.mock.mockImplementation(() => ({ activeSubscriptionIdsUsingMethod }));
+      assert.deepEqual(await GatewayService.activeSubscriptionIdsUsingMethod(gateway, "pm_1", "cus_1"), ["sub_1"]);
+      assertCalledWithAnything(activeSubscriptionIdsUsingMethod, "pm_1", "cus_1");
     });
 
     it("otherwise matches the customer's listed recurring gifts by default_payment_method", async () => {
-      const listNormalizedSubscriptions = jest.fn().mockResolvedValue([
+      const listNormalizedSubscriptions = mock.fn(async (..._args: unknown[]) => [
         { id: "s1", default_payment_method: "123" },
         { id: "s2", default_payment_method: "456" }
       ]);
-      (GatewayFactory.getProvider as jest.Mock).mockReturnValue({ listNormalizedSubscriptions });
-      expect(await GatewayService.activeSubscriptionIdsUsingMethod(gateway, "123", "cus_1")).toEqual(["s1"]);
-      expect(listNormalizedSubscriptions).toHaveBeenCalledWith(expect.anything(), "cus_1");
+      GatewayFactory.getProvider.mock.mockImplementation(() => ({ listNormalizedSubscriptions }));
+      assert.deepEqual(await GatewayService.activeSubscriptionIdsUsingMethod(gateway, "123", "cus_1"), ["s1"]);
+      assertCalledWithAnything(listNormalizedSubscriptions, "cus_1");
     });
 
     it("returns null when the provider can't list recurring gifts", async () => {
-      (GatewayFactory.getProvider as jest.Mock).mockReturnValue({});
-      expect(await GatewayService.activeSubscriptionIdsUsingMethod(gateway, "pm_1", "cus_1")).toBeNull();
+      GatewayFactory.getProvider.mock.mockImplementation(() => ({}));
+      assert.equal(await GatewayService.activeSubscriptionIdsUsingMethod(gateway, "pm_1", "cus_1"), null);
     });
   });
 });

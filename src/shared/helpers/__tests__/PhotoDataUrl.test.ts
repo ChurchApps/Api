@@ -1,3 +1,5 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
 import { PhotoDataUrl } from "../PhotoDataUrl.js";
 
 const dataUrl = (type: string, bytes: Buffer) => "data:image/" + type + ";base64," + bytes.toString("base64");
@@ -7,26 +9,26 @@ const WEBP = Buffer.concat([Buffer.from("RIFF"), Buffer.from("24000000", "hex"),
 
 describe("PhotoDataUrl.isAcceptable", () => {
   it("accepts real png, jpeg and webp bytes", () => {
-    expect(PhotoDataUrl.isAcceptable(dataUrl("png", PNG), true)).toBe(true);
-    expect(PhotoDataUrl.isAcceptable(dataUrl("png", PNG))).toBe(true);
-    expect(PhotoDataUrl.isAcceptable(dataUrl("jpeg", JPEG))).toBe(true);
-    expect(PhotoDataUrl.isAcceptable(dataUrl("JPG", JPEG))).toBe(true);
-    expect(PhotoDataUrl.isAcceptable(dataUrl("webp", WEBP))).toBe(true);
+    assert.equal(PhotoDataUrl.isAcceptable(dataUrl("png", PNG), true), true);
+    assert.equal(PhotoDataUrl.isAcceptable(dataUrl("png", PNG)), true);
+    assert.equal(PhotoDataUrl.isAcceptable(dataUrl("jpeg", JPEG)), true);
+    assert.equal(PhotoDataUrl.isAcceptable(dataUrl("JPG", JPEG)), true);
+    assert.equal(PhotoDataUrl.isAcceptable(dataUrl("webp", WEBP)), true);
   });
 
   it("refuses bytes that are not the image type the data url names", () => {
-    expect(PhotoDataUrl.isAcceptable(dataUrl("png", Buffer.from("<html><script>x</script></html>")), true)).toBe(false);
-    expect(PhotoDataUrl.isAcceptable(dataUrl("png", Buffer.from("PK\u0003\u0004 zip archive bytes")))).toBe(false);
-    expect(PhotoDataUrl.isAcceptable(dataUrl("jpeg", PNG))).toBe(false);
-    expect(PhotoDataUrl.isAcceptable(dataUrl("webp", JPEG))).toBe(false);
-    expect(PhotoDataUrl.isAcceptable("data:image/png;base64,", true)).toBe(false);
+    assert.equal(PhotoDataUrl.isAcceptable(dataUrl("png", Buffer.from("<html><script>x</script></html>")), true), false);
+    assert.equal(PhotoDataUrl.isAcceptable(dataUrl("png", Buffer.from("PK\u0003\u0004 zip archive bytes"))), false);
+    assert.equal(PhotoDataUrl.isAcceptable(dataUrl("jpeg", PNG)), false);
+    assert.equal(PhotoDataUrl.isAcceptable(dataUrl("webp", JPEG)), false);
+    assert.equal(PhotoDataUrl.isAcceptable("data:image/png;base64,", true), false);
   });
 
   it("keeps the type and size limits", () => {
-    expect(PhotoDataUrl.isAcceptable(dataUrl("jpeg", JPEG), true)).toBe(false);
-    expect(PhotoDataUrl.isAcceptable("data:text/html;base64,PHNjcmlwdD4=")).toBe(false);
-    expect(PhotoDataUrl.isAcceptable(undefined)).toBe(false);
+    assert.equal(PhotoDataUrl.isAcceptable(dataUrl("jpeg", JPEG), true), false);
+    assert.equal(PhotoDataUrl.isAcceptable("data:text/html;base64,PHNjcmlwdD4="), false);
+    assert.equal(PhotoDataUrl.isAcceptable(undefined), false);
     const huge = Buffer.concat([PNG, Buffer.alloc(6 * 1024 * 1024)]);
-    expect(PhotoDataUrl.isAcceptable(dataUrl("png", huge), true)).toBe(false);
+    assert.equal(PhotoDataUrl.isAcceptable(dataUrl("png", huge), true), false);
   });
 });

@@ -1,11 +1,16 @@
 // Verifies BatchUndoHelper: batch round-trip, conflict guard, op-marker safety,
 // multi-touch grouping, and the groupMember onUndo hook.
+import assert from "node:assert/strict";
+import { beforeEach, describe, it, mock } from "node:test";
+import { assertObjectContains } from "../../../__tests__/assertHelpers.js";
 
-jest.mock("@churchapps/apihelper", () => ({
-  CustomBaseController: class {},
-  AuthenticatedUser: class {},
-  UniqueIdHelper: { shortId: () => "gen" + Math.random().toString(36).slice(2, 8) }
-}));
+mock.module("@churchapps/apihelper", {
+  exports: {
+    CustomBaseController: class {},
+    AuthenticatedUser: class {},
+    UniqueIdHelper: { shortId: () => "gen" + Math.random().toString(36).slice(2, 8) }
+  }
+});
 
 // In-memory Kysely stand-in operating on a shared table store.
 type Row = Record<string, unknown>;
@@ -59,11 +64,11 @@ const fakeDb = {
   updateTable: (t: string) => builder(t, "update"),
   insertInto: (t: string) => builder(t, "insert")
 };
-jest.mock("../KyselyPool.js", () => ({ KyselyPool: { getDb: () => fakeDb } }));
+mock.module("../KyselyPool.js", { exports: { KyselyPool: { getDb: () => fakeDb } } });
 
 import type { AuditLogRepo, GroupMemberHistoryRepo, GroupMemberRepo, Repos as MembershipRepos } from "../../../modules/membership/repositories/index.js";
 import type { AuditLog, GroupMember } from "../../../modules/membership/models/index.js";
-import { BatchUndoHelper } from "../BatchUndoHelper.js";
+const { BatchUndoHelper } = await import("../BatchUndoHelper.js");
 
 interface ConflictCall { entityId: string; after: Date }
 interface ExtraRepos {
@@ -108,15 +113,15 @@ describe("BatchUndoHelper round-trip", () => {
     ];
     const result = await BatchUndoHelper.undo(repos(rows), "ch1", { id: "b1" }, "u1");
 
-    expect(result.restored).toBe(3);
-    expect(result.skippedConflicts).toHaveLength(0);
-    expect(result.failed).toHaveLength(0);
-    expect(result.status).toBe("undone");
+    assert.equal(result.restored, 3);
+    assert.equal(result.skippedConflicts.length, 0);
+    assert.equal(result.failed.length, 0);
+    assert.equal(result.status, "undone");
 
-    expect(store.people).toHaveLength(2);
-    expect(store.people.find((p) => p.id === "p1")).toMatchObject({ firstName: "Alice", removed: false });
-    expect(store.people.find((p) => p.id === "p3")).toMatchObject({ firstName: "Carol", removed: false });
-    expect(store.people.find((p) => p.id === "p2")).toBeUndefined();
+    assert.equal(store.people.length, 2);
+    assertObjectContains(store.people.find((p) => p.id === "p1"), { firstName: "Alice", removed: false });
+    assertObjectContains(store.people.find((p) => p.id === "p3"), { firstName: "Carol", removed: false });
+    assert.equal(store.people.find((p) => p.id === "p2"), undefined);
   });
 
   it("skips + reports a row whose entity was modified after the batch", async () => {
@@ -127,10 +132,10 @@ describe("BatchUndoHelper round-trip", () => {
     ];
     const result = await BatchUndoHelper.undo(repos(rows, ["p3"]), "ch1", { id: "b1" }, "u1");
 
-    expect(result.restored).toBe(2);
-    expect(result.skippedConflicts).toEqual([{ entityType: "person", entityId: "p3" }]);
-    expect(result.status).toBe("partial");
-    expect(store.people.find((p) => p.id === "p3")).toMatchObject({ removed: true });
+    assert.equal(result.restored, 2);
+    assert.deepEqual(result.skippedConflicts, [{ entityType: "person", entityId: "p3" }]);
+    assert.equal(result.status, "partial");
+    assertObjectContains(store.people.find((p) => p.id === "p3"), { removed: true });
   });
 });
 
@@ -140,10 +145,10 @@ describe("BatchUndoHelper op-marker safety", () => {
     const rows = [auditRow({ entityType: "person", action: "person_saved", entityId: "p1", details: JSON.stringify({ before: null, after: { firstName: "Alicia" } }) }, 1)];
     const result = await BatchUndoHelper.undo(repos(rows), "ch1", { id: "b1" }, "u1");
 
-    expect(result.restored).toBe(0);
-    expect(result.failed).toEqual([{ entityType: "person", entityId: "p1", reason: "no before-image" }]);
-    expect(result.status).toBe("partial");
-    expect(store.people).toHaveLength(1);
+    assert.equal(result.restored, 0);
+    assert.deepEqual(result.failed, [{ entityType: "person", entityId: "p1", reason: "no before-image" }]);
+    assert.equal(result.status, "partial");
+    assert.equal(store.people.length, 1);
   });
 });
 
@@ -157,14 +162,14 @@ describe("BatchUndoHelper multi-touch entities", () => {
     const r = repos(rows);
     const result = await BatchUndoHelper.undo(r, "ch1", { id: "b1" }, "u1");
 
-    expect(result.restored).toBe(1);
-    expect(result.skippedConflicts).toHaveLength(0);
-    expect(result.status).toBe("undone");
-    expect(store.people).toHaveLength(1);
-    expect(store.people[0]).toMatchObject({ firstName: "Alice" });
+    assert.equal(result.restored, 1);
+    assert.equal(result.skippedConflicts.length, 0);
+    assert.equal(result.status, "undone");
+    assert.equal(store.people.length, 1);
+    assertObjectContains(store.people[0], { firstName: "Alice" });
     // conflict guard runs once per entity, against the LATEST touch's created time.
-    expect(r.__conflictCalls).toHaveLength(1);
-    expect(r.__conflictCalls[0].after).toEqual(rows[1].created);
+    assert.equal(r.__conflictCalls.length, 1);
+    assert.deepEqual(r.__conflictCalls[0].after, rows[1].created);
   });
 
   it("deletes an entity created then updated in the same batch", async () => {
@@ -175,9 +180,9 @@ describe("BatchUndoHelper multi-touch entities", () => {
     ];
     const result = await BatchUndoHelper.undo(repos(rows), "ch1", { id: "b1" }, "u1");
 
-    expect(result.restored).toBe(1);
-    expect(result.status).toBe("undone");
-    expect(store.people).toHaveLength(0);
+    assert.equal(result.restored, 1);
+    assert.equal(result.status, "undone");
+    assert.equal(store.people.length, 0);
   });
 
   it("restores via insert an entity updated then hard-deleted in the same batch", async () => {
@@ -188,10 +193,10 @@ describe("BatchUndoHelper multi-touch entities", () => {
     ];
     const result = await BatchUndoHelper.undo(repos(rows), "ch1", { id: "b1" }, "u1");
 
-    expect(result.restored).toBe(1);
-    expect(result.status).toBe("undone");
-    expect(store.people).toHaveLength(1);
-    expect(store.people[0]).toMatchObject({ id: "p1", firstName: "Alice", removed: false });
+    assert.equal(result.restored, 1);
+    assert.equal(result.status, "undone");
+    assert.equal(store.people.length, 1);
+    assertObjectContains(store.people[0], { id: "p1", firstName: "Alice", removed: false });
   });
 });
 
@@ -204,8 +209,8 @@ describe("BatchUndoHelper groupMember onUndo hook", () => {
       { groupMemberHistory: { log: async (_c: string, g: string, p: string, a: string) => { history.push({ g, p, a }); } }, groupMember: { save: async () => ({}) } }
     );
     const result = await BatchUndoHelper.undo(r, "ch1", { id: "b1" }, "u1");
-    expect(result.restored).toBe(1);
-    expect(history).toEqual([{ g: "grp1", p: "per1", a: "left" }]);
+    assert.equal(result.restored, 1);
+    assert.deepEqual(history, [{ g: "grp1", p: "per1", a: "left" }]);
   });
 
   it("re-adds the member + writes 'joined' when undoing a remove", async () => {
@@ -217,8 +222,8 @@ describe("BatchUndoHelper groupMember onUndo hook", () => {
       { groupMemberHistory: { log: async (_c: string, g: string, p: string, a: string) => { history.push({ g, p, a }); } }, groupMember: { save: async (m: GroupMember) => { saved.push(m); return m; } } }
     );
     const result = await BatchUndoHelper.undo(r, "ch1", { id: "b1" }, "u1");
-    expect(result.restored).toBe(1);
-    expect(saved).toEqual([{ churchId: "ch1", groupId: "grp1", personId: "per1", leader: false }]);
-    expect(history).toEqual([{ g: "grp1", p: "per1", a: "joined" }]);
+    assert.equal(result.restored, 1);
+    assert.deepEqual(saved, [{ churchId: "ch1", groupId: "grp1", personId: "per1", leader: false }]);
+    assert.deepEqual(history, [{ g: "grp1", p: "per1", a: "joined" }]);
   });
 });

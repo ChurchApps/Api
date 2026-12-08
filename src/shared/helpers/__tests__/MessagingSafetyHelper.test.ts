@@ -1,3 +1,5 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
 import { MessagingSafetyHelper } from "../MessagingSafetyHelper.js";
 
 const yearsAgo = (years: number, offsetDays = 0) => {
@@ -10,81 +12,81 @@ const yearsAgo = (years: number, offsetDays = 0) => {
 describe("MessagingSafetyHelper", () => {
   describe("parseMinimumAge", () => {
     it("defaults to 18 when unset", () => {
-      expect(MessagingSafetyHelper.parseMinimumAge(null)).toBe(18);
-      expect(MessagingSafetyHelper.parseMinimumAge("")).toBe(18);
-      expect(MessagingSafetyHelper.parseMinimumAge("  ")).toBe(18);
-      expect(MessagingSafetyHelper.parseMinimumAge("garbage")).toBe(18);
+      assert.equal(MessagingSafetyHelper.parseMinimumAge(null), 18);
+      assert.equal(MessagingSafetyHelper.parseMinimumAge(""), 18);
+      assert.equal(MessagingSafetyHelper.parseMinimumAge("  "), 18);
+      assert.equal(MessagingSafetyHelper.parseMinimumAge("garbage"), 18);
     });
 
     it("parses configured values", () => {
-      expect(MessagingSafetyHelper.parseMinimumAge("0")).toBe(0);
-      expect(MessagingSafetyHelper.parseMinimumAge("13")).toBe(13);
-      expect(MessagingSafetyHelper.parseMinimumAge("18")).toBe(18);
+      assert.equal(MessagingSafetyHelper.parseMinimumAge("0"), 0);
+      assert.equal(MessagingSafetyHelper.parseMinimumAge("13"), 13);
+      assert.equal(MessagingSafetyHelper.parseMinimumAge("18"), 18);
     });
 
     it("clamps negatives to 0", () => {
-      expect(MessagingSafetyHelper.parseMinimumAge("-5")).toBe(0);
+      assert.equal(MessagingSafetyHelper.parseMinimumAge("-5"), 0);
     });
   });
 
   describe("isRestricted", () => {
     it("never restricts when disabled or person unknown", () => {
-      expect(MessagingSafetyHelper.isRestricted({ birthDate: yearsAgo(5) }, 0)).toBe(false);
-      expect(MessagingSafetyHelper.isRestricted(null, 18)).toBe(false);
+      assert.equal(MessagingSafetyHelper.isRestricted({ birthDate: yearsAgo(5) }, 0), false);
+      assert.equal(MessagingSafetyHelper.isRestricted(null, 18), false);
     });
 
     it("restricts by age from birthDate", () => {
-      expect(MessagingSafetyHelper.isRestricted({ birthDate: yearsAgo(12) }, 13)).toBe(true);
-      expect(MessagingSafetyHelper.isRestricted({ birthDate: yearsAgo(17) }, 18)).toBe(true);
-      expect(MessagingSafetyHelper.isRestricted({ birthDate: yearsAgo(30) }, 18)).toBe(false);
+      assert.equal(MessagingSafetyHelper.isRestricted({ birthDate: yearsAgo(12) }, 13), true);
+      assert.equal(MessagingSafetyHelper.isRestricted({ birthDate: yearsAgo(17) }, 18), true);
+      assert.equal(MessagingSafetyHelper.isRestricted({ birthDate: yearsAgo(30) }, 18), false);
     });
 
     it("allows at exactly the minimum age", () => {
-      expect(MessagingSafetyHelper.isRestricted({ birthDate: yearsAgo(13, -1) }, 13)).toBe(false);
-      expect(MessagingSafetyHelper.isRestricted({ birthDate: yearsAgo(18, -1) }, 18)).toBe(false);
+      assert.equal(MessagingSafetyHelper.isRestricted({ birthDate: yearsAgo(13, -1) }, 13), false);
+      assert.equal(MessagingSafetyHelper.isRestricted({ birthDate: yearsAgo(18, -1) }, 18), false);
     });
 
     it("falls back to householdRole when birthDate is missing", () => {
-      expect(MessagingSafetyHelper.isRestricted({ householdRole: "Child" }, 18)).toBe(true);
-      expect(MessagingSafetyHelper.isRestricted({ householdRole: "child" }, 18)).toBe(true);
-      expect(MessagingSafetyHelper.isRestricted({ householdRole: "CHILD" }, 18)).toBe(true);
-      expect(MessagingSafetyHelper.isRestricted({ householdRole: "Head" }, 18)).toBe(false);
-      expect(MessagingSafetyHelper.isRestricted({}, 18)).toBe(false);
+      assert.equal(MessagingSafetyHelper.isRestricted({ householdRole: "Child" }, 18), true);
+      assert.equal(MessagingSafetyHelper.isRestricted({ householdRole: "child" }, 18), true);
+      assert.equal(MessagingSafetyHelper.isRestricted({ householdRole: "CHILD" }, 18), true);
+      assert.equal(MessagingSafetyHelper.isRestricted({ householdRole: "Head" }, 18), false);
+      assert.equal(MessagingSafetyHelper.isRestricted({}, 18), false);
     });
 
     it("prefers a valid birthDate over householdRole", () => {
-      expect(MessagingSafetyHelper.isRestricted({ birthDate: yearsAgo(25), householdRole: "Child" }, 18)).toBe(false);
+      assert.equal(MessagingSafetyHelper.isRestricted({ birthDate: yearsAgo(25), householdRole: "Child" }, 18), false);
     });
 
     it("falls back to householdRole on an invalid birthDate", () => {
-      expect(MessagingSafetyHelper.isRestricted({ birthDate: new Date("garbage"), householdRole: "Child" }, 18)).toBe(true);
-      expect(MessagingSafetyHelper.isRestricted({ birthDate: new Date("garbage") }, 18)).toBe(false);
+      assert.equal(MessagingSafetyHelper.isRestricted({ birthDate: new Date("garbage"), householdRole: "Child" }, 18), true);
+      assert.equal(MessagingSafetyHelper.isRestricted({ birthDate: new Date("garbage") }, 18), false);
     });
   });
 
   describe("disablePrivateMessages", () => {
     it("restricts a flagged person regardless of age", () => {
-      expect(MessagingSafetyHelper.isRestricted({ birthDate: yearsAgo(40), disablePrivateMessages: true }, 18)).toBe(true);
-      expect(MessagingSafetyHelper.isRestricted({ birthDate: yearsAgo(40), disablePrivateMessages: 1 }, 18)).toBe(true);
+      assert.equal(MessagingSafetyHelper.isRestricted({ birthDate: yearsAgo(40), disablePrivateMessages: true }, 18), true);
+      assert.equal(MessagingSafetyHelper.isRestricted({ birthDate: yearsAgo(40), disablePrivateMessages: 1 }, 18), true);
     });
 
     it("restricts a flagged person even when the age rule is off", () => {
-      expect(MessagingSafetyHelper.isRestricted({ birthDate: yearsAgo(40), disablePrivateMessages: true }, 0)).toBe(true);
+      assert.equal(MessagingSafetyHelper.isRestricted({ birthDate: yearsAgo(40), disablePrivateMessages: true }, 0), true);
     });
 
     it("does not restrict an unflagged adult", () => {
-      expect(MessagingSafetyHelper.isRestricted({ birthDate: yearsAgo(40), disablePrivateMessages: false }, 18)).toBe(false);
-      expect(MessagingSafetyHelper.isRestricted({ birthDate: yearsAgo(40), disablePrivateMessages: 0 }, 18)).toBe(false);
-      expect(MessagingSafetyHelper.isRestricted({ birthDate: yearsAgo(40), disablePrivateMessages: null }, 18)).toBe(false);
+      assert.equal(MessagingSafetyHelper.isRestricted({ birthDate: yearsAgo(40), disablePrivateMessages: false }, 18), false);
+      assert.equal(MessagingSafetyHelper.isRestricted({ birthDate: yearsAgo(40), disablePrivateMessages: 0 }, 18), false);
+      assert.equal(MessagingSafetyHelper.isRestricted({ birthDate: yearsAgo(40), disablePrivateMessages: null }, 18), false);
     });
   });
 
   describe("restrictionReason", () => {
     it("names the flag before the age rule", () => {
-      expect(MessagingSafetyHelper.restrictionReason({ birthDate: yearsAgo(10), disablePrivateMessages: true }, 18)).toBe("messagingDisabled");
-      expect(MessagingSafetyHelper.restrictionReason({ birthDate: yearsAgo(10) }, 18)).toBe("ageRestricted");
-      expect(MessagingSafetyHelper.restrictionReason({ birthDate: yearsAgo(40) }, 18)).toBeNull();
-      expect(MessagingSafetyHelper.restrictionReason(null, 18)).toBeNull();
+      assert.equal(MessagingSafetyHelper.restrictionReason({ birthDate: yearsAgo(10), disablePrivateMessages: true }, 18), "messagingDisabled");
+      assert.equal(MessagingSafetyHelper.restrictionReason({ birthDate: yearsAgo(10) }, 18), "ageRestricted");
+      assert.equal(MessagingSafetyHelper.restrictionReason({ birthDate: yearsAgo(40) }, 18), null);
+      assert.equal(MessagingSafetyHelper.restrictionReason(null, 18), null);
     });
   });
 });

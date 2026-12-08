@@ -1,11 +1,16 @@
-// Override the global stripe automock so the refund calls can be inspected.
-jest.mock("stripe", () => ({ __esModule: true, default: jest.fn() }));
-// Stub Environment (ESM-only import.meta.url) for ts-jest's commonjs transform.
-jest.mock("../../Environment", () => ({ Environment: { membershipApi: "http://test" } }));
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, describe, it, mock } from "node:test";
+import type { GatewayConfig } from "../IGatewayProvider.js";
+import { assertCalledWith } from "../../../../__tests__/assertHelpers.js";
 
-import Stripe from "stripe";
-import { StripeGatewayProvider } from "../StripeGatewayProvider";
-import { GatewayConfig } from "../IGatewayProvider";
+type AnyFn = (...args: any[]) => any; // eslint-disable-line @typescript-eslint/no-explicit-any
+// Mock the stripe constructor so the refund calls can be inspected.
+const Stripe = mock.fn<AnyFn>();
+mock.module("stripe", { exports: { default: Stripe } });
+// Stub Environment for unit isolation.
+mock.module("../../Environment.js", { exports: { Environment: { membershipApi: "http://test" } } });
+
+const { StripeGatewayProvider } = await import("../StripeGatewayProvider.js");
 
 const config = { privateKey: "sk_test" } as GatewayConfig;
 
@@ -13,73 +18,73 @@ describe("StripeGatewayProvider refunds", () => {
   const provider = new StripeGatewayProvider();
 
   it("advertises refund support", () => {
-    expect(provider.capabilities.supportsRefunds).toBe(true);
-    expect(provider.capabilities.supportsPartialRefunds).toBe(false);
+    assert.equal(provider.capabilities.supportsRefunds, true);
+    assert.equal(provider.capabilities.supportsPartialRefunds, false);
   });
 
   describe("classifyWebhookEvent", () => {
     it("classifies charge.refunded as a refunded donation", () => {
-      expect(provider.classifyWebhookEvent("charge.refunded")).toEqual({ action: "donation", status: "refunded" });
+      assert.deepEqual(provider.classifyWebhookEvent("charge.refunded"), { action: "donation", status: "refunded" });
     });
 
     it("classifies charge.dispute.closed as a refunded donation", () => {
-      expect(provider.classifyWebhookEvent("charge.dispute.closed")).toEqual({ action: "donation", status: "refunded" });
+      assert.deepEqual(provider.classifyWebhookEvent("charge.dispute.closed"), { action: "donation", status: "refunded" });
     });
 
     it("still classifies charge.succeeded as complete", () => {
-      expect(provider.classifyWebhookEvent("charge.succeeded")).toEqual({ action: "donation", status: "complete" });
+      assert.deepEqual(provider.classifyWebhookEvent("charge.succeeded"), { action: "donation", status: "complete" });
     });
   });
 
   describe("refundCharge", () => {
-    let mockStripe: { refunds: { create: jest.Mock } };
+    let mockStripe: { refunds: { create: ReturnType<typeof mock.fn<AnyFn>> } };
 
     beforeEach(() => {
-      mockStripe = { refunds: { create: jest.fn().mockResolvedValue({ id: "re_1", status: "succeeded" }) } };
-      (Stripe as unknown as jest.Mock).mockImplementation(() => mockStripe);
+      mockStripe = { refunds: { create: mock.fn<AnyFn>(async () => ({ id: "re_1", status: "succeeded" })) } };
+      Stripe.mock.mockImplementation(function () { return mockStripe; });
     });
 
-    afterEach(() => jest.clearAllMocks());
+    afterEach(() => Stripe.mock.resetCalls());
 
     it("refunds a payment intent id by payment_intent", async () => {
       const result = await provider.refundCharge(config, "pi_1");
-      expect(mockStripe.refunds.create).toHaveBeenCalledWith({ payment_intent: "pi_1" });
-      expect(result).toEqual({ success: true, refundId: "re_1" });
+      assertCalledWith(mockStripe.refunds.create, { payment_intent: "pi_1" });
+      assert.deepEqual(result, { success: true, refundId: "re_1" });
     });
 
     it("refunds a charge id by charge", async () => {
       const result = await provider.refundCharge(config, "ch_1");
-      expect(mockStripe.refunds.create).toHaveBeenCalledWith({ charge: "ch_1" });
-      expect(result.success).toBe(true);
+      assertCalledWith(mockStripe.refunds.create, { charge: "ch_1" });
+      assert.equal(result.success, true);
     });
 
     it("sends a partial amount in minor units with the idempotency key", async () => {
       const result = await provider.refundCharge(config, "pi_1", { amount: 12.34, currency: "usd", idempotencyKey: "key1" });
-      expect(mockStripe.refunds.create).toHaveBeenCalledWith({ payment_intent: "pi_1", amount: 1234 }, { idempotencyKey: "key1" });
-      expect(result.success).toBe(true);
+      assertCalledWith(mockStripe.refunds.create, { payment_intent: "pi_1", amount: 1234 }, { idempotencyKey: "key1" });
+      assert.equal(result.success, true);
     });
 
     it("keeps zero-decimal currencies in whole units", async () => {
       await provider.refundCharge(config, "pi_1", { amount: 500, currency: "jpy" });
-      expect(mockStripe.refunds.create).toHaveBeenCalledWith({ payment_intent: "pi_1", amount: 500 });
+      assertCalledWith(mockStripe.refunds.create, { payment_intent: "pi_1", amount: 500 });
     });
 
     it("refuses ids that are not charges", async () => {
       const result = await provider.refundCharge(config, "in_1");
-      expect(result.success).toBe(false);
-      expect(mockStripe.refunds.create).not.toHaveBeenCalled();
+      assert.equal(result.success, false);
+      assert.equal(mockStripe.refunds.create.mock.callCount(), 0);
     });
 
     it("reports a failed refund instead of claiming success", async () => {
-      mockStripe.refunds.create.mockResolvedValue({ id: "re_1", status: "failed" });
+      mockStripe.refunds.create.mock.mockImplementation(async () => ({ id: "re_1", status: "failed" }));
       const result = await provider.refundCharge(config, "pi_1");
-      expect(result).toEqual({ success: false, error: "Refund failed" });
+      assert.deepEqual(result, { success: false, error: "Refund failed" });
     });
 
     it("reports the gateway error instead of throwing", async () => {
-      mockStripe.refunds.create.mockRejectedValue(new Error("Charge has already been refunded."));
+      mockStripe.refunds.create.mock.mockImplementation(async () => { throw new Error("Charge has already been refunded."); });
       const result = await provider.refundCharge(config, "pi_1");
-      expect(result).toEqual({ success: false, error: "Charge has already been refunded." });
+      assert.deepEqual(result, { success: false, error: "Charge has already been refunded." });
     });
   });
 });

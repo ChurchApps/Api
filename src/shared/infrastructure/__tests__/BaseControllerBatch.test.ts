@@ -1,14 +1,19 @@
 // Verifies X-Batch-Id (explicit batch) handling and implicit bulk batches in actionWrapper.
+import assert from "node:assert/strict";
+import { beforeEach, describe, it, mock } from "node:test";
+import { assertObjectContains } from "../../../__tests__/assertHelpers.js";
 
-jest.mock("@churchapps/apihelper", () => ({
-  CustomBaseController: class {
-    protected _au: unknown;
-    async actionWrapper(_req: unknown, _res: unknown, fn: (au: unknown) => Promise<unknown>) { return fn(this._au); }
-    async actionWrapperAnon(_req: unknown, _res: unknown, fn: () => Promise<unknown>) { return fn(); }
-    json(obj: unknown, statusCode: number) { return { json: obj, statusCode }; }
-  },
-  AuthenticatedUser: class {}
-}));
+mock.module("@churchapps/apihelper", {
+  exports: {
+    CustomBaseController: class {
+      protected _au: unknown;
+      async actionWrapper(_req: unknown, _res: unknown, fn: (au: unknown) => Promise<unknown>) { return fn(this._au); }
+      async actionWrapperAnon(_req: unknown, _res: unknown, fn: () => Promise<unknown>) { return fn(); }
+      json(obj: unknown, statusCode: number) { return { json: obj, statusCode }; }
+    },
+    AuthenticatedUser: class {}
+  }
+});
 
 type Row = Record<string, unknown>;
 interface FakeQuery {
@@ -35,22 +40,24 @@ function chain(): FakeQuery {
   };
   return c;
 }
-jest.mock("../KyselyPool.js", () => ({ KyselyPool: { getDb: () => ({ selectFrom: chain, deleteFrom: chain, updateTable: chain, insertInto: chain }) } }));
+mock.module("../KyselyPool.js", { exports: { KyselyPool: { getDb: () => ({ selectFrom: chain, deleteFrom: chain, updateTable: chain, insertInto: chain }) } } });
 
 let batchRecord: Partial<Batch> | null = null;
-jest.mock("../RepoManager.js", () => ({
-  RepoManager: {
-    getRepos: async () => ({
-      auditLog: { create: async (log: Created) => { ((globalThis as SinkGlobals).__sink ||= []).push(log); return log; } },
-      batch: { load: async () => batchRecord }
-    })
+mock.module("../RepoManager.js", {
+  exports: {
+    RepoManager: {
+      getRepos: async () => ({
+        auditLog: { create: async (log: Created) => { ((globalThis as SinkGlobals).__sink ||= []).push(log); return log; } },
+        batch: { load: async () => batchRecord }
+      })
+    }
   }
-}));
+});
 
 import type { Request, Response } from "express";
 import type { AuthenticatedUser } from "@churchapps/apihelper";
 import type { Batch } from "../../../modules/membership/models/index.js";
-import { BaseController } from "../BaseController.js";
+const { BaseController } = await import("../BaseController.js");
 
 interface Created { batchId?: string; details?: string }
 type SinkGlobals = typeof globalThis & { __sink?: Created[] };
@@ -86,13 +93,13 @@ describe("actionWrapper explicit batch (X-Batch-Id)", () => {
     let ran = false;
     await ctrl.actionWrapper(req, res, async () => { ran = true; return [{ id: "p1" }]; });
 
-    expect(ran).toBe(true);
-    expect(sink()).toHaveLength(1);
-    expect(sink()[0].batchId).toBe("b1");
+    assert.equal(ran, true);
+    assert.equal(sink().length, 1);
+    assert.equal(sink()[0].batchId, "b1");
     const details = JSON.parse(sink()[0].details);
-    expect(details.op).toBe("update");
-    expect(details.before.firstName).toBe("Old");
-    expect(details.after.firstName).toBe("New");
+    assert.equal(details.op, "update");
+    assert.equal(details.before.firstName, "Old");
+    assert.equal(details.after.firstName, "New");
   });
 
   it("marks a row absent from the snapshot as a create", async () => {
@@ -102,10 +109,10 @@ describe("actionWrapper explicit batch (X-Batch-Id)", () => {
     const req = mockReq({ method: "POST", baseUrl: "/membership/people", path: "/", route: { path: "/" }, headers: { "x-batch-id": "b1" }, body: [{ firstName: "New" }] });
     await ctrl.actionWrapper(req, res, async () => [{ id: "pNew" }]);
 
-    expect(sink()).toHaveLength(1);
+    assert.equal(sink().length, 1);
     const details = JSON.parse(sink()[0].details);
-    expect(details.op).toBe("create");
-    expect(details.before).toBeNull();
+    assert.equal(details.op, "create");
+    assert.equal(details.before, null);
   });
 
   it("returns 403 and does not run the action for a closed/invalid batch", async () => {
@@ -115,9 +122,9 @@ describe("actionWrapper explicit batch (X-Batch-Id)", () => {
     let ran = false;
     const result = await ctrl.actionWrapper(req, res, async () => { ran = true; return [{ id: "p1" }]; });
 
-    expect(ran).toBe(false);
-    expect((result as JsonResult).statusCode).toBe(403);
-    expect(sink()).toHaveLength(0);
+    assert.equal(ran, false);
+    assert.equal((result as JsonResult).statusCode, 403);
+    assert.equal(sink().length, 0);
   });
 
   it("returns 400 for a batch-mode request on a route with no dbModule/table", async () => {
@@ -127,8 +134,8 @@ describe("actionWrapper explicit batch (X-Batch-Id)", () => {
     let ran = false;
     const result = await ctrl.actionWrapper(req, res, async () => { ran = true; return [{ id: "t1" }]; });
 
-    expect(ran).toBe(false);
-    expect((result as JsonResult).statusCode).toBe(400);
+    assert.equal(ran, false);
+    assert.equal((result as JsonResult).statusCode, 400);
   });
 
   it("fails the request (500) with no writes when the snapshot read fails", async () => {
@@ -139,9 +146,9 @@ describe("actionWrapper explicit batch (X-Batch-Id)", () => {
     let ran = false;
     const result = await ctrl.actionWrapper(req, res, async () => { ran = true; return [{ id: "p1" }]; });
 
-    expect(ran).toBe(false);
-    expect((result as JsonResult).statusCode).toBe(500);
-    expect(sink()).toHaveLength(0);
+    assert.equal(ran, false);
+    assert.equal((result as JsonResult).statusCode, 500);
+    assert.equal(sink().length, 0);
   });
 });
 
@@ -152,23 +159,23 @@ describe("actionWrapper implicit bulk batch", () => {
     const req = mockReq({ method: "POST", baseUrl: "/membership/people", path: "/bulk-delete", route: { path: "/bulk-delete" }, body: { personIds: ["p1", "p2"] } });
     await ctrl.actionWrapper(req, res, async () => ({ json: { success: true, deletedIds: ["p1", "p2"], count: 2, batchId: "b9" }, statusCode: 200 }));
 
-    expect(sink()).toHaveLength(2);
-    expect(sink().every((c) => c.batchId === "b9")).toBe(true);
+    assert.equal(sink().length, 2);
+    assert.equal(sink().every((c) => c.batchId === "b9"), true);
     const first = JSON.parse(sink()[0].details);
-    expect(first.before.firstName).toBe("A");
+    assert.equal(first.before.firstName, "A");
   });
 });
 
 describe("resolveUndoConfig registry coverage", () => {
   it("resolves the import-target entries added for B1Transfer", async () => {
-    expect(BaseController.resolveUndoConfig("membership", "household")).toMatchObject({ dbModule: "membership", table: "households" });
-    expect(BaseController.resolveUndoConfig("attendance", "serviceTime")).toMatchObject({ dbModule: "attendance", table: "serviceTimes" });
-    expect(BaseController.resolveUndoConfig("giving", "fundDonation")).toMatchObject({ dbModule: "giving", table: "fundDonations" });
-    expect(BaseController.resolveUndoConfig("giving", "donationBatch")).toMatchObject({ dbModule: "giving", table: "donationBatches" });
+    assertObjectContains(BaseController.resolveUndoConfig("membership", "household"), { dbModule: "membership", table: "households" });
+    assertObjectContains(BaseController.resolveUndoConfig("attendance", "serviceTime"), { dbModule: "attendance", table: "serviceTimes" });
+    assertObjectContains(BaseController.resolveUndoConfig("giving", "fundDonation"), { dbModule: "giving", table: "fundDonations" });
+    assertObjectContains(BaseController.resolveUndoConfig("giving", "donationBatch"), { dbModule: "giving", table: "donationBatches" });
   });
 
   it("does not resolve opt-out or unregistered entity types", async () => {
-    expect(BaseController.resolveUndoConfig("attendance", "visit")).toBeUndefined();
-    expect(BaseController.resolveUndoConfig("doing", "task")).toBeUndefined();
+    assert.equal(BaseController.resolveUndoConfig("attendance", "visit"), undefined);
+    assert.equal(BaseController.resolveUndoConfig("doing", "task"), undefined);
   });
 });

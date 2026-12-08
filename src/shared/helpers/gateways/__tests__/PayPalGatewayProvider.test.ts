@@ -1,78 +1,88 @@
-jest.mock("../../Environment", () => ({ Environment: { membershipApi: "http://test", apiEnv: "dev" } }));
+import assert from "node:assert/strict";
+import { afterEach, describe, it, mock } from "node:test";
+import type { GatewayConfig } from "../IGatewayProvider.js";
+import type { Donation, FundDonation } from "../../../../modules/giving/models/index.js";
 
-import { PayPalHelper } from "../../PayPalHelper";
-import { PayPalGatewayProvider } from "../PayPalGatewayProvider";
-import { GatewayConfig } from "../IGatewayProvider";
-import type { Donation, FundDonation } from "../../../../modules/giving/models";
+mock.module("../../Environment.js", { exports: { Environment: { membershipApi: "http://test", apiEnv: "dev" } } });
+
+const { PayPalHelper } = await import("../../PayPalHelper.js");
+const { PayPalGatewayProvider } = await import("../PayPalGatewayProvider.js");
+
+// jest.restoreAllMocks() for the spies only: mock.restoreAll() would also undo this file's mock.module registrations.
+const spies: { mock: { restore(): void } }[] = [];
+const spy = <T extends { mock: { restore(): void } }>(m: T) => { spies.push(m); return m; };
+const restoreSpies = () => { for (const s of spies.splice(0)) s.mock.restore(); };
 
 describe("PayPalGatewayProvider", () => {
   const provider = new PayPalGatewayProvider();
   const config = { churchId: "CHU1", gatewayId: "GAT1", privateKey: "secret", publicKey: "client", webhookKey: "", settings: {} } as GatewayConfig;
 
-  afterEach(() => jest.restoreAllMocks());
+  afterEach(() => restoreSpies());
 
   describe("processCharge", () => {
     const captureWith = (status: string) => ({ purchase_units: [{ payments: { captures: [{ id: "CAP1", status, amount: { value: "25.00", currency_code: "USD" } }] } }] });
 
     it("succeeds only for a completed capture", async () => {
-      jest.spyOn(PayPalHelper, "captureOrder").mockResolvedValue(captureWith("COMPLETED"));
+      spy(mock.method(PayPalHelper, "captureOrder", async () => captureWith("COMPLETED")));
       const result = await provider.processCharge(config, { id: "ORDER1", amount: 25 });
-      expect(result.success).toBe(true);
-      expect(result.transactionId).toBe("CAP1");
-      expect(result.data.currency).toBe("USD");
+      assert.equal(result.success, true);
+      assert.equal(result.transactionId, "CAP1");
+      assert.equal(result.data.currency, "USD");
     });
 
     it("fails when the capture amount differs from the requested amount", async () => {
-      jest.spyOn(PayPalHelper, "captureOrder").mockResolvedValue(captureWith("COMPLETED"));
-      jest.spyOn(console, "error").mockImplementation(() => {});
+      spy(mock.method(PayPalHelper, "captureOrder", async () => captureWith("COMPLETED")));
+      spy(mock.method(console, "error", () => {}));
       const result = await provider.processCharge(config, { id: "ORDER1", amount: 10000 });
-      expect(result.success).toBe(false);
+      assert.equal(result.success, false);
     });
 
-    it.each(["DECLINED", "PENDING", "FAILED"])("fails a %s capture", async (status) => {
-      jest.spyOn(PayPalHelper, "captureOrder").mockResolvedValue(captureWith(status));
-      const result = await provider.processCharge(config, { id: "ORDER1", amount: 25 });
-      expect(result.success).toBe(false);
-    });
+    for (const status of ["DECLINED", "PENDING", "FAILED"]) {
+      it(`fails a ${status} capture`, async () => {
+        spy(mock.method(PayPalHelper, "captureOrder", async () => captureWith(status)));
+        const result = await provider.processCharge(config, { id: "ORDER1", amount: 25 });
+        assert.equal(result.success, false);
+      });
+    }
   });
 
   describe("logDonation", () => {
     const makeRepos = () => ({
-      customer: { load: jest.fn().mockResolvedValue(null) },
-      donationBatch: { getOrCreateCurrent: jest.fn().mockResolvedValue({ id: "BAT1" }) },
-      donation: { save: jest.fn().mockImplementation(async (d: Donation) => ({ ...d, id: "DON1" })) },
-      fundDonation: { save: jest.fn().mockImplementation(async (f: FundDonation) => f) },
-      fund: { getOrCreateGeneral: jest.fn().mockResolvedValue({ id: "GEN" }) }
+      customer: { load: mock.fn(async () => null) },
+      donationBatch: { getOrCreateCurrent: mock.fn(async () => ({ id: "BAT1" })) },
+      donation: { save: mock.fn(async (d: Donation, _funds?: unknown) => ({ ...d, id: "DON1" })) },
+      fundDonation: { save: mock.fn(async (f: FundDonation) => f) },
+      fund: { getOrCreateGeneral: mock.fn(async () => ({ id: "GEN" })) }
     });
 
     it("records the charged amount, transaction id and funds from the synchronous charge path", async () => {
       const repos = makeRepos();
       const capture = { id: "CAP1", status: "COMPLETED", amount: { value: "25.00", currency_code: "USD" }, create_time: "2026-09-01T00:00:00Z" };
       await provider.logDonation(config, "CHU1", { ...capture, amount: 25, person: { id: "PER1" }, funds: [{ id: "F1", amount: 25 }] }, repos);
-      const saved = repos.donation.save.mock.calls[0][0];
-      expect(saved.amount).toBe(25);
-      expect(saved.transactionId).toBe("CAP1");
-      expect(saved.personId).toBe("PER1");
-      expect(repos.donation.save.mock.calls[0][1]).toEqual([{ churchId: "CHU1", fundId: "F1", amount: 25 }]);
-      expect(repos.fund.getOrCreateGeneral).not.toHaveBeenCalled();
+      const saved = repos.donation.save.mock.calls[0].arguments[0];
+      assert.equal(saved.amount, 25);
+      assert.equal(saved.transactionId, "CAP1");
+      assert.equal(saved.personId, "PER1");
+      assert.deepEqual(repos.donation.save.mock.calls[0].arguments[1], [{ churchId: "CHU1", fundId: "F1", amount: 25 }]);
+      assert.equal(repos.fund.getOrCreateGeneral.mock.callCount(), 0);
     });
 
     it("stores the donor's note as the memo, not in internal notes", async () => {
       const repos = makeRepos();
       const capture = { id: "CAP2", status: "COMPLETED", amount: { value: "25.00", currency_code: "USD" }, create_time: "2026-09-01T00:00:00Z" };
       await provider.logDonation(config, "CHU1", { ...capture, amount: 25, person: { id: "PER1" }, funds: [{ id: "F1", amount: 25 }], notes: "Youth trip" }, repos);
-      const saved = repos.donation.save.mock.calls[0][0];
-      expect(saved.memo).toBe("Youth trip");
-      expect(saved.notes).not.toBe("Youth trip");
+      const saved = repos.donation.save.mock.calls[0].arguments[0];
+      assert.equal(saved.memo, "Youth trip");
+      assert.notEqual(saved.notes, "Youth trip");
     });
 
     it("reads the amount from a webhook capture and falls back to the General Fund", async () => {
       const repos = makeRepos();
       await provider.logDonation(config, "CHU1", { id: "CAP2", amount: { value: "10.50", currency_code: "USD" }, create_time: "2026-09-01T00:00:00Z" }, repos);
-      const saved = repos.donation.save.mock.calls[0][0];
-      expect(saved.amount).toBe(10.5);
-      expect(saved.currency).toBe("usd");
-      expect(repos.donation.save.mock.calls[0][1]).toEqual([{ churchId: "CHU1", fundId: "GEN", amount: 10.5 }]);
+      const saved = repos.donation.save.mock.calls[0].arguments[0];
+      assert.equal(saved.amount, 10.5);
+      assert.equal(saved.currency, "usd");
+      assert.deepEqual(repos.donation.save.mock.calls[0].arguments[1], [{ churchId: "CHU1", fundId: "GEN", amount: 10.5 }]);
     });
   });
 });

@@ -1,3 +1,5 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
 import { detect, suggestBaseline, type LiveSchema, type MigrationFingerprints } from "../MigrationFingerprint";
 
 const prints: MigrationFingerprints[string] = {
@@ -19,28 +21,28 @@ describe("detect + suggestBaseline", () => {
   it("prod's #1114 shape: everything applied except the missing column, which stays pending", () => {
     const live = schema({ "plans.name": "varchar(255)" });
     const found = detect(names, prints, live);
-    expect(found.map((f) => f.state)).toEqual(["applied", "unknown", "applied", "missing", "applied"]);
-    expect(suggestBaseline(found)).toEqual({ names: ["01_initial", "02_data_only", "03_widen", "05_drop_old"] });
+    assert.deepEqual(found.map((f) => f.state), ["applied", "unknown", "applied", "missing", "applied"]);
+    assert.deepEqual(suggestBaseline(found), { names: ["01_initial", "02_data_only", "03_widen", "05_drop_old"] });
   });
 
   it("a fully migrated database baselines everything", () => {
     const live = schema({ "plans.name": "varchar(255)", "planItemTimes.positionId": "char(11)" });
-    expect(suggestBaseline(detect(names, prints, live)).names).toEqual(names);
+    assert.deepEqual(suggestBaseline(detect(names, prints, live)).names, names);
   });
 
   it("trailing data-only migrations after the last detected one are left pending", () => {
     const p = { ...prints, "06_data": { schemaChanges: 0, checks: [] } };
     const live = schema({ "plans.name": "varchar(255)", "planItemTimes.positionId": "char(11)" });
-    expect(suggestBaseline(detect([...names, "06_data"], p, live)).names).not.toContain("06_data");
+    assert.ok(!(suggestBaseline(detect([...names, "06_data"], p, live)).names).includes("06_data"));
   });
 
   it("a half-applied migration blocks the baseline", () => {
     const p = { ...prints, "01_initial": prints["01_initial"] };
     const live = schema({ "plans.name": "varchar(255)" }, ["plans"]);
     const found = detect(names, p, live);
-    expect(found[0].state).toBe("partial");
-    expect(found[0].failing).toEqual(["table planItemTimes"]);
-    expect(suggestBaseline(found)).toEqual({ names: [], blocked: "Partly applied: 01_initial" });
+    assert.equal(found[0].state, "partial");
+    assert.deepEqual(found[0].failing, ["table planItemTimes"]);
+    assert.deepEqual(suggestBaseline(found), { names: [], blocked: "Partly applied: 01_initial" });
   });
 
   it("prod giving's shape: a partial migration listed for re-run stays pending instead of blocking", () => {
@@ -51,14 +53,14 @@ describe("detect + suggestBaseline", () => {
     };
     const live = schema({}, ["eventLogs", "funds"]);
     const found = detect(Object.keys(p), p, live);
-    expect(found[1].state).toBe("partial");
-    expect(suggestBaseline(found).blocked).toBe("Partly applied: 02_unique");
-    expect(suggestBaseline(found, ["02_unique"])).toEqual({ names: ["01_initial", "03_later"] });
-    expect(suggestBaseline(found, ["03_later"]).blocked).toBe("Partly applied: 02_unique");
+    assert.equal(found[1].state, "partial");
+    assert.equal(suggestBaseline(found).blocked, "Partly applied: 02_unique");
+    assert.deepEqual(suggestBaseline(found, ["02_unique"]), { names: ["01_initial", "03_later"] });
+    assert.equal(suggestBaseline(found, ["03_later"]).blocked, "Partly applied: 02_unique");
   });
 
   it("a column still at its old type counts as missing, not applied", () => {
     const live = schema({ "plans.name": "varchar(100)", "planItemTimes.positionId": "char(11)" });
-    expect(detect(names, prints, live)[2].state).toBe("missing");
+    assert.equal(detect(names, prints, live)[2].state, "missing");
   });
 });
