@@ -60,4 +60,6 @@ export interface StepActionConfig {
   assignedToLabel?: string;
   personId?: string;
   personLabel?: string;
+  // sendEmail / sendText: send to the household Head when the person has no email and no mobile phone.
+  fallbackToHead?: boolean;
 }

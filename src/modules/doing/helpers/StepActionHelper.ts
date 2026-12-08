@@ -181,19 +181,41 @@ export class StepActionHelper {
     if (task.associatedWithType !== "person" || !task.associatedWithId || !config.templateId) return;
     const membership = getMembershipModuleGateway();
     const person = await membership.loadPerson(task.churchId || "", task.associatedWithId);
-    if (!person?.email) return;
+    if (!person) return;
+    let recipientId = task.associatedWithId;
+    let email = person.email;
+    let sentMessage = "Email sent";
+    if (!email) {
+      if (config.fallbackToHead !== true) return;
+      const head = await this.loadFallbackHead(task, person, config);
+      if (!head?.email) {
+        this.appendHistory(task, "Email skipped: no email");
+        return;
+      }
+      // NotificationHelper delivers to recipientId's address; the merge fields stay the card person's.
+      recipientId = head.personId;
+      email = head.email;
+      sentMessage = `Email sent to head of household (${head.name})`;
+    }
     const church = await membership.loadChurch(task.churchId || "");
     const extras = await DonationMergeHelper.extras(task.churchId || "", this.parseData(task).event, "html");
     const sent = await getMessagingModuleGateway().sendTemplatedEmail(
       task.churchId || "",
-      task.associatedWithId,
+      recipientId,
       config.templateId,
-      { email: person.email, firstName: person.firstName, lastName: person.lastName, displayName: person.displayName || task.associatedWithLabel, donorNumber: person.donorNumber },
+      { email, firstName: person.firstName, lastName: person.lastName, displayName: person.displayName || task.associatedWithLabel, donorNumber: person.donorNumber },
       church?.name || "B1",
       config.subject,
       extras
     );
-    if (sent) this.appendHistory(task, "Email sent");
+    if (sent) this.appendHistory(task, sentMessage);
+  }
+
+  // The household Head to reach instead, only when the action opts in and the person has neither an email nor a mobile phone.
+  private static async loadFallbackHead(task: Task, person: { id?: string; email?: string; mobilePhone?: string }, config: StepActionConfig) {
+    if (config.fallbackToHead !== true) return null;
+    if ((person.email || "").trim() || (person.mobilePhone || "").trim()) return null;
+    return getMembershipModuleGateway().loadHouseholdHead(task.churchId || "", person.id || task.associatedWithId || "");
   }
 
   // Texts the card's person through the church's own provider; failures throw so execute() logs them on the card.
@@ -203,20 +225,33 @@ export class StepActionHelper {
     const person = await membership.loadPerson(task.churchId || "", task.associatedWithId);
     const phoneNumber = (person?.mobilePhone || "").trim();
     if (!person) return;
-    if (!phoneNumber) {
-      this.appendHistory(task, "Text skipped: no mobile phone");
-      return;
-    }
-    if (person.smsOptedOut === true || person.smsOptedOut === 1) {
+    let recipientId = task.associatedWithId;
+    let toPhone = phoneNumber;
+    let sentMessage = "Text sent";
+    if (!toPhone) {
+      const head = await this.loadFallbackHead(task, person, config);
+      const headPhone = (head?.mobilePhone || "").trim();
+      if (!head || !headPhone) {
+        this.appendHistory(task, "Text skipped: no mobile phone");
+        return;
+      }
+      if (head.smsOptedOut) {
+        this.appendHistory(task, "Text skipped: opted out");
+        return;
+      }
+      recipientId = head.personId;
+      toPhone = headPhone;
+      sentMessage = `Text sent to head of household (${head.name})`;
+    } else if (person.smsOptedOut === true || person.smsOptedOut === 1) {
       this.appendHistory(task, "Text skipped: opted out");
       return;
     }
     const church = await membership.loadChurch(task.churchId || "");
-    const recipient = { phoneNumber, firstName: person.firstName, lastName: person.lastName, displayName: person.displayName || task.associatedWithLabel, donorNumber: person.donorNumber };
+    const recipient = { phoneNumber: toPhone, firstName: person.firstName, lastName: person.lastName, displayName: person.displayName || task.associatedWithLabel, donorNumber: person.donorNumber };
     const extras = await DonationMergeHelper.extras(task.churchId || "", this.parseData(task).event, "text");
-    const result = await getMessagingModuleGateway().sendPersonText(task.churchId || "", task.associatedWithId, recipient, config.message, church?.name || "B1", extras);
+    const result = await getMessagingModuleGateway().sendPersonText(task.churchId || "", recipientId, recipient, config.message, church?.name || "B1", extras);
     if (!result.ok) throw new Error(result.reason || "send failed");
-    this.appendHistory(task, "Text sent");
+    this.appendHistory(task, sentMessage);
   }
 
   private static async addToGroup(task: Task, config: StepActionConfig): Promise<void> {

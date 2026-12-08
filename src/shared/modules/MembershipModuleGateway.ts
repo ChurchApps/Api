@@ -59,6 +59,8 @@ export interface MembershipModuleGateway {
   loadGroupsForCheckin(churchId: string, groupIds: string[]): Promise<CheckinGroup[]>;
   loadActiveGroupIds(churchId: string, ids: string[]): Promise<string[]>;
   loadHouseholdAdults(churchId: string, personIds: string[]): Promise<HouseholdAdult[]>;
+  // The household's Head (other than the person), or null.
+  loadHouseholdHead(churchId: string, personId: string): Promise<HouseholdHead | null>;
   anonymizePerson(churchId: string, personId: string): Promise<void>;
 }
 
@@ -92,6 +94,14 @@ interface HouseholdAdultRow {
 export interface HouseholdAdult {
   personId: string;
   name: string;
+  mobilePhone: string;
+  smsOptedOut: boolean;
+}
+
+export interface HouseholdHead {
+  personId: string;
+  name: string;
+  email: string;
   mobilePhone: string;
   smsOptedOut: boolean;
 }
@@ -445,6 +455,33 @@ class MembershipModuleGatewayDb implements MembershipModuleGateway {
       mobilePhone: r.mobilePhone || "",
       smsOptedOut: r.smsOptedOut === true || r.smsOptedOut === 1
     }));
+  }
+
+  public async loadHouseholdHead(churchId: string, personId: string): Promise<HouseholdHead | null> {
+    const seed = (await this.getDb().selectFrom("people")
+      .select("householdId")
+      .where("churchId", "=", churchId)
+      .where("removed", "=", 0)
+      .where("id", "=", personId)
+      .executeTakeFirst()) as { householdId?: string } | undefined;
+    if (!seed?.householdId) return null;
+    const row = (await this.getDb().selectFrom("people")
+      .select(["id", "displayName", "email", "mobilePhone", "smsOptedOut"])
+      .where("churchId", "=", churchId)
+      .where("removed", "=", 0)
+      .where("householdId", "=", seed.householdId)
+      .where("householdRole", "=", "Head")
+      .where("id", "!=", personId)
+      .orderBy("id")
+      .executeTakeFirst()) as (HouseholdAdultRow & { email?: string }) | undefined;
+    if (!row) return null;
+    return {
+      personId: row.id,
+      name: row.displayName || "",
+      email: row.email || "",
+      mobilePhone: row.mobilePhone || "",
+      smsOptedOut: row.smsOptedOut === true || row.smsOptedOut === 1
+    };
   }
 
   public async setPersonField(churchId: string, personId: string, field: string, value: string): Promise<void> {
