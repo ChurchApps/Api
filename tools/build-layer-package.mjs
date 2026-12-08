@@ -1,4 +1,4 @@
-// Lambda layer manifest. serverless.yml packages dist/ without node_modules, so every runtime
+// Lambda layer manifest. deploy/deploy.mjs packages dist/ without node_modules, so every runtime
 // import has to come from the layer. The layer's dependencies are therefore exactly the root
 // package.json "dependencies" (devDependencies are left out), generated here so the two can't drift.
 //

@@ -98,3 +98,6 @@ layers/
 playground-app/.yarn/
 
 /content/
+
+# Deploy build output (deploy/deploy.mjs)
+.deploy/

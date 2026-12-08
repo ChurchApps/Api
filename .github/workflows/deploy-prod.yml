@@ -2,13 +2,19 @@ name: Deploy Prod
 
 on:
   workflow_dispatch:
+    inputs:
+      plan:
+        description: "Plan only: create, print and delete the change set without deploying (allowed from any branch)"
+        type: boolean
+        default: false
+      allow_changes:
+        description: "Intentional infra changes the gate may pass, comma-separated [Add|Modify|Remove:]<ResourceType>:<LogicalId>"
+        type: string
+        default: ""
 
 concurrency:
   group: deploy-prod
   cancel-in-progress: false
-
-env:
-  SERVERLESS_ACCESS_KEY: ${{ secrets.AWS_ACCESS_KEY_ID }}
 
 permissions:
   contents: read
@@ -77,10 +83,22 @@ jobs:
           yarn npm audit --severity moderate
         continue-on-error: true
 
-      - name: Deploy Core APIs to Prod
-        run: yarn serverless deploy --stage Prod --verbose
+      # plan: create the CloudFormation change set, print it, check it, compare the live functions, delete it.
+      # deploy: same, then upload the zips, execute it, wait, and check the live functions (see deploy/deploy.mjs).
+      # Roll back with the Rollback Prod workflow.
+      - name: ${{ inputs.plan && 'Plan (change set only)' || 'Deploy Core APIs to Prod' }}
+        env:
+          PLAN: ${{ inputs.plan }}
+          ALLOW_CHANGES: ${{ inputs.allow_changes }}
+        run: |
+          if [ "$PLAN" != "true" ] && [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::Real deploys only run from main; use plan=true to preview from $GITHUB_REF"
+            exit 1
+          fi
+          node deploy/deploy.mjs $([ "$PLAN" = "true" ] && echo plan || echo deploy) --stage Prod --allow-changes "$ALLOW_CHANGES"
 
       - name: Run database migrations
+        if: ${{ !inputs.plan }}
         run: |
           aws lambda invoke \
             --function-name api-Prod-migrate \
@@ -93,10 +111,9 @@ jobs:
           '
 
       - name: Verify deployment
+        if: ${{ !inputs.plan }}
         run: |
-          echo "Deployment completed for Prod environment"
-          yarn serverless info --stage Prod
-          for fn in web socket timer15Min timerMidnight timerScheduledTasks timerWebhooks migrate sesFeedback; do
+          for fn in web mcpAuthorizer socket timer15Min timerMidnight timerScheduledTasks timerWebhooks migrate sesFeedback; do
             runtime=$(aws lambda get-function-configuration --function-name "api-Prod-$fn" --query Runtime --output text)
             echo "api-Prod-$fn runtime: $runtime"
             test "$runtime" = "nodejs24.x"
@@ -104,8 +121,3 @@ jobs:
           body=$(curl -fsS https://api.churchapps.org/health)
           echo "$body"
           echo "$body" | node -e 'const j=JSON.parse(require("fs").readFileSync(0,"utf8")); if(!String(j.node||"").startsWith("v24.")){console.error("expected Node 24, got", j.node); process.exit(1)}'
-
-      - name: Package deployment artifacts
-        run: |
-          yarn serverless package --stage Prod
-          ls -R .serverless

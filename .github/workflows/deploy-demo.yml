@@ -5,13 +5,23 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      plan:
+        description: "Plan only: create, print and delete the change set without deploying (allowed from any branch)"
+        type: boolean
+        default: false
+      rollback_release:
+        description: "Roll back: redeploy this recorded release id (logged as 'recorded release <id>') instead of building"
+        type: string
+        default: ""
+      allow_changes:
+        description: "Intentional infra changes the gate may pass, comma-separated [Add|Modify|Remove:]<ResourceType>:<LogicalId>"
+        type: string
+        default: ""
 
 concurrency:
   group: deploy-demo
   cancel-in-progress: false
-
-env:
-  SERVERLESS_ACCESS_KEY: ${{ secrets.STAGING_AWS_ACCESS_KEY_ID }}
 
 permissions:
   contents: read
@@ -43,25 +53,46 @@ jobs:
           aws-region: us-east-2
 
       - name: Install dependencies
+        if: ${{ !inputs.rollback_release }}
         run: yarn install --immutable
 
       - name: Run linting and type check
+        if: ${{ !inputs.rollback_release }}
         run: |
           yarn lint:check
           yarn tsc
 
       - name: Build application
+        if: ${{ !inputs.rollback_release }}
         run: yarn build
 
       - name: Prepare Lambda Layer
+        if: ${{ !inputs.rollback_release }}
         run: yarn build-layer
 
-      - name: Deploy Core APIs to Demo
-        run: yarn serverless deploy --stage demo --verbose
+      # plan: create the CloudFormation change set, print it, check it, compare the live functions, delete it.
+      # deploy: same, then upload the zips, execute it, wait, and check the live functions (see deploy/deploy.mjs).
+      # rollback_release: redeploy an earlier recorded release's template and zips through the same checks.
+      - name: ${{ inputs.rollback_release && 'Roll back' || (inputs.plan && 'Plan (change set only)' || 'Deploy Core APIs to Demo') }}
+        env:
+          PLAN: ${{ inputs.plan }}
+          ROLLBACK_RELEASE: ${{ inputs.rollback_release }}
+          ALLOW_CHANGES: ${{ inputs.allow_changes }}
+        run: |
+          if [ "$PLAN" != "true" ] && [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::Real deploys only run from main; use plan=true to preview from $GITHUB_REF"
+            exit 1
+          fi
+          if [ -n "$ROLLBACK_RELEASE" ]; then
+            node deploy/deploy.mjs rollback --stage demo --release "$ROLLBACK_RELEASE" --allow-changes "$ALLOW_CHANGES" $([ "$PLAN" = "true" ] && echo --plan)
+          else
+            node deploy/deploy.mjs $([ "$PLAN" = "true" ] && echo plan || echo deploy) --stage demo --allow-changes "$ALLOW_CHANGES"
+          fi
 
       # autoBaseline (demo only): a module with no migration history is baselined from
       # its live schema first, the same detect/baseline Server Admin does, then run.
       - name: Run database migrations
+        if: ${{ !inputs.plan && !inputs.rollback_release }}
         run: |
           aws lambda invoke \
             --function-name api-demo-migrate \
@@ -76,10 +107,9 @@ jobs:
           '
 
       - name: Verify deployment
+        if: ${{ !inputs.plan }}
         run: |
-          echo "Deployment completed for Demo environment"
-          yarn serverless info --stage demo
-          for fn in web socket timer15Min timerMidnight timerScheduledTasks timerWebhooks migrate sesFeedback; do
+          for fn in web mcpAuthorizer socket timer15Min timerMidnight timerScheduledTasks timerWebhooks migrate sesFeedback; do
             runtime=$(aws lambda get-function-configuration --function-name "api-demo-$fn" --query Runtime --output text)
             echo "api-demo-$fn runtime: $runtime"
             test "$runtime" = "nodejs24.x"

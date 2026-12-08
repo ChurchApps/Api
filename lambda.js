@@ -81,7 +81,7 @@ export const socket = async function (event, context) {
 };
 
 // Timer handlers. Export name "timer15Min" is legacy — kept as-is so it matches
-// the serverless.yml function key/handler string (renaming would recreate the
+// the function's handler string in deploy/template.json (renaming would recreate the
 // EventBridge rule); it actually runs every 30 minutes.
 export const timer15Min = async function (event, context) {
   try {
@@ -138,7 +138,7 @@ export const timerWebhooks = async function (event, context) {
   }
 };
 
-// Invoked by the deploy workflows after `serverless deploy`; see src/lambda/migrate-handler.ts.
+// Invoked by the deploy workflows after `node deploy/deploy.mjs deploy`; see src/lambda/migrate-handler.ts.
 // Payload { "autoBaseline": true } baselines history-less modules first; honored on demo only.
 export const migrate = async function (event) {
   await initializeEnvironment();

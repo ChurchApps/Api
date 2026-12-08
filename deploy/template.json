@@ -1,0 +1,3510 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "api: API Gateway (REST + WebSocket) + Lambda. Deployed by deploy/deploy.mjs (replaces the Serverless Framework stack in place).",
+  "Metadata": {
+    "SsmParameters": {
+      "SsmJwtSecret": {
+        "Path": "/{EnvLower}/jwtSecret",
+        "Default": ""
+      },
+      "SsmEncryptionKey": {
+        "Path": "/{EnvLower}/encryptionKey",
+        "Default": ""
+      },
+      "SsmMembershipApiConnectionString": {
+        "Path": "/{EnvLower}/membershipApi/connectionString",
+        "Default": ""
+      },
+      "SsmAttendanceApiConnectionString": {
+        "Path": "/{EnvLower}/attendanceApi/connectionString",
+        "Default": ""
+      },
+      "SsmContentApiConnectionString": {
+        "Path": "/{EnvLower}/contentApi/connectionString",
+        "Default": ""
+      },
+      "SsmGivingApiConnectionString": {
+        "Path": "/{EnvLower}/givingApi/connectionString",
+        "Default": ""
+      },
+      "SsmMessagingApiConnectionString": {
+        "Path": "/{EnvLower}/messagingApi/connectionString",
+        "Default": ""
+      },
+      "SsmDoingApiConnectionString": {
+        "Path": "/{EnvLower}/doingApi/connectionString",
+        "Default": ""
+      },
+      "SsmReportingApiConnectionString": {
+        "Path": "/{EnvLower}/reportingApi/connectionString",
+        "Default": ""
+      },
+      "SsmCommonsApiConnectionString": {
+        "Path": "/{EnvLower}/commonsApi/connectionString",
+        "Default": ""
+      },
+      "SsmCommonsLicenseGrants": {
+        "Path": "/{EnvLower}/commonsLicenseGrants",
+        "Default": ""
+      },
+      "SsmHubspotKey": {
+        "Path": "/{EnvLower}/hubspotKey",
+        "Default": ""
+      },
+      "SsmMauticUrl": {
+        "Path": "/{EnvLower}/mauticUrl",
+        "Default": ""
+      },
+      "SsmMauticUser": {
+        "Path": "/{EnvLower}/mauticUser",
+        "Default": ""
+      },
+      "SsmMauticPassword": {
+        "Path": "/{EnvLower}/mauticPassword",
+        "Default": ""
+      },
+      "SsmCaddyHost": {
+        "Path": "/{EnvLower}/caddyHost",
+        "Default": ""
+      },
+      "SsmCaddyPort": {
+        "Path": "/{EnvLower}/caddyPort",
+        "Default": ""
+      },
+      "SsmInternalApiKey": {
+        "Path": "/{EnvLower}/internalApiKey",
+        "Default": ""
+      },
+      "SsmYouTubeApiKey": {
+        "Path": "/{EnvLower}/youTubeApiKey",
+        "Default": ""
+      },
+      "SsmPexelsKey": {
+        "Path": "/{EnvLower}/pexelsKey",
+        "Default": ""
+      },
+      "SsmVimeoToken": {
+        "Path": "/{EnvLower}/vimeoToken",
+        "Default": ""
+      },
+      "SsmApiBibleKey": {
+        "Path": "/{EnvLower}/apiBibleKey",
+        "Default": ""
+      },
+      "SsmYouVersionApiKey": {
+        "Path": "/{EnvLower}/youVersionApiKey",
+        "Default": ""
+      },
+      "SsmPraiseChartsConsumerKey": {
+        "Path": "/{EnvLower}/praiseChartsConsumerKey",
+        "Default": ""
+      },
+      "SsmPraiseChartsConsumerSecret": {
+        "Path": "/{EnvLower}/praiseChartsConsumerSecret",
+        "Default": ""
+      },
+      "SsmRecaptchaSecretKey": {
+        "Path": "/{EnvLower}/recaptcha-secret-key",
+        "Default": ""
+      },
+      "SsmCaptchaEnforce": {
+        "Path": "/{EnvLower}/captchaEnforce",
+        "Default": "false"
+      },
+      "SsmOpenRouterApiKey": {
+        "Path": "/{EnvLower}/openRouterApiKey",
+        "Default": ""
+      },
+      "SsmOpenAIKey": {
+        "Path": "/{EnvLower}/openAIKey",
+        "Default": ""
+      },
+      "SsmWebPushPublicKey": {
+        "Path": "/{EnvLower}/webPushPublicKey",
+        "Default": ""
+      },
+      "SsmWebPushPrivateKey": {
+        "Path": "/{EnvLower}/webPushPrivateKey",
+        "Default": ""
+      },
+      "SsmWebPushSubject": {
+        "Path": "/{EnvLower}/webPushSubject",
+        "Default": "mailto:support@churchapps.org"
+      },
+      "SsmGoogleSsoClientId": {
+        "Path": "/{EnvLower}/googleSsoClientId",
+        "Default": ""
+      },
+      "SsmGoogleSsoClientSecret": {
+        "Path": "/{EnvLower}/googleSsoClientSecret",
+        "Default": ""
+      },
+      "SsmMicrosoftSsoClientId": {
+        "Path": "/{EnvLower}/microsoftSsoClientId",
+        "Default": ""
+      },
+      "SsmMicrosoftSsoClientSecret": {
+        "Path": "/{EnvLower}/microsoftSsoClientSecret",
+        "Default": ""
+      },
+      "SsmSsoAllowedOrigins": {
+        "Path": "/{EnvLower}/ssoAllowedOrigins",
+        "Default": ""
+      }
+    }
+  },
+  "Parameters": {
+    "Stage": {
+      "Type": "String",
+      "AllowedValues": [
+        "demo",
+        "Prod"
+      ],
+      "Description": "Serverless stage name: stack api-<Stage>, function names, API Gateway stages"
+    },
+    "CodeS3Key": {
+      "Type": "String",
+      "Description": "S3 key of the function zip in the deployment bucket"
+    },
+    "CodeSha256": {
+      "Type": "String",
+      "Description": "Base64 SHA-256 of the function zip (pins the published Lambda versions)"
+    },
+    "LayerS3Key": {
+      "Type": "String",
+      "Description": "S3 key of the dependencies layer zip in the deployment bucket"
+    },
+    "LayerHash": {
+      "Type": "String",
+      "Description": "Hex SHA-256 of the dependencies layer zip"
+    },
+    "SsmJwtSecret": {
+      "Type": "String",
+      "NoEcho": true,
+      "Default": "",
+      "Description": "SSM /<EnvLower>/jwtSecret (read by deploy/deploy.mjs)"
+    },
+    "SsmEncryptionKey": {
+      "Type": "String",
+      "NoEcho": true,
+      "Default": "",
+      "Description": "SSM /<EnvLower>/encryptionKey (read by deploy/deploy.mjs)"
+    },
+    "SsmMembershipApiConnectionString": {
+      "Type": "String",
+      "NoEcho": true,
+      "Default": "",
+      "Description": "SSM /<EnvLower>/membershipApi/connectionString (read by deploy/deploy.mjs)"
+    },
+    "SsmAttendanceApiConnectionString": {
+      "Type": "String",
+      "NoEcho": true,
+      "Default": "",
+      "Description": "SSM /<EnvLower>/attendanceApi/connectionString (read by deploy/deploy.mjs)"
+    },
+    "SsmContentApiConnectionString": {
+      "Type": "String",
+      "NoEcho": true,
+      "Default": "",
+      "Description": "SSM /<EnvLower>/contentApi/connectionString (read by deploy/deploy.mjs)"
+    },
+    "SsmGivingApiConnectionString": {
+      "Type": "String",
+      "NoEcho": true,
+      "Default": "",
+      "Description": "SSM /<EnvLower>/givingApi/connectionString (read by deploy/deploy.mjs)"
+    },
+    "SsmMessagingApiConnectionString": {
+      "Type": "String",
+      "NoEcho": true,
+      "Default": "",
+      "Description": "SSM /<EnvLower>/messagingApi/connectionString (read by deploy/deploy.mjs)"
+    },
+    "SsmDoingApiConnectionString": {
+      "Type": "String",
+      "NoEcho": true,
+      "Default": "",
+      "Description": "SSM /<EnvLower>/doingApi/connectionString (read by deploy/deploy.mjs)"
+    },
+    "SsmReportingApiConnectionString": {
+      "Type": "String",
+      "NoEcho": true,
+      "Default": "",
+      "Description": "SSM /<EnvLower>/reportingApi/connectionString (read by deploy/deploy.mjs)"
+    },
+    "SsmCommonsApiConnectionString": {
+      "Type": "String",
+      "NoEcho": true,
+      "Default": "",
+      "Description": "SSM /<EnvLower>/commonsApi/connectionString (read by deploy/deploy.mjs)"
+    },
+    "SsmCommonsLicenseGrants": {
+      "Type": "String",
+      "NoEcho": true,
+      "Default": "",
+      "Description": "SSM /<EnvLower>/commonsLicenseGrants (read by deploy/deploy.mjs)"
+    },
+    "SsmHubspotKey": {
+      "Type": "String",
+      "NoEcho": true,
+      "Default": "",
+      "Description": "SSM /<EnvLower>/hubspotKey (read by deploy/deploy.mjs)"
+    },
+    "SsmMauticUrl": {
+      "Type": "String",
+      "NoEcho": true,
+      "Default": "",
+      "Description": "SSM /<EnvLower>/mauticUrl (read by deploy/deploy.mjs)"
+    },
+    "SsmMauticUser": {
+      "Type": "String",
+      "NoEcho": true,
+      "Default": "",
+      "Description": "SSM /<EnvLower>/mauticUser (read by deploy/deploy.mjs)"
+    },
+    "SsmMauticPassword": {
+      "Type": "String",
+      "NoEcho": true,
+      "Default": "",
+      "Description": "SSM /<EnvLower>/mauticPassword (read by deploy/deploy.mjs)"
+    },
+    "SsmCaddyHost": {
+      "Type": "String",
+      "NoEcho": true,
+      "Default": "",
+      "Description": "SSM /<EnvLower>/caddyHost (read by deploy/deploy.mjs)"
+    },
+    "SsmCaddyPort": {
+      "Type": "String",
+      "NoEcho": true,
+      "Default": "",
+      "Description": "SSM /<EnvLower>/caddyPort (read by deploy/deploy.mjs)"
+    },
+    "SsmInternalApiKey": {
+      "Type": "String",
+      "NoEcho": true,
+      "Default": "",
+      "Description": "SSM /<EnvLower>/internalApiKey (read by deploy/deploy.mjs)"
+    },
+    "SsmYouTubeApiKey": {
+      "Type": "String",
+      "NoEcho": true,
+      "Default": "",
+      "Description": "SSM /<EnvLower>/youTubeApiKey (read by deploy/deploy.mjs)"
+    },
+    "SsmPexelsKey": {
+      "Type": "String",
+      "NoEcho": true,
+      "Default": "",
+      "Description": "SSM /<EnvLower>/pexelsKey (read by deploy/deploy.mjs)"
+    },
+    "SsmVimeoToken": {
+      "Type": "String",
+      "NoEcho": true,
+      "Default": "",
+      "Description": "SSM /<EnvLower>/vimeoToken (read by deploy/deploy.mjs)"
+    },
+    "SsmApiBibleKey": {
+      "Type": "String",
+      "NoEcho": true,
+      "Default": "",
+      "Description": "SSM /<EnvLower>/apiBibleKey (read by deploy/deploy.mjs)"
+    },
+    "SsmYouVersionApiKey": {
+      "Type": "String",
+      "NoEcho": true,
+      "Default": "",
+      "Description": "SSM /<EnvLower>/youVersionApiKey (read by deploy/deploy.mjs)"
+    },
+    "SsmPraiseChartsConsumerKey": {
+      "Type": "String",
+      "NoEcho": true,
+      "Default": "",
+      "Description": "SSM /<EnvLower>/praiseChartsConsumerKey (read by deploy/deploy.mjs)"
+    },
+    "SsmPraiseChartsConsumerSecret": {
+      "Type": "String",
+      "NoEcho": true,
+      "Default": "",
+      "Description": "SSM /<EnvLower>/praiseChartsConsumerSecret (read by deploy/deploy.mjs)"
+    },
+    "SsmRecaptchaSecretKey": {
+      "Type": "String",
+      "NoEcho": true,
+      "Default": "",
+      "Description": "SSM /<EnvLower>/recaptcha-secret-key (read by deploy/deploy.mjs)"
+    },
+    "SsmCaptchaEnforce": {
+      "Type": "String",
+      "NoEcho": true,
+      "Default": "",
+      "Description": "SSM /<EnvLower>/captchaEnforce (read by deploy/deploy.mjs)"
+    },
+    "SsmOpenRouterApiKey": {
+      "Type": "String",
+      "NoEcho": true,
+      "Default": "",
+      "Description": "SSM /<EnvLower>/openRouterApiKey (read by deploy/deploy.mjs)"
+    },
+    "SsmOpenAIKey": {
+      "Type": "String",
+      "NoEcho": true,
+      "Default": "",
+      "Description": "SSM /<EnvLower>/openAIKey (read by deploy/deploy.mjs)"
+    },
+    "SsmWebPushPublicKey": {
+      "Type": "String",
+      "NoEcho": true,
+      "Default": "",
+      "Description": "SSM /<EnvLower>/webPushPublicKey (read by deploy/deploy.mjs)"
+    },
+    "SsmWebPushPrivateKey": {
+      "Type": "String",
+      "NoEcho": true,
+      "Default": "",
+      "Description": "SSM /<EnvLower>/webPushPrivateKey (read by deploy/deploy.mjs)"
+    },
+    "SsmWebPushSubject": {
+      "Type": "String",
+      "NoEcho": true,
+      "Default": "",
+      "Description": "SSM /<EnvLower>/webPushSubject (read by deploy/deploy.mjs)"
+    },
+    "SsmGoogleSsoClientId": {
+      "Type": "String",
+      "NoEcho": true,
+      "Default": "",
+      "Description": "SSM /<EnvLower>/googleSsoClientId (read by deploy/deploy.mjs)"
+    },
+    "SsmGoogleSsoClientSecret": {
+      "Type": "String",
+      "NoEcho": true,
+      "Default": "",
+      "Description": "SSM /<EnvLower>/googleSsoClientSecret (read by deploy/deploy.mjs)"
+    },
+    "SsmMicrosoftSsoClientId": {
+      "Type": "String",
+      "NoEcho": true,
+      "Default": "",
+      "Description": "SSM /<EnvLower>/microsoftSsoClientId (read by deploy/deploy.mjs)"
+    },
+    "SsmMicrosoftSsoClientSecret": {
+      "Type": "String",
+      "NoEcho": true,
+      "Default": "",
+      "Description": "SSM /<EnvLower>/microsoftSsoClientSecret (read by deploy/deploy.mjs)"
+    },
+    "SsmSsoAllowedOrigins": {
+      "Type": "String",
+      "NoEcho": true,
+      "Default": "",
+      "Description": "SSM /<EnvLower>/ssoAllowedOrigins (read by deploy/deploy.mjs)"
+    }
+  },
+  "Mappings": {
+    "StageConfig": {
+      "demo": {
+        "EnvLower": "demo",
+        "ApiUrl": "https://api.demo.churchapps.org"
+      },
+      "Prod": {
+        "EnvLower": "prod",
+        "ApiUrl": "https://api.churchapps.org"
+      }
+    }
+  },
+  "Conditions": {
+    "HasVpc": {
+      "Fn::Equals": [
+        {
+          "Ref": "Stage"
+        },
+        "Prod"
+      ]
+    }
+  },
+  "Resources": {
+    "ServerlessDeploymentBucket": {
+      "Type": "AWS::S3::Bucket",
+      "Properties": {
+        "BucketEncryption": {
+          "ServerSideEncryptionConfiguration": [
+            {
+              "ServerSideEncryptionByDefault": {
+                "SSEAlgorithm": "AES256"
+              }
+            }
+          ]
+        }
+      }
+    },
+    "ServerlessDeploymentBucketPolicy": {
+      "Type": "AWS::S3::BucketPolicy",
+      "Properties": {
+        "Bucket": {
+          "Ref": "ServerlessDeploymentBucket"
+        },
+        "PolicyDocument": {
+          "Statement": [
+            {
+              "Action": "s3:*",
+              "Effect": "Deny",
+              "Principal": "*",
+              "Resource": [
+                {
+                  "Fn::Join": [
+                    "",
+                    [
+                      "arn:",
+                      {
+                        "Ref": "AWS::Partition"
+                      },
+                      ":s3:::",
+                      {
+                        "Ref": "ServerlessDeploymentBucket"
+                      },
+                      "/*"
+                    ]
+                  ]
+                },
+                {
+                  "Fn::Join": [
+                    "",
+                    [
+                      "arn:",
+                      {
+                        "Ref": "AWS::Partition"
+                      },
+                      ":s3:::",
+                      {
+                        "Ref": "ServerlessDeploymentBucket"
+                      }
+                    ]
+                  ]
+                }
+              ],
+              "Condition": {
+                "Bool": {
+                  "aws:SecureTransport": false
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "WebLogGroup": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "LogGroupName": {
+          "Fn::Sub": "/aws/lambda/api-${Stage}-web"
+        },
+        "RetentionInDays": 30
+      }
+    },
+    "McpAuthorizerLogGroup": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "LogGroupName": {
+          "Fn::Sub": "/aws/lambda/api-${Stage}-mcpAuthorizer"
+        },
+        "RetentionInDays": 30
+      }
+    },
+    "SocketLogGroup": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "LogGroupName": {
+          "Fn::Sub": "/aws/lambda/api-${Stage}-socket"
+        },
+        "RetentionInDays": 30
+      }
+    },
+    "Timer15MinLogGroup": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "LogGroupName": {
+          "Fn::Sub": "/aws/lambda/api-${Stage}-timer15Min"
+        },
+        "RetentionInDays": 30
+      }
+    },
+    "TimerMidnightLogGroup": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "LogGroupName": {
+          "Fn::Sub": "/aws/lambda/api-${Stage}-timerMidnight"
+        },
+        "RetentionInDays": 30
+      }
+    },
+    "TimerScheduledTasksLogGroup": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "LogGroupName": {
+          "Fn::Sub": "/aws/lambda/api-${Stage}-timerScheduledTasks"
+        },
+        "RetentionInDays": 30
+      }
+    },
+    "TimerWebhooksLogGroup": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "LogGroupName": {
+          "Fn::Sub": "/aws/lambda/api-${Stage}-timerWebhooks"
+        },
+        "RetentionInDays": 30
+      }
+    },
+    "MigrateLogGroup": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "LogGroupName": {
+          "Fn::Sub": "/aws/lambda/api-${Stage}-migrate"
+        },
+        "RetentionInDays": 30
+      }
+    },
+    "SesFeedbackLogGroup": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "LogGroupName": {
+          "Fn::Sub": "/aws/lambda/api-${Stage}-sesFeedback"
+        },
+        "RetentionInDays": 30
+      }
+    },
+    "DependenciesLambdaLayer": {
+      "Type": "AWS::Lambda::LayerVersion",
+      "Properties": {
+        "Content": {
+          "S3Bucket": {
+            "Ref": "ServerlessDeploymentBucket"
+          },
+          "S3Key": {
+            "Ref": "LayerS3Key"
+          }
+        },
+        "LayerName": {
+          "Fn::Sub": "api-dependencies-${Stage}"
+        },
+        "Description": "Dependencies layer for api",
+        "CompatibleRuntimes": [
+          "nodejs24.x"
+        ]
+      }
+    },
+    "WebLambdaFunction": {
+      "Type": "AWS::Lambda::Function",
+      "Properties": {
+        "Code": {
+          "S3Bucket": {
+            "Ref": "ServerlessDeploymentBucket"
+          },
+          "S3Key": {
+            "Ref": "CodeS3Key"
+          }
+        },
+        "Handler": "lambda.web",
+        "Runtime": "nodejs24.x",
+        "FunctionName": {
+          "Fn::Sub": "api-${Stage}-web"
+        },
+        "MemorySize": 1024,
+        "Timeout": 30,
+        "Environment": {
+          "Variables": {
+            "STAGE": {
+              "Ref": "Stage"
+            },
+            "DOTENV_CONFIG_QUIET": "true",
+            "ENVIRONMENT": {
+              "Ref": "Stage"
+            },
+            "JWT_SECRET": {
+              "Ref": "SsmJwtSecret"
+            },
+            "ENCRYPTION_KEY": {
+              "Ref": "SsmEncryptionKey"
+            },
+            "MEMBERSHIP_CONNECTION_STRING": {
+              "Ref": "SsmMembershipApiConnectionString"
+            },
+            "ATTENDANCE_CONNECTION_STRING": {
+              "Ref": "SsmAttendanceApiConnectionString"
+            },
+            "CONTENT_CONNECTION_STRING": {
+              "Ref": "SsmContentApiConnectionString"
+            },
+            "GIVING_CONNECTION_STRING": {
+              "Ref": "SsmGivingApiConnectionString"
+            },
+            "MESSAGING_CONNECTION_STRING": {
+              "Ref": "SsmMessagingApiConnectionString"
+            },
+            "DOING_CONNECTION_STRING": {
+              "Ref": "SsmDoingApiConnectionString"
+            },
+            "REPORTING_CONNECTION_STRING": {
+              "Ref": "SsmReportingApiConnectionString"
+            },
+            "COMMONS_CONNECTION_STRING": {
+              "Ref": "SsmCommonsApiConnectionString"
+            },
+            "COMMONS_LICENSE_GRANTS": {
+              "Ref": "SsmCommonsLicenseGrants"
+            },
+            "HUBSPOT_KEY": {
+              "Ref": "SsmHubspotKey"
+            },
+            "MAUTIC_URL": {
+              "Ref": "SsmMauticUrl"
+            },
+            "MAUTIC_USER": {
+              "Ref": "SsmMauticUser"
+            },
+            "MAUTIC_PASSWORD": {
+              "Ref": "SsmMauticPassword"
+            },
+            "CADDY_HOST": {
+              "Ref": "SsmCaddyHost"
+            },
+            "CADDY_PORT": {
+              "Ref": "SsmCaddyPort"
+            },
+            "INTERNAL_API_KEY": {
+              "Ref": "SsmInternalApiKey"
+            },
+            "YOUTUBE_API_KEY": {
+              "Ref": "SsmYouTubeApiKey"
+            },
+            "PEXELS_KEY": {
+              "Ref": "SsmPexelsKey"
+            },
+            "VIMEO_TOKEN": {
+              "Ref": "SsmVimeoToken"
+            },
+            "API_BIBLE_KEY": {
+              "Ref": "SsmApiBibleKey"
+            },
+            "YOUVERSION_API_KEY": {
+              "Ref": "SsmYouVersionApiKey"
+            },
+            "PRAISECHARTS_CONSUMER_KEY": {
+              "Ref": "SsmPraiseChartsConsumerKey"
+            },
+            "PRAISECHARTS_CONSUMER_SECRET": {
+              "Ref": "SsmPraiseChartsConsumerSecret"
+            },
+            "GOOGLE_RECAPTCHA_SECRET_KEY": {
+              "Ref": "SsmRecaptchaSecretKey"
+            },
+            "CAPTCHA_ENFORCE": {
+              "Ref": "SsmCaptchaEnforce"
+            },
+            "OPENROUTER_API_KEY": {
+              "Ref": "SsmOpenRouterApiKey"
+            },
+            "OPENAI_API_KEY": {
+              "Ref": "SsmOpenAIKey"
+            },
+            "WEB_PUSH_PUBLIC_KEY": {
+              "Ref": "SsmWebPushPublicKey"
+            },
+            "WEB_PUSH_PRIVATE_KEY": {
+              "Ref": "SsmWebPushPrivateKey"
+            },
+            "WEB_PUSH_SUBJECT": {
+              "Ref": "SsmWebPushSubject"
+            },
+            "GOOGLE_SSO_CLIENT_ID": {
+              "Ref": "SsmGoogleSsoClientId"
+            },
+            "GOOGLE_SSO_CLIENT_SECRET": {
+              "Ref": "SsmGoogleSsoClientSecret"
+            },
+            "MICROSOFT_SSO_CLIENT_ID": {
+              "Ref": "SsmMicrosoftSsoClientId"
+            },
+            "MICROSOFT_SSO_CLIENT_SECRET": {
+              "Ref": "SsmMicrosoftSsoClientSecret"
+            },
+            "SSO_ALLOWED_ORIGINS": {
+              "Ref": "SsmSsoAllowedOrigins"
+            },
+            "NODE_OPTIONS": "--import @sentry/aws-serverless/awslambda-auto",
+            "SENTRY_DSN": "https://15d37b1878f2bb1f6a94e8e47495625f@o4510432524107776.ingest.us.sentry.io/4510433937915904",
+            "WEBSOCKET_API_ID": {
+              "Ref": "WebsocketsApi"
+            }
+          }
+        },
+        "Role": "arn:aws:iam::428019619026:role/ChurchAppsRole",
+        "VpcConfig": {
+          "Fn::If": [
+            "HasVpc",
+            {
+              "SecurityGroupIds": [
+                "sg-052314a1eec2f2567"
+              ],
+              "SubnetIds": [
+                "subnet-01a6b61d749d10c46"
+              ]
+            },
+            {
+              "Ref": "AWS::NoValue"
+            }
+          ]
+        },
+        "Layers": [
+          {
+            "Ref": "DependenciesLambdaLayer"
+          },
+          "arn:aws:lambda:us-east-2:943013980633:layer:SentryNodeServerlessSDKv10:19"
+        ],
+        "LoggingConfig": {
+          "LogFormat": "JSON",
+          "ApplicationLogLevel": "INFO",
+          "SystemLogLevel": "WARN"
+        }
+      },
+      "DependsOn": [
+        "WebLogGroup"
+      ]
+    },
+    "McpAuthorizerLambdaFunction": {
+      "Type": "AWS::Lambda::Function",
+      "Properties": {
+        "Code": {
+          "S3Bucket": {
+            "Ref": "ServerlessDeploymentBucket"
+          },
+          "S3Key": {
+            "Ref": "CodeS3Key"
+          }
+        },
+        "Handler": "lambda-authorizer.mcpAuthorizer",
+        "Runtime": "nodejs24.x",
+        "FunctionName": {
+          "Fn::Sub": "api-${Stage}-mcpAuthorizer"
+        },
+        "MemorySize": 256,
+        "Timeout": 5,
+        "Environment": {
+          "Variables": {
+            "STAGE": {
+              "Ref": "Stage"
+            },
+            "DOTENV_CONFIG_QUIET": "true",
+            "ENVIRONMENT": {
+              "Ref": "Stage"
+            },
+            "JWT_SECRET": {
+              "Ref": "SsmJwtSecret"
+            },
+            "ENCRYPTION_KEY": {
+              "Ref": "SsmEncryptionKey"
+            },
+            "MEMBERSHIP_CONNECTION_STRING": {
+              "Ref": "SsmMembershipApiConnectionString"
+            },
+            "ATTENDANCE_CONNECTION_STRING": {
+              "Ref": "SsmAttendanceApiConnectionString"
+            },
+            "CONTENT_CONNECTION_STRING": {
+              "Ref": "SsmContentApiConnectionString"
+            },
+            "GIVING_CONNECTION_STRING": {
+              "Ref": "SsmGivingApiConnectionString"
+            },
+            "MESSAGING_CONNECTION_STRING": {
+              "Ref": "SsmMessagingApiConnectionString"
+            },
+            "DOING_CONNECTION_STRING": {
+              "Ref": "SsmDoingApiConnectionString"
+            },
+            "REPORTING_CONNECTION_STRING": {
+              "Ref": "SsmReportingApiConnectionString"
+            },
+            "COMMONS_CONNECTION_STRING": {
+              "Ref": "SsmCommonsApiConnectionString"
+            },
+            "COMMONS_LICENSE_GRANTS": {
+              "Ref": "SsmCommonsLicenseGrants"
+            },
+            "HUBSPOT_KEY": {
+              "Ref": "SsmHubspotKey"
+            },
+            "MAUTIC_URL": {
+              "Ref": "SsmMauticUrl"
+            },
+            "MAUTIC_USER": {
+              "Ref": "SsmMauticUser"
+            },
+            "MAUTIC_PASSWORD": {
+              "Ref": "SsmMauticPassword"
+            },
+            "CADDY_HOST": {
+              "Ref": "SsmCaddyHost"
+            },
+            "CADDY_PORT": {
+              "Ref": "SsmCaddyPort"
+            },
+            "INTERNAL_API_KEY": {
+              "Ref": "SsmInternalApiKey"
+            },
+            "YOUTUBE_API_KEY": {
+              "Ref": "SsmYouTubeApiKey"
+            },
+            "PEXELS_KEY": {
+              "Ref": "SsmPexelsKey"
+            },
+            "VIMEO_TOKEN": {
+              "Ref": "SsmVimeoToken"
+            },
+            "API_BIBLE_KEY": {
+              "Ref": "SsmApiBibleKey"
+            },
+            "YOUVERSION_API_KEY": {
+              "Ref": "SsmYouVersionApiKey"
+            },
+            "PRAISECHARTS_CONSUMER_KEY": {
+              "Ref": "SsmPraiseChartsConsumerKey"
+            },
+            "PRAISECHARTS_CONSUMER_SECRET": {
+              "Ref": "SsmPraiseChartsConsumerSecret"
+            },
+            "GOOGLE_RECAPTCHA_SECRET_KEY": {
+              "Ref": "SsmRecaptchaSecretKey"
+            },
+            "CAPTCHA_ENFORCE": {
+              "Ref": "SsmCaptchaEnforce"
+            },
+            "OPENROUTER_API_KEY": {
+              "Ref": "SsmOpenRouterApiKey"
+            },
+            "OPENAI_API_KEY": {
+              "Ref": "SsmOpenAIKey"
+            },
+            "WEB_PUSH_PUBLIC_KEY": {
+              "Ref": "SsmWebPushPublicKey"
+            },
+            "WEB_PUSH_PRIVATE_KEY": {
+              "Ref": "SsmWebPushPrivateKey"
+            },
+            "WEB_PUSH_SUBJECT": {
+              "Ref": "SsmWebPushSubject"
+            },
+            "GOOGLE_SSO_CLIENT_ID": {
+              "Ref": "SsmGoogleSsoClientId"
+            },
+            "GOOGLE_SSO_CLIENT_SECRET": {
+              "Ref": "SsmGoogleSsoClientSecret"
+            },
+            "MICROSOFT_SSO_CLIENT_ID": {
+              "Ref": "SsmMicrosoftSsoClientId"
+            },
+            "MICROSOFT_SSO_CLIENT_SECRET": {
+              "Ref": "SsmMicrosoftSsoClientSecret"
+            },
+            "SSO_ALLOWED_ORIGINS": {
+              "Ref": "SsmSsoAllowedOrigins"
+            },
+            "NODE_OPTIONS": "",
+            "SENTRY_DSN": "",
+            "WEBSOCKET_API_ID": {
+              "Ref": "WebsocketsApi"
+            }
+          }
+        },
+        "Role": "arn:aws:iam::428019619026:role/ChurchAppsRole",
+        "Layers": [
+          {
+            "Ref": "DependenciesLambdaLayer"
+          }
+        ],
+        "LoggingConfig": {
+          "LogFormat": "JSON",
+          "ApplicationLogLevel": "INFO",
+          "SystemLogLevel": "WARN"
+        }
+      },
+      "DependsOn": [
+        "McpAuthorizerLogGroup"
+      ]
+    },
+    "SocketLambdaFunction": {
+      "Type": "AWS::Lambda::Function",
+      "Properties": {
+        "Code": {
+          "S3Bucket": {
+            "Ref": "ServerlessDeploymentBucket"
+          },
+          "S3Key": {
+            "Ref": "CodeS3Key"
+          }
+        },
+        "Handler": "lambda.socket",
+        "Runtime": "nodejs24.x",
+        "FunctionName": {
+          "Fn::Sub": "api-${Stage}-socket"
+        },
+        "MemorySize": 1024,
+        "Timeout": 30,
+        "Environment": {
+          "Variables": {
+            "STAGE": {
+              "Ref": "Stage"
+            },
+            "DOTENV_CONFIG_QUIET": "true",
+            "ENVIRONMENT": {
+              "Ref": "Stage"
+            },
+            "JWT_SECRET": {
+              "Ref": "SsmJwtSecret"
+            },
+            "ENCRYPTION_KEY": {
+              "Ref": "SsmEncryptionKey"
+            },
+            "MEMBERSHIP_CONNECTION_STRING": {
+              "Ref": "SsmMembershipApiConnectionString"
+            },
+            "ATTENDANCE_CONNECTION_STRING": {
+              "Ref": "SsmAttendanceApiConnectionString"
+            },
+            "CONTENT_CONNECTION_STRING": {
+              "Ref": "SsmContentApiConnectionString"
+            },
+            "GIVING_CONNECTION_STRING": {
+              "Ref": "SsmGivingApiConnectionString"
+            },
+            "MESSAGING_CONNECTION_STRING": {
+              "Ref": "SsmMessagingApiConnectionString"
+            },
+            "DOING_CONNECTION_STRING": {
+              "Ref": "SsmDoingApiConnectionString"
+            },
+            "REPORTING_CONNECTION_STRING": {
+              "Ref": "SsmReportingApiConnectionString"
+            },
+            "COMMONS_CONNECTION_STRING": {
+              "Ref": "SsmCommonsApiConnectionString"
+            },
+            "COMMONS_LICENSE_GRANTS": {
+              "Ref": "SsmCommonsLicenseGrants"
+            },
+            "HUBSPOT_KEY": {
+              "Ref": "SsmHubspotKey"
+            },
+            "MAUTIC_URL": {
+              "Ref": "SsmMauticUrl"
+            },
+            "MAUTIC_USER": {
+              "Ref": "SsmMauticUser"
+            },
+            "MAUTIC_PASSWORD": {
+              "Ref": "SsmMauticPassword"
+            },
+            "CADDY_HOST": {
+              "Ref": "SsmCaddyHost"
+            },
+            "CADDY_PORT": {
+              "Ref": "SsmCaddyPort"
+            },
+            "INTERNAL_API_KEY": {
+              "Ref": "SsmInternalApiKey"
+            },
+            "YOUTUBE_API_KEY": {
+              "Ref": "SsmYouTubeApiKey"
+            },
+            "PEXELS_KEY": {
+              "Ref": "SsmPexelsKey"
+            },
+            "VIMEO_TOKEN": {
+              "Ref": "SsmVimeoToken"
+            },
+            "API_BIBLE_KEY": {
+              "Ref": "SsmApiBibleKey"
+            },
+            "YOUVERSION_API_KEY": {
+              "Ref": "SsmYouVersionApiKey"
+            },
+            "PRAISECHARTS_CONSUMER_KEY": {
+              "Ref": "SsmPraiseChartsConsumerKey"
+            },
+            "PRAISECHARTS_CONSUMER_SECRET": {
+              "Ref": "SsmPraiseChartsConsumerSecret"
+            },
+            "GOOGLE_RECAPTCHA_SECRET_KEY": {
+              "Ref": "SsmRecaptchaSecretKey"
+            },
+            "CAPTCHA_ENFORCE": {
+              "Ref": "SsmCaptchaEnforce"
+            },
+            "OPENROUTER_API_KEY": {
+              "Ref": "SsmOpenRouterApiKey"
+            },
+            "OPENAI_API_KEY": {
+              "Ref": "SsmOpenAIKey"
+            },
+            "WEB_PUSH_PUBLIC_KEY": {
+              "Ref": "SsmWebPushPublicKey"
+            },
+            "WEB_PUSH_PRIVATE_KEY": {
+              "Ref": "SsmWebPushPrivateKey"
+            },
+            "WEB_PUSH_SUBJECT": {
+              "Ref": "SsmWebPushSubject"
+            },
+            "GOOGLE_SSO_CLIENT_ID": {
+              "Ref": "SsmGoogleSsoClientId"
+            },
+            "GOOGLE_SSO_CLIENT_SECRET": {
+              "Ref": "SsmGoogleSsoClientSecret"
+            },
+            "MICROSOFT_SSO_CLIENT_ID": {
+              "Ref": "SsmMicrosoftSsoClientId"
+            },
+            "MICROSOFT_SSO_CLIENT_SECRET": {
+              "Ref": "SsmMicrosoftSsoClientSecret"
+            },
+            "SSO_ALLOWED_ORIGINS": {
+              "Ref": "SsmSsoAllowedOrigins"
+            },
+            "NODE_OPTIONS": "--import @sentry/aws-serverless/awslambda-auto",
+            "SENTRY_DSN": "https://15d37b1878f2bb1f6a94e8e47495625f@o4510432524107776.ingest.us.sentry.io/4510433937915904",
+            "WEBSOCKET_API_ID": {
+              "Ref": "WebsocketsApi"
+            }
+          }
+        },
+        "Role": "arn:aws:iam::428019619026:role/ChurchAppsRole",
+        "VpcConfig": {
+          "Fn::If": [
+            "HasVpc",
+            {
+              "SecurityGroupIds": [
+                "sg-052314a1eec2f2567"
+              ],
+              "SubnetIds": [
+                "subnet-01a6b61d749d10c46"
+              ]
+            },
+            {
+              "Ref": "AWS::NoValue"
+            }
+          ]
+        },
+        "Layers": [
+          {
+            "Ref": "DependenciesLambdaLayer"
+          },
+          "arn:aws:lambda:us-east-2:943013980633:layer:SentryNodeServerlessSDKv10:19"
+        ],
+        "LoggingConfig": {
+          "LogFormat": "JSON",
+          "ApplicationLogLevel": "INFO",
+          "SystemLogLevel": "WARN"
+        }
+      },
+      "DependsOn": [
+        "SocketLogGroup"
+      ]
+    },
+    "Timer15MinLambdaFunction": {
+      "Type": "AWS::Lambda::Function",
+      "Properties": {
+        "Code": {
+          "S3Bucket": {
+            "Ref": "ServerlessDeploymentBucket"
+          },
+          "S3Key": {
+            "Ref": "CodeS3Key"
+          }
+        },
+        "Handler": "lambda.timer15Min",
+        "Runtime": "nodejs24.x",
+        "FunctionName": {
+          "Fn::Sub": "api-${Stage}-timer15Min"
+        },
+        "MemorySize": 256,
+        "Timeout": 300,
+        "Environment": {
+          "Variables": {
+            "STAGE": {
+              "Ref": "Stage"
+            },
+            "DOTENV_CONFIG_QUIET": "true",
+            "ENVIRONMENT": {
+              "Ref": "Stage"
+            },
+            "JWT_SECRET": {
+              "Ref": "SsmJwtSecret"
+            },
+            "ENCRYPTION_KEY": {
+              "Ref": "SsmEncryptionKey"
+            },
+            "MEMBERSHIP_CONNECTION_STRING": {
+              "Ref": "SsmMembershipApiConnectionString"
+            },
+            "ATTENDANCE_CONNECTION_STRING": {
+              "Ref": "SsmAttendanceApiConnectionString"
+            },
+            "CONTENT_CONNECTION_STRING": {
+              "Ref": "SsmContentApiConnectionString"
+            },
+            "GIVING_CONNECTION_STRING": {
+              "Ref": "SsmGivingApiConnectionString"
+            },
+            "MESSAGING_CONNECTION_STRING": {
+              "Ref": "SsmMessagingApiConnectionString"
+            },
+            "DOING_CONNECTION_STRING": {
+              "Ref": "SsmDoingApiConnectionString"
+            },
+            "REPORTING_CONNECTION_STRING": {
+              "Ref": "SsmReportingApiConnectionString"
+            },
+            "COMMONS_CONNECTION_STRING": {
+              "Ref": "SsmCommonsApiConnectionString"
+            },
+            "COMMONS_LICENSE_GRANTS": {
+              "Ref": "SsmCommonsLicenseGrants"
+            },
+            "HUBSPOT_KEY": {
+              "Ref": "SsmHubspotKey"
+            },
+            "MAUTIC_URL": {
+              "Ref": "SsmMauticUrl"
+            },
+            "MAUTIC_USER": {
+              "Ref": "SsmMauticUser"
+            },
+            "MAUTIC_PASSWORD": {
+              "Ref": "SsmMauticPassword"
+            },
+            "CADDY_HOST": {
+              "Ref": "SsmCaddyHost"
+            },
+            "CADDY_PORT": {
+              "Ref": "SsmCaddyPort"
+            },
+            "INTERNAL_API_KEY": {
+              "Ref": "SsmInternalApiKey"
+            },
+            "YOUTUBE_API_KEY": {
+              "Ref": "SsmYouTubeApiKey"
+            },
+            "PEXELS_KEY": {
+              "Ref": "SsmPexelsKey"
+            },
+            "VIMEO_TOKEN": {
+              "Ref": "SsmVimeoToken"
+            },
+            "API_BIBLE_KEY": {
+              "Ref": "SsmApiBibleKey"
+            },
+            "YOUVERSION_API_KEY": {
+              "Ref": "SsmYouVersionApiKey"
+            },
+            "PRAISECHARTS_CONSUMER_KEY": {
+              "Ref": "SsmPraiseChartsConsumerKey"
+            },
+            "PRAISECHARTS_CONSUMER_SECRET": {
+              "Ref": "SsmPraiseChartsConsumerSecret"
+            },
+            "GOOGLE_RECAPTCHA_SECRET_KEY": {
+              "Ref": "SsmRecaptchaSecretKey"
+            },
+            "CAPTCHA_ENFORCE": {
+              "Ref": "SsmCaptchaEnforce"
+            },
+            "OPENROUTER_API_KEY": {
+              "Ref": "SsmOpenRouterApiKey"
+            },
+            "OPENAI_API_KEY": {
+              "Ref": "SsmOpenAIKey"
+            },
+            "WEB_PUSH_PUBLIC_KEY": {
+              "Ref": "SsmWebPushPublicKey"
+            },
+            "WEB_PUSH_PRIVATE_KEY": {
+              "Ref": "SsmWebPushPrivateKey"
+            },
+            "WEB_PUSH_SUBJECT": {
+              "Ref": "SsmWebPushSubject"
+            },
+            "GOOGLE_SSO_CLIENT_ID": {
+              "Ref": "SsmGoogleSsoClientId"
+            },
+            "GOOGLE_SSO_CLIENT_SECRET": {
+              "Ref": "SsmGoogleSsoClientSecret"
+            },
+            "MICROSOFT_SSO_CLIENT_ID": {
+              "Ref": "SsmMicrosoftSsoClientId"
+            },
+            "MICROSOFT_SSO_CLIENT_SECRET": {
+              "Ref": "SsmMicrosoftSsoClientSecret"
+            },
+            "SSO_ALLOWED_ORIGINS": {
+              "Ref": "SsmSsoAllowedOrigins"
+            },
+            "NODE_OPTIONS": "--import @sentry/aws-serverless/awslambda-auto",
+            "SENTRY_DSN": "https://15d37b1878f2bb1f6a94e8e47495625f@o4510432524107776.ingest.us.sentry.io/4510433937915904",
+            "WEBSOCKET_API_ID": {
+              "Ref": "WebsocketsApi"
+            }
+          }
+        },
+        "Role": "arn:aws:iam::428019619026:role/ChurchAppsRole",
+        "VpcConfig": {
+          "Fn::If": [
+            "HasVpc",
+            {
+              "SecurityGroupIds": [
+                "sg-052314a1eec2f2567"
+              ],
+              "SubnetIds": [
+                "subnet-01a6b61d749d10c46"
+              ]
+            },
+            {
+              "Ref": "AWS::NoValue"
+            }
+          ]
+        },
+        "Layers": [
+          {
+            "Ref": "DependenciesLambdaLayer"
+          },
+          "arn:aws:lambda:us-east-2:943013980633:layer:SentryNodeServerlessSDKv10:19"
+        ],
+        "LoggingConfig": {
+          "LogFormat": "JSON",
+          "ApplicationLogLevel": "INFO",
+          "SystemLogLevel": "WARN"
+        }
+      },
+      "DependsOn": [
+        "Timer15MinLogGroup"
+      ]
+    },
+    "TimerMidnightLambdaFunction": {
+      "Type": "AWS::Lambda::Function",
+      "Properties": {
+        "Code": {
+          "S3Bucket": {
+            "Ref": "ServerlessDeploymentBucket"
+          },
+          "S3Key": {
+            "Ref": "CodeS3Key"
+          }
+        },
+        "Handler": "lambda.timerMidnight",
+        "Runtime": "nodejs24.x",
+        "FunctionName": {
+          "Fn::Sub": "api-${Stage}-timerMidnight"
+        },
+        "MemorySize": 256,
+        "Timeout": 300,
+        "Environment": {
+          "Variables": {
+            "STAGE": {
+              "Ref": "Stage"
+            },
+            "DOTENV_CONFIG_QUIET": "true",
+            "ENVIRONMENT": {
+              "Ref": "Stage"
+            },
+            "JWT_SECRET": {
+              "Ref": "SsmJwtSecret"
+            },
+            "ENCRYPTION_KEY": {
+              "Ref": "SsmEncryptionKey"
+            },
+            "MEMBERSHIP_CONNECTION_STRING": {
+              "Ref": "SsmMembershipApiConnectionString"
+            },
+            "ATTENDANCE_CONNECTION_STRING": {
+              "Ref": "SsmAttendanceApiConnectionString"
+            },
+            "CONTENT_CONNECTION_STRING": {
+              "Ref": "SsmContentApiConnectionString"
+            },
+            "GIVING_CONNECTION_STRING": {
+              "Ref": "SsmGivingApiConnectionString"
+            },
+            "MESSAGING_CONNECTION_STRING": {
+              "Ref": "SsmMessagingApiConnectionString"
+            },
+            "DOING_CONNECTION_STRING": {
+              "Ref": "SsmDoingApiConnectionString"
+            },
+            "REPORTING_CONNECTION_STRING": {
+              "Ref": "SsmReportingApiConnectionString"
+            },
+            "COMMONS_CONNECTION_STRING": {
+              "Ref": "SsmCommonsApiConnectionString"
+            },
+            "COMMONS_LICENSE_GRANTS": {
+              "Ref": "SsmCommonsLicenseGrants"
+            },
+            "HUBSPOT_KEY": {
+              "Ref": "SsmHubspotKey"
+            },
+            "MAUTIC_URL": {
+              "Ref": "SsmMauticUrl"
+            },
+            "MAUTIC_USER": {
+              "Ref": "SsmMauticUser"
+            },
+            "MAUTIC_PASSWORD": {
+              "Ref": "SsmMauticPassword"
+            },
+            "CADDY_HOST": {
+              "Ref": "SsmCaddyHost"
+            },
+            "CADDY_PORT": {
+              "Ref": "SsmCaddyPort"
+            },
+            "INTERNAL_API_KEY": {
+              "Ref": "SsmInternalApiKey"
+            },
+            "YOUTUBE_API_KEY": {
+              "Ref": "SsmYouTubeApiKey"
+            },
+            "PEXELS_KEY": {
+              "Ref": "SsmPexelsKey"
+            },
+            "VIMEO_TOKEN": {
+              "Ref": "SsmVimeoToken"
+            },
+            "API_BIBLE_KEY": {
+              "Ref": "SsmApiBibleKey"
+            },
+            "YOUVERSION_API_KEY": {
+              "Ref": "SsmYouVersionApiKey"
+            },
+            "PRAISECHARTS_CONSUMER_KEY": {
+              "Ref": "SsmPraiseChartsConsumerKey"
+            },
+            "PRAISECHARTS_CONSUMER_SECRET": {
+              "Ref": "SsmPraiseChartsConsumerSecret"
+            },
+            "GOOGLE_RECAPTCHA_SECRET_KEY": {
+              "Ref": "SsmRecaptchaSecretKey"
+            },
+            "CAPTCHA_ENFORCE": {
+              "Ref": "SsmCaptchaEnforce"
+            },
+            "OPENROUTER_API_KEY": {
+              "Ref": "SsmOpenRouterApiKey"
+            },
+            "OPENAI_API_KEY": {
+              "Ref": "SsmOpenAIKey"
+            },
+            "WEB_PUSH_PUBLIC_KEY": {
+              "Ref": "SsmWebPushPublicKey"
+            },
+            "WEB_PUSH_PRIVATE_KEY": {
+              "Ref": "SsmWebPushPrivateKey"
+            },
+            "WEB_PUSH_SUBJECT": {
+              "Ref": "SsmWebPushSubject"
+            },
+            "GOOGLE_SSO_CLIENT_ID": {
+              "Ref": "SsmGoogleSsoClientId"
+            },
+            "GOOGLE_SSO_CLIENT_SECRET": {
+              "Ref": "SsmGoogleSsoClientSecret"
+            },
+            "MICROSOFT_SSO_CLIENT_ID": {
+              "Ref": "SsmMicrosoftSsoClientId"
+            },
+            "MICROSOFT_SSO_CLIENT_SECRET": {
+              "Ref": "SsmMicrosoftSsoClientSecret"
+            },
+            "SSO_ALLOWED_ORIGINS": {
+              "Ref": "SsmSsoAllowedOrigins"
+            },
+            "NODE_OPTIONS": "--import @sentry/aws-serverless/awslambda-auto",
+            "SENTRY_DSN": "https://15d37b1878f2bb1f6a94e8e47495625f@o4510432524107776.ingest.us.sentry.io/4510433937915904",
+            "WEBSOCKET_API_ID": {
+              "Ref": "WebsocketsApi"
+            }
+          }
+        },
+        "Role": "arn:aws:iam::428019619026:role/ChurchAppsRole",
+        "VpcConfig": {
+          "Fn::If": [
+            "HasVpc",
+            {
+              "SecurityGroupIds": [
+                "sg-052314a1eec2f2567"
+              ],
+              "SubnetIds": [
+                "subnet-01a6b61d749d10c46"
+              ]
+            },
+            {
+              "Ref": "AWS::NoValue"
+            }
+          ]
+        },
+        "Layers": [
+          {
+            "Ref": "DependenciesLambdaLayer"
+          },
+          "arn:aws:lambda:us-east-2:943013980633:layer:SentryNodeServerlessSDKv10:19"
+        ],
+        "LoggingConfig": {
+          "LogFormat": "JSON",
+          "ApplicationLogLevel": "INFO",
+          "SystemLogLevel": "WARN"
+        }
+      },
+      "DependsOn": [
+        "TimerMidnightLogGroup"
+      ]
+    },
+    "TimerScheduledTasksLambdaFunction": {
+      "Type": "AWS::Lambda::Function",
+      "Properties": {
+        "Code": {
+          "S3Bucket": {
+            "Ref": "ServerlessDeploymentBucket"
+          },
+          "S3Key": {
+            "Ref": "CodeS3Key"
+          }
+        },
+        "Handler": "lambda.timerScheduledTasks",
+        "Runtime": "nodejs24.x",
+        "FunctionName": {
+          "Fn::Sub": "api-${Stage}-timerScheduledTasks"
+        },
+        "MemorySize": 256,
+        "Timeout": 300,
+        "Environment": {
+          "Variables": {
+            "STAGE": {
+              "Ref": "Stage"
+            },
+            "DOTENV_CONFIG_QUIET": "true",
+            "ENVIRONMENT": {
+              "Ref": "Stage"
+            },
+            "JWT_SECRET": {
+              "Ref": "SsmJwtSecret"
+            },
+            "ENCRYPTION_KEY": {
+              "Ref": "SsmEncryptionKey"
+            },
+            "MEMBERSHIP_CONNECTION_STRING": {
+              "Ref": "SsmMembershipApiConnectionString"
+            },
+            "ATTENDANCE_CONNECTION_STRING": {
+              "Ref": "SsmAttendanceApiConnectionString"
+            },
+            "CONTENT_CONNECTION_STRING": {
+              "Ref": "SsmContentApiConnectionString"
+            },
+            "GIVING_CONNECTION_STRING": {
+              "Ref": "SsmGivingApiConnectionString"
+            },
+            "MESSAGING_CONNECTION_STRING": {
+              "Ref": "SsmMessagingApiConnectionString"
+            },
+            "DOING_CONNECTION_STRING": {
+              "Ref": "SsmDoingApiConnectionString"
+            },
+            "REPORTING_CONNECTION_STRING": {
+              "Ref": "SsmReportingApiConnectionString"
+            },
+            "COMMONS_CONNECTION_STRING": {
+              "Ref": "SsmCommonsApiConnectionString"
+            },
+            "COMMONS_LICENSE_GRANTS": {
+              "Ref": "SsmCommonsLicenseGrants"
+            },
+            "HUBSPOT_KEY": {
+              "Ref": "SsmHubspotKey"
+            },
+            "MAUTIC_URL": {
+              "Ref": "SsmMauticUrl"
+            },
+            "MAUTIC_USER": {
+              "Ref": "SsmMauticUser"
+            },
+            "MAUTIC_PASSWORD": {
+              "Ref": "SsmMauticPassword"
+            },
+            "CADDY_HOST": {
+              "Ref": "SsmCaddyHost"
+            },
+            "CADDY_PORT": {
+              "Ref": "SsmCaddyPort"
+            },
+            "INTERNAL_API_KEY": {
+              "Ref": "SsmInternalApiKey"
+            },
+            "YOUTUBE_API_KEY": {
+              "Ref": "SsmYouTubeApiKey"
+            },
+            "PEXELS_KEY": {
+              "Ref": "SsmPexelsKey"
+            },
+            "VIMEO_TOKEN": {
+              "Ref": "SsmVimeoToken"
+            },
+            "API_BIBLE_KEY": {
+              "Ref": "SsmApiBibleKey"
+            },
+            "YOUVERSION_API_KEY": {
+              "Ref": "SsmYouVersionApiKey"
+            },
+            "PRAISECHARTS_CONSUMER_KEY": {
+              "Ref": "SsmPraiseChartsConsumerKey"
+            },
+            "PRAISECHARTS_CONSUMER_SECRET": {
+              "Ref": "SsmPraiseChartsConsumerSecret"
+            },
+            "GOOGLE_RECAPTCHA_SECRET_KEY": {
+              "Ref": "SsmRecaptchaSecretKey"
+            },
+            "CAPTCHA_ENFORCE": {
+              "Ref": "SsmCaptchaEnforce"
+            },
+            "OPENROUTER_API_KEY": {
+              "Ref": "SsmOpenRouterApiKey"
+            },
+            "OPENAI_API_KEY": {
+              "Ref": "SsmOpenAIKey"
+            },
+            "WEB_PUSH_PUBLIC_KEY": {
+              "Ref": "SsmWebPushPublicKey"
+            },
+            "WEB_PUSH_PRIVATE_KEY": {
+              "Ref": "SsmWebPushPrivateKey"
+            },
+            "WEB_PUSH_SUBJECT": {
+              "Ref": "SsmWebPushSubject"
+            },
+            "GOOGLE_SSO_CLIENT_ID": {
+              "Ref": "SsmGoogleSsoClientId"
+            },
+            "GOOGLE_SSO_CLIENT_SECRET": {
+              "Ref": "SsmGoogleSsoClientSecret"
+            },
+            "MICROSOFT_SSO_CLIENT_ID": {
+              "Ref": "SsmMicrosoftSsoClientId"
+            },
+            "MICROSOFT_SSO_CLIENT_SECRET": {
+              "Ref": "SsmMicrosoftSsoClientSecret"
+            },
+            "SSO_ALLOWED_ORIGINS": {
+              "Ref": "SsmSsoAllowedOrigins"
+            },
+            "NODE_OPTIONS": "--import @sentry/aws-serverless/awslambda-auto",
+            "SENTRY_DSN": "https://15d37b1878f2bb1f6a94e8e47495625f@o4510432524107776.ingest.us.sentry.io/4510433937915904",
+            "WEBSOCKET_API_ID": {
+              "Ref": "WebsocketsApi"
+            }
+          }
+        },
+        "Role": "arn:aws:iam::428019619026:role/ChurchAppsRole",
+        "VpcConfig": {
+          "Fn::If": [
+            "HasVpc",
+            {
+              "SecurityGroupIds": [
+                "sg-052314a1eec2f2567"
+              ],
+              "SubnetIds": [
+                "subnet-01a6b61d749d10c46"
+              ]
+            },
+            {
+              "Ref": "AWS::NoValue"
+            }
+          ]
+        },
+        "Layers": [
+          {
+            "Ref": "DependenciesLambdaLayer"
+          },
+          "arn:aws:lambda:us-east-2:943013980633:layer:SentryNodeServerlessSDKv10:19"
+        ],
+        "LoggingConfig": {
+          "LogFormat": "JSON",
+          "ApplicationLogLevel": "INFO",
+          "SystemLogLevel": "WARN"
+        }
+      },
+      "DependsOn": [
+        "TimerScheduledTasksLogGroup"
+      ]
+    },
+    "TimerWebhooksLambdaFunction": {
+      "Type": "AWS::Lambda::Function",
+      "Properties": {
+        "Code": {
+          "S3Bucket": {
+            "Ref": "ServerlessDeploymentBucket"
+          },
+          "S3Key": {
+            "Ref": "CodeS3Key"
+          }
+        },
+        "Handler": "lambda.timerWebhooks",
+        "Runtime": "nodejs24.x",
+        "FunctionName": {
+          "Fn::Sub": "api-${Stage}-timerWebhooks"
+        },
+        "MemorySize": 256,
+        "Timeout": 120,
+        "Environment": {
+          "Variables": {
+            "STAGE": {
+              "Ref": "Stage"
+            },
+            "DOTENV_CONFIG_QUIET": "true",
+            "ENVIRONMENT": {
+              "Ref": "Stage"
+            },
+            "JWT_SECRET": {
+              "Ref": "SsmJwtSecret"
+            },
+            "ENCRYPTION_KEY": {
+              "Ref": "SsmEncryptionKey"
+            },
+            "MEMBERSHIP_CONNECTION_STRING": {
+              "Ref": "SsmMembershipApiConnectionString"
+            },
+            "ATTENDANCE_CONNECTION_STRING": {
+              "Ref": "SsmAttendanceApiConnectionString"
+            },
+            "CONTENT_CONNECTION_STRING": {
+              "Ref": "SsmContentApiConnectionString"
+            },
+            "GIVING_CONNECTION_STRING": {
+              "Ref": "SsmGivingApiConnectionString"
+            },
+            "MESSAGING_CONNECTION_STRING": {
+              "Ref": "SsmMessagingApiConnectionString"
+            },
+            "DOING_CONNECTION_STRING": {
+              "Ref": "SsmDoingApiConnectionString"
+            },
+            "REPORTING_CONNECTION_STRING": {
+              "Ref": "SsmReportingApiConnectionString"
+            },
+            "COMMONS_CONNECTION_STRING": {
+              "Ref": "SsmCommonsApiConnectionString"
+            },
+            "COMMONS_LICENSE_GRANTS": {
+              "Ref": "SsmCommonsLicenseGrants"
+            },
+            "HUBSPOT_KEY": {
+              "Ref": "SsmHubspotKey"
+            },
+            "MAUTIC_URL": {
+              "Ref": "SsmMauticUrl"
+            },
+            "MAUTIC_USER": {
+              "Ref": "SsmMauticUser"
+            },
+            "MAUTIC_PASSWORD": {
+              "Ref": "SsmMauticPassword"
+            },
+            "CADDY_HOST": {
+              "Ref": "SsmCaddyHost"
+            },
+            "CADDY_PORT": {
+              "Ref": "SsmCaddyPort"
+            },
+            "INTERNAL_API_KEY": {
+              "Ref": "SsmInternalApiKey"
+            },
+            "YOUTUBE_API_KEY": {
+              "Ref": "SsmYouTubeApiKey"
+            },
+            "PEXELS_KEY": {
+              "Ref": "SsmPexelsKey"
+            },
+            "VIMEO_TOKEN": {
+              "Ref": "SsmVimeoToken"
+            },
+            "API_BIBLE_KEY": {
+              "Ref": "SsmApiBibleKey"
+            },
+            "YOUVERSION_API_KEY": {
+              "Ref": "SsmYouVersionApiKey"
+            },
+            "PRAISECHARTS_CONSUMER_KEY": {
+              "Ref": "SsmPraiseChartsConsumerKey"
+            },
+            "PRAISECHARTS_CONSUMER_SECRET": {
+              "Ref": "SsmPraiseChartsConsumerSecret"
+            },
+            "GOOGLE_RECAPTCHA_SECRET_KEY": {
+              "Ref": "SsmRecaptchaSecretKey"
+            },
+            "CAPTCHA_ENFORCE": {
+              "Ref": "SsmCaptchaEnforce"
+            },
+            "OPENROUTER_API_KEY": {
+              "Ref": "SsmOpenRouterApiKey"
+            },
+            "OPENAI_API_KEY": {
+              "Ref": "SsmOpenAIKey"
+            },
+            "WEB_PUSH_PUBLIC_KEY": {
+              "Ref": "SsmWebPushPublicKey"
+            },
+            "WEB_PUSH_PRIVATE_KEY": {
+              "Ref": "SsmWebPushPrivateKey"
+            },
+            "WEB_PUSH_SUBJECT": {
+              "Ref": "SsmWebPushSubject"
+            },
+            "GOOGLE_SSO_CLIENT_ID": {
+              "Ref": "SsmGoogleSsoClientId"
+            },
+            "GOOGLE_SSO_CLIENT_SECRET": {
+              "Ref": "SsmGoogleSsoClientSecret"
+            },
+            "MICROSOFT_SSO_CLIENT_ID": {
+              "Ref": "SsmMicrosoftSsoClientId"
+            },
+            "MICROSOFT_SSO_CLIENT_SECRET": {
+              "Ref": "SsmMicrosoftSsoClientSecret"
+            },
+            "SSO_ALLOWED_ORIGINS": {
+              "Ref": "SsmSsoAllowedOrigins"
+            },
+            "NODE_OPTIONS": "--import @sentry/aws-serverless/awslambda-auto",
+            "SENTRY_DSN": "https://15d37b1878f2bb1f6a94e8e47495625f@o4510432524107776.ingest.us.sentry.io/4510433937915904",
+            "WEBSOCKET_API_ID": {
+              "Ref": "WebsocketsApi"
+            }
+          }
+        },
+        "Role": "arn:aws:iam::428019619026:role/ChurchAppsRole",
+        "VpcConfig": {
+          "Fn::If": [
+            "HasVpc",
+            {
+              "SecurityGroupIds": [
+                "sg-052314a1eec2f2567"
+              ],
+              "SubnetIds": [
+                "subnet-01a6b61d749d10c46"
+              ]
+            },
+            {
+              "Ref": "AWS::NoValue"
+            }
+          ]
+        },
+        "Layers": [
+          {
+            "Ref": "DependenciesLambdaLayer"
+          },
+          "arn:aws:lambda:us-east-2:943013980633:layer:SentryNodeServerlessSDKv10:19"
+        ],
+        "LoggingConfig": {
+          "LogFormat": "JSON",
+          "ApplicationLogLevel": "INFO",
+          "SystemLogLevel": "WARN"
+        }
+      },
+      "DependsOn": [
+        "TimerWebhooksLogGroup"
+      ]
+    },
+    "MigrateLambdaFunction": {
+      "Type": "AWS::Lambda::Function",
+      "Properties": {
+        "Code": {
+          "S3Bucket": {
+            "Ref": "ServerlessDeploymentBucket"
+          },
+          "S3Key": {
+            "Ref": "CodeS3Key"
+          }
+        },
+        "Handler": "lambda.migrate",
+        "Runtime": "nodejs24.x",
+        "FunctionName": {
+          "Fn::Sub": "api-${Stage}-migrate"
+        },
+        "MemorySize": 512,
+        "Timeout": 900,
+        "Environment": {
+          "Variables": {
+            "STAGE": {
+              "Ref": "Stage"
+            },
+            "DOTENV_CONFIG_QUIET": "true",
+            "ENVIRONMENT": {
+              "Ref": "Stage"
+            },
+            "JWT_SECRET": {
+              "Ref": "SsmJwtSecret"
+            },
+            "ENCRYPTION_KEY": {
+              "Ref": "SsmEncryptionKey"
+            },
+            "MEMBERSHIP_CONNECTION_STRING": {
+              "Ref": "SsmMembershipApiConnectionString"
+            },
+            "ATTENDANCE_CONNECTION_STRING": {
+              "Ref": "SsmAttendanceApiConnectionString"
+            },
+            "CONTENT_CONNECTION_STRING": {
+              "Ref": "SsmContentApiConnectionString"
+            },
+            "GIVING_CONNECTION_STRING": {
+              "Ref": "SsmGivingApiConnectionString"
+            },
+            "MESSAGING_CONNECTION_STRING": {
+              "Ref": "SsmMessagingApiConnectionString"
+            },
+            "DOING_CONNECTION_STRING": {
+              "Ref": "SsmDoingApiConnectionString"
+            },
+            "REPORTING_CONNECTION_STRING": {
+              "Ref": "SsmReportingApiConnectionString"
+            },
+            "COMMONS_CONNECTION_STRING": {
+              "Ref": "SsmCommonsApiConnectionString"
+            },
+            "COMMONS_LICENSE_GRANTS": {
+              "Ref": "SsmCommonsLicenseGrants"
+            },
+            "HUBSPOT_KEY": {
+              "Ref": "SsmHubspotKey"
+            },
+            "MAUTIC_URL": {
+              "Ref": "SsmMauticUrl"
+            },
+            "MAUTIC_USER": {
+              "Ref": "SsmMauticUser"
+            },
+            "MAUTIC_PASSWORD": {
+              "Ref": "SsmMauticPassword"
+            },
+            "CADDY_HOST": {
+              "Ref": "SsmCaddyHost"
+            },
+            "CADDY_PORT": {
+              "Ref": "SsmCaddyPort"
+            },
+            "INTERNAL_API_KEY": {
+              "Ref": "SsmInternalApiKey"
+            },
+            "YOUTUBE_API_KEY": {
+              "Ref": "SsmYouTubeApiKey"
+            },
+            "PEXELS_KEY": {
+              "Ref": "SsmPexelsKey"
+            },
+            "VIMEO_TOKEN": {
+              "Ref": "SsmVimeoToken"
+            },
+            "API_BIBLE_KEY": {
+              "Ref": "SsmApiBibleKey"
+            },
+            "YOUVERSION_API_KEY": {
+              "Ref": "SsmYouVersionApiKey"
+            },
+            "PRAISECHARTS_CONSUMER_KEY": {
+              "Ref": "SsmPraiseChartsConsumerKey"
+            },
+            "PRAISECHARTS_CONSUMER_SECRET": {
+              "Ref": "SsmPraiseChartsConsumerSecret"
+            },
+            "GOOGLE_RECAPTCHA_SECRET_KEY": {
+              "Ref": "SsmRecaptchaSecretKey"
+            },
+            "CAPTCHA_ENFORCE": {
+              "Ref": "SsmCaptchaEnforce"
+            },
+            "OPENROUTER_API_KEY": {
+              "Ref": "SsmOpenRouterApiKey"
+            },
+            "OPENAI_API_KEY": {
+              "Ref": "SsmOpenAIKey"
+            },
+            "WEB_PUSH_PUBLIC_KEY": {
+              "Ref": "SsmWebPushPublicKey"
+            },
+            "WEB_PUSH_PRIVATE_KEY": {
+              "Ref": "SsmWebPushPrivateKey"
+            },
+            "WEB_PUSH_SUBJECT": {
+              "Ref": "SsmWebPushSubject"
+            },
+            "GOOGLE_SSO_CLIENT_ID": {
+              "Ref": "SsmGoogleSsoClientId"
+            },
+            "GOOGLE_SSO_CLIENT_SECRET": {
+              "Ref": "SsmGoogleSsoClientSecret"
+            },
+            "MICROSOFT_SSO_CLIENT_ID": {
+              "Ref": "SsmMicrosoftSsoClientId"
+            },
+            "MICROSOFT_SSO_CLIENT_SECRET": {
+              "Ref": "SsmMicrosoftSsoClientSecret"
+            },
+            "SSO_ALLOWED_ORIGINS": {
+              "Ref": "SsmSsoAllowedOrigins"
+            },
+            "NODE_OPTIONS": "--import @sentry/aws-serverless/awslambda-auto",
+            "SENTRY_DSN": "https://15d37b1878f2bb1f6a94e8e47495625f@o4510432524107776.ingest.us.sentry.io/4510433937915904",
+            "WEBSOCKET_API_ID": {
+              "Ref": "WebsocketsApi"
+            }
+          }
+        },
+        "Role": "arn:aws:iam::428019619026:role/ChurchAppsRole",
+        "VpcConfig": {
+          "Fn::If": [
+            "HasVpc",
+            {
+              "SecurityGroupIds": [
+                "sg-052314a1eec2f2567"
+              ],
+              "SubnetIds": [
+                "subnet-01a6b61d749d10c46"
+              ]
+            },
+            {
+              "Ref": "AWS::NoValue"
+            }
+          ]
+        },
+        "Layers": [
+          {
+            "Ref": "DependenciesLambdaLayer"
+          },
+          "arn:aws:lambda:us-east-2:943013980633:layer:SentryNodeServerlessSDKv10:19"
+        ],
+        "LoggingConfig": {
+          "LogFormat": "JSON",
+          "ApplicationLogLevel": "INFO",
+          "SystemLogLevel": "WARN"
+        }
+      },
+      "DependsOn": [
+        "MigrateLogGroup"
+      ]
+    },
+    "SesFeedbackLambdaFunction": {
+      "Type": "AWS::Lambda::Function",
+      "Properties": {
+        "Code": {
+          "S3Bucket": {
+            "Ref": "ServerlessDeploymentBucket"
+          },
+          "S3Key": {
+            "Ref": "CodeS3Key"
+          }
+        },
+        "Handler": "lambda.sesFeedback",
+        "Runtime": "nodejs24.x",
+        "FunctionName": {
+          "Fn::Sub": "api-${Stage}-sesFeedback"
+        },
+        "MemorySize": 256,
+        "Timeout": 60,
+        "Environment": {
+          "Variables": {
+            "STAGE": {
+              "Ref": "Stage"
+            },
+            "DOTENV_CONFIG_QUIET": "true",
+            "ENVIRONMENT": {
+              "Ref": "Stage"
+            },
+            "JWT_SECRET": {
+              "Ref": "SsmJwtSecret"
+            },
+            "ENCRYPTION_KEY": {
+              "Ref": "SsmEncryptionKey"
+            },
+            "MEMBERSHIP_CONNECTION_STRING": {
+              "Ref": "SsmMembershipApiConnectionString"
+            },
+            "ATTENDANCE_CONNECTION_STRING": {
+              "Ref": "SsmAttendanceApiConnectionString"
+            },
+            "CONTENT_CONNECTION_STRING": {
+              "Ref": "SsmContentApiConnectionString"
+            },
+            "GIVING_CONNECTION_STRING": {
+              "Ref": "SsmGivingApiConnectionString"
+            },
+            "MESSAGING_CONNECTION_STRING": {
+              "Ref": "SsmMessagingApiConnectionString"
+            },
+            "DOING_CONNECTION_STRING": {
+              "Ref": "SsmDoingApiConnectionString"
+            },
+            "REPORTING_CONNECTION_STRING": {
+              "Ref": "SsmReportingApiConnectionString"
+            },
+            "COMMONS_CONNECTION_STRING": {
+              "Ref": "SsmCommonsApiConnectionString"
+            },
+            "COMMONS_LICENSE_GRANTS": {
+              "Ref": "SsmCommonsLicenseGrants"
+            },
+            "HUBSPOT_KEY": {
+              "Ref": "SsmHubspotKey"
+            },
+            "MAUTIC_URL": {
+              "Ref": "SsmMauticUrl"
+            },
+            "MAUTIC_USER": {
+              "Ref": "SsmMauticUser"
+            },
+            "MAUTIC_PASSWORD": {
+              "Ref": "SsmMauticPassword"
+            },
+            "CADDY_HOST": {
+              "Ref": "SsmCaddyHost"
+            },
+            "CADDY_PORT": {
+              "Ref": "SsmCaddyPort"
+            },
+            "INTERNAL_API_KEY": {
+              "Ref": "SsmInternalApiKey"
+            },
+            "YOUTUBE_API_KEY": {
+              "Ref": "SsmYouTubeApiKey"
+            },
+            "PEXELS_KEY": {
+              "Ref": "SsmPexelsKey"
+            },
+            "VIMEO_TOKEN": {
+              "Ref": "SsmVimeoToken"
+            },
+            "API_BIBLE_KEY": {
+              "Ref": "SsmApiBibleKey"
+            },
+            "YOUVERSION_API_KEY": {
+              "Ref": "SsmYouVersionApiKey"
+            },
+            "PRAISECHARTS_CONSUMER_KEY": {
+              "Ref": "SsmPraiseChartsConsumerKey"
+            },
+            "PRAISECHARTS_CONSUMER_SECRET": {
+              "Ref": "SsmPraiseChartsConsumerSecret"
+            },
+            "GOOGLE_RECAPTCHA_SECRET_KEY": {
+              "Ref": "SsmRecaptchaSecretKey"
+            },
+            "CAPTCHA_ENFORCE": {
+              "Ref": "SsmCaptchaEnforce"
+            },
+            "OPENROUTER_API_KEY": {
+              "Ref": "SsmOpenRouterApiKey"
+            },
+            "OPENAI_API_KEY": {
+              "Ref": "SsmOpenAIKey"
+            },
+            "WEB_PUSH_PUBLIC_KEY": {
+              "Ref": "SsmWebPushPublicKey"
+            },
+            "WEB_PUSH_PRIVATE_KEY": {
+              "Ref": "SsmWebPushPrivateKey"
+            },
+            "WEB_PUSH_SUBJECT": {
+              "Ref": "SsmWebPushSubject"
+            },
+            "GOOGLE_SSO_CLIENT_ID": {
+              "Ref": "SsmGoogleSsoClientId"
+            },
+            "GOOGLE_SSO_CLIENT_SECRET": {
+              "Ref": "SsmGoogleSsoClientSecret"
+            },
+            "MICROSOFT_SSO_CLIENT_ID": {
+              "Ref": "SsmMicrosoftSsoClientId"
+            },
+            "MICROSOFT_SSO_CLIENT_SECRET": {
+              "Ref": "SsmMicrosoftSsoClientSecret"
+            },
+            "SSO_ALLOWED_ORIGINS": {
+              "Ref": "SsmSsoAllowedOrigins"
+            },
+            "NODE_OPTIONS": "--import @sentry/aws-serverless/awslambda-auto",
+            "SENTRY_DSN": "https://15d37b1878f2bb1f6a94e8e47495625f@o4510432524107776.ingest.us.sentry.io/4510433937915904",
+            "WEBSOCKET_API_ID": {
+              "Ref": "WebsocketsApi"
+            }
+          }
+        },
+        "Role": "arn:aws:iam::428019619026:role/ChurchAppsRole",
+        "VpcConfig": {
+          "Fn::If": [
+            "HasVpc",
+            {
+              "SecurityGroupIds": [
+                "sg-052314a1eec2f2567"
+              ],
+              "SubnetIds": [
+                "subnet-01a6b61d749d10c46"
+              ]
+            },
+            {
+              "Ref": "AWS::NoValue"
+            }
+          ]
+        },
+        "Layers": [
+          {
+            "Ref": "DependenciesLambdaLayer"
+          },
+          "arn:aws:lambda:us-east-2:943013980633:layer:SentryNodeServerlessSDKv10:19"
+        ],
+        "LoggingConfig": {
+          "LogFormat": "JSON",
+          "ApplicationLogLevel": "INFO",
+          "SystemLogLevel": "WARN"
+        }
+      },
+      "DependsOn": [
+        "SesFeedbackLogGroup"
+      ]
+    },
+    "WebLambdaVersion": {
+      "Type": "AWS::Lambda::Version",
+      "DeletionPolicy": "Retain",
+      "Properties": {
+        "FunctionName": {
+          "Ref": "WebLambdaFunction"
+        },
+        "CodeSha256": {
+          "Ref": "CodeSha256"
+        }
+      }
+    },
+    "McpAuthorizerLambdaVersion": {
+      "Type": "AWS::Lambda::Version",
+      "DeletionPolicy": "Retain",
+      "Properties": {
+        "FunctionName": {
+          "Ref": "McpAuthorizerLambdaFunction"
+        },
+        "CodeSha256": {
+          "Ref": "CodeSha256"
+        }
+      }
+    },
+    "SocketLambdaVersion": {
+      "Type": "AWS::Lambda::Version",
+      "DeletionPolicy": "Retain",
+      "Properties": {
+        "FunctionName": {
+          "Ref": "SocketLambdaFunction"
+        },
+        "CodeSha256": {
+          "Ref": "CodeSha256"
+        }
+      }
+    },
+    "Timer15MinLambdaVersion": {
+      "Type": "AWS::Lambda::Version",
+      "DeletionPolicy": "Retain",
+      "Properties": {
+        "FunctionName": {
+          "Ref": "Timer15MinLambdaFunction"
+        },
+        "CodeSha256": {
+          "Ref": "CodeSha256"
+        }
+      }
+    },
+    "TimerMidnightLambdaVersion": {
+      "Type": "AWS::Lambda::Version",
+      "DeletionPolicy": "Retain",
+      "Properties": {
+        "FunctionName": {
+          "Ref": "TimerMidnightLambdaFunction"
+        },
+        "CodeSha256": {
+          "Ref": "CodeSha256"
+        }
+      }
+    },
+    "TimerScheduledTasksLambdaVersion": {
+      "Type": "AWS::Lambda::Version",
+      "DeletionPolicy": "Retain",
+      "Properties": {
+        "FunctionName": {
+          "Ref": "TimerScheduledTasksLambdaFunction"
+        },
+        "CodeSha256": {
+          "Ref": "CodeSha256"
+        }
+      }
+    },
+    "TimerWebhooksLambdaVersion": {
+      "Type": "AWS::Lambda::Version",
+      "DeletionPolicy": "Retain",
+      "Properties": {
+        "FunctionName": {
+          "Ref": "TimerWebhooksLambdaFunction"
+        },
+        "CodeSha256": {
+          "Ref": "CodeSha256"
+        }
+      }
+    },
+    "MigrateLambdaVersion": {
+      "Type": "AWS::Lambda::Version",
+      "DeletionPolicy": "Retain",
+      "Properties": {
+        "FunctionName": {
+          "Ref": "MigrateLambdaFunction"
+        },
+        "CodeSha256": {
+          "Ref": "CodeSha256"
+        }
+      }
+    },
+    "SesFeedbackLambdaVersion": {
+      "Type": "AWS::Lambda::Version",
+      "DeletionPolicy": "Retain",
+      "Properties": {
+        "FunctionName": {
+          "Ref": "SesFeedbackLambdaFunction"
+        },
+        "CodeSha256": {
+          "Ref": "CodeSha256"
+        }
+      }
+    },
+    "Timer15MinEventsRuleSchedule1": {
+      "Type": "AWS::Events::Rule",
+      "Properties": {
+        "ScheduleExpression": "rate(30 minutes)",
+        "State": "ENABLED",
+        "Targets": [
+          {
+            "Arn": {
+              "Fn::GetAtt": [
+                "Timer15MinLambdaFunction",
+                "Arn"
+              ]
+            },
+            "Id": "timer15MinSchedule"
+          }
+        ]
+      }
+    },
+    "Timer15MinLambdaPermissionEventsRuleSchedule1": {
+      "Type": "AWS::Lambda::Permission",
+      "Properties": {
+        "FunctionName": {
+          "Fn::GetAtt": [
+            "Timer15MinLambdaFunction",
+            "Arn"
+          ]
+        },
+        "Action": "lambda:InvokeFunction",
+        "Principal": "events.amazonaws.com",
+        "SourceArn": {
+          "Fn::GetAtt": [
+            "Timer15MinEventsRuleSchedule1",
+            "Arn"
+          ]
+        }
+      }
+    },
+    "TimerMidnightEventsRuleSchedule1": {
+      "Type": "AWS::Events::Rule",
+      "Properties": {
+        "ScheduleExpression": "cron(0 5 * * ? *)",
+        "State": "ENABLED",
+        "Targets": [
+          {
+            "Arn": {
+              "Fn::GetAtt": [
+                "TimerMidnightLambdaFunction",
+                "Arn"
+              ]
+            },
+            "Id": "timerMidnightSchedule"
+          }
+        ]
+      }
+    },
+    "TimerMidnightLambdaPermissionEventsRuleSchedule1": {
+      "Type": "AWS::Lambda::Permission",
+      "Properties": {
+        "FunctionName": {
+          "Fn::GetAtt": [
+            "TimerMidnightLambdaFunction",
+            "Arn"
+          ]
+        },
+        "Action": "lambda:InvokeFunction",
+        "Principal": "events.amazonaws.com",
+        "SourceArn": {
+          "Fn::GetAtt": [
+            "TimerMidnightEventsRuleSchedule1",
+            "Arn"
+          ]
+        }
+      }
+    },
+    "TimerScheduledTasksEventsRuleSchedule1": {
+      "Type": "AWS::Events::Rule",
+      "Properties": {
+        "ScheduleExpression": "cron(0 5 * * ? *)",
+        "State": "ENABLED",
+        "Targets": [
+          {
+            "Arn": {
+              "Fn::GetAtt": [
+                "TimerScheduledTasksLambdaFunction",
+                "Arn"
+              ]
+            },
+            "Id": "timerScheduledTasksSchedule"
+          }
+        ]
+      }
+    },
+    "TimerScheduledTasksLambdaPermissionEventsRuleSchedule1": {
+      "Type": "AWS::Lambda::Permission",
+      "Properties": {
+        "FunctionName": {
+          "Fn::GetAtt": [
+            "TimerScheduledTasksLambdaFunction",
+            "Arn"
+          ]
+        },
+        "Action": "lambda:InvokeFunction",
+        "Principal": "events.amazonaws.com",
+        "SourceArn": {
+          "Fn::GetAtt": [
+            "TimerScheduledTasksEventsRuleSchedule1",
+            "Arn"
+          ]
+        }
+      }
+    },
+    "TimerWebhooksEventsRuleSchedule1": {
+      "Type": "AWS::Events::Rule",
+      "Properties": {
+        "ScheduleExpression": "rate(1 minute)",
+        "State": "ENABLED",
+        "Targets": [
+          {
+            "Arn": {
+              "Fn::GetAtt": [
+                "TimerWebhooksLambdaFunction",
+                "Arn"
+              ]
+            },
+            "Id": "timerWebhooksSchedule"
+          }
+        ]
+      }
+    },
+    "TimerWebhooksLambdaPermissionEventsRuleSchedule1": {
+      "Type": "AWS::Lambda::Permission",
+      "Properties": {
+        "FunctionName": {
+          "Fn::GetAtt": [
+            "TimerWebhooksLambdaFunction",
+            "Arn"
+          ]
+        },
+        "Action": "lambda:InvokeFunction",
+        "Principal": "events.amazonaws.com",
+        "SourceArn": {
+          "Fn::GetAtt": [
+            "TimerWebhooksEventsRuleSchedule1",
+            "Arn"
+          ]
+        }
+      }
+    },
+    "ApiGatewayRestApi": {
+      "Type": "AWS::ApiGateway::RestApi",
+      "Properties": {
+        "Name": {
+          "Fn::Sub": "${Stage}-api"
+        },
+        "EndpointConfiguration": {
+          "Types": [
+            "EDGE"
+          ]
+        },
+        "Policy": ""
+      }
+    },
+    "ApiGatewayResourceProxyVar": {
+      "Type": "AWS::ApiGateway::Resource",
+      "Properties": {
+        "ParentId": {
+          "Fn::GetAtt": [
+            "ApiGatewayRestApi",
+            "RootResourceId"
+          ]
+        },
+        "PathPart": "{proxy+}",
+        "RestApiId": {
+          "Ref": "ApiGatewayRestApi"
+        }
+      }
+    },
+    "ApiGatewayResourceApi": {
+      "Type": "AWS::ApiGateway::Resource",
+      "Properties": {
+        "ParentId": {
+          "Fn::GetAtt": [
+            "ApiGatewayRestApi",
+            "RootResourceId"
+          ]
+        },
+        "PathPart": "api",
+        "RestApiId": {
+          "Ref": "ApiGatewayRestApi"
+        }
+      }
+    },
+    "ApiGatewayResourceApiProxyVar": {
+      "Type": "AWS::ApiGateway::Resource",
+      "Properties": {
+        "ParentId": {
+          "Ref": "ApiGatewayResourceApi"
+        },
+        "PathPart": "{proxy+}",
+        "RestApiId": {
+          "Ref": "ApiGatewayRestApi"
+        }
+      }
+    },
+    "ApiGatewayResourceMcp": {
+      "Type": "AWS::ApiGateway::Resource",
+      "Properties": {
+        "ParentId": {
+          "Fn::GetAtt": [
+            "ApiGatewayRestApi",
+            "RootResourceId"
+          ]
+        },
+        "PathPart": "mcp",
+        "RestApiId": {
+          "Ref": "ApiGatewayRestApi"
+        }
+      }
+    },
+    "ApiGatewayMethodOptions": {
+      "Type": "AWS::ApiGateway::Method",
+      "Properties": {
+        "AuthorizationType": "NONE",
+        "HttpMethod": "OPTIONS",
+        "MethodResponses": [
+          {
+            "StatusCode": "200",
+            "ResponseParameters": {
+              "method.response.header.Access-Control-Allow-Origin": true,
+              "method.response.header.Access-Control-Allow-Headers": true,
+              "method.response.header.Access-Control-Allow-Methods": true
+            },
+            "ResponseModels": {}
+          }
+        ],
+        "RequestParameters": {},
+        "Integration": {
+          "Type": "MOCK",
+          "RequestTemplates": {
+            "application/json": "{statusCode:200}"
+          },
+          "ContentHandling": "CONVERT_TO_TEXT",
+          "IntegrationResponses": [
+            {
+              "StatusCode": "200",
+              "ResponseParameters": {
+                "method.response.header.Access-Control-Allow-Origin": "'*'",
+                "method.response.header.Access-Control-Allow-Headers": "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token,X-Amz-User-Agent,X-Amzn-Trace-Id,X-Requested-With,X-Batch-Id'",
+                "method.response.header.Access-Control-Allow-Methods": "'OPTIONS,DELETE,GET,HEAD,PATCH,POST,PUT'"
+              },
+              "ResponseTemplates": {
+                "application/json": ""
+              }
+            }
+          ]
+        },
+        "ResourceId": {
+          "Fn::GetAtt": [
+            "ApiGatewayRestApi",
+            "RootResourceId"
+          ]
+        },
+        "RestApiId": {
+          "Ref": "ApiGatewayRestApi"
+        }
+      }
+    },
+    "ApiGatewayMethodProxyVarOptions": {
+      "Type": "AWS::ApiGateway::Method",
+      "Properties": {
+        "AuthorizationType": "NONE",
+        "HttpMethod": "OPTIONS",
+        "MethodResponses": [
+          {
+            "StatusCode": "200",
+            "ResponseParameters": {
+              "method.response.header.Access-Control-Allow-Origin": true,
+              "method.response.header.Access-Control-Allow-Headers": true,
+              "method.response.header.Access-Control-Allow-Methods": true
+            },
+            "ResponseModels": {}
+          }
+        ],
+        "RequestParameters": {},
+        "Integration": {
+          "Type": "MOCK",
+          "RequestTemplates": {
+            "application/json": "{statusCode:200}"
+          },
+          "ContentHandling": "CONVERT_TO_TEXT",
+          "IntegrationResponses": [
+            {
+              "StatusCode": "200",
+              "ResponseParameters": {
+                "method.response.header.Access-Control-Allow-Origin": "'*'",
+                "method.response.header.Access-Control-Allow-Headers": "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token,X-Amz-User-Agent,X-Amzn-Trace-Id,X-Requested-With,X-Batch-Id'",
+                "method.response.header.Access-Control-Allow-Methods": "'OPTIONS,DELETE,GET,HEAD,PATCH,POST,PUT'"
+              },
+              "ResponseTemplates": {
+                "application/json": ""
+              }
+            }
+          ]
+        },
+        "ResourceId": {
+          "Ref": "ApiGatewayResourceProxyVar"
+        },
+        "RestApiId": {
+          "Ref": "ApiGatewayRestApi"
+        }
+      }
+    },
+    "ApiGatewayMethodApiProxyVarOptions": {
+      "Type": "AWS::ApiGateway::Method",
+      "Properties": {
+        "AuthorizationType": "NONE",
+        "HttpMethod": "OPTIONS",
+        "MethodResponses": [
+          {
+            "StatusCode": "200",
+            "ResponseParameters": {
+              "method.response.header.Access-Control-Allow-Origin": true,
+              "method.response.header.Access-Control-Allow-Headers": true,
+              "method.response.header.Access-Control-Allow-Methods": true
+            },
+            "ResponseModels": {}
+          }
+        ],
+        "RequestParameters": {},
+        "Integration": {
+          "Type": "MOCK",
+          "RequestTemplates": {
+            "application/json": "{statusCode:200}"
+          },
+          "ContentHandling": "CONVERT_TO_TEXT",
+          "IntegrationResponses": [
+            {
+              "StatusCode": "200",
+              "ResponseParameters": {
+                "method.response.header.Access-Control-Allow-Origin": "'*'",
+                "method.response.header.Access-Control-Allow-Headers": "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token,X-Amz-User-Agent,X-Amzn-Trace-Id,X-Requested-With,X-Batch-Id'",
+                "method.response.header.Access-Control-Allow-Methods": "'OPTIONS,DELETE,GET,HEAD,PATCH,POST,PUT'"
+              },
+              "ResponseTemplates": {
+                "application/json": ""
+              }
+            }
+          ]
+        },
+        "ResourceId": {
+          "Ref": "ApiGatewayResourceApiProxyVar"
+        },
+        "RestApiId": {
+          "Ref": "ApiGatewayRestApi"
+        }
+      }
+    },
+    "ApiGatewayMethodMcpOptions": {
+      "Type": "AWS::ApiGateway::Method",
+      "Properties": {
+        "AuthorizationType": "NONE",
+        "HttpMethod": "OPTIONS",
+        "MethodResponses": [
+          {
+            "StatusCode": "200",
+            "ResponseParameters": {
+              "method.response.header.Access-Control-Allow-Origin": true,
+              "method.response.header.Access-Control-Allow-Headers": true,
+              "method.response.header.Access-Control-Allow-Methods": true
+            },
+            "ResponseModels": {}
+          }
+        ],
+        "RequestParameters": {},
+        "Integration": {
+          "Type": "MOCK",
+          "RequestTemplates": {
+            "application/json": "{statusCode:200}"
+          },
+          "ContentHandling": "CONVERT_TO_TEXT",
+          "IntegrationResponses": [
+            {
+              "StatusCode": "200",
+              "ResponseParameters": {
+                "method.response.header.Access-Control-Allow-Origin": "'*'",
+                "method.response.header.Access-Control-Allow-Headers": "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token,X-Amz-User-Agent,X-Amzn-Trace-Id,X-Requested-With,X-Batch-Id'",
+                "method.response.header.Access-Control-Allow-Methods": "'OPTIONS,DELETE,GET,HEAD,PATCH,POST,PUT'"
+              },
+              "ResponseTemplates": {
+                "application/json": ""
+              }
+            }
+          ]
+        },
+        "ResourceId": {
+          "Ref": "ApiGatewayResourceMcp"
+        },
+        "RestApiId": {
+          "Ref": "ApiGatewayRestApi"
+        }
+      }
+    },
+    "ApiGatewayMethodAny": {
+      "Type": "AWS::ApiGateway::Method",
+      "Properties": {
+        "HttpMethod": "ANY",
+        "RequestParameters": {},
+        "ResourceId": {
+          "Fn::GetAtt": [
+            "ApiGatewayRestApi",
+            "RootResourceId"
+          ]
+        },
+        "RestApiId": {
+          "Ref": "ApiGatewayRestApi"
+        },
+        "ApiKeyRequired": false,
+        "AuthorizationType": "NONE",
+        "Integration": {
+          "IntegrationHttpMethod": "POST",
+          "Type": "AWS_PROXY",
+          "Uri": {
+            "Fn::Join": [
+              "",
+              [
+                "arn:",
+                {
+                  "Ref": "AWS::Partition"
+                },
+                ":apigateway:",
+                {
+                  "Ref": "AWS::Region"
+                },
+                ":lambda:path/2015-03-31/functions/",
+                {
+                  "Fn::GetAtt": [
+                    "WebLambdaFunction",
+                    "Arn"
+                  ]
+                },
+                "/invocations"
+              ]
+            ]
+          }
+        },
+        "MethodResponses": []
+      },
+      "DependsOn": [
+        "WebLambdaPermissionApiGateway"
+      ]
+    },
+    "ApiGatewayMethodProxyVarAny": {
+      "Type": "AWS::ApiGateway::Method",
+      "Properties": {
+        "HttpMethod": "ANY",
+        "RequestParameters": {},
+        "ResourceId": {
+          "Ref": "ApiGatewayResourceProxyVar"
+        },
+        "RestApiId": {
+          "Ref": "ApiGatewayRestApi"
+        },
+        "ApiKeyRequired": false,
+        "AuthorizationType": "NONE",
+        "Integration": {
+          "IntegrationHttpMethod": "POST",
+          "Type": "AWS_PROXY",
+          "Uri": {
+            "Fn::Join": [
+              "",
+              [
+                "arn:",
+                {
+                  "Ref": "AWS::Partition"
+                },
+                ":apigateway:",
+                {
+                  "Ref": "AWS::Region"
+                },
+                ":lambda:path/2015-03-31/functions/",
+                {
+                  "Fn::GetAtt": [
+                    "WebLambdaFunction",
+                    "Arn"
+                  ]
+                },
+                "/invocations"
+              ]
+            ]
+          }
+        },
+        "MethodResponses": []
+      },
+      "DependsOn": [
+        "WebLambdaPermissionApiGateway"
+      ]
+    },
+    "ApiGatewayMethodApiProxyVarAny": {
+      "Type": "AWS::ApiGateway::Method",
+      "Properties": {
+        "HttpMethod": "ANY",
+        "RequestParameters": {},
+        "ResourceId": {
+          "Ref": "ApiGatewayResourceApiProxyVar"
+        },
+        "RestApiId": {
+          "Ref": "ApiGatewayRestApi"
+        },
+        "ApiKeyRequired": false,
+        "AuthorizationType": "NONE",
+        "Integration": {
+          "IntegrationHttpMethod": "POST",
+          "Type": "AWS_PROXY",
+          "Uri": {
+            "Fn::Join": [
+              "",
+              [
+                "arn:",
+                {
+                  "Ref": "AWS::Partition"
+                },
+                ":apigateway:",
+                {
+                  "Ref": "AWS::Region"
+                },
+                ":lambda:path/2015-03-31/functions/",
+                {
+                  "Fn::GetAtt": [
+                    "WebLambdaFunction",
+                    "Arn"
+                  ]
+                },
+                "/invocations"
+              ]
+            ]
+          }
+        },
+        "MethodResponses": []
+      },
+      "DependsOn": [
+        "WebLambdaPermissionApiGateway"
+      ]
+    },
+    "ApiGatewayMethodMcpAny": {
+      "Type": "AWS::ApiGateway::Method",
+      "Properties": {
+        "HttpMethod": "ANY",
+        "RequestParameters": {},
+        "ResourceId": {
+          "Ref": "ApiGatewayResourceMcp"
+        },
+        "RestApiId": {
+          "Ref": "ApiGatewayRestApi"
+        },
+        "ApiKeyRequired": false,
+        "AuthorizationType": "CUSTOM",
+        "AuthorizerId": {
+          "Ref": "McpAuthorizerApiGatewayAuthorizer"
+        },
+        "Integration": {
+          "IntegrationHttpMethod": "POST",
+          "Type": "AWS_PROXY",
+          "Uri": {
+            "Fn::Join": [
+              "",
+              [
+                "arn:",
+                {
+                  "Ref": "AWS::Partition"
+                },
+                ":apigateway:",
+                {
+                  "Ref": "AWS::Region"
+                },
+                ":lambda:path/2015-03-31/functions/",
+                {
+                  "Fn::GetAtt": [
+                    "WebLambdaFunction",
+                    "Arn"
+                  ]
+                },
+                "/invocations"
+              ]
+            ]
+          }
+        },
+        "MethodResponses": []
+      },
+      "DependsOn": [
+        "McpAuthorizerApiGatewayAuthorizer"
+      ]
+    },
+    "McpAuthorizerApiGatewayAuthorizer": {
+      "Type": "AWS::ApiGateway::Authorizer",
+      "Properties": {
+        "AuthorizerResultTtlInSeconds": 0,
+        "IdentitySource": "method.request.header.Authorization",
+        "Name": "mcpAuthorizer",
+        "RestApiId": {
+          "Ref": "ApiGatewayRestApi"
+        },
+        "AuthorizerUri": {
+          "Fn::Join": [
+            "",
+            [
+              "arn:",
+              {
+                "Ref": "AWS::Partition"
+              },
+              ":apigateway:",
+              {
+                "Ref": "AWS::Region"
+              },
+              ":lambda:path/2015-03-31/functions/",
+              {
+                "Fn::GetAtt": [
+                  "McpAuthorizerLambdaFunction",
+                  "Arn"
+                ]
+              },
+              "/invocations"
+            ]
+          ]
+        },
+        "Type": "TOKEN"
+      }
+    },
+    "ApiGatewayDeployment": {
+      "Type": "AWS::ApiGateway::Deployment",
+      "Properties": {
+        "RestApiId": {
+          "Ref": "ApiGatewayRestApi"
+        },
+        "StageName": {
+          "Ref": "Stage"
+        }
+      },
+      "DependsOn": [
+        "ApiGatewayMethodOptions",
+        "ApiGatewayMethodProxyVarOptions",
+        "ApiGatewayMethodApiProxyVarOptions",
+        "ApiGatewayMethodMcpOptions",
+        "ApiGatewayMethodAny",
+        "ApiGatewayMethodProxyVarAny",
+        "ApiGatewayMethodApiProxyVarAny",
+        "ApiGatewayMethodMcpAny"
+      ]
+    },
+    "WebLambdaPermissionApiGateway": {
+      "Type": "AWS::Lambda::Permission",
+      "Properties": {
+        "FunctionName": {
+          "Fn::GetAtt": [
+            "WebLambdaFunction",
+            "Arn"
+          ]
+        },
+        "Action": "lambda:InvokeFunction",
+        "Principal": "apigateway.amazonaws.com",
+        "SourceArn": {
+          "Fn::Join": [
+            "",
+            [
+              "arn:",
+              {
+                "Ref": "AWS::Partition"
+              },
+              ":execute-api:",
+              {
+                "Ref": "AWS::Region"
+              },
+              ":",
+              {
+                "Ref": "AWS::AccountId"
+              },
+              ":",
+              {
+                "Ref": "ApiGatewayRestApi"
+              },
+              "/*/*"
+            ]
+          ]
+        }
+      }
+    },
+    "McpAuthorizerLambdaPermissionApiGateway": {
+      "Type": "AWS::Lambda::Permission",
+      "Properties": {
+        "FunctionName": {
+          "Fn::GetAtt": [
+            "McpAuthorizerLambdaFunction",
+            "Arn"
+          ]
+        },
+        "Action": "lambda:InvokeFunction",
+        "Principal": "apigateway.amazonaws.com",
+        "SourceArn": {
+          "Fn::Join": [
+            "",
+            [
+              "arn:",
+              {
+                "Ref": "AWS::Partition"
+              },
+              ":execute-api:",
+              {
+                "Ref": "AWS::Region"
+              },
+              ":",
+              {
+                "Ref": "AWS::AccountId"
+              },
+              ":",
+              {
+                "Ref": "ApiGatewayRestApi"
+              },
+              "/*/*"
+            ]
+          ]
+        }
+      }
+    },
+    "WebsocketsApi": {
+      "Type": "AWS::ApiGatewayV2::Api",
+      "Properties": {
+        "Name": {
+          "Fn::Sub": "${Stage}-api-websockets"
+        },
+        "RouteSelectionExpression": "$request.body.action",
+        "Description": "Serverless Websockets",
+        "ProtocolType": "WEBSOCKET"
+      }
+    },
+    "SocketWebsocketsIntegration": {
+      "Type": "AWS::ApiGatewayV2::Integration",
+      "Properties": {
+        "ApiId": {
+          "Ref": "WebsocketsApi"
+        },
+        "IntegrationType": "AWS_PROXY",
+        "IntegrationUri": {
+          "Fn::Join": [
+            "",
+            [
+              "arn:",
+              {
+                "Ref": "AWS::Partition"
+              },
+              ":apigateway:",
+              {
+                "Ref": "AWS::Region"
+              },
+              ":lambda:path/2015-03-31/functions/",
+              {
+                "Fn::GetAtt": [
+                  "SocketLambdaFunction",
+                  "Arn"
+                ]
+              },
+              "/invocations"
+            ]
+          ]
+        }
+      }
+    },
+    "SocketLambdaPermissionWebsockets": {
+      "Type": "AWS::Lambda::Permission",
+      "DependsOn": [
+        "WebsocketsApi",
+        "SocketLambdaFunction"
+      ],
+      "Properties": {
+        "FunctionName": {
+          "Fn::GetAtt": [
+            "SocketLambdaFunction",
+            "Arn"
+          ]
+        },
+        "Action": "lambda:InvokeFunction",
+        "Principal": "apigateway.amazonaws.com"
+      }
+    },
+    "SconnectWebsocketsRoute": {
+      "Type": "AWS::ApiGatewayV2::Route",
+      "Properties": {
+        "ApiId": {
+          "Ref": "WebsocketsApi"
+        },
+        "RouteKey": "$connect",
+        "AuthorizationType": "NONE",
+        "Target": {
+          "Fn::Join": [
+            "/",
+            [
+              "integrations",
+              {
+                "Ref": "SocketWebsocketsIntegration"
+              }
+            ]
+          ]
+        }
+      }
+    },
+    "SdisconnectWebsocketsRoute": {
+      "Type": "AWS::ApiGatewayV2::Route",
+      "Properties": {
+        "ApiId": {
+          "Ref": "WebsocketsApi"
+        },
+        "RouteKey": "$disconnect",
+        "AuthorizationType": "NONE",
+        "Target": {
+          "Fn::Join": [
+            "/",
+            [
+              "integrations",
+              {
+                "Ref": "SocketWebsocketsIntegration"
+              }
+            ]
+          ]
+        }
+      }
+    },
+    "SdefaultWebsocketsRoute": {
+      "Type": "AWS::ApiGatewayV2::Route",
+      "Properties": {
+        "ApiId": {
+          "Ref": "WebsocketsApi"
+        },
+        "RouteKey": "$default",
+        "AuthorizationType": "NONE",
+        "Target": {
+          "Fn::Join": [
+            "/",
+            [
+              "integrations",
+              {
+                "Ref": "SocketWebsocketsIntegration"
+              }
+            ]
+          ]
+        }
+      }
+    },
+    "WebsocketsDeploymentStage": {
+      "Type": "AWS::ApiGatewayV2::Stage",
+      "Properties": {
+        "ApiId": {
+          "Ref": "WebsocketsApi"
+        },
+        "StageName": {
+          "Ref": "Stage"
+        },
+        "Description": "Serverless Websockets",
+        "DeploymentId": {
+          "Ref": "WebsocketsDeployment"
+        }
+      }
+    },
+    "WebsocketsDeployment": {
+      "Type": "AWS::ApiGatewayV2::Deployment",
+      "DependsOn": [
+        "SconnectWebsocketsRoute",
+        "SdisconnectWebsocketsRoute",
+        "SdefaultWebsocketsRoute"
+      ],
+      "Properties": {
+        "ApiId": {
+          "Ref": "WebsocketsApi"
+        },
+        "Description": "Serverless Websockets"
+      }
+    },
+    "SNSTopicSesfeedback{EnvLower}": {
+      "Type": "AWS::SNS::Topic",
+      "Properties": {
+        "TopicName": {
+          "Fn::Sub": [
+            "ses-feedback-${EnvLower}",
+            {
+              "EnvLower": {
+                "Fn::FindInMap": [
+                  "StageConfig",
+                  {
+                    "Ref": "Stage"
+                  },
+                  "EnvLower"
+                ]
+              }
+            }
+          ]
+        },
+        "Subscription": [
+          {
+            "Endpoint": {
+              "Fn::GetAtt": [
+                "SesFeedbackLambdaFunction",
+                "Arn"
+              ]
+            },
+            "Protocol": "lambda"
+          }
+        ]
+      }
+    },
+    "SesFeedbackLambdaPermissionSesfeedback{EnvLower}SNS": {
+      "Type": "AWS::Lambda::Permission",
+      "Properties": {
+        "FunctionName": {
+          "Fn::GetAtt": [
+            "SesFeedbackLambdaFunction",
+            "Arn"
+          ]
+        },
+        "Action": "lambda:InvokeFunction",
+        "Principal": "sns.amazonaws.com",
+        "SourceArn": {
+          "Fn::Join": [
+            "",
+            [
+              "arn:",
+              {
+                "Ref": "AWS::Partition"
+              },
+              ":sns:",
+              {
+                "Ref": "AWS::Region"
+              },
+              ":",
+              {
+                "Ref": "AWS::AccountId"
+              },
+              ":",
+              {
+                "Fn::Sub": [
+                  "ses-feedback-${EnvLower}",
+                  {
+                    "EnvLower": {
+                      "Fn::FindInMap": [
+                        "StageConfig",
+                        {
+                          "Ref": "Stage"
+                        },
+                        "EnvLower"
+                      ]
+                    }
+                  }
+                ]
+              }
+            ]
+          ]
+        }
+      }
+    },
+    "GatewayResponseUnauthorized": {
+      "Type": "AWS::ApiGateway::GatewayResponse",
+      "Properties": {
+        "ResponseParameters": {
+          "gatewayresponse.header.Access-Control-Allow-Origin": "'*'",
+          "gatewayresponse.header.Access-Control-Allow-Headers": "'*'",
+          "gatewayresponse.header.Access-Control-Expose-Headers": "'WWW-Authenticate'",
+          "gatewayresponse.header.WWW-Authenticate": {
+            "Fn::Sub": [
+              "'Bearer resource_metadata=\"${ApiUrl}/.well-known/oauth-protected-resource\"'",
+              {
+                "ApiUrl": {
+                  "Fn::FindInMap": [
+                    "StageConfig",
+                    {
+                      "Ref": "Stage"
+                    },
+                    "ApiUrl"
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        "ResponseTemplates": {
+          "application/json": "{\"error\":\"Unauthorized — MCP requires a valid bearer token (cak_* API key or JWT).\"}"
+        },
+        "ResponseType": "UNAUTHORIZED",
+        "StatusCode": "401",
+        "RestApiId": {
+          "Ref": "ApiGatewayRestApi"
+        }
+      }
+    },
+    "GatewayResponseDefault4XX": {
+      "Type": "AWS::ApiGateway::GatewayResponse",
+      "Properties": {
+        "ResponseParameters": {
+          "gatewayresponse.header.Access-Control-Allow-Origin": "'*'",
+          "gatewayresponse.header.Access-Control-Allow-Headers": "'*'"
+        },
+        "ResponseType": "DEFAULT_4XX",
+        "RestApiId": {
+          "Ref": "ApiGatewayRestApi"
+        }
+      }
+    },
+    "GatewayResponseDefault5XX": {
+      "Type": "AWS::ApiGateway::GatewayResponse",
+      "Properties": {
+        "ResponseParameters": {
+          "gatewayresponse.header.Access-Control-Allow-Origin": "'*'",
+          "gatewayresponse.header.Access-Control-Allow-Headers": "'*'"
+        },
+        "ResponseType": "DEFAULT_5XX",
+        "RestApiId": {
+          "Ref": "ApiGatewayRestApi"
+        }
+      }
+    }
+  },
+  "Outputs": {
+    "ServerlessDeploymentBucketName": {
+      "Value": {
+        "Ref": "ServerlessDeploymentBucket"
+      },
+      "Export": {
+        "Name": {
+          "Fn::Sub": "sls-api-${Stage}-ServerlessDeploymentBucketName"
+        }
+      }
+    },
+    "DependenciesLambdaLayerQualifiedArn": {
+      "Description": "Current Lambda layer version",
+      "Value": {
+        "Ref": "DependenciesLambdaLayer"
+      },
+      "Export": {
+        "Name": {
+          "Fn::Sub": "sls-api-${Stage}-DependenciesLambdaLayerQualifiedArn"
+        }
+      }
+    },
+    "DependenciesLambdaLayerHash": {
+      "Description": "Current Lambda layer hash",
+      "Value": {
+        "Ref": "LayerHash"
+      },
+      "Export": {
+        "Name": {
+          "Fn::Sub": "sls-api-${Stage}-DependenciesLambdaLayerHash"
+        }
+      }
+    },
+    "DependenciesLambdaLayerS3Key": {
+      "Description": "Current Lambda layer S3Key",
+      "Value": {
+        "Ref": "LayerS3Key"
+      },
+      "Export": {
+        "Name": {
+          "Fn::Sub": "sls-api-${Stage}-DependenciesLambdaLayerS3Key"
+        }
+      }
+    },
+    "WebLambdaFunctionQualifiedArn": {
+      "Description": "Current Lambda function version",
+      "Value": {
+        "Ref": "WebLambdaVersion"
+      },
+      "Export": {
+        "Name": {
+          "Fn::Sub": "sls-api-${Stage}-WebLambdaFunctionQualifiedArn"
+        }
+      }
+    },
+    "McpAuthorizerLambdaFunctionQualifiedArn": {
+      "Description": "Current Lambda function version",
+      "Value": {
+        "Ref": "McpAuthorizerLambdaVersion"
+      },
+      "Export": {
+        "Name": {
+          "Fn::Sub": "sls-api-${Stage}-McpAuthorizerLambdaFunctionQualifiedArn"
+        }
+      }
+    },
+    "SocketLambdaFunctionQualifiedArn": {
+      "Description": "Current Lambda function version",
+      "Value": {
+        "Ref": "SocketLambdaVersion"
+      },
+      "Export": {
+        "Name": {
+          "Fn::Sub": "sls-api-${Stage}-SocketLambdaFunctionQualifiedArn"
+        }
+      }
+    },
+    "Timer15MinLambdaFunctionQualifiedArn": {
+      "Description": "Current Lambda function version",
+      "Value": {
+        "Ref": "Timer15MinLambdaVersion"
+      },
+      "Export": {
+        "Name": {
+          "Fn::Sub": "sls-api-${Stage}-Timer15MinLambdaFunctionQualifiedArn"
+        }
+      }
+    },
+    "TimerMidnightLambdaFunctionQualifiedArn": {
+      "Description": "Current Lambda function version",
+      "Value": {
+        "Ref": "TimerMidnightLambdaVersion"
+      },
+      "Export": {
+        "Name": {
+          "Fn::Sub": "sls-api-${Stage}-TimerMidnightLambdaFunctionQualifiedArn"
+        }
+      }
+    },
+    "TimerScheduledTasksLambdaFunctionQualifiedArn": {
+      "Description": "Current Lambda function version",
+      "Value": {
+        "Ref": "TimerScheduledTasksLambdaVersion"
+      },
+      "Export": {
+        "Name": {
+          "Fn::Sub": "sls-api-${Stage}-TimerScheduledTasksLambdaFunctionQualifiedArn"
+        }
+      }
+    },
+    "TimerWebhooksLambdaFunctionQualifiedArn": {
+      "Description": "Current Lambda function version",
+      "Value": {
+        "Ref": "TimerWebhooksLambdaVersion"
+      },
+      "Export": {
+        "Name": {
+          "Fn::Sub": "sls-api-${Stage}-TimerWebhooksLambdaFunctionQualifiedArn"
+        }
+      }
+    },
+    "MigrateLambdaFunctionQualifiedArn": {
+      "Description": "Current Lambda function version",
+      "Value": {
+        "Ref": "MigrateLambdaVersion"
+      },
+      "Export": {
+        "Name": {
+          "Fn::Sub": "sls-api-${Stage}-MigrateLambdaFunctionQualifiedArn"
+        }
+      }
+    },
+    "SesFeedbackLambdaFunctionQualifiedArn": {
+      "Description": "Current Lambda function version",
+      "Value": {
+        "Ref": "SesFeedbackLambdaVersion"
+      },
+      "Export": {
+        "Name": {
+          "Fn::Sub": "sls-api-${Stage}-SesFeedbackLambdaFunctionQualifiedArn"
+        }
+      }
+    },
+    "ServiceEndpoint": {
+      "Description": "URL of the service endpoint",
+      "Value": {
+        "Fn::Join": [
+          "",
+          [
+            "https://",
+            {
+              "Ref": "ApiGatewayRestApi"
+            },
+            ".execute-api.",
+            {
+              "Ref": "AWS::Region"
+            },
+            ".",
+            {
+              "Ref": "AWS::URLSuffix"
+            },
+            {
+              "Fn::Sub": "/${Stage}"
+            }
+          ]
+        ]
+      },
+      "Export": {
+        "Name": {
+          "Fn::Sub": "sls-api-${Stage}-ServiceEndpoint"
+        }
+      }
+    },
+    "ServiceEndpointWebsocket": {
+      "Description": "URL of the service endpoint",
+      "Value": {
+        "Fn::Join": [
+          "",
+          [
+            "wss://",
+            {
+              "Ref": "WebsocketsApi"
+            },
+            ".execute-api.",
+            {
+              "Ref": "AWS::Region"
+            },
+            ".",
+            {
+              "Ref": "AWS::URLSuffix"
+            },
+            {
+              "Fn::Sub": "/${Stage}"
+            }
+          ]
+        ]
+      },
+      "Export": {
+        "Name": {
+          "Fn::Sub": "sls-api-${Stage}-ServiceEndpointWebsocket"
+        }
+      }
+    }
+  }
+}

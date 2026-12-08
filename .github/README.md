@@ -229,7 +229,7 @@ gh workflow run health-check.yml -f environment=prod
 #### Deployment Failures
 
 1. Check AWS credentials and permissions
-2. Verify serverless.yml configuration
+2. Read the change set the deploy step printed (deploy/deploy.mjs, deploy/template.json)
 3. Review CloudWatch logs
 4. Check database connectivity
 
