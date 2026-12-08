@@ -1,27 +1,34 @@
 import "reflect-metadata";
-import express from "express";
+import assert from "node:assert/strict";
+import { beforeEach, describe, it, mock } from "node:test";
+import type express from "express";
+import type { SubscribeRequest, SubscriptionUpdateRequest } from "../types.js";
+import { objectContains } from "../../../../__tests__/assertHelpers.js";
+import { isDeepStrictEqual } from "node:util";
 
-jest.mock("../GivingBaseController.js", () => ({ GivingBaseController: class { public repos: unknown; } }));
-jest.mock("../../../../shared/helpers/Permissions.js", () => ({ Permissions: { donations: { edit: "e", view: "v" } } }));
-jest.mock("../../../../shared/helpers/Environment.js", () => ({ Environment: { appEnv: "dev", membershipApi: "http://test" } }));
-jest.mock("../../../../shared/helpers/TransactionalEmailHelper.js", () => ({ TransactionalEmailHelper: { sendTemplatedEmail: jest.fn() } }));
-jest.mock("@churchapps/apihelper", () => ({ __esModule: true, CurrencyHelper: { formatCurrencyWithLocale: (a: number) => String(a) }, EncryptionHelper: {} }));
-jest.mock("axios", () => ({ __esModule: true, default: { post: jest.fn(), get: jest.fn() } }));
+mock.module("../GivingBaseController.js", { exports: { GivingBaseController: class { public repos: unknown; } } });
+mock.module("../../../../shared/helpers/Permissions.js", { exports: { Permissions: { donations: { edit: "e", view: "v" } } } });
+mock.module("../../../../shared/helpers/Environment.js", { exports: { Environment: { appEnv: "dev", membershipApi: "http://test" } } });
+mock.module("../../../../shared/helpers/TransactionalEmailHelper.js", { exports: { TransactionalEmailHelper: { sendTemplatedEmail: mock.fn() } } });
+// UniqueIdHelper: EventLogRepo (loaded through DonateController) imports it; Jest's factory mock gave it undefined too.
+mock.module("@churchapps/apihelper", { exports: { UniqueIdHelper: undefined, CurrencyHelper: { formatCurrencyWithLocale: (a: number) => String(a) }, EncryptionHelper: {} } });
+mock.module("axios", { exports: { default: { post: mock.fn(), get: mock.fn() } } });
 
+type AnyFn = (...args: unknown[]) => unknown;
 const gatewayService = {
-  getGatewayForChurch: jest.fn(),
-  getProviderCapabilities: jest.fn(),
-  prepareSubscription: jest.fn(),
-  createSubscription: jest.fn(),
-  finalizeSubscription: jest.fn(),
-  updateSubscription: jest.fn(),
-  verifySubscriptionOwnership: jest.fn()
+  getGatewayForChurch: mock.fn<AnyFn>(),
+  getProviderCapabilities: mock.fn<AnyFn>(),
+  prepareSubscription: mock.fn<AnyFn>(),
+  createSubscription: mock.fn<AnyFn>(),
+  finalizeSubscription: mock.fn<AnyFn>(),
+  updateSubscription: mock.fn<AnyFn>(),
+  verifySubscriptionOwnership: mock.fn<AnyFn>()
 };
-jest.mock("../../../../shared/helpers/GatewayService.js", () => ({ GatewayService: gatewayService }));
+// The controllers read GatewayService.<fn> at call time, so beforeEach can swap in fresh mocks (jest's mockReset).
+mock.module("../../../../shared/helpers/GatewayService.js", { exports: { GatewayService: gatewayService } });
 
-import { DonateController } from "../DonateController.js";
-import { SubscriptionController } from "../SubscriptionController.js";
-import { SubscribeRequest, SubscriptionUpdateRequest } from "../types.js";
+const { DonateController } = await import("../DonateController.js");
+const { SubscriptionController } = await import("../SubscriptionController.js");
 
 type Au = { id?: string; personId?: string; churchId: string; checkAccess: () => boolean };
 const au: Au = { id: "U1", personId: "PER1", churchId: "CHU1", checkAccess: () => true };
@@ -35,18 +42,18 @@ const wire = <T extends object>(controller: T, repos: Record<string, unknown>, e
 });
 
 beforeEach(() => {
-  Object.values(gatewayService).forEach((fn) => fn.mockReset());
-  gatewayService.getGatewayForChurch.mockResolvedValue(gateway);
-  gatewayService.getProviderCapabilities.mockReturnValue({ supportsSubscriptions: true });
-  gatewayService.createSubscription.mockResolvedValue({ success: true, subscriptionId: "sub_1", data: { status: "active" } });
-  gatewayService.finalizeSubscription.mockResolvedValue("cus_1");
-  gatewayService.updateSubscription.mockResolvedValue({ id: "sub_1" });
+  for (const key of Object.keys(gatewayService) as (keyof typeof gatewayService)[]) gatewayService[key] = mock.fn<AnyFn>();
+  gatewayService.getGatewayForChurch.mock.mockImplementation(async () => gateway);
+  gatewayService.getProviderCapabilities.mock.mockImplementation(() => ({ supportsSubscriptions: true }));
+  gatewayService.createSubscription.mock.mockImplementation(async () => ({ success: true, subscriptionId: "sub_1", data: { status: "active" } }));
+  gatewayService.finalizeSubscription.mock.mockImplementation(async () => "cus_1");
+  gatewayService.updateSubscription.mock.mockImplementation(async () => ({ id: "sub_1" }));
 });
 
 describe("subscription.created fires once per new recurring gift", () => {
   it("saves a new subscription with its funds, amount and frequency in one call", async () => {
-    const save = jest.fn(async (s: unknown) => s);
-    const controller = wire(new DonateController(), { subscription: { save }, subscriptionFunds: { save: jest.fn() } }, {
+    const save = mock.fn(async (s: unknown, ..._rest: unknown[]) => s);
+    const controller = wire(new DonateController(), { subscription: { save }, subscriptionFunds: { save: mock.fn() } }, {
       getGateway: async () => gateway,
       validateFundIds: async (): Promise<null> => null,
       savedMethodAllowed: async () => true,
@@ -67,25 +74,25 @@ describe("subscription.created fires once per new recurring gift", () => {
 
     await controller.subscribe({ body } as express.Request<{}, {}, SubscribeRequest>, {} as express.Response);
 
-    expect(save).toHaveBeenCalledTimes(1);
-    expect(save).toHaveBeenCalledWith(
-      expect.objectContaining({ id: "sub_1", churchId: "CHU1", personId: "PER1", customerId: "cus_1", amount: 30, interval }),
-      [{ fundId: "FUN1", amount: 20 }, { fundId: "FUN2", amount: 10 }]
-    );
+    assert.equal(save.mock.callCount(), 1);
+    // toHaveBeenCalledWith(objectContaining({...}), [funds])
+    assert.ok(save.mock.calls.some(({ arguments: args }) => args.length === 2
+      && objectContains(args[0], { id: "sub_1", churchId: "CHU1", personId: "PER1", customerId: "cus_1", amount: 30, interval })
+      && isDeepStrictEqual(args[1], [{ fundId: "FUN1", amount: 20 }, { fundId: "FUN2", amount: 10 }])), JSON.stringify(save.mock.calls.map((c) => c.arguments)));
   });
 
   it("never saves (so never fires) when an existing subscription is updated", async () => {
-    const save = jest.fn();
+    const save = mock.fn();
     const controller = wire(new SubscriptionController(), {
-      subscription: { save, load: jest.fn(async () => ({ id: "sub_1", churchId: "CHU1", personId: "PER1", customerId: "cus_1" })) },
-      customer: { load: jest.fn() },
+      subscription: { save, load: mock.fn(async () => ({ id: "sub_1", churchId: "CHU1", personId: "PER1", customerId: "cus_1" })) },
+      customer: { load: mock.fn() },
       gateway: {}
     });
     const body = [{ id: "sub_1", provider: "stripe", plan: { amount: 5000 } }] as unknown as SubscriptionUpdateRequest[];
 
     await controller.save({ body } as express.Request<{}, {}, SubscriptionUpdateRequest[]>, {} as express.Response);
 
-    expect(gatewayService.updateSubscription).toHaveBeenCalledTimes(1);
-    expect(save).not.toHaveBeenCalled();
+    assert.equal(gatewayService.updateSubscription.mock.callCount(), 1);
+    assert.equal(save.mock.callCount(), 0);
   });
 });

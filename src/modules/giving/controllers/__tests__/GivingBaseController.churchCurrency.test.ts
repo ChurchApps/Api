@@ -1,11 +1,16 @@
-const loadMulipleChurches = jest.fn();
-jest.mock("../../../../shared/infrastructure/index.js", () => ({ BaseController: class {} }));
-jest.mock("../../../../shared/infrastructure/RepoManager.js", () => ({ RepoManager: { getRepos: jest.fn(async () => ({ setting: { loadMulipleChurches } })) } }));
-jest.mock("../../../../shared/helpers/ExchangeRateHelper.js", () => ({ ExchangeRateHelper: { getRateTable: jest.fn(async (base: string) => ({ base, rates: {}, asOf: "2026-11-03" })) } }));
-jest.mock("../../repositories/index.js", () => ({}));
+import assert from "node:assert/strict";
+import { beforeEach, describe, it, mock } from "node:test";
+import type { Gateway } from "../../models/index.js";
+import { assertCalledWith } from "../../../../__tests__/assertHelpers.js";
 
-import { GivingBaseController } from "../GivingBaseController.js";
-import { Gateway } from "../../models/index.js";
+let loadMulipleChurches = mock.fn<(...args: unknown[]) => Promise<unknown>>();
+mock.module("../../../../shared/infrastructure/index.js", { exports: { BaseController: class {} } });
+// The getter reads the current mock, which beforeEach recreates (jest's mockReset).
+mock.module("../../../../shared/infrastructure/RepoManager.js", { exports: { RepoManager: { getRepos: mock.fn(async () => ({ setting: { loadMulipleChurches: (...args: unknown[]) => loadMulipleChurches(...args) } })) } } });
+mock.module("../../../../shared/helpers/ExchangeRateHelper.js", { exports: { ExchangeRateHelper: { getRateTable: mock.fn(async (base: string) => ({ base, rates: {}, asOf: "2026-11-03" })) } } });
+mock.module("../../repositories/index.js", { exports: {} });
+
+const { GivingBaseController } = await import("../GivingBaseController.js");
 
 class TestController extends GivingBaseController {
   public run(churchId: string) { return this.loadChurchRates(churchId); }
@@ -13,35 +18,35 @@ class TestController extends GivingBaseController {
 
 const makeController = (gateways: Gateway[]) => {
   const c = new TestController();
-  Object.assign(c, { repos: { gateway: { loadAll: jest.fn(async () => gateways) } } });
+  Object.assign(c, { repos: { gateway: { loadAll: mock.fn(async () => gateways) } } });
   return c;
 };
 
 describe("GivingBaseController.loadChurchRates church currency", () => {
-  beforeEach(() => loadMulipleChurches.mockReset());
+  beforeEach(() => { loadMulipleChurches = mock.fn(); });
 
   it("uses the church currency setting when there is no gateway", async () => {
-    loadMulipleChurches.mockResolvedValue([{ keyName: "currency", value: "PHP" }]);
+    loadMulipleChurches.mock.mockImplementation(async () => [{ keyName: "currency", value: "PHP" }]);
     const result = await makeController([]).run("CHU1");
-    expect(result.currency).toBe("php");
-    expect(loadMulipleChurches).toHaveBeenCalledWith(["currency"], ["CHU1"]);
+    assert.equal(result.currency, "php");
+    assertCalledWith(loadMulipleChurches, ["currency"], ["CHU1"]);
   });
 
   it("keeps the gateway currency when a provider exists", async () => {
-    loadMulipleChurches.mockResolvedValue([{ keyName: "currency", value: "php" }]);
+    loadMulipleChurches.mock.mockImplementation(async () => [{ keyName: "currency", value: "php" }]);
     const result = await makeController([{ currency: "eur" }]).run("CHU1");
-    expect(result.currency).toBe("eur");
+    assert.equal(result.currency, "eur");
   });
 
   it("falls back to usd with no gateway and no setting", async () => {
-    loadMulipleChurches.mockResolvedValue([]);
+    loadMulipleChurches.mock.mockImplementation(async () => []);
     const result = await makeController([]).run("CHU1");
-    expect(result.currency).toBe("usd");
+    assert.equal(result.currency, "usd");
   });
 
   it("falls back to usd when the settings lookup fails", async () => {
-    loadMulipleChurches.mockRejectedValue(new Error("db down"));
+    loadMulipleChurches.mock.mockImplementation(async () => { throw new Error("db down"); });
     const result = await makeController([]).run("CHU1");
-    expect(result.currency).toBe("usd");
+    assert.equal(result.currency, "usd");
   });
 });

@@ -1,9 +1,12 @@
 import "reflect-metadata";
-jest.mock("../../db/index", () => ({ getDb: jest.fn() }));
-jest.mock("@churchapps/apihelper", () => ({ __esModule: true, UniqueIdHelper: { shortId: () => "gen" }, DateHelper: { toMysqlDate: (d: Date) => d.toISOString() } }));
+import assert from "node:assert/strict";
+import { afterEach, describe, it, mock } from "node:test";
 
-import { getDb } from "../../db/index";
-import { FundDonationRepo } from "../FundDonationRepo";
+const mockedGetDb = mock.fn<() => unknown>();
+mock.module("../../db/index.js", { exports: { getDb: mockedGetDb } });
+mock.module("@churchapps/apihelper", { exports: { UniqueIdHelper: { shortId: () => "gen" }, DateHelper: { toMysqlDate: (d: Date) => d.toISOString() } } });
+
+const { FundDonationRepo } = await import("../FundDonationRepo.js");
 
 function recordingDb(executeTakeFirst: unknown) {
   const calls: { method: string; args: unknown[] }[] = [];
@@ -18,44 +21,42 @@ function recordingDb(executeTakeFirst: unknown) {
   return { proxy, calls };
 }
 
-const mockedGetDb = getDb as jest.Mock;
-
 describe("FundDonationRepo.getTotalByFundId", () => {
-  afterEach(() => jest.restoreAllMocks());
+  afterEach(() => mock.restoreAll());
 
   it("joins donations, scopes by church + fund, and returns numeric totals", async () => {
     const { proxy, calls } = recordingDb({ totalAmount: "150.50", donationCount: "3" });
-    mockedGetDb.mockReturnValue(proxy);
+    mockedGetDb.mock.mockImplementation(() => proxy);
 
     const result = await new FundDonationRepo().getTotalByFundId("C1", "F1");
 
-    expect(result).toEqual({ totalAmount: 150.5, donationCount: 3 });
-    expect(calls.find((c) => c.method === "selectFrom")?.args[0]).toBe("fundDonations as fd");
-    expect(calls.find((c) => c.method === "innerJoin")?.args[0]).toBe("donations as d");
+    assert.deepEqual(result, { totalAmount: 150.5, donationCount: 3 });
+    assert.equal(calls.find((c) => c.method === "selectFrom")?.args[0], "fundDonations as fd");
+    assert.equal(calls.find((c) => c.method === "innerJoin")?.args[0], "donations as d");
     const wheres = calls.filter((c) => c.method === "where");
-    expect(wheres.some((c) => c.args[0] === "fd.churchId" && c.args[2] === "C1")).toBe(true);
-    expect(wheres.some((c) => c.args[0] === "fd.fundId" && c.args[2] === "F1")).toBe(true);
-    expect(wheres.some((c) => c.args[0] === "d.donationDate")).toBe(false);
+    assert.equal(wheres.some((c) => c.args[0] === "fd.churchId" && c.args[2] === "C1"), true);
+    assert.equal(wheres.some((c) => c.args[0] === "fd.fundId" && c.args[2] === "F1"), true);
+    assert.equal(wheres.some((c) => c.args[0] === "d.donationDate"), false);
   });
 
   it("adds date-range predicates when start/end supplied", async () => {
     const { proxy, calls } = recordingDb({ totalAmount: 10, donationCount: 1 });
-    mockedGetDb.mockReturnValue(proxy);
+    mockedGetDb.mock.mockImplementation(() => proxy);
 
     const start = new Date("2026-01-01");
     const end = new Date("2026-12-31");
     await new FundDonationRepo().getTotalByFundId("C1", "F1", start, end);
 
     const wheres = calls.filter((c) => c.method === "where");
-    expect(wheres.some((c) => c.args[0] === "d.donationDate" && c.args[1] === ">=" && c.args[2] === start)).toBe(true);
-    expect(wheres.some((c) => c.args[0] === "d.donationDate" && c.args[1] === "<=" && c.args[2] === end)).toBe(true);
+    assert.equal(wheres.some((c) => c.args[0] === "d.donationDate" && c.args[1] === ">=" && c.args[2] === start), true);
+    assert.equal(wheres.some((c) => c.args[0] === "d.donationDate" && c.args[1] === "<=" && c.args[2] === end), true);
   });
 
   it("returns zeros when no rows match", async () => {
     const { proxy } = recordingDb({ totalAmount: null, donationCount: 0 });
-    mockedGetDb.mockReturnValue(proxy);
+    mockedGetDb.mock.mockImplementation(() => proxy);
 
     const result = await new FundDonationRepo().getTotalByFundId("C1", "missing");
-    expect(result).toEqual({ totalAmount: 0, donationCount: 0 });
+    assert.deepEqual(result, { totalAmount: 0, donationCount: 0 });
   });
 });

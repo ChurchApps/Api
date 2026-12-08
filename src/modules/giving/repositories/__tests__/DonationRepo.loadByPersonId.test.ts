@@ -1,4 +1,6 @@
 import "reflect-metadata";
+import assert from "node:assert/strict";
+import { after, before, describe, it, mock } from "node:test";
 import fs from "fs";
 import path from "path";
 import { Kysely, MysqlDialect, sql } from "kysely";
@@ -12,22 +14,23 @@ import { createPool } from "mysql2";
 // The real giving database, without pulling in Environment/apihelper (ESM-only in Jest).
 const db = buildDb();
 
-jest.mock("../../db/index", () => ({ getDb: () => db }));
-jest.mock("@churchapps/apihelper", () => ({
-  __esModule: true,
-  UniqueIdHelper: { shortId: () => "tst" },
-  DateHelper: { toMysqlDate: (d: Date) => d.toISOString() },
-  ArrayHelper: { getOne: () => null }
-}));
-jest.mock("../../../../shared/webhooks/index", () => ({ __esModule: true, WebhookDispatcher: { emit: jest.fn() } }));
+mock.module("../../db/index.js", { exports: { getDb: () => db } });
+mock.module("@churchapps/apihelper", {
+  exports: {
+    UniqueIdHelper: { shortId: () => "tst" },
+    DateHelper: { toMysqlDate: (d: Date) => d.toISOString() },
+    ArrayHelper: { getOne: () => null }
+  }
+});
+mock.module("../../../../shared/webhooks/index.js", { exports: { WebhookDispatcher: { emit: mock.fn() } } });
 
-import { DonationRepo } from "../DonationRepo";
+const { DonationRepo } = await import("../DonationRepo.js");
 
 const CHURCH_ID = "tst1087";
 const PERSON_ID = "tst1087p";
 
 describe("DonationRepo.loadByPersonId", () => {
-  beforeAll(async () => {
+  before(async () => {
     await cleanup();
     await db.insertInto("funds" as never).values({ id: "tst1087f", churchId: CHURCH_ID, name: "General", taxDeductible: true } as never).execute();
     await db.insertInto("donations" as never).values({ id: "tst1087da", churchId: CHURCH_ID, personId: PERSON_ID, donationDate: "2026-09-01", amount: 50, method: "Check", entryTime: "2026-09-01 10:00:00", status: "complete" } as never).execute();
@@ -41,34 +44,35 @@ describe("DonationRepo.loadByPersonId", () => {
     await db.insertInto("fundDonations" as never).values({ id: "tst1248fd", churchId: CHURCH_ID, donationId: "tst1248d", fundId: "tst1248f", amount: 2 } as never).execute();
   });
 
-  afterAll(async () => {
+  after(async () => {
     await cleanup();
     await db.destroy();
   });
 
   it("returns donations that have a fund allocation", async () => {
     const rows = await new DonationRepo().loadByPersonId(CHURCH_ID, PERSON_ID);
-    expect(rows.map((r) => r.id)).toContain("tst1087da");
+    assert.ok(rows.map((r) => r.id).includes("tst1087da"));
   });
 
   it("returns donations with no fund allocation row", async () => {
     const rows = await new DonationRepo().loadByPersonId(CHURCH_ID, PERSON_ID);
-    expect(rows.map((r) => r.id)).toContain("tst1087db");
+    assert.ok(rows.map((r) => r.id).includes("tst1087db"));
   });
 
   it("leaves out gifts to non-deductible funds by default (giving statements)", async () => {
     const rows = await new DonationRepo().loadByPersonId(CHURCH_ID, PERSON_ID);
-    expect(rows.map((r) => r.id)).not.toContain("tst1248d");
+    assert.ok(!rows.map((r) => r.id).includes("tst1248d"));
   });
 
   it("returns gifts to non-deductible funds when asked (person record)", async () => {
     const rows = await new DonationRepo().loadByPersonId(CHURCH_ID, PERSON_ID, true);
-    expect(rows.map((r) => r.id)).toEqual(expect.arrayContaining(["tst1087da", "tst1087db", "tst1248d"]));
+    const ids = rows.map((r) => r.id);
+    for (const id of ["tst1087da", "tst1087db", "tst1248d"]) assert.ok(ids.includes(id), id);
   });
 
   it("stays scoped to the church", async () => {
     const rows = await new DonationRepo().loadByPersonId("tst1087other", PERSON_ID);
-    expect(rows).toHaveLength(0);
+    assert.equal(rows.length, 0);
   });
 });
 
@@ -96,7 +100,7 @@ function buildDb(): Kysely<never> {
 
 function givingConnectionString() {
   if (process.env.GIVING_CONNECTION_STRING) return process.env.GIVING_CONNECTION_STRING;
-  const envFile = path.resolve(__dirname, "../../../../../.env");
+  const envFile = path.resolve(import.meta.dirname, "../../../../../.env");
   const match = fs.readFileSync(envFile, "utf8").match(/^GIVING_CONNECTION_STRING=(.*)$/m);
   if (!match) throw new Error("GIVING_CONNECTION_STRING not found in Api/.env");
   return match[1].trim();

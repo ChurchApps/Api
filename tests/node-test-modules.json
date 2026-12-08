@@ -4,6 +4,7 @@
   "src/modules/commons",
   "src/modules/content",
   "src/modules/doing",
+  "src/modules/giving",
   "src/modules/mcp",
   "src/modules/membership",
   "src/modules/messaging",

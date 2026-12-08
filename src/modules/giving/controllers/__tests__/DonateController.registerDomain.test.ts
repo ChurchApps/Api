@@ -1,25 +1,26 @@
 import "reflect-metadata";
-import express from "express";
+import assert from "node:assert/strict";
+import { beforeEach, describe, it, mock } from "node:test";
+import type express from "express";
+import type { DonateController as DonateControllerType } from "../DonateController.js";
+import { objectContains } from "../../../../__tests__/assertHelpers.js";
 
-jest.mock("../GivingBaseController", () => ({ GivingBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } }));
-jest.mock("../../../../shared/helpers/Permissions.js", () => ({ Permissions: { donations: { edit: "donationsEdit" } } }));
-jest.mock("../../../../shared/helpers/Environment.js", () => ({ Environment: { membershipApi: "http://membership" } }));
-jest.mock("../../../../shared/helpers/TransactionalEmailHelper.js", () => ({ TransactionalEmailHelper: {} }));
-jest.mock("../../models/index.js", () => ({}));
-jest.mock("@churchapps/apihelper", () => ({ CurrencyHelper: {} }));
-jest.mock("axios", () => ({ __esModule: true, default: { get: jest.fn(), post: jest.fn() } }));
-jest.mock("../../../../shared/helpers/GatewayService.js", () => ({
-  GatewayService: {
-    getGatewayForChurch: jest.fn(async () => ({ id: "GAT1", provider: "Stripe", churchId: "CHU1" })),
-    registerPaymentMethodDomain: jest.fn(async () => ({ id: "pmd_1", created: true }))
-  }
-}));
+mock.module("../GivingBaseController.js", { exports: { GivingBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } } });
+mock.module("../../../../shared/helpers/Permissions.js", { exports: { Permissions: { donations: { edit: "donationsEdit" } } } });
+mock.module("../../../../shared/helpers/Environment.js", { exports: { Environment: { membershipApi: "http://membership" } } });
+mock.module("../../../../shared/helpers/TransactionalEmailHelper.js", { exports: { TransactionalEmailHelper: {} } });
+mock.module("../../models/index.js", { exports: {} });
+// UniqueIdHelper: EventLogRepo (loaded through DonateController) imports it; Jest's factory mock gave it undefined too.
+mock.module("@churchapps/apihelper", { exports: { UniqueIdHelper: undefined, CurrencyHelper: {} } });
+const axiosGet = mock.fn(async (_url: string): Promise<unknown> => undefined);
+mock.module("axios", { exports: { default: { get: axiosGet, post: mock.fn() } } });
+const GatewayService = {
+  getGatewayForChurch: mock.fn(async (..._args: unknown[]): Promise<unknown> => ({ id: "GAT1", provider: "Stripe", churchId: "CHU1" })),
+  registerPaymentMethodDomain: mock.fn(async (..._args: unknown[]): Promise<unknown> => ({ id: "pmd_1", created: true }))
+};
+mock.module("../../../../shared/helpers/GatewayService.js", { exports: { GatewayService } });
 
-import Axios from "axios";
-import { DonateController } from "../DonateController.js";
-import { GatewayService } from "../../../../shared/helpers/GatewayService.js";
-
-const axiosGet = Axios.get as unknown as jest.Mock;
+const { DonateController } = await import("../DonateController.js");
 
 function makeController() {
   const controller = new DonateController();
@@ -33,7 +34,7 @@ function makeController() {
 }
 
 function mockLookups(opts: { subDomain?: string; domainChurchId?: string } = {}) {
-  axiosGet.mockImplementation(async (url: string) => {
+  axiosGet.mock.mockImplementation(async (url: string) => {
     if (url.includes("/churches/lookup/")) return { data: { id: "CHU1", subDomain: opts.subDomain ?? "grace" } };
     if (url.includes("/domains/public/owner/")) return { data: { owned: !!opts.domainChurchId && url.includes("churchId=" + opts.domainChurchId) } };
     throw new Error("unexpected url " + url);
@@ -42,40 +43,44 @@ function mockLookups(opts: { subDomain?: string; domainChurchId?: string } = {})
 
 type Result = { obj?: unknown; status?: number; registered?: boolean; created?: boolean; reason?: string };
 
-const post = async (controller: DonateController, body: { churchId?: string; domain?: string }) => (await controller.registerDomain({ body } as express.Request, {} as express.Response)) as Result;
+const post = async (controller: DonateControllerType, body: { churchId?: string; domain?: string }) => (await controller.registerDomain({ body } as express.Request, {} as express.Response)) as Result;
 
 describe("DonateController register-domain", () => {
   beforeEach(() => {
-    jest.clearAllMocks();
-    (GatewayService.registerPaymentMethodDomain as jest.Mock).mockResolvedValue({ id: "pmd_1", created: true });
-    (GatewayService.getGatewayForChurch as jest.Mock).mockResolvedValue({ id: "GAT1", provider: "Stripe", churchId: "CHU1" });
+    // jest.clearAllMocks()
+    axiosGet.mock.resetCalls();
+    GatewayService.getGatewayForChurch.mock.resetCalls();
+    GatewayService.registerPaymentMethodDomain.mock.resetCalls();
+    GatewayService.registerPaymentMethodDomain.mock.mockImplementation(async () => ({ id: "pmd_1", created: true }));
+    GatewayService.getGatewayForChurch.mock.mockImplementation(async () => ({ id: "GAT1", provider: "Stripe", churchId: "CHU1" }));
   });
 
   it("rejects a domain that belongs to no church", async () => {
     mockLookups({ domainChurchId: undefined });
     const result = await post(makeController(), { churchId: "CHU1", domain: "evil.example.com" });
-    expect(result.status).toBe(400);
-    expect(GatewayService.registerPaymentMethodDomain).not.toHaveBeenCalled();
+    assert.equal(result.status, 400);
+    assert.equal(GatewayService.registerPaymentMethodDomain.mock.callCount(), 0);
   });
 
   it("rejects a domain registered to a different church", async () => {
     mockLookups({ domainChurchId: "CHU2" });
     const result = await post(makeController(), { churchId: "CHU1", domain: "other-church.org" });
-    expect(result.status).toBe(400);
-    expect(GatewayService.registerPaymentMethodDomain).not.toHaveBeenCalled();
+    assert.equal(result.status, 400);
+    assert.equal(GatewayService.registerPaymentMethodDomain.mock.callCount(), 0);
   });
 
   it("registers the church's own b1.church subdomain", async () => {
     mockLookups();
     const result = await post(makeController(), { churchId: "CHU1", domain: "https://grace.b1.church/donate" });
-    expect(result).toEqual({ registered: true, created: true });
-    expect(GatewayService.registerPaymentMethodDomain).toHaveBeenCalledWith(expect.objectContaining({ id: "GAT1" }), "grace.b1.church");
+    assert.deepEqual(result, { registered: true, created: true });
+    // toHaveBeenCalledWith(objectContaining({ id: "GAT1" }), "grace.b1.church")
+    assert.ok(GatewayService.registerPaymentMethodDomain.mock.calls.some(({ arguments: a }) => a.length === 2 && objectContains(a[0], { id: "GAT1" }) && a[1] === "grace.b1.church"));
   });
 
   it("registers a custom domain owned by the church", async () => {
     mockLookups({ domainChurchId: "CHU1" });
     const result = await post(makeController(), { churchId: "CHU1", domain: "gracechurch.org" });
-    expect(result).toEqual({ registered: true, created: true });
+    assert.deepEqual(result, { registered: true, created: true });
   });
 
   it("does not call the gateway twice for the same church and domain", async () => {
@@ -83,28 +88,28 @@ describe("DonateController register-domain", () => {
     const controller = makeController();
     await post(controller, { churchId: "CHU1", domain: "grace.b1.church" });
     const second = await post(controller, { churchId: "CHU1", domain: "grace.b1.church" });
-    expect(second).toEqual({ registered: true, created: false });
-    expect(GatewayService.registerPaymentMethodDomain).toHaveBeenCalledTimes(1);
+    assert.deepEqual(second, { registered: true, created: false });
+    assert.equal(GatewayService.registerPaymentMethodDomain.mock.callCount(), 1);
   });
 
   it("skips the gateway round trip for local hosts", async () => {
     mockLookups();
     const result = await post(makeController(), { churchId: "CHU1", domain: "grace.localtest.me:3301" });
-    expect(result).toEqual({ registered: false, reason: "local" });
-    expect(GatewayService.registerPaymentMethodDomain).not.toHaveBeenCalled();
+    assert.deepEqual(result, { registered: false, reason: "local" });
+    assert.equal(GatewayService.registerPaymentMethodDomain.mock.callCount(), 0);
   });
 
   it("reports unsupported when the provider has no wallet domain hook", async () => {
     mockLookups();
-    (GatewayService.registerPaymentMethodDomain as jest.Mock).mockResolvedValue(null);
+    GatewayService.registerPaymentMethodDomain.mock.mockImplementation(async () => null);
     const result = await post(makeController(), { churchId: "CHU1", domain: "grace.b1.church" });
-    expect(result).toEqual({ registered: false, reason: "unsupported" });
+    assert.deepEqual(result, { registered: false, reason: "unsupported" });
   });
 
   it("rejects a missing or malformed domain", async () => {
     mockLookups();
     const controller = makeController();
-    expect((await post(controller, { churchId: "CHU1" })).status).toBe(400);
-    expect((await post(controller, { churchId: "CHU1", domain: "not a domain" })).status).toBe(400);
+    assert.equal((await post(controller, { churchId: "CHU1" })).status, 400);
+    assert.equal((await post(controller, { churchId: "CHU1", domain: "not a domain" })).status, 400);
   });
 });

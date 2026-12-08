@@ -1,3 +1,5 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
 import { LapsedGiverMatch } from "../LapsedGiverMatch.js";
 
 // Anchor 2026-10-26: lapse starts 2026-10-05 (3 weeks back); the 12 regular weeks run 2026-07-13 to 2026-10-04.
@@ -6,7 +8,7 @@ const rule = { regularWeeks: 12, minWeeks: 3, lapsedWeeks: 3 };
 
 describe("LapsedGiverMatch", () => {
   it("windows are whole weeks counted back from the church's today", () => {
-    expect(LapsedGiverMatch.windows(anchor, rule)).toEqual({ regularStart: "2026-07-13", lapseStart: "2026-10-05" });
+    assert.deepEqual(LapsedGiverMatch.windows(anchor, rule), { regularStart: "2026-07-13", lapseStart: "2026-10-05" });
   });
 
   it("matches someone who gave in enough weeks and then stopped", () => {
@@ -16,7 +18,7 @@ describe("LapsedGiverMatch", () => {
       { personId: "REG", donationDate: "2026-09-20 10:00:00" },
       { personId: "REG", donationDate: "2026-10-04" }
     ];
-    expect(LapsedGiverMatch.match(rows, anchor, rule)).toEqual(["REG"]);
+    assert.deepEqual(LapsedGiverMatch.match(rows, anchor, rule), ["REG"]);
   });
 
   it("skips one-off givers, people still giving, and gifts on the same week counted once", () => {
@@ -31,7 +33,7 @@ describe("LapsedGiverMatch", () => {
       { personId: "RECENT", donationDate: "2026-10-05" },
       { personId: null, donationDate: "2026-07-20" }
     ];
-    expect(LapsedGiverMatch.match(rows, anchor, rule)).toEqual([]);
+    assert.deepEqual(LapsedGiverMatch.match(rows, anchor, rule), []);
   });
 
   it("a failed or pending charge in the lapse window is not a recent gift", () => {
@@ -45,7 +47,7 @@ describe("LapsedGiverMatch", () => {
       { personId: "PENDING", donationDate: "2026-09-20" },
       { personId: "PENDING", donationDate: "2026-10-10", status: "pending" }
     ];
-    expect(LapsedGiverMatch.match(rows, anchor, rule)).toEqual(["FAILED", "PENDING"]);
+    assert.deepEqual(LapsedGiverMatch.match(rows, anchor, rule), ["FAILED", "PENDING"]);
   });
 
   it("a refunded gift does not count toward the regular weeks; complete and missing status do", () => {
@@ -57,7 +59,7 @@ describe("LapsedGiverMatch", () => {
       { personId: "COMPLETE", donationDate: "2026-08-20" },
       { personId: "COMPLETE", donationDate: "2026-09-20", status: null }
     ];
-    expect(LapsedGiverMatch.match(rows, anchor, rule)).toEqual(["COMPLETE"]);
+    assert.deepEqual(LapsedGiverMatch.match(rows, anchor, rule), ["COMPLETE"]);
   });
 
   it("ignores gifts older than the regular window", () => {
@@ -66,15 +68,15 @@ describe("LapsedGiverMatch", () => {
       { personId: "OLD", donationDate: "2026-07-13" },
       { personId: "OLD", donationDate: "2026-08-01" }
     ];
-    expect(LapsedGiverMatch.match(rows, anchor, rule)).toEqual([]);
-    expect(LapsedGiverMatch.match(rows, anchor, { ...rule, minWeeks: 2 })).toEqual(["OLD"]);
+    assert.deepEqual(LapsedGiverMatch.match(rows, anchor, rule), []);
+    assert.deepEqual(LapsedGiverMatch.match(rows, anchor, { ...rule, minWeeks: 2 }), ["OLD"]);
   });
 
   it("clamps out-of-range settings and fills defaults", () => {
-    expect(LapsedGiverMatch.parseRule(undefined)).toEqual({ regularWeeks: 12, minWeeks: 3, lapsedWeeks: 3 });
-    expect(LapsedGiverMatch.parseRule("not json")).toEqual({ regularWeeks: 12, minWeeks: 3, lapsedWeeks: 3 });
-    expect(LapsedGiverMatch.parseRule({ regularWeeks: 8, minWeeks: undefined, lapsedWeeks: 2 })).toEqual({ regularWeeks: 8, minWeeks: 3, lapsedWeeks: 2 });
-    expect(LapsedGiverMatch.parseRule(JSON.stringify({ regularWeeks: 500, minWeeks: 900, lapsedWeeks: 0 }))).toEqual({ regularWeeks: 104, minWeeks: 104, lapsedWeeks: 1 });
-    expect(LapsedGiverMatch.parseRule(JSON.stringify({ regularWeeks: 4, minWeeks: 6, lapsedWeeks: 60 }))).toEqual({ regularWeeks: 4, minWeeks: 4, lapsedWeeks: 52 });
+    assert.deepEqual(LapsedGiverMatch.parseRule(undefined), { regularWeeks: 12, minWeeks: 3, lapsedWeeks: 3 });
+    assert.deepEqual(LapsedGiverMatch.parseRule("not json"), { regularWeeks: 12, minWeeks: 3, lapsedWeeks: 3 });
+    assert.deepEqual(LapsedGiverMatch.parseRule({ regularWeeks: 8, minWeeks: undefined, lapsedWeeks: 2 }), { regularWeeks: 8, minWeeks: 3, lapsedWeeks: 2 });
+    assert.deepEqual(LapsedGiverMatch.parseRule(JSON.stringify({ regularWeeks: 500, minWeeks: 900, lapsedWeeks: 0 })), { regularWeeks: 104, minWeeks: 104, lapsedWeeks: 1 });
+    assert.deepEqual(LapsedGiverMatch.parseRule(JSON.stringify({ regularWeeks: 4, minWeeks: 6, lapsedWeeks: 60 })), { regularWeeks: 4, minWeeks: 4, lapsedWeeks: 52 });
   });
 });

@@ -1,34 +1,36 @@
 import "reflect-metadata";
-jest.mock("../../db/index", () => ({ getDb: jest.fn() }));
-jest.mock("@churchapps/apihelper", () => ({ __esModule: true, UniqueIdHelper: { shortId: () => "fund_generated" } }));
+import { afterEach, describe, it, mock } from "node:test";
+import { assertCalledWithMatching } from "../../../../__tests__/assertHelpers.js";
 
-import { getDb } from "../../db/index";
-import { FundRepo } from "../FundRepo";
+const mockedGetDb = mock.fn<() => unknown>();
+mock.module("../../db/index.js", { exports: { getDb: mockedGetDb } });
+mock.module("@churchapps/apihelper", { exports: { UniqueIdHelper: { shortId: () => "fund_generated" } } });
 
-const mockedGetDb = getDb as jest.Mock;
+const { FundRepo } = await import("../FundRepo.js");
+
 type WhereChain = { where: () => WhereChain; execute: () => Promise<void> };
 
 describe("FundRepo visible flag persistence", () => {
-  afterEach(() => jest.restoreAllMocks());
+  afterEach(() => mock.restoreAll());
 
   it("includes visible in the insert values on create", async () => {
-    const values = jest.fn().mockReturnValue({ execute: () => Promise.resolve() });
-    mockedGetDb.mockReturnValue({ insertInto: () => ({ values }) });
+    const values = mock.fn((_v: unknown) => ({ execute: () => Promise.resolve() }));
+    mockedGetDb.mock.mockImplementation(() => ({ insertInto: () => ({ values }) }));
 
     const repo = new FundRepo();
     await repo.save({ churchId: "C1", name: "Missions", visible: false });
 
-    expect(values).toHaveBeenCalledWith(expect.objectContaining({ visible: false }));
+    assertCalledWithMatching(values, { visible: false });
   });
 
   it("includes visible in the update values on update", async () => {
     const whereChain: WhereChain = { where: () => whereChain, execute: () => Promise.resolve() };
-    const set = jest.fn().mockReturnValue(whereChain);
-    mockedGetDb.mockReturnValue({ updateTable: () => ({ set }) });
+    const set = mock.fn((_v: unknown) => whereChain);
+    mockedGetDb.mock.mockImplementation(() => ({ updateTable: () => ({ set }) }));
 
     const repo = new FundRepo();
     await repo.save({ id: "fund_1", churchId: "C1", name: "Missions", visible: false });
 
-    expect(set).toHaveBeenCalledWith(expect.objectContaining({ visible: false }));
+    assertCalledWithMatching(set, { visible: false });
   });
 });
