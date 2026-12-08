@@ -1,12 +1,17 @@
 import "reflect-metadata";
-jest.mock("../../db/index", () => ({ getDb: jest.fn() }));
-// apihelper ships untransformed ESM; stub the only symbol ConversationRepo uses.
-jest.mock("@churchapps/apihelper", () => ({ __esModule: true, UniqueIdHelper: { shortId: () => "cvs_generated" } }));
-
+import assert from "node:assert/strict";
+import { describe, it, mock } from "node:test";
 import { CompiledQuery, DatabaseConnection, DummyDriver, Kysely, MysqlAdapter, MysqlIntrospector, MysqlQueryCompiler, QueryResult } from "kysely";
+import { assertObjectContains } from "../../../../__tests__/assertHelpers.js";
 import type { MessagingDatabase } from "../../db/DatabaseTypes.js";
-import { ConversationRepo } from "../ConversationRepo.js";
 import type { Conversation } from "../../models/index.js";
+
+const getDb = mock.fn<(...a: unknown[]) => unknown>();
+mock.module("../../db/index.js", { exports: { getDb } });
+// apihelper ships untransformed ESM; stub the only symbol ConversationRepo uses.
+mock.module("@churchapps/apihelper", { exports: { UniqueIdHelper: { shortId: () => "cvs_generated" } } });
+
+const { ConversationRepo } = await import("../ConversationRepo.js");
 
 // Regression: rowToModel dropped allowAnonymousPosts, so undefined check always rejected anon posts despite db=true.
 describe("ConversationRepo.convertToModel", () => {
@@ -14,18 +19,18 @@ describe("ConversationRepo.convertToModel", () => {
 
   it("preserves allowAnonymousPosts=true from the db row", () => {
     const model = repo.convertToModel({ id: "CVS1", churchId: "C1", allowAnonymousPosts: true });
-    expect(model.allowAnonymousPosts).toBe(true);
+    assert.equal(model.allowAnonymousPosts, true);
   });
 
   it("preserves allowAnonymousPosts=false from the db row", () => {
     const model = repo.convertToModel({ id: "CVS1", churchId: "C1", allowAnonymousPosts: false });
-    expect(model.allowAnonymousPosts).toBe(false);
+    assert.equal(model.allowAnonymousPosts, false);
   });
 
   it("coerces a truthy non-boolean (e.g. 1 from a BIT/TINYINT column) to boolean true", () => {
     const bitRow: Record<string, unknown> = { id: "CVS1", churchId: "C1", allowAnonymousPosts: 1 };
     const model = repo.convertToModel(bitRow as Conversation);
-    expect(model.allowAnonymousPosts).toBe(true);
+    assert.equal(model.allowAnonymousPosts, true);
   });
 
   it("carries through the other persisted fields the model exposes", () => {
@@ -42,7 +47,7 @@ describe("ConversationRepo.convertToModel", () => {
       postCount: 3,
       allowAnonymousPosts: true
     });
-    expect(model).toMatchObject({
+    assertObjectContains(model, {
       groupId: "GRP1",
       visibility: "public",
       firstPostId: "MSG1",
@@ -56,42 +61,41 @@ describe("ConversationRepo.convertToModel", () => {
 // use idx_messages_churchId_conversationId and walks every message row. They also must not run inside the
 // UPDATE, where they take shared locks on messages and deadlock with concurrent message inserts.
 describe("ConversationRepo.updateStats", () => {
-  const { getDb } = jest.requireMock("../../db/index");
   const statsRow = { firstPostId: "MSG1", lastPostId: "MSG2", postCount: 2 };
 
   it("reads the stats with one SELECT, then writes them with one UPDATE that does not read messages", async () => {
     const { db, queries } = capturingDb([statsRow]);
-    getDb.mockReturnValue(db);
+    getDb.mock.mockImplementation(() => db);
     await new ConversationRepo().updateStats("CVS1");
-    expect(queries).toHaveLength(2);
-    expect(queries[0].sql).toMatch(/^\s*SELECT/);
-    expect(queries[0].sql).not.toMatch(/FOR UPDATE|LOCK IN SHARE MODE/i);
-    expect(queries[0].sql).toMatch(/\(SELECT id FROM messages .* ORDER BY timeSent ASC, id ASC LIMIT 1\) AS firstPostId/);
-    expect(queries[0].sql).toMatch(/\(SELECT id FROM messages .* ORDER BY timeSent DESC, id DESC LIMIT 1\) AS lastPostId/);
-    expect(queries[0].sql).toMatch(/\(SELECT COUNT\(\*\) FROM messages .*\) AS postCount/);
-    expect(queries[0].parameters).toEqual(["CVS1"]);
-    expect(queries[1].sql).toMatch(/^\s*UPDATE conversations SET firstPostId=\?, lastPostId=\?, postCount=\?\s+WHERE id=\?/);
-    expect(queries[1].sql).not.toMatch(/messages/);
-    expect(queries[1].parameters).toEqual(["MSG1", "MSG2", 2, "CVS1"]);
+    assert.equal(queries.length, 2);
+    assert.match(queries[0].sql, /^\s*SELECT/);
+    assert.doesNotMatch(queries[0].sql, /FOR UPDATE|LOCK IN SHARE MODE/i);
+    assert.match(queries[0].sql, /\(SELECT id FROM messages .* ORDER BY timeSent ASC, id ASC LIMIT 1\) AS firstPostId/);
+    assert.match(queries[0].sql, /\(SELECT id FROM messages .* ORDER BY timeSent DESC, id DESC LIMIT 1\) AS lastPostId/);
+    assert.match(queries[0].sql, /\(SELECT COUNT\(\*\) FROM messages .*\) AS postCount/);
+    assert.deepEqual(queries[0].parameters, ["CVS1"]);
+    assert.match(queries[1].sql, /^\s*UPDATE conversations SET firstPostId=\?, lastPostId=\?, postCount=\?\s+WHERE id=\?/);
+    assert.doesNotMatch(queries[1].sql, /messages/);
+    assert.deepEqual(queries[1].parameters, ["MSG1", "MSG2", 2, "CVS1"]);
   });
 
   it("scopes every messages subquery to the conversation's church so the composite index is used", async () => {
     const { db, queries } = capturingDb([statsRow]);
-    getDb.mockReturnValue(db);
+    getDb.mock.mockImplementation(() => db);
     await new ConversationRepo().updateStats("CVS1");
     const subqueries = queries[0].sql.match(/FROM messages (?:FORCE INDEX \([^)]*\) )?WHERE [^)]*/g) || [];
-    expect(subqueries).toHaveLength(3);
-    for (const where of subqueries) expect(where).toContain("churchId=c.churchId AND conversationId=c.id");
+    assert.equal(subqueries.length, 3);
+    for (const where of subqueries) assert.ok(where.includes("churchId=c.churchId AND conversationId=c.id"));
   });
 
   // ORDER BY timeSent ... LIMIT 1 otherwise lets MySQL walk idx_messages_timeSent over every church's messages.
   it("pins the first/last post lookups to the conversation index", async () => {
     const { db, queries } = capturingDb([statsRow]);
-    getDb.mockReturnValue(db);
+    getDb.mock.mockImplementation(() => db);
     await new ConversationRepo().updateStats("CVS1");
     const ordered = queries[0].sql.match(/FROM messages(?:(?!FROM messages).)*?ORDER BY timeSent/gs) || [];
-    expect(ordered).toHaveLength(2);
-    for (const q of ordered) expect(q).toContain("FROM messages FORCE INDEX (idx_messages_churchId_conversationId) WHERE");
+    assert.equal(ordered.length, 2);
+    for (const q of ordered) assert.ok(q.includes("FROM messages FORCE INDEX (idx_messages_churchId_conversationId) WHERE"));
   });
 });
 
@@ -100,56 +104,54 @@ describe("ConversationRepo.updateStats", () => {
 // save() ran the global CALL cleanup() before every insert, and the saves queued behind it.
 // Cleanup now runs from the 30-minute timer, so a save is just its own INSERT or UPDATE.
 describe("ConversationRepo.save", () => {
-  const { getDb } = jest.requireMock("../../db/index");
 
   it("creates a conversation with one INSERT and no cleanup call", async () => {
     const { db, queries } = capturingDb();
-    getDb.mockReturnValue(db);
+    getDb.mock.mockImplementation(() => db);
     const input = { churchId: "C1", contentType: "group", contentId: "G1", title: "Chat", groupId: "G1", visibility: "public", allowAnonymousPosts: false };
     const result = await new ConversationRepo().save({ ...input });
-    expect(result).toEqual({ ...input, id: "cvs_generated" });
-    expect(queries).toHaveLength(1);
-    expect(queries[0].sql).toMatch(/^\s*insert into `conversations`/i);
-    expect(queries.some((q) => /CALL\s+cleanup/i.test(q.sql))).toBe(false);
+    assert.deepEqual(result, { ...input, id: "cvs_generated" });
+    assert.equal(queries.length, 1);
+    assert.match(queries[0].sql, /^\s*insert into `conversations`/i);
+    assert.equal(queries.some((q) => /CALL\s+cleanup/i.test(q.sql)), false);
   });
 
   it("updates a conversation with one UPDATE and no cleanup call", async () => {
     const { db, queries } = capturingDb();
-    getDb.mockReturnValue(db);
+    getDb.mock.mockImplementation(() => db);
     const input = { id: "CVS1", churchId: "C1", title: "Chat", groupId: "G1", visibility: "hidden", allowAnonymousPosts: true };
     const result = await new ConversationRepo().save({ ...input });
-    expect(result).toEqual(input);
-    expect(queries).toHaveLength(1);
-    expect(queries[0].sql).toMatch(/^\s*update `conversations`/i);
-    expect(queries[0].parameters).toEqual(["Chat", "G1", "hidden", true, "CVS1", "C1"]);
+    assert.deepEqual(result, input);
+    assert.equal(queries.length, 1);
+    assert.match(queries[0].sql, /^\s*update `conversations`/i);
+    assert.deepEqual(queries[0].parameters, ["Chat", "G1", "hidden", true, "CVS1", "C1"]);
   });
 
   it("cleanup() still calls the stored procedure", async () => {
     const { db, queries } = capturingDb();
-    getDb.mockReturnValue(db);
+    getDb.mock.mockImplementation(() => db);
     await new ConversationRepo().cleanup();
-    expect(queries).toHaveLength(1);
-    expect(queries[0].sql).toMatch(/^CALL cleanup\(\)$/);
+    assert.equal(queries.length, 1);
+    assert.match(queries[0].sql, /^CALL cleanup\(\)$/);
   });
 
   it("cleanup() ignores a missing stored procedure", async () => {
-    getDb.mockReturnValue({ getExecutor: () => { throw new Error("PROCEDURE cleanup does not exist"); } });
-    await expect(new ConversationRepo().cleanup()).resolves.toBeUndefined();
+    getDb.mock.mockImplementation(() => ({ getExecutor: () => { throw new Error("PROCEDURE cleanup does not exist"); } }));
+    assert.equal(await new ConversationRepo().cleanup(), undefined);
   });
 });
 
 // ChurchAppsSupport#1344: the notification bell saves "subscription" marker messages ("on"/"off") into the
 // note thread. The Notes page feed must leave them out, or each bell click shows up as an empty note.
 describe("ConversationRepo.loadNotesFeed", () => {
-  const { getDb } = jest.requireMock("../../db/index");
 
   it("excludes subscription marker messages while keeping notes with no messageType", async () => {
     const { db, queries } = capturingDb([]);
-    getDb.mockReturnValue(db);
+    getDb.mock.mockImplementation(() => db);
     await new ConversationRepo().loadNotesFeed("CHU1", ["person"], null, null, 25);
-    expect(queries).toHaveLength(1);
-    expect(queries[0].sql).toMatch(/\(`m`\.`messageType` is null or `m`\.`messageType` != \?\)/);
-    expect(queries[0].parameters).toContain("subscription");
+    assert.equal(queries.length, 1);
+    assert.match(queries[0].sql, /\(`m`\.`messageType` is null or `m`\.`messageType` != \?\)/);
+    assert.ok(queries[0].parameters.includes("subscription"));
   });
 });
 

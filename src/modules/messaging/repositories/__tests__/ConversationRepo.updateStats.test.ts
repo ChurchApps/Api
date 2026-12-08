@@ -1,4 +1,6 @@
 import "reflect-metadata";
+import assert from "node:assert/strict";
+import { after, before, describe, it, mock } from "node:test";
 import fs from "fs";
 import path from "path";
 import { Kysely, MysqlDialect, sql } from "kysely";
@@ -13,10 +15,10 @@ const db = buildDb();
 const other = buildDb();
 let current: Kysely<never> = db;
 
-jest.mock("../../db/index", () => ({ getDb: () => current }));
-jest.mock("@churchapps/apihelper", () => ({ __esModule: true, UniqueIdHelper: { shortId: () => "gen" } }));
+mock.module("../../db/index.js", { exports: { getDb: () => current } });
+mock.module("@churchapps/apihelper", { exports: { UniqueIdHelper: { shortId: () => "gen" } } });
 
-import { ConversationRepo } from "../ConversationRepo.js";
+const { ConversationRepo } = await import("../ConversationRepo.js");
 
 const CHURCH_ID = "tstconvst";
 const CONV_ID = "tstconvstc1";
@@ -26,7 +28,7 @@ const FILLER_ROWS = 20000;
 const BUSY_POSTS = 500;
 
 describe("ConversationRepo.updateStats", () => {
-  beforeAll(async () => {
+  before(async () => {
     await cleanup();
     await db.insertInto("conversations" as never).values({ id: CONV_ID, churchId: CHURCH_ID, contentType: "test", contentId: "x", postCount: 0 } as never).execute();
     await db.insertInto("messages" as never).values([
@@ -35,7 +37,7 @@ describe("ConversationRepo.updateStats", () => {
     ] as never).execute();
   });
 
-  afterAll(async () => {
+  after(async () => {
     await cleanup();
     await db.destroy();
     await other.destroy();
@@ -45,9 +47,9 @@ describe("ConversationRepo.updateStats", () => {
     current = db;
     await new ConversationRepo().updateStats(CONV_ID);
     const row = (await db.selectFrom("conversations" as never).selectAll().where("id" as never, "=", CONV_ID as never).executeTakeFirst()) as { firstPostId?: string; lastPostId?: string; postCount?: number | string };
-    expect(row.firstPostId).toBe("tstconvstm1");
-    expect(row.lastPostId).toBe("tstconvstm2");
-    expect(Number(row.postCount)).toBe(2);
+    assert.equal(row.firstPostId, "tstconvstm1");
+    assert.equal(row.lastPostId, "tstconvstm2");
+    assert.equal(Number(row.postCount), 2);
   });
 
   it("does not lock messages against a concurrent insert", async () => {
@@ -67,13 +69,13 @@ describe("ConversationRepo.updateStats", () => {
       });
     });
     current = db;
-    expect(insertError).toBeNull();
+    assert.equal(insertError, null);
   });
 
   // Production (2026-11-29..12-06): stats was 79% of slow POST /messaging/messages time, p50 ~1.9 s even for
   // conversations of 500-750 posts. For ORDER BY timeSent LIMIT 1 MySQL walked idx_messages_timeSent across
   // every church's messages instead of reading this conversation's rows.
-  it("reads only the conversation's rows, not the whole table in time order", async () => {
+  it("reads only the conversation's rows, not the whole table in time order", { timeout: 120000 }, async () => {
     await seedFiller();
     current = db;
     let rowsRead = 0;
@@ -86,13 +88,13 @@ describe("ConversationRepo.updateStats", () => {
     });
     current = db;
     const row = (await db.selectFrom("conversations" as never).selectAll().where("id" as never, "=", CONV_ID as never).executeTakeFirst()) as { firstPostId?: string; lastPostId?: string; postCount?: number | string };
-    expect(row.firstPostId).toBe("tstconvstm1");
-    expect(row.lastPostId).toBe("tstconvstm3");
-    expect(Number(row.postCount)).toBe(3 + BUSY_POSTS);
+    assert.equal(row.firstPostId, "tstconvstm1");
+    assert.equal(row.lastPostId, "tstconvstm3");
+    assert.equal(Number(row.postCount), 3 + BUSY_POSTS);
     // Three range reads of this conversation's 503 rows; the time-ordered walk reads the ~10,000 filler rows
     // on each side of it.
-    expect(rowsRead).toBeLessThan(2000);
-  }, 120000);
+    assert.ok(rowsRead < 2000, `rowsRead ${rowsRead}`);
+  });
 });
 
 async function seedFiller() {
@@ -139,7 +141,7 @@ function buildDb(): Kysely<never> {
 
 function connectionString() {
   if (process.env.MESSAGING_CONNECTION_STRING) return process.env.MESSAGING_CONNECTION_STRING;
-  const envFile = path.resolve(__dirname, "../../../../../.env");
+  const envFile = path.resolve(import.meta.dirname, "../../../../../.env");
   const match = fs.readFileSync(envFile, "utf8").match(/^MESSAGING_CONNECTION_STRING=(.*)$/m);
   if (!match) throw new Error("MESSAGING_CONNECTION_STRING not found in Api/.env");
   return match[1].trim();

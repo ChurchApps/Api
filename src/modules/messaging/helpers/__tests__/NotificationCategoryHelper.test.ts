@@ -1,59 +1,61 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
 import { NotificationCategoryHelper } from "../NotificationCategoryHelper.js";
 
 describe("NotificationCategoryHelper.categoryFor", () => {
   it("maps known content types", () => {
-    expect(NotificationCategoryHelper.categoryFor("privateMessage")).toBe("direct_messages");
-    expect(NotificationCategoryHelper.categoryFor("eventRequest")).toBe("direct_messages");
-    expect(NotificationCategoryHelper.categoryFor("assignment")).toBe("serving_schedule");
-    expect(NotificationCategoryHelper.categoryFor("task")).toBe("tasks");
-    expect(NotificationCategoryHelper.categoryFor("groupPushNotification")).toBe("announcements");
-    expect(NotificationCategoryHelper.categoryFor("groupJoinRequest")).toBe("group_activity");
-    expect(NotificationCategoryHelper.categoryFor("event")).toBe("event_reminders");
+    assert.equal(NotificationCategoryHelper.categoryFor("privateMessage"), "direct_messages");
+    assert.equal(NotificationCategoryHelper.categoryFor("eventRequest"), "direct_messages");
+    assert.equal(NotificationCategoryHelper.categoryFor("assignment"), "serving_schedule");
+    assert.equal(NotificationCategoryHelper.categoryFor("task"), "tasks");
+    assert.equal(NotificationCategoryHelper.categoryFor("groupPushNotification"), "announcements");
+    assert.equal(NotificationCategoryHelper.categoryFor("groupJoinRequest"), "group_activity");
+    assert.equal(NotificationCategoryHelper.categoryFor("event"), "event_reminders");
   });
 
   it("maps generic notifications via innerType", () => {
-    expect(NotificationCategoryHelper.categoryFor("notification", "group")).toBe("group_messages");
-    expect(NotificationCategoryHelper.categoryFor("notification", "event")).toBe("event_reminders");
+    assert.equal(NotificationCategoryHelper.categoryFor("notification", "group"), "group_messages");
+    assert.equal(NotificationCategoryHelper.categoryFor("notification", "event"), "event_reminders");
   });
 
   it("falls back to group_messages for unmapped / bare types (never a locked one)", () => {
-    expect(NotificationCategoryHelper.categoryFor("notification")).toBe("group_messages");
-    expect(NotificationCategoryHelper.categoryFor("notification", "somethingNew")).toBe("group_messages");
-    expect(NotificationCategoryHelper.categoryFor("totallyUnknown")).toBe("group_messages");
-    expect(NotificationCategoryHelper.categoryFor(undefined)).toBe("group_messages");
-    expect(NotificationCategoryHelper.isLocked(NotificationCategoryHelper.categoryFor("totallyUnknown"))).toBe(false);
+    assert.equal(NotificationCategoryHelper.categoryFor("notification"), "group_messages");
+    assert.equal(NotificationCategoryHelper.categoryFor("notification", "somethingNew"), "group_messages");
+    assert.equal(NotificationCategoryHelper.categoryFor("totallyUnknown"), "group_messages");
+    assert.equal(NotificationCategoryHelper.categoryFor(undefined), "group_messages");
+    assert.equal(NotificationCategoryHelper.isLocked(NotificationCategoryHelper.categoryFor("totallyUnknown")), false);
   });
 });
 
 describe("NotificationCategoryHelper tiers / transactional", () => {
   it("no category is currently locked (tier 0)", () => {
-    NotificationCategoryHelper.all().forEach((c) => expect(NotificationCategoryHelper.isLocked(c.categoryKey)).toBe(false));
+    NotificationCategoryHelper.all().forEach((c) => assert.equal(NotificationCategoryHelper.isLocked(c.categoryKey), false));
   });
 
   it("classifies transactional categories (quiet-hours / cap bypass)", () => {
     ["event_reminders", "serving_schedule", "tasks", "direct_messages"].forEach((c) =>
-      expect(NotificationCategoryHelper.isTransactional(c)).toBe(true));
+      assert.equal(NotificationCategoryHelper.isTransactional(c), true));
     ["announcements", "group_messages", "group_activity"].forEach((c) =>
-      expect(NotificationCategoryHelper.isTransactional(c)).toBe(false));
+      assert.equal(NotificationCategoryHelper.isTransactional(c), false));
   });
 
   it("reminders are never locked", () => {
-    ["event_reminders", "serving_schedule", "tasks"].forEach((c) => expect(NotificationCategoryHelper.isLocked(c)).toBe(false));
+    ["event_reminders", "serving_schedule", "tasks"].forEach((c) => assert.equal(NotificationCategoryHelper.isLocked(c), false));
   });
 });
 
 describe("NotificationCategoryHelper.effectiveOptIn (absence-means-default)", () => {
   it("tier-1 defaults to its default channel set when no override exists", () => {
-    expect(NotificationCategoryHelper.effectiveOptIn("event_reminders", "push", [])).toBe(true);
-    expect(NotificationCategoryHelper.effectiveOptIn("event_reminders", "email", [])).toBe(true);
+    assert.equal(NotificationCategoryHelper.effectiveOptIn("event_reminders", "push", []), true);
+    assert.equal(NotificationCategoryHelper.effectiveOptIn("event_reminders", "email", []), true);
     // in_app is in default channels; sms is default only for reminder categories (still behind allowSms)
-    expect(NotificationCategoryHelper.effectiveOptIn("event_reminders", "in_app", [])).toBe(true);
-    expect(NotificationCategoryHelper.effectiveOptIn("event_reminders", "sms", [])).toBe(true);
-    expect(NotificationCategoryHelper.effectiveOptIn("announcements", "sms", [])).toBe(false);
+    assert.equal(NotificationCategoryHelper.effectiveOptIn("event_reminders", "in_app", []), true);
+    assert.equal(NotificationCategoryHelper.effectiveOptIn("event_reminders", "sms", []), true);
+    assert.equal(NotificationCategoryHelper.effectiveOptIn("announcements", "sms", []), false);
   });
 
   it("an override wins over the default", () => {
-    expect(NotificationCategoryHelper.effectiveOptIn("event_reminders", "push", [{ categoryKey: "event_reminders", channel: "push", optedIn: false }])).toBe(false);
-    expect(NotificationCategoryHelper.effectiveOptIn("group_activity", "push", [{ categoryKey: "group_activity", channel: "push", optedIn: true }])).toBe(true);
+    assert.equal(NotificationCategoryHelper.effectiveOptIn("event_reminders", "push", [{ categoryKey: "event_reminders", channel: "push", optedIn: false }]), false);
+    assert.equal(NotificationCategoryHelper.effectiveOptIn("group_activity", "push", [{ categoryKey: "group_activity", channel: "push", optedIn: true }]), true);
   });
 });

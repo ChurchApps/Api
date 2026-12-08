@@ -1,3 +1,5 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
 import { ReminderAdapterRegistry, ReminderAdapter } from "../ReminderAdapter.js";
 
 const fakeAdapter: ReminderAdapter = {
@@ -12,10 +14,10 @@ const fakeAdapter: ReminderAdapter = {
 
 describe("ReminderAdapterRegistry", () => {
   it("registers and retrieves adapters by entityType", () => {
-    expect(ReminderAdapterRegistry.has("widget")).toBe(false);
+    assert.equal(ReminderAdapterRegistry.has("widget"), false);
     ReminderAdapterRegistry.register(fakeAdapter);
-    expect(ReminderAdapterRegistry.has("widget")).toBe(true);
-    expect(ReminderAdapterRegistry.get("widget")).toBe(fakeAdapter);
-    expect(ReminderAdapterRegistry.get("nope")).toBeUndefined();
+    assert.equal(ReminderAdapterRegistry.has("widget"), true);
+    assert.equal(ReminderAdapterRegistry.get("widget"), fakeAdapter);
+    assert.equal(ReminderAdapterRegistry.get("nope"), undefined);
   });
 });

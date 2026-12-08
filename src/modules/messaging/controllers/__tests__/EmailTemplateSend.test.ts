@@ -1,28 +1,36 @@
 import "reflect-metadata";
-jest.mock("../MessagingBaseController", () => ({ MessagingBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } }));
-jest.mock("../../../../shared/helpers/Permissions", () => ({ Permissions: { groupMembers: { edit: "groupMembersEdit" } } }));
-jest.mock("../../../../shared/helpers/Environment", () => ({ Environment: { supportEmail: "support@test.org", b1AdminRoot: "" } }));
-jest.mock("../../../../shared/helpers/ChurchEmailLimiter", () => ({
-  ChurchEmailLimiter: {
-    status: jest.fn(async () => ({ approved: true, paused: false, remaining: 100 })),
-    reserve: jest.fn(async (_c: string, _t: string, recipients: { address: string }[]) => recipients.map((_r, i: number) => "r" + i)),
-    settle: jest.fn(async () => undefined)
-  }
-}));
-const sendTransactional = jest.fn(async (..._args: unknown[]) => undefined);
-jest.mock("../../../../shared/helpers/TransactionalEmailHelper", () => ({
-  TransactionalEmailHelper: {
-    sendTransactional: (...args: unknown[]) => sendTransactional(...args),
-    fromAddress: (name: string) => `"${name}" <support@test.org>`,
-    logoUrl: (v?: string) => (v && v.startsWith("https://") ? v : undefined)
-  }
-}));
-jest.mock("../../../../shared/infrastructure/RepoManager", () => ({ RepoManager: { getRepos: jest.fn() } }));
-
+import assert from "node:assert/strict";
+import { beforeEach, describe, it, mock } from "node:test";
 import type express from "express";
-import { EmailTemplateController } from "../EmailTemplateController.js";
-import { RepoManager } from "../../../../shared/infrastructure/RepoManager.js";
-import { ChurchEmailLimiter } from "../../../../shared/helpers/ChurchEmailLimiter.js";
+import { assertObjectContains } from "../../../../__tests__/assertHelpers.js";
+
+const reserve = mock.fn(async (_c: string, _t: string, recipients: { address: string }[]) => recipients.map((_r, i: number) => "r" + i));
+mock.module("../MessagingBaseController.js", { exports: { MessagingBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } } });
+mock.module("../../../../shared/helpers/Permissions.js", { exports: { Permissions: { groupMembers: { edit: "groupMembersEdit" } } } });
+mock.module("../../../../shared/helpers/Environment.js", { exports: { Environment: { supportEmail: "support@test.org", b1AdminRoot: "" } } });
+mock.module("../../../../shared/helpers/ChurchEmailLimiter.js", {
+  exports: {
+    ChurchEmailLimiter: {
+      status: mock.fn(async () => ({ approved: true, paused: false, remaining: 100 })),
+      reserve,
+      settle: mock.fn(async () => undefined)
+    }
+  }
+});
+const sendTransactional = mock.fn(async (..._args: unknown[]) => undefined);
+mock.module("../../../../shared/helpers/TransactionalEmailHelper.js", {
+  exports: {
+    TransactionalEmailHelper: {
+      sendTransactional: (...args: unknown[]) => sendTransactional(...args),
+      fromAddress: (name: string) => `"${name}" <support@test.org>`,
+      logoUrl: (v?: string) => (v && v.startsWith("https://") ? v : undefined)
+    }
+  }
+});
+const getRepos = mock.fn(async (): Promise<unknown> => undefined);
+mock.module("../../../../shared/infrastructure/RepoManager.js", { exports: { RepoManager: { getRepos } } });
+
+const { EmailTemplateController } = await import("../EmailTemplateController.js");
 
 type SendBody = { subject: string; htmlContent: string; groupId?: string; personIds?: string[]; sendCopy?: boolean };
 type SendResult = { recipientCount?: number; successCount?: number; copySent?: boolean; status?: number };
@@ -36,11 +44,11 @@ const people = [
 ];
 
 function makeController(logo = "https://cdn.x.org/logo.png") {
-  (RepoManager.getRepos as jest.Mock).mockResolvedValue({
-    church: { load: jest.fn(async () => ({ id: "c1", name: "Grace" })) },
-    setting: { loadMulipleChurches: jest.fn(async () => [{ value: logo }]) },
-    person: { loadByIds: jest.fn(async () => people) }
-  });
+  getRepos.mock.mockImplementation(async () => ({
+    church: { load: mock.fn(async () => ({ id: "c1", name: "Grace" })) },
+    setting: { loadMulipleChurches: mock.fn(async () => [{ value: logo }]) },
+    person: { loadByIds: mock.fn(async () => people) }
+  }));
   const controller = new EmailTemplateController();
   const au = { churchId: "c1", personId: "sender", email: "pastor@x.org", firstName: "Pat", lastName: "Smith", checkAccess: (p: string) => p === "groupMembersEdit" };
   Object.assign(controller, { actionWrapper: (_req: express.Request, _res: express.Response, action: (user: typeof au) => unknown) => action(au) });
@@ -48,15 +56,15 @@ function makeController(logo = "https://cdn.x.org/logo.png") {
 }
 
 beforeEach(() => {
-  sendTransactional.mockClear();
-  (ChurchEmailLimiter.reserve as jest.Mock).mockClear();
+  sendTransactional.mock.resetCalls();
+  reserve.mock.resetCalls();
 });
 
 describe("EmailTemplateController.send", () => {
   it("puts the church logo on each email", async () => {
     await makeController().send(sendReq({ subject: "Hi {{firstName}}", htmlContent: "<p>Hello</p>", personIds: ["p1", "p2"] }), res);
-    expect(sendTransactional).toHaveBeenCalledTimes(1);
-    expect(sendTransactional.mock.calls[0]).toEqual([
+    assert.equal(sendTransactional.mock.callCount(), 1);
+    assert.deepEqual(sendTransactional.mock.calls[0].arguments, [
       '"Grace" <support@test.org>', "donald@x.org", "Grace", "", "Hi Donald", "<p>Hello</p>", "ChurchEmailTemplate.html", "pastor@x.org", "https://cdn.x.org/logo.png"
     ]);
   });
@@ -68,28 +76,28 @@ describe("EmailTemplateController.send", () => {
     } finally {
       people[0].firstName = "Donald";
     }
-    expect(sendTransactional.mock.calls[0][4]).toBe("Hi <b>Donald</b>");
-    expect(sendTransactional.mock.calls[0][5]).toBe("<p>Hello &lt;b&gt;Donald&lt;/b&gt;</p>");
-    expect(sendTransactional.mock.calls[1][5]).toBe("<p>Hello Pat</p>");
+    assert.equal(sendTransactional.mock.calls[0].arguments[4], "Hi <b>Donald</b>");
+    assert.equal(sendTransactional.mock.calls[0].arguments[5], "<p>Hello &lt;b&gt;Donald&lt;/b&gt;</p>");
+    assert.equal(sendTransactional.mock.calls[1].arguments[5], "<p>Hello Pat</p>");
   });
 
   it("leaves the logo off when the stored one isn't https", async () => {
     await makeController("http://x.org/logo.png").send(sendReq({ subject: "Hi", htmlContent: "<p>Hello</p>", personIds: ["p1"] }), res);
-    expect(sendTransactional.mock.calls[0][8]).toBeUndefined();
+    assert.equal(sendTransactional.mock.calls[0].arguments[8], undefined);
   });
 
   it("sends the sender a copy with their own merge fields when asked", async () => {
     const result = (await makeController().send(sendReq({ subject: "Hi {{firstName}}", htmlContent: "<p>Hello</p>", personIds: ["p1"], sendCopy: true }), res)) as SendResult;
-    expect(sendTransactional).toHaveBeenCalledTimes(2);
-    const copy = sendTransactional.mock.calls[1];
-    expect(copy[1]).toBe("pastor@x.org");
-    expect(copy[4]).toBe("Hi Pat");
-    expect(ChurchEmailLimiter.reserve).toHaveBeenLastCalledWith("c1", "email", [{ address: "pastor@x.org", personId: "sender" }]);
-    expect(result).toMatchObject({ recipientCount: 1, successCount: 1, copySent: true });
+    assert.equal(sendTransactional.mock.callCount(), 2);
+    const copy = sendTransactional.mock.calls[1].arguments;
+    assert.equal(copy[1], "pastor@x.org");
+    assert.equal(copy[4], "Hi Pat");
+    assert.deepEqual(reserve.mock.calls.at(-1)?.arguments, ["c1", "email", [{ address: "pastor@x.org", personId: "sender" }]]);
+    assertObjectContains(result, { recipientCount: 1, successCount: 1, copySent: true });
   });
 
   it("previews how many of the selected people have an email", async () => {
     const result = await makeController().previewPeople(previewReq({ personIds: ["p1", "p2"] }), res);
-    expect(result).toEqual({ totalMembers: 2, eligibleCount: 1, noEmailCount: 1 });
+    assert.deepEqual(result, { totalMembers: 2, eligibleCount: 1, noEmailCount: 1 });
   });
 });

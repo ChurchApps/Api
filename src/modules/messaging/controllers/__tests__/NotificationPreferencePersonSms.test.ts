@@ -1,16 +1,19 @@
 import "reflect-metadata";
+import assert from "node:assert/strict";
+import { beforeEach, describe, it, mock } from "node:test";
+import type express from "express";
+import type { NotificationPreference } from "../../models/index.js";
+import { assertCalledWith } from "../../../../__tests__/assertHelpers.js";
 
 // Staff with Texting Send can turn Text reminders on or off for one person (issue #1600).
-const createNotificationPrefMock = jest.fn(async (churchId: string, personId: string) => ({ id: "NEW", churchId, personId, allowPush: true, emailFrequency: "daily" }));
-jest.mock("../../../../shared/infrastructure/index", () => ({ BaseController: class { constructor(_module?: string) {} } }));
-jest.mock("../../repositories/index", () => ({ Repos: class {} }));
-jest.mock("../../../../shared/helpers/Permissions", () => ({ Permissions: { texting: { send: "textingSend" } } }));
-jest.mock("../../helpers/NotificationHelper.js", () => ({ NotificationHelper: { createNotificationPref: createNotificationPrefMock } }));
-jest.mock("../../helpers/NotificationCategoryHelper.js", () => ({ NotificationCategoryHelper: { all: (): unknown[] => [] } }));
+const createNotificationPrefMock = mock.fn(async (churchId: string, personId: string) => ({ id: "NEW", churchId, personId, allowPush: true, emailFrequency: "daily" }));
+mock.module("../../../../shared/infrastructure/index.js", { exports: { BaseController: class { constructor(_module?: string) {} } } });
+mock.module("../../repositories/index.js", { exports: { Repos: class {} } });
+mock.module("../../../../shared/helpers/Permissions.js", { exports: { Permissions: { texting: { send: "textingSend" } } } });
+mock.module("../../helpers/NotificationHelper.js", { exports: { NotificationHelper: { createNotificationPref: createNotificationPrefMock } } });
+mock.module("../../helpers/NotificationCategoryHelper.js", { exports: { NotificationCategoryHelper: { all: (): unknown[] => [] } } });
 
-import express from "express";
-import { NotificationPreferenceController } from "../NotificationPreferenceController.js";
-import { NotificationPreference } from "../../models/index.js";
+const { NotificationPreferenceController } = await import("../NotificationPreferenceController.js");
 
 type JsonResult = { obj?: unknown; status?: number };
 
@@ -18,8 +21,8 @@ const principal = (access: string[]) => ({ id: "u1", churchId: "c1", personId: "
 
 function makeController(access: string[], existing?: NotificationPreference) {
   const notificationPreference = {
-    loadByPersonId: jest.fn(async () => existing),
-    save: jest.fn(async (p: NotificationPreference) => p)
+    loadByPersonId: mock.fn(async () => existing),
+    save: mock.fn(async (p: NotificationPreference) => p)
   };
   const controller = new NotificationPreferenceController();
   Object.assign(controller, {
@@ -34,41 +37,41 @@ const getReq = { params: { personId: "P9" } } as express.Request<{ personId: str
 const postReq = (allowSms: boolean) => ({ params: { personId: "P9" }, body: { allowSms } }) as express.Request<{ personId: string }, {}, { allowSms: boolean }>;
 const res = {} as express.Response;
 
-beforeEach(() => createNotificationPrefMock.mockClear());
+beforeEach(() => createNotificationPrefMock.mock.resetCalls());
 
 describe("NotificationPreferenceController person sms", () => {
   it("refuses GET and POST without texting.send", async () => {
     const { controller, notificationPreference } = makeController([]);
-    expect(((await controller.loadPersonSms(getReq, res)) as JsonResult).status).toBe(401);
-    expect(((await controller.savePersonSms(postReq(true), res)) as JsonResult).status).toBe(401);
-    expect(notificationPreference.loadByPersonId).not.toHaveBeenCalled();
-    expect(notificationPreference.save).not.toHaveBeenCalled();
+    assert.equal(((await controller.loadPersonSms(getReq, res)) as JsonResult).status, 401);
+    assert.equal(((await controller.savePersonSms(postReq(true), res)) as JsonResult).status, 401);
+    assert.equal(notificationPreference.loadByPersonId.mock.callCount(), 0);
+    assert.equal(notificationPreference.save.mock.callCount(), 0);
   });
 
   it("reads Off without creating a row when the person has none", async () => {
     const { controller, notificationPreference } = makeController(["textingSend"]);
-    expect(await controller.loadPersonSms(getReq, res)).toEqual({ allowSms: false });
-    expect(notificationPreference.loadByPersonId).toHaveBeenCalledWith("c1", "P9");
-    expect(createNotificationPrefMock).not.toHaveBeenCalled();
+    assert.deepEqual(await controller.loadPersonSms(getReq, res), { allowSms: false });
+    assertCalledWith(notificationPreference.loadByPersonId, "c1", "P9");
+    assert.equal(createNotificationPrefMock.mock.callCount(), 0);
   });
 
   it("reads On from an existing row", async () => {
     const { controller } = makeController(["textingSend"], { id: "R1", churchId: "c1", personId: "P9", allowSms: true });
-    expect(await controller.loadPersonSms(getReq, res)).toEqual({ allowSms: true });
+    assert.deepEqual(await controller.loadPersonSms(getReq, res), { allowSms: true });
   });
 
   it("creates the row when missing and saves only allowSms", async () => {
     const { controller, notificationPreference } = makeController(["textingSend"]);
-    expect(await controller.savePersonSms(postReq(true), res)).toEqual({ allowSms: true });
-    expect(createNotificationPrefMock).toHaveBeenCalledWith("c1", "P9");
-    expect(notificationPreference.save).toHaveBeenCalledWith({ id: "NEW", churchId: "c1", personId: "P9", allowPush: true, emailFrequency: "daily", allowSms: true });
+    assert.deepEqual(await controller.savePersonSms(postReq(true), res), { allowSms: true });
+    assertCalledWith(createNotificationPrefMock, "c1", "P9");
+    assertCalledWith(notificationPreference.save, { id: "NEW", churchId: "c1", personId: "P9", allowPush: true, emailFrequency: "daily", allowSms: true });
   });
 
   it("leaves the person's other settings alone on an existing row", async () => {
     const existing = { id: "R1", churchId: "c1", personId: "P9", allowPush: false, emailFrequency: "never", allowSms: true };
     const { controller, notificationPreference } = makeController(["textingSend"], existing);
-    expect(await controller.savePersonSms(postReq(false), res)).toEqual({ allowSms: false });
-    expect(createNotificationPrefMock).not.toHaveBeenCalled();
-    expect(notificationPreference.save).toHaveBeenCalledWith({ id: "R1", churchId: "c1", personId: "P9", allowPush: false, emailFrequency: "never", allowSms: false });
+    assert.deepEqual(await controller.savePersonSms(postReq(false), res), { allowSms: false });
+    assert.equal(createNotificationPrefMock.mock.callCount(), 0);
+    assertCalledWith(notificationPreference.save, { id: "R1", churchId: "c1", personId: "P9", allowPush: false, emailFrequency: "never", allowSms: false });
   });
 });

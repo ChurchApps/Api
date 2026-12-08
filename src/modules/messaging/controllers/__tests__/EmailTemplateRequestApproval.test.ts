@@ -1,32 +1,34 @@
 import "reflect-metadata";
-jest.mock("../MessagingBaseController", () => ({ MessagingBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } }));
-jest.mock("../../../../shared/helpers/Permissions", () => ({ Permissions: { groupMembers: { edit: "groupMembersEdit" } } }));
-jest.mock("../../../../shared/helpers/Environment", () => ({ Environment: { supportEmail: "support@test.org", b1AdminRoot: "" } }));
-jest.mock("../../../../shared/helpers/ChurchEmailLimiter", () => ({ ChurchEmailLimiter: { status: jest.fn(async () => ({ approved: false })) } }));
-jest.mock("../../../../shared/helpers/TransactionalEmailHelper", () => ({ TransactionalEmailHelper: { sendTransactional: jest.fn(async (): Promise<void> => undefined) } }));
-jest.mock("../../../../shared/infrastructure/RepoManager", () => ({ RepoManager: { getRepos: jest.fn() } }));
+import assert from "node:assert/strict";
+import { beforeEach, describe, it, mock } from "node:test";
+import type express from "express";
+import type { AuthenticatedUser } from "@churchapps/apihelper";
+import type { DeliveryLog } from "../../models/index.js";
+import { assertCalledWithMatching } from "../../../../__tests__/assertHelpers.js";
 
-import express from "express";
-import { AuthenticatedUser } from "@churchapps/apihelper";
-import { EmailTemplateController } from "../EmailTemplateController.js";
-import { DeliveryLog } from "../../models/index.js";
-import { TransactionalEmailHelper } from "../../../../shared/helpers/TransactionalEmailHelper.js";
-import { RepoManager } from "../../../../shared/infrastructure/RepoManager.js";
+const sendMock = mock.fn(async (..._args: unknown[]): Promise<void> => undefined);
+const getRepos = mock.fn(async (): Promise<unknown> => undefined);
+mock.module("../MessagingBaseController.js", { exports: { MessagingBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } } });
+mock.module("../../../../shared/helpers/Permissions.js", { exports: { Permissions: { groupMembers: { edit: "groupMembersEdit" } } } });
+mock.module("../../../../shared/helpers/Environment.js", { exports: { Environment: { supportEmail: "support@test.org", b1AdminRoot: "" } } });
+mock.module("../../../../shared/helpers/ChurchEmailLimiter.js", { exports: { ChurchEmailLimiter: { status: mock.fn(async () => ({ approved: false })) } } });
+mock.module("../../../../shared/helpers/TransactionalEmailHelper.js", { exports: { TransactionalEmailHelper: { sendTransactional: sendMock } } });
+mock.module("../../../../shared/infrastructure/RepoManager.js", { exports: { RepoManager: { getRepos } } });
 
-const sendMock = TransactionalEmailHelper.sendTransactional as jest.Mock;
+const { EmailTemplateController } = await import("../EmailTemplateController.js");
 
 function makeController(au: Partial<AuthenticatedUser>) {
   const repos = {
     deliveryLog: {
-      countByMethodSince: jest.fn(async () => 0),
-      save: jest.fn(async (d: DeliveryLog) => d)
+      countByMethodSince: mock.fn(async () => 0),
+      save: mock.fn(async (d: DeliveryLog) => d)
     }
   };
-  const userLoad = jest.fn(async () => ({ id: "u1", firstName: "Donald", lastName: "Clark", email: "donald@test.org" }));
-  (RepoManager.getRepos as jest.Mock).mockResolvedValue({
-    church: { loadById: jest.fn(async () => ({ id: "c1", name: "Grace Community" })) },
+  const userLoad = mock.fn(async () => ({ id: "u1", firstName: "Donald", lastName: "Clark", email: "donald@test.org" }));
+  getRepos.mock.mockImplementation(async () => ({
+    church: { loadById: mock.fn(async () => ({ id: "c1", name: "Grace Community" })) },
     user: { load: userLoad }
-  });
+  }));
   const controller = new EmailTemplateController();
   Object.assign(controller, {
     repos,
@@ -35,24 +37,24 @@ function makeController(au: Partial<AuthenticatedUser>) {
   return { controller, repos, userLoad };
 }
 
-beforeEach(() => sendMock.mockClear());
+beforeEach(() => sendMock.mock.resetCalls());
 
 describe("EmailTemplateController.requestApproval requester", () => {
   it("fills in the requester from the user record when the request uses an API key", async () => {
     const { controller, repos } = makeController({ id: "u1", personId: "p1", email: "", firstName: "", lastName: "", jwt: "" });
     await controller.requestApproval({} as express.Request, {} as express.Response);
-    const body: string = sendMock.mock.calls[0][5];
-    expect(body).toContain("Requested by Donald Clark &lt;donald@test.org&gt;");
-    expect(body).toContain("via API key");
-    expect(repos.deliveryLog.save).toHaveBeenCalledWith(expect.objectContaining({ deliveryAddress: "donald@test.org" }));
+    const body = sendMock.mock.calls[0].arguments[5] as string;
+    assert.ok(body.includes("Requested by Donald Clark &lt;donald@test.org&gt;"));
+    assert.ok(body.includes("via API key"));
+    assertCalledWithMatching(repos.deliveryLog.save, { deliveryAddress: "donald@test.org" });
   });
 
   it("uses the logged-in user's details without a lookup for a JWT request", async () => {
     const { controller, userLoad } = makeController({ id: "u2", email: "jane@test.org", firstName: "Jane", lastName: "Doe", jwt: "abc" });
     await controller.requestApproval({} as express.Request, {} as express.Response);
-    const body: string = sendMock.mock.calls[0][5];
-    expect(body).toContain("Requested by Jane Doe &lt;jane@test.org&gt;.");
-    expect(body).not.toContain("via API key");
-    expect(userLoad).not.toHaveBeenCalled();
+    const body = sendMock.mock.calls[0].arguments[5] as string;
+    assert.ok(body.includes("Requested by Jane Doe &lt;jane@test.org&gt;."));
+    assert.ok(!body.includes("via API key"));
+    assert.equal(userLoad.mock.callCount(), 0);
   });
 });

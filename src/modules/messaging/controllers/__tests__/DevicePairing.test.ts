@@ -1,16 +1,20 @@
 import "reflect-metadata";
+import assert from "node:assert/strict";
+import { beforeEach, describe, it, mock } from "node:test";
+import type express from "express";
+import type { Device } from "../../models/index.js";
+import { assertCalledWith, assertCalledWithMatching, callArgs, objectContains } from "../../../../__tests__/assertHelpers.js";
 
 // Pairing codes are four letters, so pair must not be callable anonymously or without a cap, and a
 // re-enrolled device must not keep the church it was paired to before.
-jest.mock("../../../../shared/infrastructure/index", () => ({ BaseController: class { constructor(_module?: string) {} } }));
-jest.mock("../../repositories/index", () => ({ Repos: class {} }));
-jest.mock("../../../../shared/helpers/Permissions", () => ({ Permissions: { content: { edit: "contentEdit" }, messaging: { admin: "messagingAdmin" } } }));
-const mockConsume = jest.fn(async (_userId: string, _churchId: string) => true);
-jest.mock("../../helpers/DevicePairRateLimiter.js", () => ({ DevicePairRateLimiter: { consume: (userId: string, churchId: string) => mockConsume(userId, churchId) } }));
+mock.module("../../../../shared/infrastructure/index.js", { exports: { BaseController: class { constructor(_module?: string) {} } } });
+mock.module("../../repositories/index.js", { exports: { Repos: class {} } });
+mock.module("../../../../shared/helpers/Permissions.js", { exports: { Permissions: { content: { edit: "contentEdit" }, messaging: { admin: "messagingAdmin" } } } });
+// Recreated in beforeEach (jest mockReset); the module mock calls through this binding.
+let mockConsume = mock.fn(async (_userId: string, _churchId: string) => true);
+mock.module("../../helpers/DevicePairRateLimiter.js", { exports: { DevicePairRateLimiter: { consume: (userId: string, churchId: string) => mockConsume(userId, churchId) } } });
 
-import express from "express";
-import { DeviceController } from "../DeviceController.js";
-import { Device } from "../../models/index.js";
+const { DeviceController } = await import("../DeviceController.js");
 
 type PairResult = { status?: number; success?: boolean };
 
@@ -20,10 +24,10 @@ const ADMIN = { id: "u1", churchId: "c1", personId: "p1", checkAccess: () => tru
 
 function makeController(principal: typeof ADMIN, device: Device | null = liveDevice()) {
   const repo = {
-    loadByPairingCode: jest.fn(async () => device),
-    loadByDeviceId: jest.fn(async () => device),
-    claim: jest.fn(async (): Promise<void> => undefined),
-    save: jest.fn(async (d: Device) => d)
+    loadByPairingCode: mock.fn(async () => device),
+    loadByDeviceId: mock.fn(async () => device),
+    claim: mock.fn(async (): Promise<void> => undefined),
+    save: mock.fn(async (d: Device) => d)
   };
   const controller = new DeviceController();
   Object.assign(controller, {
@@ -39,35 +43,35 @@ const pairReq = { query: {}, headers: {} } as express.Request<{}, {}, {}>;
 const res = {} as express.Response;
 
 describe("DeviceController.pair", () => {
-  beforeEach(() => { mockConsume.mockReset(); mockConsume.mockResolvedValue(true); });
+  beforeEach(() => { mockConsume = mock.fn(async (_userId: string, _churchId: string) => true); });
 
   it("refuses an anonymous caller and never claims the device", async () => {
     const { controller, repo } = makeController(ANON);
     const result = (await controller.pair("ABCD", pairReq, res)) as PairResult;
-    expect(result.status).toBe(401);
-    expect(repo.claim).not.toHaveBeenCalled();
+    assert.equal(result.status, 401);
+    assert.equal(repo.claim.mock.callCount(), 0);
   });
 
   it("refuses once the caller has used up its pairing attempts", async () => {
-    mockConsume.mockResolvedValue(false);
+    mockConsume.mock.mockImplementation(async () => false);
     const { controller, repo } = makeController(ADMIN);
     const result = (await controller.pair("ABCD", pairReq, res)) as PairResult;
-    expect(result.status).toBe(429);
-    expect(repo.loadByPairingCode).not.toHaveBeenCalled();
-    expect(repo.claim).not.toHaveBeenCalled();
+    assert.equal(result.status, 429);
+    assert.equal(repo.loadByPairingCode.mock.callCount(), 0);
+    assert.equal(repo.claim.mock.callCount(), 0);
   });
 
   it("counts the attempt against the signed-in user and church", async () => {
     const { controller } = makeController(ADMIN);
     await controller.pair("ABCD", pairReq, res);
-    expect(mockConsume).toHaveBeenCalledWith("u1", "c1");
+    assertCalledWith(mockConsume, "u1", "c1");
   });
 
   it("still pairs a live code for a signed-in user", async () => {
     const { controller, repo } = makeController(ADMIN);
     const result = (await controller.pair("ABCD", pairReq, res)) as PairResult;
-    expect(result.success).toBe(true);
-    expect(repo.claim).toHaveBeenCalledWith("d1", expect.objectContaining({ churchId: "c1", personId: "p1" }));
+    assert.equal(result.success, true);
+    assert.ok(callArgs(repo.claim).some((args) => args.length === 2 && args[0] === "d1" && objectContains(args[1], { churchId: "c1", personId: "p1" })));
   });
 });
 
@@ -75,8 +79,8 @@ describe("DeviceController.enrollAnon on a known device", () => {
   it("drops the church and person it was paired to", async () => {
     const paired = { ...liveDevice(), churchId: "c1", personId: "p1", contentType: "freeplayScreen", contentId: "sg1" };
     const { controller, repo } = makeController(ANON, paired);
-    repo.loadByPairingCode.mockResolvedValue(null);
+    repo.loadByPairingCode.mock.mockImplementation(async () => null);
     await controller.enrollAnon({ body: { deviceId: "tv1" } } as express.Request<{}, {}, Device>, res);
-    expect(repo.save).toHaveBeenCalledWith(expect.objectContaining({ churchId: null, personId: null, contentType: null, contentId: null }));
+    assertCalledWithMatching(repo.save, { churchId: null, personId: null, contentType: null, contentId: null });
   });
 });

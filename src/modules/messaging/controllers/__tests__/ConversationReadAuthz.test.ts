@@ -1,30 +1,36 @@
 import "reflect-metadata";
+import assert from "node:assert/strict";
+import { beforeEach, describe, it, mock } from "node:test";
 import type { Request, Response } from "express";
 import type { AuthenticatedUser } from "@churchapps/apihelper";
-import { Connection, Conversation, Message, MessageReaction, PrivateMessage } from "../../models/index.js";
+import type { Connection, Conversation, Message, MessageReaction, PrivateMessage } from "../../models/index.js";
+import { assertCalledWith, assertCalledWithMatching } from "../../../../__tests__/assertHelpers.js";
 
 // The raw event and task rows the content and doing gateways hand back, as far as the notes gates read them.
 interface EventRow { id: string; groupId?: string; notesViewRole?: string; notesPostRole?: string }
 interface TaskRow { id: string; assignedToType?: string; assignedToId?: string }
 
 // Same scaffolding as PublicChatAccess.test.ts - the real canReadConversation runs.
-jest.mock("../../../../shared/infrastructure/index", () => ({ BaseController: class { constructor(_module?: string) {} async writeAuditLog() {} } }));
-jest.mock("../../repositories/index", () => ({ Repos: class {} }));
-jest.mock("@churchapps/apihelper", () => ({ ArrayHelper: { getOne: jest.fn() }, EncryptionHelper: { decrypt: jest.fn((s: string) => "decrypted:" + s) } }));
-jest.mock("../../helpers/DeliveryHelper", () => ({ DeliveryHelper: { sendConversationMessages: jest.fn(), sendAttendance: jest.fn(), sendBlockedIps: jest.fn() } }));
-jest.mock("../../helpers/NotificationHelper", () => ({ NotificationHelper: { checkShouldNotify: jest.fn() } }));
-jest.mock("../../../../shared/helpers/Permissions", () => ({ Permissions: { content: { edit: "contentEdit" }, tasks: { view: "tasksView" }, chat: { host: "chatHost" }, people: { edit: "peopleEdit", viewConfidentialNotes: "peopleViewConfidentialNotes" }, groups: { edit: "groupsEdit" }, groupMembers: { view: "groupMembersView" }, calendars: { admin: "calendarsAdmin" } } }));
-const mockLoadEvent = jest.fn<Promise<EventRow | null>, unknown[]>(async () => null);
-jest.mock("../../../../shared/modules/ContentModuleGateway.js", () => ({ getContentModuleGateway: () => ({ loadEvent: (...args: unknown[]) => mockLoadEvent(...args) }) }));
-jest.mock("../../../../shared/modules/MembershipModuleGateway.js", () => ({ getMembershipModuleGateway: () => ({ loadChurch: jest.fn(async () => ({ id: "c1" })) }) }));
+mock.module("../../../../shared/infrastructure/index.js", { exports: { BaseController: class { constructor(_module?: string) {} async writeAuditLog() {} } } });
+mock.module("../../repositories/index.js", { exports: { Repos: class {} } });
+mock.module("@churchapps/apihelper", { exports: { ArrayHelper: { getOne: mock.fn() }, EncryptionHelper: { decrypt: mock.fn((s: string) => "decrypted:" + s) } } });
+mock.module("../../helpers/DeliveryHelper.js", { exports: { DeliveryHelper: { sendConversationMessages: mock.fn(), sendAttendance: mock.fn(), sendBlockedIps: mock.fn() } } });
+mock.module("../../helpers/NotificationHelper.js", { exports: { NotificationHelper: { checkShouldNotify: mock.fn() } } });
+mock.module("../../../../shared/helpers/Permissions.js", { exports: { Permissions: { content: { edit: "contentEdit" }, tasks: { view: "tasksView" }, chat: { host: "chatHost" }, people: { edit: "peopleEdit", viewConfidentialNotes: "peopleViewConfidentialNotes" }, groups: { edit: "groupsEdit" }, groupMembers: { view: "groupMembersView" }, calendars: { admin: "calendarsAdmin" } } } });
+const mockLoadEvent = mock.fn(async (..._args: unknown[]): Promise<EventRow | null> => null);
+mock.module("../../../../shared/modules/ContentModuleGateway.js", { exports: { getContentModuleGateway: () => ({ loadEvent: (...args: unknown[]) => mockLoadEvent(...args) }) } });
+mock.module("../../../../shared/modules/MembershipModuleGateway.js", { exports: { getMembershipModuleGateway: () => ({ loadChurch: mock.fn(async () => ({ id: "c1" })) }) } });
 
 // workflowCard notes check the card through the doing gateway (lazy import in the controller).
-const mockLoadTask = jest.fn<Promise<TaskRow | null>, unknown[]>(async () => null);
-jest.mock("../../../../shared/modules/DoingModuleGateway.js", () => ({ getDoingModuleGateway: () => ({ loadTask: (...args: unknown[]) => mockLoadTask(...args) }) }));
+const mockLoadTask = mock.fn(async (..._args: unknown[]): Promise<TaskRow | null> => null);
+mock.module("../../../../shared/modules/DoingModuleGateway.js", { exports: { getDoingModuleGateway: () => ({ loadTask: (...args: unknown[]) => mockLoadTask(...args) }) } });
 
-import { ConversationController } from "../ConversationController.js";
-import { MessageController } from "../MessageController.js";
-import { ConnectionController } from "../ConnectionController.js";
+const { ConversationController } = await import("../ConversationController.js");
+const { MessageController } = await import("../MessageController.js");
+const { ConnectionController } = await import("../ConnectionController.js");
+type ConversationController = InstanceType<typeof ConversationController>;
+type MessageController = InstanceType<typeof MessageController>;
+type ConnectionController = InstanceType<typeof ConnectionController>;
 
 const groupConv = { id: "grp1", churchId: "c1", contentType: "group", contentId: "g1", allowAnonymousPosts: false, visibility: "public" };
 const announceConv = { id: "ann1", churchId: "c1", contentType: "groupAnnouncement", contentId: "g1", allowAnonymousPosts: false, visibility: "public" };
@@ -64,36 +70,36 @@ interface RepoOpts {
 function repos(opts: RepoOpts = {}) {
   return {
     conversation: {
-      loadById: jest.fn(async () => opts.byId ?? null),
-      loadByIdOnly: jest.fn(async () => opts.byIdOnly ?? opts.byId ?? null),
-      loadByIds: jest.fn(async () => opts.byIds ?? []),
-      loadForContent: jest.fn(async () => opts.forContent ?? []),
-      loadCurrent: jest.fn(async () => opts.current ?? null),
-      loadPosts: jest.fn(async () => opts.posts ?? []),
-      save: jest.fn(async (c: Conversation) => ({ ...c, id: c.id || "new1" })),
-      updateStats: jest.fn(async (): Promise<void> => undefined),
+      loadById: mock.fn(async () => opts.byId ?? null),
+      loadByIdOnly: mock.fn(async () => opts.byIdOnly ?? opts.byId ?? null),
+      loadByIds: mock.fn(async () => opts.byIds ?? []),
+      loadForContent: mock.fn(async () => opts.forContent ?? []),
+      loadCurrent: mock.fn(async () => opts.current ?? null),
+      loadPosts: mock.fn(async () => opts.posts ?? []),
+      save: mock.fn(async (c: Conversation) => ({ ...c, id: c.id || "new1" })),
+      updateStats: mock.fn(async (): Promise<void> => undefined),
       convertToModel: (c: Conversation) => c,
       convertAllToModel: (rows: Conversation[]) => rows
     },
     message: {
-      loadForConversation: jest.fn(async () => opts.messages ?? [{ id: "m1" }]),
-      loadForConversationsPaginated: jest.fn(async (_churchId: string, ids: string[]) => new Map(ids.map((id) => [id, opts.messages ?? [{ id: "m1" }]]))),
-      loadByIds: jest.fn(async (): Promise<Message[]> => []),
-      loadById: jest.fn(async (): Promise<Message | null> => null),
-      save: jest.fn(async (m: Message) => ({ ...m, id: m.id || "msg1" })),
+      loadForConversation: mock.fn(async () => opts.messages ?? [{ id: "m1" }]),
+      loadForConversationsPaginated: mock.fn(async (_churchId: string, ids: string[]) => new Map(ids.map((id) => [id, opts.messages ?? [{ id: "m1" }]]))),
+      loadByIds: mock.fn(async (): Promise<Message[]> => []),
+      loadById: mock.fn(async (): Promise<Message | null> => null),
+      save: mock.fn(async (m: Message) => ({ ...m, id: m.id || "msg1" })),
       convertToModel: (m: Message) => m,
       convertAllToModel: (rows: Message[]) => rows
     },
-    messageReaction: { loadForMessages: jest.fn(async (): Promise<MessageReaction[]> => []) },
+    messageReaction: { loadForMessages: mock.fn(async (): Promise<MessageReaction[]> => []) },
     connection: {
-      loadForConversation: jest.fn(async (): Promise<Connection[]> => []),
-      loadById: jest.fn(async (): Promise<Connection | null> => null),
-      save: jest.fn(async (c: Connection) => ({ ...c, id: "cn1" })),
-      delete: jest.fn(async (): Promise<void> => undefined),
+      loadForConversation: mock.fn(async (): Promise<Connection[]> => []),
+      loadById: mock.fn(async (): Promise<Connection | null> => null),
+      save: mock.fn(async (c: Connection) => ({ ...c, id: "cn1" })),
+      delete: mock.fn(async (): Promise<void> => undefined),
       convertToModel: (c: Connection) => c,
       convertAllToModel: (rows: Connection[]) => rows
     },
-    privateMessage: { loadById: jest.fn(async () => opts.privateMessage ?? null), loadByConversationId: jest.fn(async () => opts.privateMessageByConversation ?? null) }
+    privateMessage: { loadById: mock.fn(async () => opts.privateMessage ?? null), loadByConversationId: mock.fn(async () => opts.privateMessageByConversation ?? null) }
   };
 }
 
@@ -122,26 +128,26 @@ describe("ConversationController.forContent group membership", () => {
 
   it("401s a non-member and never loads the conversations", async () => {
     const { r, result } = call(NON_MEMBER);
-    expect(status(await result)).toBe(401);
-    expect(r.conversation.loadForContent).not.toHaveBeenCalled();
+    assert.equal(status(await result), 401);
+    assert.equal(r.conversation.loadForContent.mock.callCount(), 0);
   });
 
   it("allows a member, a leader, and content.edit staff", async () => {
     for (const principal of [MEMBER, LEADER, STAFF]) {
-      expect(await call(principal).result).toEqual([groupConv]);
+      assert.deepEqual(await call(principal).result, [groupConv]);
     }
   });
 
   it("gates groupAnnouncement the same way", async () => {
-    expect(status(await call(NON_MEMBER, "groupAnnouncement").result)).toBe(401);
-    expect(await call(MEMBER, "groupAnnouncement").result).toEqual([announceConv]);
+    assert.equal(status(await call(NON_MEMBER, "groupAnnouncement").result), 401);
+    assert.deepEqual(await call(MEMBER, "groupAnnouncement").result, [announceConv]);
   });
 
   it("401s a non-host asking for the host room and allows chat.host", async () => {
     const nonHost = repos({ forContent: [hostConv] });
-    expect(status(await attach(new ConversationController(), nonHost, MEMBER).forContent("streamingLiveHost", "svc1", req({ query: {} }), res))).toBe(401);
+    assert.equal(status(await attach(new ConversationController(), nonHost, MEMBER).forContent("streamingLiveHost", "svc1", req({ query: {} }), res)), 401);
     const host = repos({ forContent: [hostConv] });
-    expect(await attach(new ConversationController(), host, HOST).forContent("streamingLiveHost", "svc1", req({ query: {} }), res)).toEqual([hostConv]);
+    assert.deepEqual(await attach(new ConversationController(), host, HOST).forContent("streamingLiveHost", "svc1", req({ query: {} }), res), [hostConv]);
   });
 });
 
@@ -155,53 +161,53 @@ describe("group and event notes", () => {
 
   it("hides group notes from members and every staff permission", async () => {
     for (const principal of [MEMBER, STAFF, au({ access: ["groupsEdit", "groupMembersView"] }), au({ leaderGroupIds: ["other"] })]) {
-      expect(status(await forContent(principal, noteConv))).toBe(401);
-      expect(status(await post(principal, noteConv))).toBe(401);
+      assert.equal(status(await forContent(principal, noteConv)), 401);
+      assert.equal(status(await post(principal, noteConv)), 401);
     }
   });
 
   it("lets the group's leaders read and post group notes", async () => {
-    expect(await forContent(LEADER, noteConv)).toEqual([noteConv]);
-    expect(status(await post(LEADER, noteConv))).not.toBe(401);
+    assert.deepEqual(await forContent(LEADER, noteConv), [noteConv]);
+    assert.notEqual(status(await post(LEADER, noteConv)), 401);
   });
 
   it("gates event notes by the event's view and post roles", async () => {
-    mockLoadEvent.mockResolvedValue({ id: "e1", groupId: "g1", notesViewRole: "members", notesPostRole: "leaders" });
-    expect(await forContent(MEMBER, eventConv)).toEqual([eventConv]);
-    expect(status(await forContent(NON_MEMBER, eventConv))).toBe(401);
-    expect(status(await post(MEMBER, eventConv))).toBe(401);
-    expect(status(await post(LEADER, eventConv))).not.toBe(401);
-    expect(await forContent(STAFF, eventConv)).toEqual([eventConv]);
+    mockLoadEvent.mock.mockImplementation(async () => ({ id: "e1", groupId: "g1", notesViewRole: "members", notesPostRole: "leaders" }));
+    assert.deepEqual(await forContent(MEMBER, eventConv), [eventConv]);
+    assert.equal(status(await forContent(NON_MEMBER, eventConv)), 401);
+    assert.equal(status(await post(MEMBER, eventConv)), 401);
+    assert.notEqual(status(await post(LEADER, eventConv)), 401);
+    assert.deepEqual(await forContent(STAFF, eventConv), [eventConv]);
   });
 
   it("defaults event notes to staff only", async () => {
-    mockLoadEvent.mockResolvedValue({ id: "e1", groupId: "g1" });
-    expect(status(await forContent(LEADER, eventConv))).toBe(401);
-    expect(await forContent(au({ access: ["calendarsAdmin"] }), eventConv)).toEqual([eventConv]);
+    mockLoadEvent.mock.mockImplementation(async () => ({ id: "e1", groupId: "g1" }));
+    assert.equal(status(await forContent(LEADER, eventConv)), 401);
+    assert.deepEqual(await forContent(au({ access: ["calendarsAdmin"] }), eventConv), [eventConv]);
   });
 });
 
 describe("ConversationController.loadByContent / current on the host room", () => {
   it("401s loadByContent for a non-host and returns rows for a host", async () => {
     const nonHost = repos({ forContent: [hostConv] });
-    expect(status(await attach(new ConversationController(), nonHost, MEMBER).loadByContent("c1", "streamingLiveHost", "svc1", req(), res))).toBe(401);
+    assert.equal(status(await attach(new ConversationController(), nonHost, MEMBER).loadByContent("c1", "streamingLiveHost", "svc1", req(), res)), 401);
     const host = repos({ forContent: [hostConv] });
-    expect(await attach(new ConversationController(), host, HOST).loadByContent("c1", "streamingLiveHost", "svc1", req(), res)).toEqual([hostConv]);
+    assert.deepEqual(await attach(new ConversationController(), host, HOST).loadByContent("c1", "streamingLiveHost", "svc1", req(), res), [hostConv]);
   });
 
   it("401s current for a non-host and returns the room for a host", async () => {
     const nonHost = repos({ current: hostConv });
-    expect(status(await attach(new ConversationController(), nonHost, MEMBER).current("c1", "streamingLiveHost", "svc1", req(), res))).toBe(401);
-    expect(nonHost.conversation.loadCurrent).not.toHaveBeenCalled();
+    assert.equal(status(await attach(new ConversationController(), nonHost, MEMBER).current("c1", "streamingLiveHost", "svc1", req(), res)), 401);
+    assert.equal(nonHost.conversation.loadCurrent.mock.callCount(), 0);
     const host = repos({ current: hostConv });
-    expect(await attach(new ConversationController(), host, HOST).current("c1", "streamingLiveHost", "svc1", req(), res)).toEqual(hostConv);
+    assert.deepEqual(await attach(new ConversationController(), host, HOST).current("c1", "streamingLiveHost", "svc1", req(), res), hostConv);
   });
 
   it("401s current for a group the caller does not belong to", async () => {
     const r = repos({ current: groupConv });
-    expect(status(await attach(new ConversationController(), r, NON_MEMBER).current("c1", "group", "g1", req(), res))).toBe(401);
+    assert.equal(status(await attach(new ConversationController(), r, NON_MEMBER).current("c1", "group", "g1", req(), res)), 401);
     const ok = repos({ current: groupConv });
-    expect(await attach(new ConversationController(), ok, MEMBER).current("c1", "group", "g1", req(), res)).toEqual(groupConv);
+    assert.deepEqual(await attach(new ConversationController(), ok, MEMBER).current("c1", "group", "g1", req(), res), groupConv);
   });
 });
 
@@ -212,12 +218,12 @@ describe("ConversationController.getTimelineByIds", () => {
   };
 
   it("drops conversations the caller cannot read", async () => {
-    expect(await call(NON_MEMBER)).toEqual([]);
+    assert.deepEqual(await call(NON_MEMBER), []);
   });
 
   it("keeps the group for a member and everything for staff", async () => {
-    expect(await call(MEMBER)).toEqual([groupConv]);
-    expect(await call(STAFF)).toEqual([groupConv, dmConv]);
+    assert.deepEqual(await call(MEMBER), [groupConv]);
+    assert.deepEqual(await call(STAFF), [groupConv, dmConv]);
   });
 });
 
@@ -230,45 +236,45 @@ describe("MessageController read paths", () => {
 
   it("401s a non-member reading a group conversation and allows a member", async () => {
     const denied = loadByConversation(NON_MEMBER, { byId: groupConv });
-    expect(status(await denied.result)).toBe(401);
-    expect(denied.r.message.loadForConversation).not.toHaveBeenCalled();
-    expect(await loadByConversation(MEMBER, { byId: groupConv }).result).toEqual([{ id: "m1" }]);
+    assert.equal(status(await denied.result), 401);
+    assert.equal(denied.r.message.loadForConversation.mock.callCount(), 0);
+    assert.deepEqual(await loadByConversation(MEMBER, { byId: groupConv }).result, [{ id: "m1" }]);
   });
 
   it("401s a DM for a non-participant and allows a participant", async () => {
     const denied = loadByConversation(NON_MEMBER, { byId: dmConv, privateMessage: { fromPersonId: "pX", toPersonId: "pY" } });
-    expect(status(await denied.result)).toBe(401);
-    expect(await loadByConversation(NON_MEMBER, { byId: dmConv, privateMessage: { fromPersonId: "p1", toPersonId: "pY" } }).result).toEqual([{ id: "m1" }]);
+    assert.equal(status(await denied.result), 401);
+    assert.deepEqual(await loadByConversation(NON_MEMBER, { byId: dmConv, privateMessage: { fromPersonId: "p1", toPersonId: "pY" } }).result, [{ id: "m1" }]);
   });
 
   it("lets a participant read a DM whose contentId is a person id", async () => {
     const personKeyed = { ...dmConv, contentId: "pY" };
-    expect(await loadByConversation(NON_MEMBER, { byId: personKeyed, privateMessageByConversation: { fromPersonId: "pY", toPersonId: "p1" } }).result).toEqual([{ id: "m1" }]);
-    expect(status(await loadByConversation(NON_MEMBER, { byId: personKeyed, privateMessageByConversation: { fromPersonId: "pY", toPersonId: "pZ" } }).result)).toBe(401);
+    assert.deepEqual(await loadByConversation(NON_MEMBER, { byId: personKeyed, privateMessageByConversation: { fromPersonId: "pY", toPersonId: "p1" } }).result, [{ id: "m1" }]);
+    assert.equal(status(await loadByConversation(NON_MEMBER, { byId: personKeyed, privateMessageByConversation: { fromPersonId: "pY", toPersonId: "pZ" } }).result), 401);
   });
 
   it("401s catchup on the host room for a non-host and allows a host", async () => {
     const denied = repos({ byId: hostConv });
-    expect(status(await attach(new MessageController(), denied, MEMBER).catchup("c1", "host1", req(), res))).toBe(401);
+    assert.equal(status(await attach(new MessageController(), denied, MEMBER).catchup("c1", "host1", req(), res)), 401);
     const allowed = repos({ byId: hostConv });
-    expect(await attach(new MessageController(), allowed, HOST).catchup("c1", "host1", req(), res)).toEqual([{ id: "m1" }]);
+    assert.deepEqual(await attach(new MessageController(), allowed, HOST).catchup("c1", "host1", req(), res), [{ id: "m1" }]);
   });
 });
 
 describe("ConnectionController.save on the host room", () => {
   it("401s a non-host and lets a host join", async () => {
     const denied = repos({ byIdOnly: hostConv });
-    expect(status(await attach(new ConnectionController(), denied, MEMBER).save(req({ body: [{ conversationId: "host1", socketId: "s1" }] }), res))).toBe(401);
-    expect(denied.connection.save).not.toHaveBeenCalled();
+    assert.equal(status(await attach(new ConnectionController(), denied, MEMBER).save(req({ body: [{ conversationId: "host1", socketId: "s1" }] }), res)), 401);
+    assert.equal(denied.connection.save.mock.callCount(), 0);
     const allowed = repos({ byIdOnly: hostConv });
     await attach(new ConnectionController(), allowed, HOST).save(req({ body: [{ conversationId: "host1", socketId: "s1" }] }), res);
-    expect(allowed.connection.save).toHaveBeenCalledWith(expect.objectContaining({ churchId: "c1", conversationId: "host1" }));
+    assertCalledWithMatching(allowed.connection.save, { churchId: "c1", conversationId: "host1" });
   });
 
   it("401s a non-member joining a group room", async () => {
     const r = repos({ byIdOnly: groupConv });
-    expect(status(await attach(new ConnectionController(), r, NON_MEMBER).save(req({ body: [{ conversationId: "grp1", socketId: "s1" }] }), res))).toBe(401);
-    expect(r.connection.save).not.toHaveBeenCalled();
+    assert.equal(status(await attach(new ConnectionController(), r, NON_MEMBER).save(req({ body: [{ conversationId: "grp1", socketId: "s1" }] }), res)), 401);
+    assert.equal(r.connection.save.mock.callCount(), 0);
   });
 });
 
@@ -278,18 +284,18 @@ describe("cross-church and ownership gates", () => {
 
   it("401s another church's person-note conversation even with people.edit", async () => {
     const r = repos({ byId: otherChurchNote });
-    expect(status(await attach(new ConversationController(), r, NOTES_STAFF).loadById("c2", "note1", req(), res))).toBe(401);
+    assert.equal(status(await attach(new ConversationController(), r, NOTES_STAFF).loadById("c2", "note1", req(), res)), 401);
   });
 
   it("401s listing another church's person notes by content", async () => {
     const r = repos({ forContent: [otherChurchNote] });
-    expect(status(await attach(new ConversationController(), r, NOTES_STAFF).loadByContent("c2", "person", "pv1", req(), res))).toBe(401);
+    assert.equal(status(await attach(new ConversationController(), r, NOTES_STAFF).loadByContent("c2", "person", "pv1", req(), res)), 401);
   });
 
   it("401s /posts/group for a non-member", async () => {
     const r = repos();
-    expect(status(await attach(new ConversationController(), r, NON_MEMBER).getPostsForGroup("g1", req(), res))).toBe(401);
-    expect(r.conversation.loadPosts).not.toHaveBeenCalled();
+    assert.equal(status(await attach(new ConversationController(), r, NON_MEMBER).getPostsForGroup("g1", req(), res)), 401);
+    assert.equal(r.conversation.loadPosts.mock.callCount(), 0);
   });
 
   describe("posts feeds hide leader-only notes", () => {
@@ -301,32 +307,32 @@ describe("cross-church and ownership gates", () => {
 
     it("drops group notes from /posts for a member who is not a leader", async () => {
       const r = repos({ posts: postRows() });
-      expect(ids(await attach(new ConversationController(), r, MEMBER).getPosts(req(), res))).toEqual(["grp1"]);
+      assert.deepEqual(ids(await attach(new ConversationController(), r, MEMBER).getPosts(req(), res)), ["grp1"]);
     });
 
     it("drops group notes from /posts/group for content.edit staff", async () => {
       const r = repos({ posts: postRows() });
-      expect(ids(await attach(new ConversationController(), r, STAFF).getPostsForGroup("g1", req(), res))).toEqual(["grp1"]);
+      assert.deepEqual(ids(await attach(new ConversationController(), r, STAFF).getPostsForGroup("g1", req(), res)), ["grp1"]);
     });
 
     it("keeps group notes for the group's leader", async () => {
       const r = repos({ posts: postRows() });
       const leader = au({ groupIds: ["g1"], leaderGroupIds: ["g1"] });
-      expect(ids(await attach(new ConversationController(), r, leader).getPosts(req(), res))).toEqual(["grp1", "gn1"]);
+      assert.deepEqual(ids(await attach(new ConversationController(), r, leader).getPosts(req(), res)), ["grp1", "gn1"]);
     });
   });
 
   it("401s a member rewriting an existing DM conversation", async () => {
     const r = repos({ byId: dmConv });
     const result = await attach(new ConversationController(), r, MEMBER).save(req({ body: [{ id: "dm1", contentType: "group", contentId: "g1", groupId: "g1" }] }), res);
-    expect(status(result)).toBe(401);
-    expect(r.conversation.save).not.toHaveBeenCalled();
+    assert.equal(status(result), 401);
+    assert.equal(r.conversation.save.mock.callCount(), 0);
   });
 
   it("forces the connection personId to the caller", async () => {
     const r = repos({ byIdOnly: groupConv });
     await attach(new ConnectionController(), r, MEMBER).save(req({ body: [{ conversationId: "grp1", socketId: "s1", personId: "pVictim" }] }), res);
-    expect(r.connection.save).toHaveBeenCalledWith(expect.objectContaining({ personId: "p1" }));
+    assertCalledWithMatching(r.connection.save, { personId: "p1" });
   });
 });
 
@@ -343,8 +349,8 @@ describe("ConversationController.forContent message loading", () => {
   };
   const setup = () => {
     const r = repos({ forContent: convs.map((c) => ({ ...c })) });
-    r.message.loadForConversationsPaginated = jest.fn(async (_churchId: string, ids: string[]) => new Map(ids.filter((id) => pages[id]).map((id) => [id, pages[id]])));
-    r.messageReaction.loadForMessages = jest.fn(async () => [{ messageId: "m11", emoji: "👍", personId: "p1" }]);
+    r.message.loadForConversationsPaginated = mock.fn(async (_churchId: string, ids: string[]) => new Map(ids.filter((id) => pages[id]).map((id) => [id, pages[id]])));
+    r.messageReaction.loadForMessages = mock.fn(async () => [{ messageId: "m11", emoji: "👍", personId: "p1" }]);
     const c = attach(new ConversationController(), r, MEMBER);
     return { r, run: () => c.forContent("group", "g1", req({ query: { page: "2", limit: "5" } }), res) };
   };
@@ -352,13 +358,13 @@ describe("ConversationController.forContent message loading", () => {
   it("loads every conversation's page in one repo call with the caller's church, page and limit", async () => {
     const { r, run } = setup();
     await run();
-    expect(r.message.loadForConversationsPaginated).toHaveBeenCalledTimes(1);
-    expect(r.message.loadForConversationsPaginated).toHaveBeenCalledWith("c1", ["cv1", "cv2", "cv3"], 2, 5);
+    assert.equal(r.message.loadForConversationsPaginated.mock.callCount(), 1);
+    assertCalledWith(r.message.loadForConversationsPaginated, "c1", ["cv1", "cv2", "cv3"], 2, 5);
   });
 
   it("returns the same shape as before: conversations in order, their messages, empty ones dropped, reactions attached", async () => {
     const { run } = setup();
-    expect(await run()).toEqual([
+    assert.deepEqual(await run(), [
       {
         ...convs[0],
         messages: [
@@ -375,7 +381,7 @@ describe("workflowCard notes are readable only by people who can open the card",
   const cardConv = { id: "card1", churchId: "c1", contentType: "workflowCard", contentId: "t1", allowAnonymousPosts: false, visibility: "hidden" };
   const ASSIGNEE = au({ personId: "p9" });
   const TASK_VIEWER = au({ access: ["tasksView"] });
-  beforeEach(() => mockLoadTask.mockImplementation(async () => ({ id: "t1", assignedToType: "person", assignedToId: "p9" })));
+  beforeEach(() => mockLoadTask.mock.mockImplementation(async () => ({ id: "t1", assignedToType: "person", assignedToId: "p9" })));
 
   const readers: [string, (principal: AuthenticatedUser) => Promise<unknown>][] = [
     ["messages/conversation/:id", (p) => attach(new MessageController(), repos({ byId: cardConv }), p).loadByConversation("card1", req(), res)],
@@ -385,14 +391,18 @@ describe("workflowCard notes are readable only by people who can open the card",
     ["conversations/current/:churchId/workflowCard/:taskId", (p) => attach(new ConversationController(), repos({ current: cardConv }), p).current("c1", "workflowCard", "t1", req(), res)]
   ];
 
-  it.each(readers)("%s refuses a church member with no tie to the card", async (_name, read) => {
-    expect(status(await read(MEMBER))).toBe(401);
-  });
+  for (const [name, read] of readers) {
+    it(`${name} refuses a church member with no tie to the card`, async () => {
+      assert.equal(status(await read(MEMBER)), 401);
+    });
+  }
 
-  it.each(readers)("%s still serves the assignee and tasks.view staff", async (_name, read) => {
-    for (const principal of [ASSIGNEE, TASK_VIEWER]) {
-      const result = await read(principal);
-      expect((result as JsonStub | undefined)?.status).not.toBe(401);
-    }
-  });
+  for (const [name, read] of readers) {
+    it(`${name} still serves the assignee and tasks.view staff`, async () => {
+      for (const principal of [ASSIGNEE, TASK_VIEWER]) {
+        const result = await read(principal);
+        assert.notEqual((result as JsonStub | undefined)?.status, 401);
+      }
+    });
+  }
 });

@@ -1,34 +1,35 @@
-const sendNotificationMock = jest.fn();
-const setVapidDetailsMock = jest.fn();
+import assert from "node:assert/strict";
+import { beforeEach, describe, it, mock } from "node:test";
 
-jest.mock("web-push", () => ({
-  __esModule: true,
-  default: {
-    sendNotification: sendNotificationMock,
-    setVapidDetails: setVapidDetailsMock
+// jest.mock("web-push") default export; its functions are recreated in beforeEach (mockReset).
+const webpushMock = { sendNotification: mock.fn(), setVapidDetails: mock.fn() };
+
+mock.module("web-push", { exports: { default: webpushMock } });
+
+mock.module("../../../../shared/helpers/Environment.js", {
+  exports: {
+    Environment: {
+      webPushPublicKey: "public-key",
+      webPushPrivateKey: "private-key",
+      webPushSubject: "mailto:test@example.com"
+    }
   }
-}));
+});
 
-jest.mock("../../../../shared/helpers/Environment.js", () => ({
-  Environment: {
-    webPushPublicKey: "public-key",
-    webPushPrivateKey: "private-key",
-    webPushSubject: "mailto:test@example.com"
-  }
-}));
-
-import { WebPushHelper, WEB_PUSH_PREFIX } from "../WebPushHelper.js";
+const { WebPushHelper, WEB_PUSH_PREFIX } = await import("../WebPushHelper.js");
 
 describe("WebPushHelper", () => {
   beforeEach(() => {
-    sendNotificationMock.mockReset();
-    setVapidDetailsMock.mockReset();
+    webpushMock.sendNotification = mock.fn();
+    webpushMock.setVapidDetails = mock.fn();
   });
 
   it("classifies 410 responses as gone subscriptions", async () => {
-    sendNotificationMock.mockRejectedValueOnce({
-      statusCode: 410,
-      body: "Gone"
+    webpushMock.sendNotification.mock.mockImplementationOnce(async () => {
+      throw {
+        statusCode: 410,
+        body: "Gone"
+      };
     });
 
     const token = WEB_PUSH_PREFIX + JSON.stringify({
@@ -38,18 +39,20 @@ describe("WebPushHelper", () => {
 
     const [result] = await WebPushHelper.sendBulkTypedMessages([token], "Title", "Body", "notification", "N1");
 
-    expect(setVapidDetailsMock).toHaveBeenCalled();
-    expect(result.success).toBe(false);
-    expect(result.gone).toBe(true);
-    expect(result.retryable).toBe(false);
-    expect(result.diagnosticCode).toBe("subscription-gone");
-    expect(result.endpointHost).toBe("fcm.googleapis.com");
+    assert.ok(webpushMock.setVapidDetails.mock.callCount() > 0);
+    assert.equal(result.success, false);
+    assert.equal(result.gone, true);
+    assert.equal(result.retryable, false);
+    assert.equal(result.diagnosticCode, "subscription-gone");
+    assert.equal(result.endpointHost, "fcm.googleapis.com");
   });
 
   it("classifies 403 responses as VAPID mismatch/auth failures", async () => {
-    sendNotificationMock.mockRejectedValueOnce({
-      statusCode: 403,
-      body: "Forbidden"
+    webpushMock.sendNotification.mock.mockImplementationOnce(async () => {
+      throw {
+        statusCode: 403,
+        body: "Forbidden"
+      };
     });
 
     const token = WEB_PUSH_PREFIX + JSON.stringify({
@@ -59,17 +62,19 @@ describe("WebPushHelper", () => {
 
     const [result] = await WebPushHelper.sendBulkTypedMessages([token], "Title", "Body", "notification", "N1");
 
-    expect(result.success).toBe(false);
-    expect(result.gone).toBe(false);
-    expect(result.retryable).toBe(false);
-    expect(result.statusCode).toBe(403);
-    expect(result.diagnosticCode).toBe("vapid-auth-failed");
+    assert.equal(result.success, false);
+    assert.equal(result.gone, false);
+    assert.equal(result.retryable, false);
+    assert.equal(result.statusCode, 403);
+    assert.equal(result.diagnosticCode, "vapid-auth-failed");
   });
 
   it("classifies 503 responses as retryable provider failures", async () => {
-    sendNotificationMock.mockRejectedValueOnce({
-      statusCode: 503,
-      body: "Temporary failure"
+    webpushMock.sendNotification.mock.mockImplementationOnce(async () => {
+      throw {
+        statusCode: 503,
+        body: "Temporary failure"
+      };
     });
 
     const token = WEB_PUSH_PREFIX + JSON.stringify({
@@ -79,10 +84,10 @@ describe("WebPushHelper", () => {
 
     const [result] = await WebPushHelper.sendBulkTypedMessages([token], "Title", "Body", "notification", "N1");
 
-    expect(result.success).toBe(false);
-    expect(result.gone).toBe(false);
-    expect(result.retryable).toBe(true);
-    expect(result.statusCode).toBe(503);
-    expect(result.diagnosticCode).toBe("push-provider-server-error");
+    assert.equal(result.success, false);
+    assert.equal(result.gone, false);
+    assert.equal(result.retryable, true);
+    assert.equal(result.statusCode, 503);
+    assert.equal(result.diagnosticCode, "push-provider-server-error");
   });
 });
