@@ -1,120 +1,79 @@
 name: Rollback Prod
 
-# Reverts the Lambda code only. Database migrations applied by Deploy Prod stay applied;
-# they are additive, so the previous code keeps working against the newer schema.
+# Redeploys an earlier release recorded by Deploy Prod (its CloudFormation template and zips: code, layer and
+# configuration together) through the same change-set checks. SSM values are read fresh.
+# Database migrations applied by Deploy Prod stay applied; they are additive, so the previous code keeps working
+# against the newer schema.
 
 on:
   workflow_dispatch:
     inputs:
-      versions_back:
-        description: 'Number of versions to roll back (default: 1 = previous version)'
+      releases_back:
+        description: "Number of releases to roll back (1 = the release before the newest one). Ignored when release_id is set"
         required: false
-        default: '1'
+        default: "1"
         type: string
+      release_id:
+        description: "Or: the exact release id to redeploy (Deploy Prod logs 'recorded release <id>')"
+        required: false
+        default: ""
+        type: string
+      plan:
+        description: "Plan only: print the change set for the rollback without executing it"
+        type: boolean
+        default: false
+      allow_changes:
+        description: "Intentional infra changes the gate may pass, comma-separated [Add|Modify|Remove:]<ResourceType>:<LogicalId>"
+        type: string
+        default: ""
 
-env:
-  AWS_REGION: us-east-2
-  FUNCTION_NAME: api-Prod-web
+concurrency:
+  group: deploy-prod
+  cancel-in-progress: false
 
 permissions:
   contents: read
 
 jobs:
   rollback:
-    name: Rollback Prod Lambda
+    name: Rollback Prod
     runs-on: ubuntu-latest
 
     steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+
       - name: Configure AWS Credentials
         uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-region: ${{ env.AWS_REGION }}
+          aws-region: us-east-2
 
-      - name: Get Lambda versions
-        id: versions
+      - name: Recorded releases
+        run: node deploy/deploy.mjs releases --stage Prod
+
+      - name: ${{ inputs.plan && 'Plan rollback (change set only)' || 'Roll back' }}
+        env:
+          PLAN: ${{ inputs.plan }}
+          RELEASE_ID: ${{ inputs.release_id }}
+          RELEASES_BACK: ${{ inputs.releases_back }}
+          ALLOW_CHANGES: ${{ inputs.allow_changes }}
         run: |
-          echo "Fetching Lambda versions for ${{ env.FUNCTION_NAME }}..."
-
-          # Get all versions sorted by version number descending, exclude $LATEST
-          VERSIONS=$(aws lambda list-versions-by-function \
-            --function-name ${{ env.FUNCTION_NAME }} \
-            --query 'Versions[?Version!=`$LATEST`].Version' \
-            --output text | tr '\t' '\n' | sort -rn)
-
-          echo "Available versions:"
-          echo "$VERSIONS" | head -10
-
-          # Get current version (the latest numbered version)
-          CURRENT_VERSION=$(echo "$VERSIONS" | head -1)
-          echo "Current version: $CURRENT_VERSION"
-
-          # Get target version (N versions back)
-          VERSIONS_BACK=${{ inputs.versions_back }}
-          TARGET_VERSION=$(echo "$VERSIONS" | sed -n "$((VERSIONS_BACK + 1))p")
-
-          if [ -z "$TARGET_VERSION" ]; then
-            echo "Error: Cannot roll back $VERSIONS_BACK versions - not enough versions available"
+          if [ "$PLAN" != "true" ] && [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::Real rollbacks only run from main; use plan=true to preview from $GITHUB_REF"
             exit 1
           fi
+          if [ -n "$RELEASE_ID" ]; then target=(--release "$RELEASE_ID"); else target=(--back "${RELEASES_BACK:-1}"); fi
+          node deploy/deploy.mjs rollback --stage Prod "${target[@]}" --allow-changes "$ALLOW_CHANGES" $([ "$PLAN" = "true" ] && echo --plan)
 
-          echo "Target rollback version: $TARGET_VERSION"
-          echo "current_version=$CURRENT_VERSION" >> $GITHUB_OUTPUT
-          echo "target_version=$TARGET_VERSION" >> $GITHUB_OUTPUT
-
-      - name: Get version details
+      - name: Verify
+        if: ${{ !inputs.plan }}
         run: |
-          echo "=== Current Version (${{ steps.versions.outputs.current_version }}) ==="
-          aws lambda get-function \
-            --function-name ${{ env.FUNCTION_NAME }}:${{ steps.versions.outputs.current_version }} \
-            --query 'Configuration.{LastModified:LastModified,CodeSize:CodeSize,Description:Description}' \
-            --output table
-
-          echo ""
-          echo "=== Target Version (${{ steps.versions.outputs.target_version }}) ==="
-          aws lambda get-function \
-            --function-name ${{ env.FUNCTION_NAME }}:${{ steps.versions.outputs.target_version }} \
-            --query 'Configuration.{LastModified:LastModified,CodeSize:CodeSize,Description:Description}' \
-            --output table
-
-      - name: Download previous version code
-        run: |
-          echo "Downloading code from version ${{ steps.versions.outputs.target_version }}..."
-
-          # Get the code location
-          CODE_URL=$(aws lambda get-function \
-            --function-name ${{ env.FUNCTION_NAME }}:${{ steps.versions.outputs.target_version }} \
-            --query 'Code.Location' \
-            --output text)
-
-          curl -o function.zip "$CODE_URL"
-          echo "Downloaded function code package"
-
-      - name: Update Lambda function code
-        run: |
-          echo "Updating Lambda function with code from version ${{ steps.versions.outputs.target_version }}..."
-
-          aws lambda update-function-code \
-            --function-name ${{ env.FUNCTION_NAME }} \
-            --zip-file fileb://function.zip \
-            --publish
-
-          echo "Lambda function updated successfully!"
-
-      - name: Verify rollback
-        run: |
-          echo "Verifying rollback..."
-          sleep 5
-
-          # Get the new current version
-          NEW_VERSION=$(aws lambda list-versions-by-function \
-            --function-name ${{ env.FUNCTION_NAME }} \
-            --query 'Versions[?Version!=`$LATEST`].Version' \
-            --output text | tr '\t' '\n' | sort -rn | head -1)
-
-          echo "New current version: $NEW_VERSION"
-          echo ""
-          echo "Rollback complete!"
-          echo "Rolled back from version ${{ steps.versions.outputs.current_version }} to code from version ${{ steps.versions.outputs.target_version }}"
-          echo "(This created new version $NEW_VERSION with the old code)"
+          body=$(curl -fsS https://api.churchapps.org/health)
+          echo "$body"

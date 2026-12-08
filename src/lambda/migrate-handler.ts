@@ -23,7 +23,7 @@ export interface MigrateOptions {
 
 /**
  * Apply every pending migration in every module. The deploy workflows invoke this function
- * right after `serverless deploy`, because the production databases only accept connections
+ * right after `node deploy/deploy.mjs deploy`, because the production databases only accept connections
  * from inside the VPC the Lambda runs in - a GitHub runner cannot reach them.
  *
  * Same runner and the same kysely_migration table as Server Admin and `yarn migrate`.

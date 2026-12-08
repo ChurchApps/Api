@@ -72,9 +72,8 @@ npm run copy-assets     # Copy template assets
 npm run build-layer     # Build Lambda layer with dependencies
 npm run rebuild-layer   # Clean and rebuild Lambda layer
 
-# Deployment
-npm run deploy-demo     # Deploy to demo environment
-npm run deploy-prod     # Deploy to production environment
+# Deployment (deploys run in GitHub Actions; see "Deploying" below)
+yarn deploy-package     # Build + zip + render the demo template into .deploy/ (no AWS access)
 
 # Testing
 npm run test            # Run tests with coverage
@@ -142,14 +141,59 @@ Module-specific endpoints will be documented during migration.
 - CloudWatch logging
 - AWS API Gateway for WebSocket
 
+## Deploying
+
+Deploys run in GitHub Actions only: `Deploy Demo` on every push to `main`, `Deploy Prod` on a manual run. Each builds
+(`yarn build`, `yarn build-layer`) and runs `node deploy/deploy.mjs deploy --stage <demo|Prod>`, which updates the
+CloudFormation stack `api-<Stage>` from `deploy/template.json` through a change set, then the workflow invokes the
+`migrate` function. The SSM values the functions get as environment variables (listed under `Metadata.SsmParameters`
+in the template, `/<demo|prod>/...`) are read during the deploy and passed as NoEcho stack parameters; they are never
+printed. The change set is printed and checked first; anything other than Lambda code/config updates and the usual
+Lambda version, layer version and API Gateway deployment rotation stops the job before it executes. After the update
+the script compares every function's live configuration with the template (environment variables by name and hash).
+
+- Preview: run the workflow manually with `plan` checked (works from any branch). It creates, prints and deletes the
+  change set and shows how the live functions differ from the build; nothing changes.
+- Roll back: every deploy logs `recorded release <id>` (the last 10 per stage are kept). Prod: run `Rollback Prod`
+  (`releases_back`, default 1, or an exact `release_id`; check `plan` to preview). Demo: run `Deploy Demo` with
+  `rollback_release` set. A rollback redeploys that release's template, code and layer; SSM values are read fresh.
+- `yarn deploy-package` (or `node deploy/deploy.mjs package --stage Prod` after a build) writes the zips, the template
+  and `.deploy/resolved-template.json` (every stage value filled in, SSM values as `<ssm:/path>`) without AWS access.
+
+### Changing infrastructure (new function, timer, route, SSM variable)
+
+There is no `serverless.yml` any more: edit `deploy/template.json` directly, copying an existing block.
+
+- New function: add `<Name>LogGroup`, `<Name>LambdaFunction` (same `Code`, `Layers`, `Environment`, `VpcConfig`,
+  `LoggingConfig` and `Role` pattern as the others) and `<Name>LambdaVersion` (`FunctionName: {Ref: <Name>LambdaFunction}`,
+  `CodeSha256: {Ref: CodeSha256}`; the script appends the hash to the ID), plus a `<Name>LambdaFunctionQualifiedArn` output.
+  Export the handler from `lambda.js`, and add the function to the runtime loop in the workflows' "Verify deployment" step.
+- New timer: add `<Name>EventsRuleSchedule1` (`AWS::Events::Rule`) and `<Name>LambdaPermissionEventsRuleSchedule1`, as for
+  `TimerWebhooks`.
+- New SSM variable: add a NoEcho parameter `Ssm<Name>` and its `Metadata.SsmParameters` entry (path and default, used when
+  the parameter doesn't exist), then reference it with `{"Ref": "Ssm<Name>"}` in each function's `Environment`.
+- REST routes, authorizers and gateway responses (`AWS::ApiGateway::*`) redeploy the API stage automatically when changed.
+
+Then run the stage's workflow with `plan` checked from your branch. The gate fails on the new resources and lists them;
+check the printed changes are exactly what you meant, and after merging, deploy with `allow_changes` set to those entries,
+comma-separated, as `[Add|Modify|Remove:]<ResourceType>:<LogicalId>` (for example
+`Add:AWS::Lambda::Function:FooLambdaFunction,Add:AWS::Logs::LogGroup:FooLogGroup`). Only the listed changes pass, and an
+entry that matches nothing fails the run. Demo deploys on merge, so the first demo deploy of such a change fails at the
+gate (nothing is executed): rerun `Deploy Demo` manually from `main` with `allow_changes`, then `Deploy Prod` the same way.
+
 ## Lambda Functions
 
 The monolith deploys as multiple Lambda functions:
 
-1. **web** - HTTP API endpoints (512MB)
-2. **socket** - WebSocket handling (1024MB)
-3. **timer15Min** - Individual email notifications (256MB, every 30 min)
-4. **timerMidnight** - Daily digest emails (256MB, daily at 5 AM UTC)
+1. **web** - HTTP API endpoints (REST API, 1024MB)
+2. **mcpAuthorizer** - token pre-check for `/mcp` (256MB)
+3. **socket** - WebSocket handling (1024MB)
+4. **timer15Min** - Individual email notifications (256MB, every 30 min)
+5. **timerMidnight** - Daily digest emails (256MB, daily at 5 AM UTC)
+6. **timerScheduledTasks** - Scheduled tasks (256MB, daily at 5 AM UTC)
+7. **timerWebhooks** - Webhook deliveries and scheduled pushes (256MB, every minute)
+8. **migrate** - Database migrations, invoked by the deploy workflows (512MB)
+9. **sesFeedback** - SES bounce/complaint notifications from SNS (256MB)
 
 ## Migration Status
 
@@ -190,7 +234,7 @@ This is the initial project structure. Module migration will happen in phases:
 ### Lambda Layer Issues
 - Rebuild layer with `npm run rebuild-layer`
 - Check layer package.json has all production dependencies
-- Verify serverless.yml references correct layer
+- `node tools/build-layer-package.mjs --verify` checks the layer lockfile against the root one
 
 ## Support
 
