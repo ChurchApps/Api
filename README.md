@@ -79,9 +79,6 @@ npm run deploy-prod     # Deploy to production environment
 # Testing
 npm run test            # Run tests with coverage
 npm run test:watch      # Run tests in watch mode
-
-# Local Testing
-npm run serverless-local # Test serverless functions locally
 ```
 
 ## Architecture
