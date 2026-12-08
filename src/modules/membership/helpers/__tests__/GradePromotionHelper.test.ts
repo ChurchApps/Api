@@ -1,7 +1,10 @@
-import { GRADES, nextGrade } from "../GradeMapping.js";
-jest.mock("../../db/index", () => ({ getDb: jest.fn() }));
-jest.mock("../../../../shared/infrastructure/RepoManager", () => ({ RepoManager: { getRepos: jest.fn() } }));
-import { GradePromotionHelper } from "../GradePromotionHelper.js";
+import assert from "node:assert/strict";
+import { describe, it, mock } from "node:test";
+
+mock.module("../../db/index.js", { exports: { getDb: mock.fn() } });
+mock.module("../../../../shared/infrastructure/RepoManager.js", { exports: { RepoManager: { getRepos: mock.fn() } } });
+const { GRADES, nextGrade } = await import("../GradeMapping.js");
+const { GradePromotionHelper } = await import("../GradePromotionHelper.js");
 
 describe("nextGrade", () => {
   it("advances each grade to the next one end-to-end", () => {
@@ -9,7 +12,7 @@ describe("nextGrade", () => {
       "K", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "Graduated"
     ];
     const advanced = GRADES.slice(0, -1).map((g) => nextGrade(g));
-    expect(advanced).toEqual(expected);
+    assert.deepEqual(advanced, expected);
   });
 
   it("chains PreK all the way to Graduated", () => {
@@ -20,22 +23,22 @@ describe("nextGrade", () => {
       if (g === null) break;
       path.push(g);
     }
-    expect(path[path.length - 1]).toBe("Graduated");
-    expect(path).toEqual(GRADES);
+    assert.equal(path[path.length - 1], "Graduated");
+    assert.deepEqual(path, GRADES);
   });
 
   it("leaves Graduated untouched", () => {
-    expect(nextGrade("Graduated")).toBeNull();
+    assert.equal(nextGrade("Graduated"), null);
   });
 
   it("leaves null/undefined/empty untouched", () => {
-    expect(nextGrade(null)).toBeNull();
-    expect(nextGrade(undefined)).toBeNull();
-    expect(nextGrade("")).toBeNull();
+    assert.equal(nextGrade(null), null);
+    assert.equal(nextGrade(undefined), null);
+    assert.equal(nextGrade(""), null);
   });
 
   it("leaves unrecognized values untouched", () => {
-    expect(nextGrade("College")).toBeNull();
+    assert.equal(nextGrade("College"), null);
   });
 });
 
@@ -43,12 +46,12 @@ describe("GradePromotionHelper.localDate", () => {
   const now = new Date("2026-08-15T03:00:00Z");
 
   it("uses the church's time zone for the calendar day", () => {
-    expect(GradePromotionHelper.localDate(now, "America/Chicago")).toEqual({ year: "2026", todayMMDD: "08-14" });
-    expect(GradePromotionHelper.localDate(now, "UTC")).toEqual({ year: "2026", todayMMDD: "08-15" });
+    assert.deepEqual(GradePromotionHelper.localDate(now, "America/Chicago"), { year: "2026", todayMMDD: "08-14" });
+    assert.deepEqual(GradePromotionHelper.localDate(now, "UTC"), { year: "2026", todayMMDD: "08-15" });
   });
 
   it("falls back to UTC for a missing or invalid zone", () => {
-    expect(GradePromotionHelper.localDate(now, undefined)).toEqual({ year: "2026", todayMMDD: "08-15" });
-    expect(GradePromotionHelper.localDate(now, "Not/AZone")).toEqual({ year: "2026", todayMMDD: "08-15" });
+    assert.deepEqual(GradePromotionHelper.localDate(now, undefined), { year: "2026", todayMMDD: "08-15" });
+    assert.deepEqual(GradePromotionHelper.localDate(now, "Not/AZone"), { year: "2026", todayMMDD: "08-15" });
   });
 });

@@ -1,11 +1,14 @@
 import "reflect-metadata";
-jest.mock("../MembershipBaseController", () => ({ MembershipBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } }));
-jest.mock("../../helpers/index", () => ({ Permissions: { people: { view: "peopleView", edit: "peopleEdit" } } }));
-jest.mock("../../models/index", () => ({}));
-
+import assert from "node:assert/strict";
+import { describe, it, mock } from "node:test";
 import type express from "express";
-import { PersonFieldValueController } from "../PersonFieldValueController.js";
-import { PersonFieldValue } from "../../models/index.js";
+import type { PersonFieldValue } from "../../models/index.js";
+import { assertCalledWith } from "../../../../__tests__/assertHelpers.js";
+mock.module("../MembershipBaseController.js", { exports: { MembershipBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } } });
+mock.module("../../helpers/index.js", { exports: { Permissions: { people: { view: "peopleView", edit: "peopleEdit" } } } });
+mock.module("../../models/index.js", { exports: {} });
+
+const { PersonFieldValueController } = await import("../PersonFieldValueController.js");
 
 const req = {} as express.Request;
 const res = {} as express.Response;
@@ -14,11 +17,11 @@ function fieldValueController(access: string[]) {
   const rows = [{ id: "v1", churchId: "c1", personId: "p1", fieldId: "f1", value: "2024-05-01" }];
   const repos = {
     personFieldValue: {
-      loadForField: jest.fn(async () => rows),
-      convertAllToModel: jest.fn((_churchId: string, data: PersonFieldValue[]) => data.map((d) => ({ ...d })))
+      loadForField: mock.fn(async () => rows),
+      convertAllToModel: mock.fn((_churchId: string, data: PersonFieldValue[]) => data.map((d) => ({ ...d })))
     },
     customField: {
-      loadById: jest.fn(async (_c: string, id: string) => (id === "f1" ? { id: "f1", churchId: "c1", entityType: "person", keyName: "first_visit", configJson: null } : null)),
+      loadById: mock.fn(async (_c: string, id: string) => (id === "f1" ? { id: "f1", churchId: "c1", entityType: "person", keyName: "first_visit", configJson: null } : null)),
       convertToModel: (row: unknown) => row
     }
   };
@@ -36,18 +39,18 @@ function fieldValueController(access: string[]) {
 describe("PersonFieldValueController getForField", () => {
   it("returns the field's values scoped to the caller's church", async () => {
     const { controller, repos, rows } = fieldValueController(["peopleView"]);
-    expect(typeof controller.getForField).toBe("function");
+    assert.equal(typeof controller.getForField, "function");
     const result = await controller.getForField("f1", req, res);
-    expect(repos.personFieldValue.loadForField).toHaveBeenCalledWith("c1", "f1");
-    expect(repos.personFieldValue.convertAllToModel).toHaveBeenCalledWith("c1", rows);
-    expect(result).toEqual(rows);
+    assertCalledWith(repos.personFieldValue.loadForField, "c1", "f1");
+    assertCalledWith(repos.personFieldValue.convertAllToModel, "c1", rows);
+    assert.deepEqual(result, rows);
   });
 
   it("requires people view access", async () => {
     const { controller, repos } = fieldValueController([]);
-    expect(typeof controller.getForField).toBe("function");
+    assert.equal(typeof controller.getForField, "function");
     const result = (await controller.getForField("f1", req, res)) as { status: number };
-    expect(result.status).toBe(401);
-    expect(repos.personFieldValue.loadForField).not.toHaveBeenCalled();
+    assert.equal(result.status, 401);
+    assert.equal(repos.personFieldValue.loadForField.mock.callCount(), 0);
   });
 });

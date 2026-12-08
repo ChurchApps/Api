@@ -1,4 +1,6 @@
 import "reflect-metadata";
+import assert from "node:assert/strict";
+import { after, beforeEach, describe, it, mock } from "node:test";
 import fs from "fs";
 import path from "path";
 import { Kysely, MysqlDialect, sql } from "kysely";
@@ -11,17 +13,17 @@ import { createPool } from "mysql2";
 const db = buildDb();
 let idCounter = 0;
 
-jest.mock("../../db/index", () => ({ getDb: () => db }));
-jest.mock("@churchapps/apihelper", () => ({ __esModule: true, UniqueIdHelper: { shortId: () => "tst1092_" + (++idCounter) } }));
+mock.module("../../db/index.js", { exports: { getDb: () => db } });
+mock.module("@churchapps/apihelper", { exports: { UniqueIdHelper: { shortId: () => "tst1092_" + (++idCounter) } } });
 
-import { SettingRepo } from "../SettingRepo";
+const { SettingRepo } = await import("../SettingRepo.js");
 
 const CHURCH_ID = "tst1092";
 
 describe("SettingRepo.save without an id", () => {
   beforeEach(cleanup);
 
-  afterAll(async () => {
+  after(async () => {
     await cleanup();
     await db.destroy();
   });
@@ -32,9 +34,9 @@ describe("SettingRepo.save without an id", () => {
     const second = await repo.save({ churchId: CHURCH_ID, keyName: "directoryVisibility", value: "Staff", public: 1 });
 
     const rows = await repo.loadAll(CHURCH_ID);
-    expect(rows).toHaveLength(1);
-    expect(rows[0].value).toBe("Staff");
-    expect(second.id).toBe(first.id);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].value, "Staff");
+    assert.equal(second.id, first.id);
   });
 
   it("still creates separate rows for different keys and churches", async () => {
@@ -43,13 +45,13 @@ describe("SettingRepo.save without an id", () => {
     await repo.save({ churchId: CHURCH_ID, keyName: "phoneVisibility", value: "members", public: 1 });
     await repo.save({ churchId: CHURCH_ID + "b", keyName: "directoryVisibility", value: "Staff", public: 1 });
 
-    expect(await repo.loadAll(CHURCH_ID)).toHaveLength(2);
-    expect(await repo.loadAll(CHURCH_ID + "b")).toHaveLength(1);
+    assert.equal((await repo.loadAll(CHURCH_ID)).length, 2);
+    assert.equal((await repo.loadAll(CHURCH_ID + "b")).length, 1);
   });
 
   it("rejects a second row for the same church and key at the database", async () => {
     await sql`INSERT INTO settings (id, churchId, keyName, value, public) VALUES ('aaaaaaaaaaa', ${CHURCH_ID}, 'directoryVisibility', 'Regular Attendees', 1)`.execute(db);
-    await expect(sql`INSERT INTO settings (id, churchId, keyName, value, public) VALUES ('bbbbbbbbbbb', ${CHURCH_ID}, 'directoryVisibility', 'Members', 1)`.execute(db)).rejects.toThrow(/duplicate entry/i);
+    await assert.rejects(sql`INSERT INTO settings (id, churchId, keyName, value, public) VALUES ('bbbbbbbbbbb', ${CHURCH_ID}, 'directoryVisibility', 'Members', 1)`.execute(db), { message: /duplicate entry/i });
   });
 
   it("public settings keep the lowest-id duplicate so Regular Attendees is not overwritten by Members", async () => {
@@ -60,19 +62,19 @@ describe("SettingRepo.save without an id", () => {
         ('bbbbbbbbbbb', ${CHURCH_ID}, 'directoryVisibility', 'Members', 1),
         ('ccccccccccc', ${CHURCH_ID}, 'directoryVisibility', 'Members', 1)`.execute(db);
     } catch (err) {
-      expect(/duplicate entry/i.test(err instanceof Error ? err.message : "")).toBe(true);
+      assert.equal(/duplicate entry/i.test(err instanceof Error ? err.message : ""), true);
       return;
     }
 
     const publicRows = await repo.loadPublicSettings(CHURCH_ID);
     const visibility = publicRows.filter((s) => s.keyName === "directoryVisibility");
-    expect(visibility).toHaveLength(1);
-    expect(visibility[0].id).toBe("aaaaaaaaaaa");
-    expect(visibility[0].value).toBe("Regular Attendees");
+    assert.equal(visibility.length, 1);
+    assert.equal(visibility[0].id, "aaaaaaaaaaa");
+    assert.equal(visibility[0].value, "Regular Attendees");
 
     await repo.save({ id: "aaaaaaaaaaa", churchId: CHURCH_ID, keyName: "directoryVisibility", value: "Regular Attendees", public: 1 });
     const remaining = await sql<{ id: string; value: string }>`SELECT id, value FROM settings WHERE churchId = ${CHURCH_ID} AND keyName = 'directoryVisibility'`.execute(db);
-    expect(remaining.rows).toEqual([{ id: "aaaaaaaaaaa", value: "Regular Attendees" }]);
+    assert.deepEqual(remaining.rows, [{ id: "aaaaaaaaaaa", value: "Regular Attendees" }]);
   });
 
   it("insert reuses the existing church and key instead of adding a row", async () => {
@@ -81,10 +83,10 @@ describe("SettingRepo.save without an id", () => {
     const second = await repo.insert({ churchId: CHURCH_ID, keyName: "directoryVisibility", value: "Regular Attendees", public: 1 });
 
     const rows = await repo.loadAll(CHURCH_ID);
-    expect(rows).toHaveLength(1);
-    expect(rows[0].id).toBe(first.id);
-    expect(rows[0].value).toBe("Regular Attendees");
-    expect(second.id).toBe(first.id);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].id, first.id);
+    assert.equal(rows[0].value, "Regular Attendees");
+    assert.equal(second.id, first.id);
   });
 });
 
@@ -110,7 +112,7 @@ function buildDb(): Kysely<never> {
 
 function membershipConnectionString() {
   if (process.env.MEMBERSHIP_CONNECTION_STRING) return process.env.MEMBERSHIP_CONNECTION_STRING;
-  const envFile = path.resolve(__dirname, "../../../../../.env");
+  const envFile = path.resolve(import.meta.dirname, "../../../../../.env");
   const match = fs.readFileSync(envFile, "utf8").match(/^MEMBERSHIP_CONNECTION_STRING=(.*)$/m);
   if (!match) throw new Error("MEMBERSHIP_CONNECTION_STRING not found in Api/.env");
   return match[1].trim();

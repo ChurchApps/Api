@@ -5,6 +5,7 @@
   "src/modules/content",
   "src/modules/doing",
   "src/modules/mcp",
+  "src/modules/membership",
   "src/modules/messaging",
   "src/modules/reporting",
   "src/shared"

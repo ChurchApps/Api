@@ -1,26 +1,31 @@
 import "reflect-metadata";
-jest.mock("../../../../shared/infrastructure/index.js", () => ({ BaseController: class { constructor(_m: string) {} } }));
-jest.mock("../../helpers/index", () => ({
-  Permissions: { forms: { admin: "formsAdmin", edit: "formsEdit" } },
-  Environment: { supportEmail: "s@t", b1AdminRoot: "http://b1" },
-  ConversationalFormHelper: { extractContact: jest.fn(), findOrCreatePerson: jest.fn(), applyTokens: jest.fn() },
-  UserChurchHelper: { createForGroupMember: jest.fn() }
-}));
-jest.mock("../../models/index", () => ({}));
-jest.mock("../../../../shared/webhooks/index", () => ({ WebhookDispatcher: { emit: jest.fn() } }));
-jest.mock("../../../../shared/helpers/TransactionalEmailHelper.js", () => ({ TransactionalEmailHelper: { sendTransactional: jest.fn() } }));
-jest.mock("../../../../shared/helpers/NotificationService", () => ({ NotificationService: { createNotifications: jest.fn() } }));
-jest.mock("../../../../shared/helpers/CaptchaPass.js", () => ({ CaptchaPass: { verify: () => true } }));
-jest.mock("../../../../shared/modules/index.js", () => ({ getContentModuleGateway: () => contentGateway }));
-
-const contentGateway: { loadEventsForGroup: jest.Mock; loadEvent: jest.Mock } = { loadEventsForGroup: jest.fn(async (): Promise<unknown[]> => []), loadEvent: jest.fn(async (): Promise<unknown> => null) };
-
-import { MembershipBaseController } from "../MembershipBaseController.js";
-import { FormController } from "../FormController.js";
-import { FormSubmissionController } from "../FormSubmissionController.js";
+import assert from "node:assert/strict";
+import { describe, it, mock } from "node:test";
 import type express from "express";
 import type { AuthenticatedUser } from "@churchapps/apihelper";
-import { Answer, Form, FormSubmission, Question } from "../../models/index.js";
+import type { Answer, Form, FormSubmission, Question } from "../../models/index.js";
+
+const contentGateway = { loadEventsForGroup: mock.fn(async (): Promise<unknown[]> => []), loadEvent: mock.fn(async (): Promise<unknown> => null) };
+
+mock.module("../../../../shared/infrastructure/index.js", { exports: { BaseController: class { constructor(_m: string) {} } } });
+mock.module("../../helpers/index.js", {
+  exports: {
+    Permissions: { forms: { admin: "formsAdmin", edit: "formsEdit" } },
+    Environment: { supportEmail: "s@t", b1AdminRoot: "http://b1" },
+    ConversationalFormHelper: { extractContact: mock.fn(), findOrCreatePerson: mock.fn(), applyTokens: mock.fn() },
+    UserChurchHelper: { createForGroupMember: mock.fn() }
+  }
+});
+mock.module("../../models/index.js", { exports: {} });
+mock.module("../../../../shared/webhooks/index.js", { exports: { WebhookDispatcher: { emit: mock.fn() } } });
+mock.module("../../../../shared/helpers/TransactionalEmailHelper.js", { exports: { TransactionalEmailHelper: { sendTransactional: mock.fn() } } });
+mock.module("../../../../shared/helpers/NotificationService.js", { exports: { NotificationService: { createNotifications: mock.fn() } } });
+mock.module("../../../../shared/helpers/CaptchaPass.js", { exports: { CaptchaPass: { verify: () => true } } });
+mock.module("../../../../shared/modules/index.js", { exports: { getContentModuleGateway: () => contentGateway } });
+
+const { MembershipBaseController } = await import("../MembershipBaseController.js");
+const { FormController } = await import("../FormController.js");
+const { FormSubmissionController } = await import("../FormSubmissionController.js");
 
 interface UserOpts { groupIds?: string[]; leaderGroupIds?: string[]; perms?: string[] }
 
@@ -66,24 +71,24 @@ function au(opts: UserOpts = {}): FakeUser {
 function repos() {
   return {
     form: {
-      load: jest.fn(async (_c: string, id: string) => forms[id] ?? null),
-      loadWithMemberPermissions: jest.fn(async (): Promise<unknown> => null),
-      loadForGroup: jest.fn(async (_c: string, groupId: string) => Object.values(forms).filter((f) => f.groupId === groupId)),
+      load: mock.fn(async (_c: string, id: string) => forms[id] ?? null),
+      loadWithMemberPermissions: mock.fn(async (): Promise<unknown> => null),
+      loadForGroup: mock.fn(async (_c: string, groupId: string) => Object.values(forms).filter((f) => f.groupId === groupId)),
       convertToModel: (_c: string, d: Form) => d,
       convertAllToModel: (_c: string, d: Form[]) => d
     },
     formSubmission: {
-      load: jest.fn(async (_c: string, id: string) => (id === "s1" ? { id: "s1", formId: "linked", contentType: "form", contentId: "linked" } : id === "s2" ? { id: "s2", formId: "camp", contentType: "event", contentId: "e1" } : null)),
-      loadByFormId: jest.fn(async (_c: string, formId: string) => (formId === "linked" ? [{ id: "s1", formId: "linked" }] : [])),
-      loadForContent: jest.fn(async (_c: string, type: string, id: string) => (type === "event" && id === "e1" ? [{ id: "s2", formId: "camp", contentType: "event", contentId: "e1", submittedBy: "p9" }] : [])),
+      load: mock.fn(async (_c: string, id: string) => (id === "s1" ? { id: "s1", formId: "linked", contentType: "form", contentId: "linked" } : id === "s2" ? { id: "s2", formId: "camp", contentType: "event", contentId: "e1" } : null)),
+      loadByFormId: mock.fn(async (_c: string, formId: string) => (formId === "linked" ? [{ id: "s1", formId: "linked" }] : [])),
+      loadForContent: mock.fn(async (_c: string, type: string, id: string) => (type === "event" && id === "e1" ? [{ id: "s2", formId: "camp", contentType: "event", contentId: "e1", submittedBy: "p9" }] : [])),
       convertToModel: (_c: string, d: FormSubmission) => d,
       convertAllToModel: (_c: string, d: FormSubmission[]) => d
     },
-    person: { loadByIds: jest.fn(async () => [{ id: "p9", displayName: "Donald Clark" }]) },
-    question: { loadForForm: jest.fn(async () => [{ id: "q1", title: "How many people did you meet?" }]), convertAllToModel: (_c: string, d: Question[]) => d },
+    person: { loadByIds: mock.fn(async () => [{ id: "p9", displayName: "Donald Clark" }]) },
+    question: { loadForForm: mock.fn(async () => [{ id: "q1", title: "How many people did you meet?" }]), convertAllToModel: (_c: string, d: Question[]) => d },
     answer: {
-      loadForFormSubmission: jest.fn(async () => [{ id: "a1", questionId: "q1", value: "12" }]),
-      loadForFormSubmissions: jest.fn(async () => [{ id: "a1", formSubmissionId: "s1", questionId: "q1", value: "12" }, { id: "a2", formSubmissionId: "s2", questionId: "q1", value: "3" }]),
+      loadForFormSubmission: mock.fn(async () => [{ id: "a1", questionId: "q1", value: "12" }]),
+      loadForFormSubmissions: mock.fn(async () => [{ id: "a1", formSubmissionId: "s1", questionId: "q1", value: "12" }, { id: "a2", formSubmissionId: "s2", questionId: "q1", value: "3" }]),
       convertAllToModel: (_c: string, d: Answer[]) => d
     }
   };
@@ -102,39 +107,39 @@ function wire<T>(controller: T, user: FakeUser): T {
 describe("form linked to a group: leader view access", () => {
   it("lets a leader of the form's group view its submissions", async () => {
     const c = wire(new MembershipBaseController(), au({ leaderGroupIds: ["g1"] }));
-    expect(await c.formAccess(au({ leaderGroupIds: ["g1"] }) as AuthenticatedUser, "linked", "view")).toBe(true);
+    assert.equal(await c.formAccess(au({ leaderGroupIds: ["g1"] }) as AuthenticatedUser, "linked", "view"), true);
   });
 
   it("does not let that leader manage (edit/delete) the form", async () => {
     const c = wire(new MembershipBaseController(), au({ leaderGroupIds: ["g1"] }));
-    expect(await c.formAccess(au({ leaderGroupIds: ["g1"] }) as AuthenticatedUser, "linked")).toBe(false);
+    assert.equal(await c.formAccess(au({ leaderGroupIds: ["g1"] }) as AuthenticatedUser, "linked"), false);
   });
 
   it("refuses a plain member of the group and a leader of another group", async () => {
     const c = wire(new MembershipBaseController(), au());
-    expect(await c.formAccess(au({ groupIds: ["g1"] }) as AuthenticatedUser, "linked", "view")).toBe(false);
-    expect(await c.formAccess(au({ leaderGroupIds: ["g2"] }) as AuthenticatedUser, "linked", "view")).toBe(false);
+    assert.equal(await c.formAccess(au({ groupIds: ["g1"] }) as AuthenticatedUser, "linked", "view"), false);
+    assert.equal(await c.formAccess(au({ leaderGroupIds: ["g2"] }) as AuthenticatedUser, "linked", "view"), false);
   });
 
   it("GET /formsubmissions/:id lets the group leader read one submission", async () => {
     const user = au({ leaderGroupIds: ["g1"] });
     const c = wire(new FormSubmissionController(), user);
     const result = (await c.get("s1", makeReq({ query: {} }), res)) as FormSubmission & { status?: number };
-    expect(result.status).toBeUndefined();
-    expect(result.id).toBe("s1");
+    assert.equal(result.status, undefined);
+    assert.equal(result.id, "s1");
   });
 
   it("GET /formsubmissions/:id refuses a plain member", async () => {
     const c = wire(new FormSubmissionController(), au({ groupIds: ["g1"] }));
     const result = (await c.get("s1", makeReq({ query: {} }), res)) as JsonOut;
-    expect(result.status).toBe(401);
+    assert.equal(result.status, 401);
   });
 
   it("GET /formsubmissions/:id lets the leader of an event's group read its registration answers", async () => {
-    contentGateway.loadEvent.mockResolvedValueOnce({ id: "e1", groupId: "g1", formId: "camp" });
+    contentGateway.loadEvent.mock.mockImplementationOnce(async () => ({ id: "e1", groupId: "g1", formId: "camp" }));
     const c = wire(new FormSubmissionController(), au({ leaderGroupIds: ["g1"] }));
     const result = (await c.get("s2", makeReq({ query: {} }), res)) as FormSubmission;
-    expect(result.id).toBe("s2");
+    assert.equal(result.id, "s2");
   });
 });
 
@@ -142,44 +147,44 @@ describe("GET /forms/group/:groupId", () => {
   it("lists open linked forms to a group member, without submission data", async () => {
     const c = wire(new FormController(), au({ groupIds: ["g1"] }));
     const result = (await c.getForGroup("g1", req, res)) as GroupFormItem[];
-    expect(result.map((f) => f.id)).toEqual(["linked"]);
-    expect(result[0]).toEqual({ id: "linked", name: "Outreach report", description: undefined, open: true });
+    assert.deepEqual(result.map((f) => f.id), ["linked"]);
+    assert.deepEqual(result[0], { id: "linked", name: "Outreach report", description: undefined, open: true });
   });
 
   it("also lists closed linked forms to a leader, flagged closed", async () => {
     const c = wire(new FormController(), au({ groupIds: ["g1"], leaderGroupIds: ["g1"] }));
     const result = (await c.getForGroup("g1", req, res)) as GroupFormItem[];
-    expect(result.map((f) => [f.id, f.open])).toEqual([["linked", true], ["closed", false]]);
+    assert.deepEqual(result.map((f) => [f.id, f.open]), [["linked", true], ["closed", false]]);
   });
 
   it("lists open and closed linked forms to a forms admin outside the group", async () => {
     const c = wire(new FormController(), au({ perms: ["formsAdmin"] }));
     const result = (await c.getForGroup("g1", req, res)) as GroupFormItem[];
-    expect(result.map((f) => [f.id, f.open])).toEqual([["linked", true], ["closed", false]]);
+    assert.deepEqual(result.map((f) => [f.id, f.open]), [["linked", true], ["closed", false]]);
   });
 
   it("refuses someone outside the group", async () => {
     const c = wire(new FormController(), au({ groupIds: ["g2"] }));
     const result = (await c.getForGroup("g1", req, res)) as JsonOut;
-    expect(result.status).toBe(401);
+    assert.equal(result.status, 401);
   });
 });
 
 describe("GET /formsubmissions/group/:groupId", () => {
   it("returns linked form and event registration answers to a leader", async () => {
-    contentGateway.loadEventsForGroup.mockResolvedValueOnce([{ id: "e1", title: "Men's retreat", groupId: "g1", formId: "camp" }]);
+    contentGateway.loadEventsForGroup.mock.mockImplementationOnce(async () => [{ id: "e1", title: "Men's retreat", groupId: "g1", formId: "camp" }]);
     const c = wire(new FormSubmissionController(), au({ groupIds: ["g1"], leaderGroupIds: ["g1"] }));
     const result = (await c.getForGroup("g1", req, res)) as GroupSubmissions[];
-    expect(result.map((r) => r.form.id)).toEqual(["linked", "closed", "camp"]);
-    expect(result[0].submissions[0].answers[0].value).toBe("12");
-    expect(result[2].event).toEqual({ id: "e1", title: "Men's retreat", start: undefined });
-    expect(result[2].submissions.map((s) => s.id)).toEqual(["s2"]);
-    expect(result[2].submissions[0].personName).toBe("Donald Clark");
+    assert.deepEqual(result.map((r) => r.form.id), ["linked", "closed", "camp"]);
+    assert.equal(result[0].submissions[0].answers[0].value, "12");
+    assert.deepEqual(result[2].event, { id: "e1", title: "Men's retreat", start: undefined });
+    assert.deepEqual(result[2].submissions.map((s) => s.id), ["s2"]);
+    assert.equal(result[2].submissions[0].personName, "Donald Clark");
   });
 
   it("refuses a plain member", async () => {
     const c = wire(new FormSubmissionController(), au({ groupIds: ["g1"] }));
     const result = (await c.getForGroup("g1", req, res)) as JsonOut;
-    expect(result.status).toBe(401);
+    assert.equal(result.status, 401);
   });
 });

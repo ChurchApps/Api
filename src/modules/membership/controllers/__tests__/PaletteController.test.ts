@@ -1,12 +1,16 @@
 import "reflect-metadata";
-jest.mock("../MembershipBaseController", () => ({ MembershipBaseController: class {} }));
-jest.mock("../../helpers/index", () => ({ Permissions: {} }));
-jest.mock("../../db/index", () => ({ getDb: jest.fn() }));
-jest.mock("../../../../shared/modules/DoingModuleGateway.js", () => ({ getDoingModuleGateway: jest.fn() }));
-jest.mock("../../../../shared/modules/GivingModuleGateway.js", () => ({ getGivingModuleGateway: jest.fn() }));
-jest.mock("@churchapps/apihelper", () => ({}));
+import assert from "node:assert/strict";
+import { describe, it, mock } from "node:test";
+import { assertContainsEqual } from "../../../../__tests__/assertHelpers.js";
 
-import { staticItems } from "../PaletteController.js";
+mock.module("../MembershipBaseController.js", { exports: { MembershipBaseController: class {} } });
+mock.module("../../helpers/index.js", { exports: { Permissions: {} } });
+mock.module("../../db/index.js", { exports: { getDb: mock.fn() } });
+mock.module("../../../../shared/modules/DoingModuleGateway.js", { exports: { getDoingModuleGateway: mock.fn() } });
+mock.module("../../../../shared/modules/GivingModuleGateway.js", { exports: { getGivingModuleGateway: mock.fn() } });
+mock.module("@churchapps/apihelper", { exports: {} });
+
+const { staticItems } = await import("../PaletteController.js");
 
 const keys = [
   "people", "peopleEdit", "groupsEdit", "giving", "givingView", "givingEdit", "attendance", "content", "sermons", "settings", "roles", "forms", "plans", "serverAdmin"
@@ -17,66 +21,66 @@ const none = flags(false);
 describe("palette static items", () => {
   it("volunteer sees no giving, people or settings rows", () => {
     const urls = staticItems(none).map((i) => i.u);
-    expect(urls).toEqual([
+    assert.deepEqual(urls, [
       "/", "/groups", "/groups/pending", "/groups/health", "/serving/tasks", "/serving/tasks/workflows", "/profile", "/profile/devices"
     ]);
-    expect(staticItems(none).flatMap((i) => i.a || [])).not.toContain("giving");
+    assert.ok(!staticItems(none).flatMap((i) => i.a || []).includes("giving"));
   });
 
   it("treasurer gets Donations with giving aliases", () => {
     const items = staticItems({ ...none, giving: true });
-    expect(items.find((i) => i.u === "/donations")?.a).toContain("tithes");
+    assert.ok(items.find((i) => i.u === "/donations")?.a.includes("tithes"));
   });
 
   it("roles.view without settings.edit gets Roles but not Settings", () => {
     const urls = staticItems({ ...none, roles: true }).map((i) => i.u);
-    expect(urls).toContain("/settings/roles");
-    expect(urls).not.toContain("/settings");
-    expect(staticItems({ ...none, settings: true }).map((i) => i.u)).toEqual(expect.arrayContaining(["/settings", "/settings/roles", "/settings#campuses", "/mobile/checkin/labels"]));
+    assert.ok(urls.includes("/settings/roles"));
+    assert.ok(!urls.includes("/settings"));
+    for (const v of ["/settings", "/settings/roles", "/settings#campuses", "/mobile/checkin/labels"]) assertContainsEqual(staticItems({ ...none, settings: true }).map((i) => i.u), v);
   });
 
   it("content.edit gets every site and calendar sub page", () => {
     const urls = staticItems({ ...none, content: true }).map((i) => i.u);
-    expect(urls).toEqual(expect.arrayContaining([
+    for (const v of [
       "/site/pages", "/site/blog", "/site/blocks", "/site/appearance", "/site/files", "/calendars/rooms", "/registrations", "/mobile/navigation"
-    ]));
-    expect(staticItems({ ...none, content: true }).find((i) => i.u === "/site/blog")?.a).toContain("blogs");
+    ]) assertContainsEqual(urls, v);
+    assert.ok(staticItems({ ...none, content: true }).find((i) => i.u === "/site/blog")?.a.includes("blogs"));
   });
 
   it("failed donations and stripe import follow view/edit, not viewSummary", () => {
     const summary = staticItems({ ...none, giving: true }).map((i) => i.u);
-    expect(summary).toContain("/donations/statements");
-    expect(summary).not.toContain("/donations/failed");
-    expect(staticItems({ ...none, givingView: true }).map((i) => i.u)).toContain("/donations/failed");
-    expect(staticItems({ ...none, givingEdit: true }).map((i) => i.u)).toContain("/donations/stripe-import");
+    assert.ok(summary.includes("/donations/statements"));
+    assert.ok(!summary.includes("/donations/failed"));
+    assert.ok(staticItems({ ...none, givingView: true }).map((i) => i.u).includes("/donations/failed"));
+    assert.ok(staticItems({ ...none, givingEdit: true }).map((i) => i.u).includes("/donations/stripe-import"));
   });
 
   it("urls are unique", () => {
     const all = flags(true);
     const urls = staticItems(all).map((i) => i.u);
-    expect(new Set(urls).size).toBe(urls.length);
+    assert.equal(new Set(urls).size, urls.length);
   });
 
   it("#addPerson needs people.edit", () => {
-    expect(staticItems({ ...none, people: true }).some((i) => i.u === "#addPerson")).toBe(false);
-    expect(staticItems({ ...none, peopleEdit: true }).some((i) => i.u === "#addPerson")).toBe(true);
+    assert.equal(staticItems({ ...none, people: true }).some((i) => i.u === "#addPerson"), false);
+    assert.equal(staticItems({ ...none, peopleEdit: true }).some((i) => i.u === "#addPerson"), true);
   });
 
   it("setup wizards follow the permissions the wizard needs", () => {
     const urls = (c: Partial<typeof none>) => staticItems({ ...none, ...c }).map((i) => i.u);
-    expect(urls({})).not.toContain("#wizard:group");
-    expect(urls({ groupsEdit: true })).toEqual(expect.arrayContaining(["#wizard:group", "#wizard:freeshow"]));
-    expect(urls({ groupsEdit: true })).not.toContain("#wizard:freeplay");
-    expect(urls({ groupsEdit: true, plans: true })).toContain("#wizard:freeplay");
-    expect(urls({ content: true })).toEqual(expect.arrayContaining(["#wizard:webpage"]));
+    assert.ok(!urls({}).includes("#wizard:group"));
+    for (const v of ["#wizard:group", "#wizard:freeshow"]) assertContainsEqual(urls({ groupsEdit: true }), v);
+    assert.ok(!urls({ groupsEdit: true }).includes("#wizard:freeplay"));
+    assert.ok(urls({ groupsEdit: true, plans: true }).includes("#wizard:freeplay"));
+    for (const v of ["#wizard:webpage"]) assertContainsEqual(urls({ content: true }), v);
   });
 
   it("setup terms from #1339 are searchable", () => {
     const items = staticItems({ ...none, settings: true, content: true });
     const aliases = (u: string) => items.find((i) => i.u === u)?.a || [];
-    expect(aliases("/mobile/checkin#qr")).toEqual(expect.arrayContaining(["qr", "guest"]));
-    expect(aliases("/mobile/checkin")).toContain("b1 checkin");
-    expect(aliases("/site/appearance")).toContain("church logo");
-    expect(aliases("#wizard:webpage")).toContain("pages");
+    for (const v of ["qr", "guest"]) assertContainsEqual(aliases("/mobile/checkin#qr"), v);
+    assert.ok(aliases("/mobile/checkin").includes("b1 checkin"));
+    assert.ok(aliases("/site/appearance").includes("church logo"));
+    assert.ok(aliases("#wizard:webpage").includes("pages"));
   });
 });

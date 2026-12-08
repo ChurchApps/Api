@@ -1,11 +1,13 @@
 import "reflect-metadata";
-
-jest.mock("../../db/index.js", () => ({ getDb: jest.fn() }));
-jest.mock("@churchapps/apihelper", () => ({ UniqueIdHelper: { shortId: () => "gen" } }));
-
+import assert from "node:assert/strict";
+import { describe, it, mock } from "node:test";
 import { RawNode, ValueNode, type RawBuilder } from "kysely";
-import { QuestionRepo } from "../QuestionRepo.js";
-import { getDb } from "../../db/index.js";
+
+const getDb = mock.fn((): unknown => undefined);
+mock.module("../../db/index.js", { exports: { getDb } });
+mock.module("@churchapps/apihelper", { exports: { UniqueIdHelper: { shortId: () => "gen" } } });
+
+const { QuestionRepo } = await import("../QuestionRepo.js");
 
 interface Row {
   id: string;
@@ -68,7 +70,7 @@ function fakeDb(rows: Row[]) {
     };
     return chain;
   };
-  (getDb as jest.Mock).mockReturnValue({ selectFrom: select, updateTable: update });
+  getDb.mock.mockImplementation(() => ({ selectFrom: select, updateTable: update }));
 }
 
 const order = (rows: Row[]) => rows.filter((r) => !r.removed).sort((a, b) => +a.sort - +b.sort).map((r) => r.id);
@@ -87,14 +89,14 @@ describe("QuestionRepo move (issue 1254)", () => {
     const rows = form();
     fakeDb(rows);
     await repo.moveQuestionUp("c1", "C");
-    expect(order(rows)).toEqual(["A", "C", "B"]);
+    assert.deepEqual(order(rows), ["A", "C", "B"]);
   });
 
   it("moves a question down past a gap in sort values", async () => {
     const rows = form();
     fakeDb(rows);
     await repo.moveQuestionDown("c1", "B");
-    expect(order(rows)).toEqual(["A", "C", "B"]);
+    assert.deepEqual(order(rows), ["A", "C", "B"]);
   });
 
   it("moves a question up and down on consecutive sort values", async () => {
@@ -102,15 +104,15 @@ describe("QuestionRepo move (issue 1254)", () => {
     rows[2].sort = 3;
     fakeDb(rows);
     await repo.moveQuestionUp("c1", "B");
-    expect(order(rows)).toEqual(["B", "A", "C"]);
+    assert.deepEqual(order(rows), ["B", "A", "C"]);
     await repo.moveQuestionDown("c1", "B");
-    expect(order(rows)).toEqual(["A", "B", "C"]);
+    assert.deepEqual(order(rows), ["A", "B", "C"]);
   });
 
   it("leaves the first question in place when moved up", async () => {
     const rows = form();
     fakeDb(rows);
     await repo.moveQuestionUp("c1", "A");
-    expect(order(rows)).toEqual(["A", "B", "C"]);
+    assert.deepEqual(order(rows), ["A", "B", "C"]);
   });
 });

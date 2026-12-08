@@ -1,18 +1,26 @@
 import "reflect-metadata";
-jest.mock("../MembershipBaseController", () => ({ MembershipBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } }));
-jest.mock("../../helpers/index", () => ({
-  Permissions: { groupMembers: { view: "gmView", edit: "gmEdit" }, groups: { edit: "groupsEdit" }, plans: { edit: "plansEdit" }, attendance: { view: "attView", edit: "attEdit" } },
-  UserChurchHelper: { createForGroupMember: jest.fn() }
-}));
-jest.mock("../../models/requests", () => ({}));
-jest.mock("../../../../shared/webhooks/index", () => ({ WebhookDispatcher: { emit: jest.fn() } }));
-jest.mock("@churchapps/apihelper", () => ({ ArrayHelper: { getAll: (): unknown[] => [], getIds: (): string[] => [] }, SlugHelper: { slugifyString: (s: string) => s } }));
-jest.mock("../../../../shared/infrastructure/KyselyPool", () => ({ KyselyPool: { getDb: jest.fn() } }));
-
-import { GroupMemberController } from "../GroupMemberController.js";
-import { GroupController } from "../GroupController.js";
+import assert from "node:assert/strict";
+import { describe, it, mock } from "node:test";
 import type express from "express";
-import { Group, GroupMember } from "../../models/index.js";
+import { assertCalledWithMatching, assertObjectContains } from "../../../../__tests__/assertHelpers.js";
+import type { Group, GroupMember } from "../../models/index.js";
+
+type AnyMock = ReturnType<typeof mock.fn>;
+
+mock.module("../MembershipBaseController.js", { exports: { MembershipBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } } });
+mock.module("../../helpers/index.js", {
+  exports: {
+    Permissions: { groupMembers: { view: "gmView", edit: "gmEdit" }, groups: { edit: "groupsEdit" }, plans: { edit: "plansEdit" }, attendance: { view: "attView", edit: "attEdit" } },
+    UserChurchHelper: { createForGroupMember: mock.fn() }
+  }
+});
+mock.module("../../models/requests.js", { exports: {} });
+mock.module("../../../../shared/webhooks/index.js", { exports: { WebhookDispatcher: { emit: mock.fn() } } });
+mock.module("@churchapps/apihelper", { exports: { ArrayHelper: { getAll: (): unknown[] => [], getIds: (): string[] => [] }, SlugHelper: { slugifyString: (s: string) => s } } });
+mock.module("../../../../shared/infrastructure/KyselyPool.js", { exports: { KyselyPool: { getDb: mock.fn() } } });
+
+const { GroupMemberController } = await import("../GroupMemberController.js");
+const { GroupController } = await import("../GroupController.js");
 
 interface ControllerOpts {
   group?: Group;
@@ -34,19 +42,19 @@ interface FakeUser {
 type ConvertAll = (_c: string, r: GroupMember[]) => GroupMember[];
 
 interface GmRepos {
-  group: { load: jest.Mock };
+  group: { load: AnyMock };
   groupMember: {
-    loadForGroup: jest.Mock;
-    loadPublicForGroup: jest.Mock;
-    loadLeadersForGroup: jest.Mock;
+    loadForGroup: AnyMock;
+    loadPublicForGroup: AnyMock;
+    loadLeadersForGroup: AnyMock;
     convertAllToBasicModel: ConvertAll;
     convertAllToPublicModel: ConvertAll;
     convertAllToModel: ConvertAll;
-    loadForPerson?: jest.Mock;
-    save?: jest.Mock;
+    loadForPerson?: AnyMock;
+    save?: AnyMock;
     convertToModel?: (_c: string, m: GroupMember) => GroupMember;
   };
-  groupMemberHistory?: { log: jest.Mock };
+  groupMemberHistory?: { log: AnyMock };
 }
 
 interface JsonOut { obj: { redirect?: string }; status: number }
@@ -56,11 +64,11 @@ const res = {} as express.Response;
 
 function gmController(opts: ControllerOpts = {}) {
   const repos: GmRepos = {
-    group: { load: jest.fn(async () => opts.group) },
+    group: { load: mock.fn(async () => opts.group) },
     groupMember: {
-      loadForGroup: jest.fn(async () => opts.members ?? []),
-      loadPublicForGroup: jest.fn(async () => opts.members ?? []),
-      loadLeadersForGroup: jest.fn(async () => opts.members ?? []),
+      loadForGroup: mock.fn(async () => opts.members ?? []),
+      loadPublicForGroup: mock.fn(async () => opts.members ?? []),
+      loadLeadersForGroup: mock.fn(async () => opts.members ?? []),
       convertAllToBasicModel: (_c: string, r: GroupMember[]) => r,
       convertAllToPublicModel: (_c: string, r: GroupMember[]) => r,
       convertAllToModel: (_c: string, r: GroupMember[]) => r
@@ -80,7 +88,7 @@ function gmController(opts: ControllerOpts = {}) {
 function grpController(opts: ControllerOpts = {}) {
   const repos = {
     group: {
-      load: jest.fn(async () => opts.group),
+      load: mock.fn(async () => opts.group),
       convertToModel: (_c: string, g: Group) => g
     }
   };
@@ -98,27 +106,27 @@ describe("Confidential group roster gating (getbasic)", () => {
   it("blocks a non-member non-staff caller (401)", async () => {
     const { controller, repos } = gmController({ group: { id: "g1", confidential: true }, groupIds: ["other"] });
     const result = (await controller.getbasic("g1", req, res)) as JsonOut;
-    expect(result.status).toBe(401);
-    expect(repos.groupMember.loadForGroup).not.toHaveBeenCalled();
+    assert.equal(result.status, 401);
+    assert.equal(repos.groupMember.loadForGroup.mock.callCount(), 0);
   });
 
   it("allows a member of the confidential group", async () => {
     const { controller, repos } = gmController({ group: { id: "g1", confidential: true }, groupIds: ["g1"], members: [{ personId: "p2" }] });
     const result = (await controller.getbasic("g1", req, res)) as JsonOut;
-    expect(repos.groupMember.loadForGroup).toHaveBeenCalled();
-    expect(result).toEqual([{ personId: "p2" }]);
+    assert.ok(repos.groupMember.loadForGroup.mock.callCount() > 0);
+    assert.deepEqual(result, [{ personId: "p2" }]);
   });
 
   it("allows staff with groupMembers.view", async () => {
     const { controller, repos } = gmController({ group: { id: "g1", confidential: true }, access: ["gmView"] });
     await controller.getbasic("g1", req, res);
-    expect(repos.groupMember.loadForGroup).toHaveBeenCalled();
+    assert.ok(repos.groupMember.loadForGroup.mock.callCount() > 0);
   });
 
   it("leaves non-confidential rosters open to any authed user", async () => {
     const { controller, repos } = gmController({ group: { id: "g1", confidential: false }, groupIds: ["other"] });
     await controller.getbasic("g1", req, res);
-    expect(repos.groupMember.loadForGroup).toHaveBeenCalled();
+    assert.ok(repos.groupMember.loadForGroup.mock.callCount() > 0);
   });
 });
 
@@ -126,14 +134,14 @@ describe("Confidential group excluded from anon roster endpoints", () => {
   it("getPublicMembers returns empty for a confidential group", async () => {
     const { controller, repos } = gmController({ group: { id: "g1", confidential: true }, members: [{ personId: "p2" }] });
     const result = await controller.getPublicMembers("c1", "g1", req, res);
-    expect(result).toEqual([]);
-    expect(repos.groupMember.loadPublicForGroup).not.toHaveBeenCalled();
+    assert.deepEqual(result, []);
+    assert.equal(repos.groupMember.loadPublicForGroup.mock.callCount(), 0);
   });
 
   it("getPublicLeaders returns empty for a confidential group", async () => {
     const { controller } = gmController({ group: { id: "g1", confidential: true }, members: [{ personId: "p2" }] });
     const result = await controller.getPublicLeaders("c1", "g1", req, res);
-    expect(result).toEqual([]);
+    assert.deepEqual(result, []);
   });
 });
 
@@ -141,29 +149,29 @@ describe("Confidential group excluded from public finder / by-id", () => {
   it("getPublic (anon by id) 404s a confidential group", async () => {
     const { controller } = grpController({ group: { id: "g1", confidential: true } });
     const result = (await controller.getPublic("c1", "g1", req, res)) as JsonOut;
-    expect(result.status).toBe(404);
+    assert.equal(result.status, 404);
   });
 
   it("getPublic still returns a normal group", async () => {
     const { controller } = grpController({ group: { id: "g1", confidential: false, name: "Youth" } });
     const result = (await controller.getPublic("c1", "g1", req, res)) as JsonOut;
-    expect(result).toMatchObject({ id: "g1", name: "Youth" });
+    assertObjectContains(result, { id: "g1", name: "Youth" });
   });
 
   it("authed by-id get still returns a confidential group for staff", async () => {
     const { controller } = grpController({ group: { id: "g1", confidential: true, name: "Care" } });
     const result = await controller.get("g1", req, res);
-    expect(result).toMatchObject({ id: "g1", name: "Care" });
+    assertObjectContains(result, { id: "g1", name: "Care" });
   });
 });
 
 describe("Self-join (/groupmembers/self)", () => {
   function joinController(group: Group, noPerson = false) {
     const { controller, repos } = gmController({ group });
-    repos.groupMember.loadForPerson = jest.fn(async (): Promise<GroupMember[]> => []);
-    repos.groupMember.save = jest.fn(async (m: GroupMember) => ({ ...m, id: "gm1" }));
+    repos.groupMember.loadForPerson = mock.fn(async (): Promise<GroupMember[]> => []);
+    repos.groupMember.save = mock.fn(async (m: GroupMember) => ({ ...m, id: "gm1" }));
     repos.groupMember.convertToModel = (_c: string, m: GroupMember) => m;
-    repos.groupMemberHistory = { log: jest.fn() };
+    repos.groupMemberHistory = { log: mock.fn() };
     if (noPerson) Object.assign(controller, { actionWrapper: (_req: express.Request, _res: express.Response, action: (user: FakeUser) => Promise<unknown>) => action({ churchId: "c1", personId: "", checkAccess: () => false }) });
     return { controller, repos };
   }
@@ -171,34 +179,34 @@ describe("Self-join (/groupmembers/self)", () => {
   it("refuses to self-join an open confidential group", async () => {
     const { controller, repos } = joinController({ id: "g1", confidential: true, joinPolicy: "open" });
     const result = (await controller.joinSelf({ body: { groupId: "g1" } } as express.Request, res)) as JsonOut;
-    expect(result.status).toBe(403);
-    expect(repos.groupMember.save).not.toHaveBeenCalled();
+    assert.equal(result.status, 403);
+    assert.equal(repos.groupMember.save.mock.callCount(), 0);
   });
 
   it("refuses a confidential group with no joinPolicy set", async () => {
     const { controller, repos } = joinController({ id: "g1", confidential: true });
     const result = (await controller.joinSelf({ body: { groupId: "g1" } } as express.Request, res)) as JsonOut;
-    expect(result.status).toBe(403);
-    expect(repos.groupMember.save).not.toHaveBeenCalled();
+    assert.equal(result.status, 403);
+    assert.equal(repos.groupMember.save.mock.callCount(), 0);
   });
 
   it("routes a confidential request-policy group to the request flow", async () => {
     const { controller } = joinController({ id: "g1", confidential: true, joinPolicy: "request" });
     const result = (await controller.joinSelf({ body: { groupId: "g1" } } as express.Request, res)) as JsonOut;
-    expect(result.status).toBe(409);
-    expect(result.obj.redirect).toBe("request");
+    assert.equal(result.status, 409);
+    assert.equal(result.obj.redirect, "request");
   });
 
   it("still lets a member join an ordinary open group", async () => {
     const { controller, repos } = joinController({ id: "g1", joinPolicy: "open" });
     await controller.joinSelf({ body: { groupId: "g1" } } as express.Request, res);
-    expect(repos.groupMember.save).toHaveBeenCalledWith(expect.objectContaining({ groupId: "g1", personId: "p1" }));
+    assertCalledWithMatching(repos.groupMember.save, { groupId: "g1", personId: "p1" });
   });
 
   it("refuses a caller with no person record", async () => {
     const { controller, repos } = joinController({ id: "g1", joinPolicy: "open" }, true);
     const result = (await controller.joinSelf({ body: { groupId: "g1" } } as express.Request, res)) as JsonOut;
-    expect(result.status).toBe(401);
-    expect(repos.groupMember.save).not.toHaveBeenCalled();
+    assert.equal(result.status, 401);
+    assert.equal(repos.groupMember.save.mock.callCount(), 0);
   });
 });

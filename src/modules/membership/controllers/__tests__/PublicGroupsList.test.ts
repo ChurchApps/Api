@@ -1,17 +1,23 @@
 import "reflect-metadata";
-jest.mock("../MembershipBaseController", () => ({ MembershipBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } }));
-jest.mock("../../helpers/index", () => ({
-  Permissions: { groupMembers: { view: "gmView", edit: "gmEdit" }, groups: { edit: "groupsEdit" }, plans: { edit: "plansEdit" } },
-  UserChurchHelper: { createForGroupMember: jest.fn() }
-}));
-jest.mock("../../models/requests", () => ({}));
-jest.mock("../../../../shared/webhooks/index", () => ({ WebhookDispatcher: { emit: jest.fn() } }));
-jest.mock("@churchapps/apihelper", () => ({ ArrayHelper: { getAll: (): unknown[] => [], getIds: (): string[] => [] }, SlugHelper: { slugifyString: (s: string) => s } }));
-jest.mock("../../../../shared/infrastructure/KyselyPool", () => ({ KyselyPool: { getDb: jest.fn() } }));
-
+import assert from "node:assert/strict";
+import { describe, it, mock } from "node:test";
+import { assertCalledWith } from "../../../../__tests__/assertHelpers.js";
 import type express from "express";
-import { GroupController } from "../GroupController.js";
-import { Group } from "../../models/index.js";
+import type { Group } from "../../models/index.js";
+
+mock.module("../MembershipBaseController.js", { exports: { MembershipBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } } });
+mock.module("../../helpers/index.js", {
+  exports: {
+    Permissions: { groupMembers: { view: "gmView", edit: "gmEdit" }, groups: { edit: "groupsEdit" }, plans: { edit: "plansEdit" } },
+    UserChurchHelper: { createForGroupMember: mock.fn() }
+  }
+});
+mock.module("../../models/requests.js", { exports: {} });
+mock.module("../../../../shared/webhooks/index.js", { exports: { WebhookDispatcher: { emit: mock.fn() } } });
+mock.module("@churchapps/apihelper", { exports: { ArrayHelper: { getAll: (): unknown[] => [], getIds: (): string[] => [] }, SlugHelper: { slugifyString: (s: string) => s } } });
+mock.module("../../../../shared/infrastructure/KyselyPool.js", { exports: { KyselyPool: { getDb: mock.fn() } } });
+
+const { GroupController } = await import("../GroupController.js");
 
 const req = {} as express.Request;
 const res = {} as express.Response;
@@ -27,8 +33,8 @@ const allGroups = [
 function grpController() {
   const repos = {
     group: {
-      loadAll: jest.fn(async () => allGroups),
-      loadByTag: jest.fn(async (_churchId: string, tag: string) => allGroups.filter((g) => (g.tags || "").indexOf(tag) > -1)),
+      loadAll: mock.fn(async () => allGroups),
+      loadByTag: mock.fn(async (_churchId: string, tag: string) => allGroups.filter((g) => (g.tags || "").indexOf(tag) > -1)),
       convertAllToModel: (_c: string, rows: typeof allGroups) => rows
     }
   };
@@ -45,24 +51,24 @@ describe("GroupController.getPublicList", () => {
   it("calls loadByTag with 'standard' instead of loadAll", async () => {
     const { controller, repos } = grpController();
     await controller.getPublicList("c1", req, res);
-    expect(repos.group.loadByTag).toHaveBeenCalledWith("c1", "standard");
-    expect(repos.group.loadAll).not.toHaveBeenCalled();
+    assertCalledWith(repos.group.loadByTag, "c1", "standard");
+    assert.equal(repos.group.loadAll.mock.callCount(), 0);
   });
 
   it("only returns standard-tagged groups, excluding team/ministry/untagged groups", async () => {
     const { controller } = grpController();
     const result = (await controller.getPublicList("c1", req, res)) as Group[];
     const ids = result.map((g) => g.id);
-    expect(ids).toContain("g1");
-    expect(ids).not.toContain("g2");
-    expect(ids).not.toContain("g3");
-    expect(ids).not.toContain("g4");
+    assert.ok(ids.includes("g1"));
+    assert.ok(!ids.includes("g2"));
+    assert.ok(!ids.includes("g3"));
+    assert.ok(!ids.includes("g4"));
   });
 
   it("still excludes confidential groups even when standard-tagged", async () => {
     const { controller } = grpController();
     const result = (await controller.getPublicList("c1", req, res)) as Group[];
     const ids = result.map((g) => g.id);
-    expect(ids).not.toContain("g5");
+    assert.ok(!ids.includes("g5"));
   });
 });

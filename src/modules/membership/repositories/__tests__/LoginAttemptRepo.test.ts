@@ -1,11 +1,14 @@
 import "reflect-metadata";
-jest.mock("../../db/index", () => ({ getDb: jest.fn() }));
-jest.mock("@churchapps/apihelper", () => ({ __esModule: true, UniqueIdHelper: { shortId: () => "la_gen" } }));
-
+import assert from "node:assert/strict";
+import { afterEach, describe, it, mock } from "node:test";
 import { Kysely, MysqlDialect } from "kysely";
 import type { CompiledQuery, MysqlPool } from "kysely";
-import { getDb } from "../../db/index.js";
-import { LoginAttemptRepo } from "../LoginAttemptRepo.js";
+
+const getDb = mock.fn((): unknown => undefined);
+mock.module("../../db/index.js", { exports: { getDb } });
+mock.module("@churchapps/apihelper", { exports: { UniqueIdHelper: { shortId: () => "la_gen" } } });
+
+const { LoginAttemptRepo } = await import("../LoginAttemptRepo.js");
 
 interface Call {
   method: string;
@@ -27,73 +30,73 @@ function recordingDb(opts: { executeTakeFirst?: unknown } = {}) {
 const whereCalls = (calls: Call[]) => calls.filter((c) => c.method === "where");
 
 describe("LoginAttemptRepo.loadCount", () => {
-  afterEach(() => jest.restoreAllMocks());
+  afterEach(() => mock.restoreAll());
 
   it("reads the counter for the key, ignoring rows older than the window", async () => {
     const { proxy, calls } = recordingDb({ executeTakeFirst: { attemptCount: 7 } });
-    (getDb as jest.Mock).mockReturnValue(proxy);
-    expect(await new LoginAttemptRepo().loadCount("account|a@b.c", 900)).toBe(7);
-    expect(calls.find((c) => c.method === "selectFrom")?.args[0]).toBe("loginAttempts");
+    getDb.mock.mockImplementation(() => (proxy));
+    assert.equal(await new LoginAttemptRepo().loadCount("account|a@b.c", 900), 7);
+    assert.equal(calls.find((c) => c.method === "selectFrom")?.args[0], "loginAttempts");
     const wheres = whereCalls(calls);
-    expect(wheres.some((c) => c.args[0] === "attemptKey" && c.args[2] === "account|a@b.c")).toBe(true);
-    expect(wheres.some((c) => c.args[0] === "windowStart" && c.args[1] === ">")).toBe(true);
+    assert.equal(wheres.some((c) => c.args[0] === "attemptKey" && c.args[2] === "account|a@b.c"), true);
+    assert.equal(wheres.some((c) => c.args[0] === "windowStart" && c.args[1] === ">"), true);
   });
 
   it("treats a missing row as zero attempts", async () => {
     const { proxy } = recordingDb({ executeTakeFirst: null });
-    (getDb as jest.Mock).mockReturnValue(proxy);
-    expect(await new LoginAttemptRepo().loadCount("ip|1.1.1.1", 900)).toBe(0);
+    getDb.mock.mockImplementation(() => (proxy));
+    assert.equal(await new LoginAttemptRepo().loadCount("ip|1.1.1.1", 900), 0);
   });
 });
 
 // The counter has to survive concurrent Lambda containers, so the increment must be a single
 // atomic upsert rather than a read-modify-write. Compile it and check the statement itself.
 describe("LoginAttemptRepo.increment", () => {
-  afterEach(() => jest.restoreAllMocks());
+  afterEach(() => mock.restoreAll());
 
   it("issues one upsert that rolls the window over when the row has expired", async () => {
     // Real MySQL compiler, no connection: capture the statement instead of running it.
     const mysql = new Kysely<never>({ dialect: new MysqlDialect({ pool: {} as MysqlPool }) });
     const executor = mysql.getExecutor();
     let compiled: CompiledQuery | null = null;
-    jest.spyOn(executor, "executeQuery").mockImplementation(async (query) => { compiled = query; return { rows: [] }; });
-    (getDb as jest.Mock).mockReturnValue({ getExecutor: () => executor });
+    mock.method(executor, "executeQuery", async (query: CompiledQuery) => { compiled = query; return { rows: [] }; });
+    getDb.mock.mockImplementation(() => ({ getExecutor: () => executor }));
 
     await new LoginAttemptRepo().increment("account|a@b.c", 900);
 
     const sqlText = compiled.sql.replace(/\s+/g, " ");
-    expect(sqlText).toContain("INSERT INTO loginAttempts (id, attemptKey, attemptCount, windowStart) VALUES (?, ?, 1, NOW())");
-    expect(sqlText).toContain("ON DUPLICATE KEY UPDATE");
-    expect(sqlText).toContain("attemptCount = IF(windowStart < DATE_SUB(NOW(), INTERVAL ? SECOND), 1, attemptCount + 1)");
-    expect(sqlText).toContain("windowStart = IF(windowStart < DATE_SUB(NOW(), INTERVAL ? SECOND), NOW(), windowStart)");
-    expect(compiled.parameters).toEqual(["la_gen", "account|a@b.c", 900, 900]);
+    assert.ok(sqlText.includes("INSERT INTO loginAttempts (id, attemptKey, attemptCount, windowStart) VALUES (?, ?, 1, NOW())"));
+    assert.ok(sqlText.includes("ON DUPLICATE KEY UPDATE"));
+    assert.ok(sqlText.includes("attemptCount = IF(windowStart < DATE_SUB(NOW(), INTERVAL ? SECOND), 1, attemptCount + 1)"));
+    assert.ok(sqlText.includes("windowStart = IF(windowStart < DATE_SUB(NOW(), INTERVAL ? SECOND), NOW(), windowStart)"));
+    assert.deepEqual(compiled.parameters, ["la_gen", "account|a@b.c", 900, 900]);
   });
 });
 
 describe("LoginAttemptRepo cleanup", () => {
-  afterEach(() => jest.restoreAllMocks());
+  afterEach(() => mock.restoreAll());
 
   it("clears the given keys", async () => {
     const { proxy, calls } = recordingDb();
-    (getDb as jest.Mock).mockReturnValue(proxy);
+    getDb.mock.mockImplementation(() => (proxy));
     await new LoginAttemptRepo().clear(["account|a@b.c", "ip|1.1.1.1"]);
-    expect(calls.find((c) => c.method === "deleteFrom")?.args[0]).toBe("loginAttempts");
-    expect(whereCalls(calls)[0].args[2]).toEqual(["account|a@b.c", "ip|1.1.1.1"]);
+    assert.equal(calls.find((c) => c.method === "deleteFrom")?.args[0], "loginAttempts");
+    assert.deepEqual(whereCalls(calls)[0].args[2], ["account|a@b.c", "ip|1.1.1.1"]);
   });
 
   it("does not issue a query for an empty key list", async () => {
     const { proxy, calls } = recordingDb();
-    (getDb as jest.Mock).mockReturnValue(proxy);
+    getDb.mock.mockImplementation(() => (proxy));
     await new LoginAttemptRepo().clear([]);
-    expect(calls).toEqual([]);
+    assert.deepEqual(calls, []);
   });
 
   it("deleteOld drops rows past the retention cutoff", async () => {
     const { proxy, calls } = recordingDb();
-    (getDb as jest.Mock).mockReturnValue(proxy);
+    getDb.mock.mockImplementation(() => (proxy));
     await new LoginAttemptRepo().deleteOld(1);
-    expect(calls.find((c) => c.method === "deleteFrom")?.args[0]).toBe("loginAttempts");
-    expect(whereCalls(calls)[0].args[0]).toBe("windowStart");
-    expect(whereCalls(calls)[0].args[1]).toBe("<");
+    assert.equal(calls.find((c) => c.method === "deleteFrom")?.args[0], "loginAttempts");
+    assert.equal(whereCalls(calls)[0].args[0], "windowStart");
+    assert.equal(whereCalls(calls)[0].args[1], "<");
   });
 });

@@ -1,26 +1,34 @@
 import "reflect-metadata";
-jest.mock("../MembershipBaseController", () => ({ MembershipBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } }));
-jest.mock("../../helpers/index", () => ({
+import assert from "node:assert/strict";
+import { afterEach, describe, it, mock } from "node:test";
+import { assertCalledWith, assertCalledWithMatching } from "../../../../__tests__/assertHelpers.js";
+
+const helpersMock = {
   Permissions: { settings: { edit: "settingsEdit" }, server: { admin: "serverAdmin" } },
   UniqueIdHelper: { shortId: () => "short", secret: () => "a".repeat(64) },
-  UserHelper: { loadExpandedPermissions: jest.fn(async () => []) },
-  PublicPersonRateLimiter: { allow: jest.fn(async () => true) },
+  UserHelper: { loadExpandedPermissions: mock.fn(async () => []) },
+  PublicPersonRateLimiter: { allow: mock.fn(async () => true) },
   LoginRateLimiter: { getClientIp: () => "127.0.0.1" }
-}));
-jest.mock("../../auth/index", () => ({ AuthenticatedUser: { getCombinedApiJwt: jest.fn() } }));
-jest.mock("../../models/index", () => ({}));
-jest.mock("../../repositories/index", () => ({
-  OAuthDeviceCodeRepo: { generateDeviceCode: () => "dc", generateUserCode: () => "uc" },
-  OAuthRelaySessionRepo: { generateSessionCode: () => "sc" }
-}));
-jest.mock("../../../../shared/helpers/Environment.js", () => ({ Environment: { membershipApi: "https://api.example", b1AdminRoot: "https://admin.example", oauthAccessTokenSeconds: 10 } }));
-jest.mock("../../../../shared/auth/Scopes.js", () => ({ parseScopes: () => [], listAllScopes: () => ["people:read"] }));
-jest.mock("../../helpers/OAuthConnectionHelper.js", () => ({ toConnections: (rows: unknown) => rows }));
+};
+const authMock = { AuthenticatedUser: { getCombinedApiJwt: mock.fn((..._args: unknown[]): unknown => undefined) } };
+mock.module("../MembershipBaseController.js", { exports: { MembershipBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } } });
+mock.module("../../helpers/index.js", { exports: helpersMock });
+mock.module("../../auth/index.js", { exports: authMock });
+mock.module("../../models/index.js", { exports: {} });
+mock.module("../../repositories/index.js", {
+  exports: {
+    OAuthDeviceCodeRepo: { generateDeviceCode: () => "dc", generateUserCode: () => "uc" },
+    OAuthRelaySessionRepo: { generateSessionCode: () => "sc" }
+  }
+});
+mock.module("../../../../shared/helpers/Environment.js", { exports: { Environment: { membershipApi: "https://api.example", b1AdminRoot: "https://admin.example", oauthAccessTokenSeconds: 10 } } });
+mock.module("../../../../shared/auth/Scopes.js", { exports: { parseScopes: () => [], listAllScopes: () => ["people:read"] } });
+mock.module("../../helpers/OAuthConnectionHelper.js", { exports: { toConnections: (rows: unknown) => rows } });
 
-import express from "express";
+import type express from "express";
 import type { AuthenticatedUser } from "@churchapps/apihelper";
-import { OAuthController } from "../OAuthController.js";
 import type { OAuthClient, OAuthCode, OAuthDeviceCode, OAuthRelaySession, OAuthToken } from "../../models/index.js";
+const { OAuthController } = await import("../OAuthController.js");
 
 type JsonOut = { obj: Record<string, unknown> & { refresh_token?: string }; status: number };
 // Client rows come back from MySQL with selfRegistered as a tinyint.
@@ -33,9 +41,9 @@ const authed = (au: Partial<AuthenticatedUser>) => (_req: express.Request, _res:
 function oauthController(opts: { session?: OAuthRelaySession } = {}) {
   const repos = {
     oAuthRelaySession: {
-      loadBySessionCode: jest.fn(async () => opts.session ?? null),
-      save: jest.fn(async (s: OAuthRelaySession) => s),
-      delete: jest.fn()
+      loadBySessionCode: mock.fn(async () => opts.session ?? null),
+      save: mock.fn(async (s: OAuthRelaySession) => s),
+      delete: mock.fn()
     }
   };
   const controller = new OAuthController();
@@ -50,9 +58,10 @@ function oauthController(opts: { session?: OAuthRelaySession } = {}) {
 function htmlRes() {
   let body = "";
   const res = {} as express.Response;
-  res.setHeader = jest.fn();
-  res.send = jest.fn((html: string) => { body = html; return res; });
-  return { res, getBody: () => body };
+  const setHeader = mock.fn();
+  res.setHeader = setHeader as unknown as express.Response["setHeader"];
+  res.send = mock.fn((html: string) => { body = html; return res; }) as unknown as express.Response["send"];
+  return { res, setHeader, getBody: () => body };
 }
 
 describe("OAuthController.createRelaySession", () => {
@@ -61,43 +70,43 @@ describe("OAuthController.createRelaySession", () => {
   it("stores an optional PKCE S256 challenge on the relay redirect and returns the clean URI", async () => {
     const { controller, repos } = oauthController();
     const result = await controller.createRelaySession(req({ body: { provider: "onedrive", codeChallenge: challenge } }), res) as JsonOut;
-    expect(repos.oAuthRelaySession.save).toHaveBeenCalledWith(expect.objectContaining({
+    assertCalledWithMatching(repos.oAuthRelaySession.save, {
       provider: "onedrive",
       redirectUri: `https://api.example/oauth/relay/callback\n${challenge}`,
       status: "pending"
-    }));
-    expect(result.obj.redirectUri).toBe("https://api.example/oauth/relay/callback");
+    });
+    assert.equal(result.obj.redirectUri, "https://api.example/oauth/relay/callback");
   });
 
   it("rejects a challenge that is not S256 and does not create a session", async () => {
     const { controller, repos } = oauthController();
     const result = await controller.createRelaySession(req({ body: { provider: "onedrive", codeChallenge: "not-a-challenge" } }), res) as JsonOut;
-    expect(result.status).toBe(400);
-    expect(result.obj.error).toBe("invalid_request");
-    expect(repos.oAuthRelaySession.save).not.toHaveBeenCalled();
+    assert.equal(result.status, 400);
+    assert.equal(result.obj.error, "invalid_request");
+    assert.equal(repos.oAuthRelaySession.save.mock.callCount(), 0);
   });
 });
 
 describe("OAuthController.relayCallback", () => {
   it("does not return a script-shaped error query raw in HTML", async () => {
     const { controller } = oauthController();
-    const { res, getBody } = htmlRes();
+    const { res, setHeader, getBody } = htmlRes();
     const payload = "<script>alert(1)</script>";
     await controller.relayCallback(req({ query: { error: payload } }), res);
     const html = getBody();
-    expect(res.setHeader).toHaveBeenCalledWith("Content-Type", "text/html");
-    expect(html).not.toContain(payload);
-    expect(html).not.toContain("<script>");
-    expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
-    expect(html).toContain("Authorization Error");
+    assertCalledWith(setHeader, "Content-Type", "text/html");
+    assert.ok(!html.includes(payload));
+    assert.ok(!html.includes("<script>"));
+    assert.ok(html.includes("&lt;script&gt;alert(1)&lt;/script&gt;"));
+    assert.ok(html.includes("Authorization Error"));
   });
 
   it("still shows a provider error code after escaping", async () => {
     const { controller } = oauthController();
     const { res, getBody } = htmlRes();
     await controller.relayCallback(req({ query: { error: "access_denied" } }), res);
-    expect(getBody()).toContain("access_denied");
-    expect(getBody()).toContain("Authorization Error");
+    assert.ok(getBody().includes("access_denied"));
+    assert.ok(getBody().includes("Authorization Error"));
   });
 
   it("completes a real relay callback and shows the success page", async () => {
@@ -105,21 +114,21 @@ describe("OAuthController.relayCallback", () => {
     const { controller, repos } = oauthController({ session });
     const { res, getBody } = htmlRes();
     await controller.relayCallback(req({ query: { code: "auth-code", state: "abc" } }), res);
-    expect(repos.oAuthRelaySession.save).toHaveBeenCalledWith(expect.objectContaining({ authCode: "auth-code", status: "completed" }));
-    expect(getBody()).toContain("Success!");
-    expect(getBody()).toContain("Authorization complete");
-    expect(getBody()).not.toContain("<script>");
+    assertCalledWithMatching(repos.oAuthRelaySession.save, { authCode: "auth-code", status: "completed" });
+    assert.ok(getBody().includes("Success!"));
+    assert.ok(getBody().includes("Authorization complete"));
+    assert.ok(!getBody().includes("<script>"));
   });
 });
 
 describe("OAuthController access token TTL", () => {
   it("device grant expires_in matches Environment.oauthAccessTokenSeconds", async () => {
-    const { AuthenticatedUser } = jest.requireMock("../../auth/index");
-    AuthenticatedUser.getCombinedApiJwt.mockReturnValue("jwt");
+    const { AuthenticatedUser } = authMock;
+    AuthenticatedUser.getCombinedApiJwt.mock.mockImplementation(() => "jwt");
 
     const repos = {
       oAuthDeviceCode: {
-        loadByDeviceCode: jest.fn(async () => ({
+        loadByDeviceCode: mock.fn(async () => ({
           id: "d1",
           clientId: "c1",
           status: "approved",
@@ -128,14 +137,14 @@ describe("OAuthController access token TTL", () => {
           planTypeId: "pt1",
           expiresAt: new Date(Date.now() + 60_000)
         })),
-        delete: jest.fn()
+        delete: mock.fn()
       },
-      userChurch: { load: jest.fn(async () => ({ id: "uc1", userId: "u1", churchId: "ch1", personId: "p1" })) },
-      user: { load: jest.fn(async () => ({ id: "u1", email: "a@b.c" })) },
-      church: { loadById: jest.fn(async () => ({ id: "ch1", churchName: "Demo", subDomain: "demo" })) },
-      person: { loadByIdsOnly: jest.fn(async () => [{ membershipStatus: "Member" }]) },
-      groupMember: { loadForPeople: jest.fn(async () => []) },
-      oAuthToken: { save: jest.fn(async (t: OAuthToken) => t) }
+      userChurch: { load: mock.fn(async () => ({ id: "uc1", userId: "u1", churchId: "ch1", personId: "p1" })) },
+      user: { load: mock.fn(async () => ({ id: "u1", email: "a@b.c" })) },
+      church: { loadById: mock.fn(async () => ({ id: "ch1", churchName: "Demo", subDomain: "demo" })) },
+      person: { loadByIdsOnly: mock.fn(async () => [{ membershipStatus: "Member" }]) },
+      groupMember: { loadForPeople: mock.fn(async () => []) },
+      oAuthToken: { save: mock.fn(async (t: OAuthToken) => t) }
     };
     const controller = new OAuthController();
     let payload: Record<string, unknown>;
@@ -147,9 +156,11 @@ describe("OAuthController access token TTL", () => {
 
     await controller.token(req({ body: { grant_type: "urn:ietf:params:oauth:grant-type:device_code", device_code: "dc", client_id: "c1" } }), res);
 
-    expect(payload.expires_in).toBe(10);
-    expect(payload.plan_type_id).toBe("pt1");
-    expect(AuthenticatedUser.getCombinedApiJwt).toHaveBeenCalledWith(expect.anything(), expect.anything(), 10, expect.anything());
+    assert.equal(payload.expires_in, 10);
+    assert.equal(payload.plan_type_id, "pt1");
+    // toHaveBeenCalledWith(expect.anything(), expect.anything(), 10, expect.anything())
+    const isAnything = (v: unknown) => v !== null && v !== undefined;
+    assert.ok(AuthenticatedUser.getCombinedApiJwt.mock.calls.some(c => c.arguments.length === 4 && isAnything(c.arguments[0]) && isAnything(c.arguments[1]) && c.arguments[2] === 10 && isAnything(c.arguments[3])));
   });
 });
 
@@ -159,14 +170,14 @@ describe("OAuthController relay + device code hardening", () => {
     const { controller, repos } = oauthController({ session });
     const { res, getBody } = htmlRes();
     await controller.relayCallback(req({ query: { code: "attacker-code", state: "abc" } }), res);
-    expect(repos.oAuthRelaySession.save).not.toHaveBeenCalled();
-    expect(getBody()).not.toContain("Success!");
+    assert.equal(repos.oAuthRelaySession.save.mock.callCount(), 0);
+    assert.ok(!getBody().includes("Success!"));
   });
 
   function deviceController(dc: OAuthDeviceCode) {
     const repos = {
-      oAuthDeviceCode: { loadByUserCode: jest.fn(async () => dc), save: jest.fn() },
-      userChurch: { loadByUserId: jest.fn(async () => ({ id: "uc1" })) }
+      oAuthDeviceCode: { loadByUserCode: mock.fn(async () => dc), save: mock.fn() },
+      userChurch: { loadByUserId: mock.fn(async () => ({ id: "uc1" })) }
     };
     const controller = new OAuthController();
     Object.assign(controller, {
@@ -180,21 +191,21 @@ describe("OAuthController relay + device code hardening", () => {
   it("refuses to approve an expired device code", async () => {
     const { controller, repos } = deviceController({ id: "d1", status: "pending", expiresAt: new Date(Date.now() - 1000) });
     const result = await controller.approveDevice(req({ body: { user_code: "ABCD", church_id: "c1" } }), res) as JsonOut;
-    expect(result.status).toBe(400);
-    expect(repos.oAuthDeviceCode.save).not.toHaveBeenCalled();
+    assert.equal(result.status, 400);
+    assert.equal(repos.oAuthDeviceCode.save.mock.callCount(), 0);
   });
 
   it("approves a live device code", async () => {
     const { controller, repos } = deviceController({ id: "d1", status: "pending", expiresAt: new Date(Date.now() + 60000) });
     await controller.approveDevice(req({ body: { user_code: "ABCD", church_id: "c1" } }), res);
-    expect(repos.oAuthDeviceCode.save).toHaveBeenCalledWith(expect.objectContaining({ status: "approved", userChurchId: "uc1" }));
+    assertCalledWithMatching(repos.oAuthDeviceCode.save, { status: "approved", userChurchId: "uc1" });
   });
 
   it("ignores deny on an expired device code", async () => {
     const { controller, repos } = deviceController({ id: "d1", status: "pending", expiresAt: new Date(Date.now() - 1000) });
     const result = await controller.denyDevice(req({ body: { user_code: "ABCD" } }), res) as JsonOut;
-    expect(result.status).toBe(400);
-    expect(repos.oAuthDeviceCode.save).not.toHaveBeenCalled();
+    assert.equal(result.status, 400);
+    assert.equal(repos.oAuthDeviceCode.save.mock.callCount(), 0);
   });
 });
 
@@ -208,25 +219,25 @@ describe("OAuthController MCP connector sign-in (DCR + PKCE)", () => {
   function mcpController(opts: { client?: ClientRow; code?: OAuthCode } = {}) {
     const repos = {
       oAuthClient: {
-        loadByClientId: jest.fn(async () => opts.client ?? publicClient),
-        loadByClientIdAndSecret: jest.fn(async () => null),
-        save: jest.fn(async (c: OAuthClient) => ({ ...c, id: "new" }))
+        loadByClientId: mock.fn(async () => opts.client ?? publicClient),
+        loadByClientIdAndSecret: mock.fn(async () => null),
+        save: mock.fn(async (c: OAuthClient) => ({ ...c, id: "new" }))
       },
       oAuthCode: {
-        save: jest.fn(async (c: OAuthCode) => c),
-        loadByCode: jest.fn(async () => opts.code ?? null),
-        consume: jest.fn(async () => true),
-        delete: jest.fn()
+        save: mock.fn(async (c: OAuthCode) => c),
+        loadByCode: mock.fn(async () => opts.code ?? null),
+        consume: mock.fn(async (_id: string) => true),
+        delete: mock.fn()
       },
       userChurch: {
-        loadByUserId: jest.fn(async () => ({ id: "uc1" })),
-        load: jest.fn(async () => ({ id: "uc1", userId: "u1", churchId: "ch1", personId: "p1" }))
+        loadByUserId: mock.fn(async () => ({ id: "uc1" })),
+        load: mock.fn(async () => ({ id: "uc1", userId: "u1", churchId: "ch1", personId: "p1" }))
       },
-      user: { load: jest.fn(async () => ({ id: "u1", email: "a@b.c" })) },
-      church: { loadById: jest.fn(async () => ({ id: "ch1", name: "Grace", subDomain: "grace" })) },
-      person: { loadByIdsOnly: jest.fn(async () => [{ membershipStatus: "Member" }]) },
-      groupMember: { loadForPeople: jest.fn(async () => []) },
-      oAuthToken: { save: jest.fn(async (t: OAuthToken) => t) }
+      user: { load: mock.fn(async () => ({ id: "u1", email: "a@b.c" })) },
+      church: { loadById: mock.fn(async () => ({ id: "ch1", name: "Grace", subDomain: "grace" })) },
+      person: { loadByIdsOnly: mock.fn(async () => [{ membershipStatus: "Member" }]) },
+      groupMember: { loadForPeople: mock.fn(async () => []) },
+      oAuthToken: { save: mock.fn(async (t: OAuthToken) => t) }
     };
     const controller = new OAuthController();
     Object.assign(controller, {
@@ -241,63 +252,65 @@ describe("OAuthController MCP connector sign-in (DCR + PKCE)", () => {
   it("lets a public client register itself with https and loopback redirect URIs and issues no secret", async () => {
     const { controller, repos } = mcpController();
     const result = await controller.register(req({ body: { client_name: "Claude", redirect_uris: [claudeCallback, "http://localhost:33418/callback"], token_endpoint_auth_method: "client_secret_post" } }), res) as JsonOut;
-    expect(result.status).toBe(201);
-    expect(result.obj.client_id).toBe("short");
-    expect(result.obj.client_secret).toBeUndefined();
-    expect(result.obj.token_endpoint_auth_method).toBe("none");
-    expect(result.obj.redirect_uris).toEqual([claudeCallback, "http://localhost:33418/callback"]);
-    expect(repos.oAuthClient.save).toHaveBeenCalledWith(expect.objectContaining({ clientId: "short", name: "Claude", selfRegistered: true, clientSecret: null }));
+    assert.equal(result.status, 201);
+    assert.equal(result.obj.client_id, "short");
+    assert.equal(result.obj.client_secret, undefined);
+    assert.equal(result.obj.token_endpoint_auth_method, "none");
+    assert.deepEqual(result.obj.redirect_uris, [claudeCallback, "http://localhost:33418/callback"]);
+    assertCalledWithMatching(repos.oAuthClient.save, { clientId: "short", name: "Claude", selfRegistered: true, clientSecret: null });
   });
 
-  it.each([["http://evil.example/callback"], ["javascript:alert(1)"], ["https://claude.ai/cb#frag"]])("refuses to register redirect URI %s", async (uri) => {
-    const { controller, repos } = mcpController();
-    const result = await controller.register(req({ body: { client_name: "X", redirect_uris: [uri] } }), res) as JsonOut;
-    expect(result.status).toBe(400);
-    expect(result.obj.error).toBe("invalid_redirect_uri");
-    expect(repos.oAuthClient.save).not.toHaveBeenCalled();
-  });
+  for (const [uri] of [["http://evil.example/callback"], ["javascript:alert(1)"], ["https://claude.ai/cb#frag"]]) {
+    it(`refuses to register redirect URI ${uri}`, async () => {
+      const { controller, repos } = mcpController();
+      const result = await controller.register(req({ body: { client_name: "X", redirect_uris: [uri] } }), res) as JsonOut;
+      assert.equal(result.status, 400);
+      assert.equal(result.obj.error, "invalid_redirect_uri");
+      assert.equal(repos.oAuthClient.save.mock.callCount(), 0);
+    });
+  }
 
   it("stores the S256 code challenge with the authorization code", async () => {
     const { controller, repos } = mcpController();
     const result = await controller.authorize(req({ body: { client_id: "pub1", redirect_uri: claudeCallback, response_type: "code", scope: "people:read", code_challenge: challenge, code_challenge_method: "S256" } }), res) as JsonOut;
-    expect(result.obj.code).toBeTruthy();
-    expect(repos.oAuthCode.save).toHaveBeenCalledWith(expect.objectContaining({ codeChallenge: challenge, codeChallengeMethod: "S256", userChurchId: "uc1" }));
+    assert.ok(result.obj.code);
+    assertCalledWithMatching(repos.oAuthCode.save, { codeChallenge: challenge, codeChallengeMethod: "S256", userChurchId: "uc1" });
   });
 
   it("requires a code challenge from a client that has no secret", async () => {
     const { controller, repos } = mcpController();
     const result = await controller.authorize(req({ body: { client_id: "pub1", redirect_uri: claudeCallback, response_type: "code", scope: "people:read" } }), res) as JsonOut;
-    expect(result.status).toBe(400);
-    expect(result.obj.error).toBe("invalid_request");
-    expect(repos.oAuthCode.save).not.toHaveBeenCalled();
+    assert.equal(result.status, 400);
+    assert.equal(result.obj.error, "invalid_request");
+    assert.equal(repos.oAuthCode.save.mock.callCount(), 0);
   });
 
   it("rejects a redirect URI that is only a prefix of a registered one", async () => {
     const { controller, repos } = mcpController();
     const result = await controller.authorize(req({ body: { client_id: "pub1", redirect_uri: "https://claude.ai/api", response_type: "code", scope: "", code_challenge: challenge, code_challenge_method: "S256" } }), res) as JsonOut;
-    expect(result.obj.error).toBe("invalid_redirect_uri");
-    expect(repos.oAuthCode.save).not.toHaveBeenCalled();
+    assert.equal(result.obj.error, "invalid_redirect_uri");
+    assert.equal(repos.oAuthCode.save.mock.callCount(), 0);
   });
 
   it("exchanges a code for tokens with the matching code_verifier and no secret, form-encoded", async () => {
-    const { AuthenticatedUser } = jest.requireMock("../../auth/index");
-    AuthenticatedUser.getCombinedApiJwt.mockReturnValue("jwt");
+    const { AuthenticatedUser } = authMock;
+    AuthenticatedUser.getCombinedApiJwt.mock.mockImplementation(() => "jwt");
     const code: OAuthCode = { id: "code1", code: "c0de", clientId: "pub1", userChurchId: "uc1", redirectUri: claudeCallback, scopes: "people:read", codeChallenge: challenge, codeChallengeMethod: "S256", expiresAt: new Date(Date.now() + 60000) };
     const { controller, repos } = mcpController({ code });
     const body = new URLSearchParams({ grant_type: "authorization_code", code: "c0de", client_id: "pub1", redirect_uri: claudeCallback, code_verifier: verifier, resource: "https://api.example/mcp" }).toString();
     const result = await controller.token(req({ body }), res) as JsonOut;
-    expect(result.obj.access_token).toBe("jwt");
-    expect(result.obj.refresh_token).toBeTruthy();
-    expect(repos.oAuthCode.consume).toHaveBeenCalledWith("code1");
+    assert.equal(result.obj.access_token, "jwt");
+    assert.ok(result.obj.refresh_token);
+    assertCalledWith(repos.oAuthCode.consume, "code1");
   });
 
   it("refuses the exchange when the code_verifier does not match", async () => {
     const code: OAuthCode = { id: "code1", code: "c0de", clientId: "pub1", userChurchId: "uc1", redirectUri: claudeCallback, scopes: "people:read", codeChallenge: challenge, codeChallengeMethod: "S256", expiresAt: new Date(Date.now() + 60000) };
     const { controller, repos } = mcpController({ code });
     const result = await controller.token(req({ body: { grant_type: "authorization_code", code: "c0de", client_id: "pub1", code_verifier: "x".repeat(43) } }), res) as JsonOut;
-    expect(result.status).toBe(400);
-    expect(result.obj.error).toBe("invalid_grant");
-    expect(repos.oAuthCode.consume).not.toHaveBeenCalled();
+    assert.equal(result.status, 400);
+    assert.equal(result.obj.error, "invalid_grant");
+    assert.equal(repos.oAuthCode.consume.mock.callCount(), 0);
   });
 });
 
@@ -306,27 +319,27 @@ describe("OAuthController refresh rotation grace window (#1024)", () => {
   let seq = 0;
 
   function refreshController(rows: OAuthToken[]) {
-    const helpers = jest.requireMock("../../helpers/index");
+    const helpers = helpersMock;
     helpers.UniqueIdHelper.secret = () => "rt" + (++seq);
-    const { AuthenticatedUser } = jest.requireMock("../../auth/index");
-    AuthenticatedUser.getCombinedApiJwt.mockReturnValue("jwt");
+    const { AuthenticatedUser } = authMock;
+    AuthenticatedUser.getCombinedApiJwt.mock.mockImplementation(() => "jwt");
     const repos = {
-      oAuthClient: { loadByClientIdAndSecret: jest.fn(async () => ({ clientId: "fp", name: "FreePlay", clientSecret: "s" })), loadByClientId: jest.fn(async () => null) },
-      userChurch: { load: jest.fn(async () => ({ id: "uc1", userId: "u1", churchId: "ch1", personId: "p1" })) },
-      user: { load: jest.fn(async () => ({ id: "u1", email: "a@b.c" })) },
-      church: { loadById: jest.fn(async () => ({ id: "ch1", name: "Grace", subDomain: "grace" })) },
-      person: { loadByIdsOnly: jest.fn(async () => [{ membershipStatus: "Member" }]) },
-      groupMember: { loadForPeople: jest.fn(async () => []) },
+      oAuthClient: { loadByClientIdAndSecret: mock.fn(async () => ({ clientId: "fp", name: "FreePlay", clientSecret: "s" })), loadByClientId: mock.fn(async () => null) },
+      userChurch: { load: mock.fn(async () => ({ id: "uc1", userId: "u1", churchId: "ch1", personId: "p1" })) },
+      user: { load: mock.fn(async () => ({ id: "u1", email: "a@b.c" })) },
+      church: { loadById: mock.fn(async () => ({ id: "ch1", name: "Grace", subDomain: "grace" })) },
+      person: { loadByIdsOnly: mock.fn(async () => [{ membershipStatus: "Member" }]) },
+      groupMember: { loadForPeople: mock.fn(async () => []) },
       oAuthToken: {
-        loadByRefreshToken: jest.fn(async (rt: string) => rows.find((r) => r.refreshToken === rt) ?? null),
-        load: jest.fn(async (id: string) => rows.find((r) => r.id === id) ?? null),
-        save: jest.fn(async (t: OAuthToken) => {
+        loadByRefreshToken: mock.fn(async (rt: string) => rows.find((r) => r.refreshToken === rt) ?? null),
+        load: mock.fn(async (id: string) => rows.find((r) => r.id === id) ?? null),
+        save: mock.fn(async (t: OAuthToken) => {
           if (!t.id) { t.id = "tok" + (++seq); rows.push({ ...t }); return t; }
           const i = rows.findIndex((r) => r.id === t.id);
           rows[i] = { ...t };
           return t;
         }),
-        delete: jest.fn(async (id: string) => { const i = rows.findIndex((r) => r.id === id); if (i >= 0) rows.splice(i, 1); })
+        delete: mock.fn(async (id: string) => { const i = rows.findIndex((r) => r.id === id); if (i >= 0) rows.splice(i, 1); })
       }
     };
     const controller = new OAuthController();
@@ -341,18 +354,18 @@ describe("OAuthController refresh rotation grace window (#1024)", () => {
 
   const tvToken = (): OAuthToken => ({ id: "tv0", clientId: "fp", userChurchId: "uc1", refreshToken: "old", scopes: "plans", planTypeId: "pt1", expiresAt: new Date(Date.now() + 80 * DAY) });
 
-  afterEach(() => jest.useRealTimers());
+  afterEach(() => mock.timers.reset());
 
   it("keeps the old refresh token for a short grace window instead of deleting it", async () => {
     const rows = [tvToken()];
     const { refresh } = refreshController(rows);
     const result = await refresh("old");
-    expect(result.status).toBe(200);
-    expect(result.obj.refresh_token).not.toBe("old");
+    assert.equal(result.status, 200);
+    assert.notEqual(result.obj.refresh_token, "old");
     const old = rows.find((r) => r.id === "tv0");
-    expect(old).toBeTruthy();
-    expect(old.replacedById).toBe(rows.find((r) => r.refreshToken === result.obj.refresh_token).id);
-    expect(new Date(old.expiresAt).getTime()).toBeLessThanOrEqual(Date.now() + 7 * DAY + 1000);
+    assert.ok(old);
+    assert.equal(old.replacedById, rows.find((r) => r.refreshToken === result.obj.refresh_token).id);
+    assert.ok(new Date(old.expiresAt).getTime() <= Date.now() + 7 * DAY + 1000);
   });
 
   it("lets a TV that missed the rotation reply refresh again with its old token and keeps the plan type", async () => {
@@ -360,14 +373,14 @@ describe("OAuthController refresh rotation grace window (#1024)", () => {
     const { refresh } = refreshController(rows);
     const lost = await refresh("old");
     const retry = await refresh("old");
-    expect(retry.status).toBe(200);
-    expect(retry.obj.plan_type_id).toBe("pt1");
-    expect(retry.obj.refresh_token).not.toBe(lost.obj.refresh_token);
+    assert.equal(retry.status, 200);
+    assert.equal(retry.obj.plan_type_id, "pt1");
+    assert.notEqual(retry.obj.refresh_token, lost.obj.refresh_token);
     // The reply that never arrived does not linger as a second live connection.
-    expect(rows.find((r) => r.refreshToken === lost.obj.refresh_token)).toBeUndefined();
-    expect(rows.filter((r) => !r.replacedById)).toHaveLength(1);
+    assert.equal(rows.find((r) => r.refreshToken === lost.obj.refresh_token), undefined);
+    assert.equal(rows.filter((r) => !r.replacedById).length, 1);
     const next = await refresh(retry.obj.refresh_token);
-    expect(next.status).toBe(200);
+    assert.equal(next.status, 200);
   });
 
   it("refuses the old token once the token that replaced it has been used", async () => {
@@ -376,24 +389,24 @@ describe("OAuthController refresh rotation grace window (#1024)", () => {
     const first = await refresh("old");
     await refresh(first.obj.refresh_token);
     const replay = await refresh("old");
-    expect(replay.status).toBe(400);
-    expect(replay.obj.error).toBe("invalid_grant");
+    assert.equal(replay.status, 400);
+    assert.equal(replay.obj.error, "invalid_grant");
   });
 
   it("refuses the old token after the grace window", async () => {
     const rows = [tvToken()];
     const { refresh } = refreshController(rows);
     await refresh("old");
-    jest.useFakeTimers({ now: Date.now() + 8 * DAY });
+    mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval", "setImmediate"], now: Date.now() + 8 * DAY });
     const late = await refresh("old");
-    expect(late.status).toBe(400);
-    expect(late.obj.error).toBe("invalid_grant");
+    assert.equal(late.status, 400);
+    assert.equal(late.obj.error, "invalid_grant");
   });
 
   it("revokes the rotated tokens along with the connection", async () => {
     const repos = {
-      oAuthToken: { load: jest.fn(async () => ({ id: "tok2", userChurchId: "uc1" })), delete: jest.fn(), deleteWithPredecessors: jest.fn() },
-      userChurch: { loadByUserId: jest.fn(async () => ({ id: "uc1" })) }
+      oAuthToken: { load: mock.fn(async () => ({ id: "tok2", userChurchId: "uc1" })), delete: mock.fn(), deleteWithPredecessors: mock.fn((_id: string) => undefined) },
+      userChurch: { loadByUserId: mock.fn(async () => ({ id: "uc1" })) }
     };
     const controller = new OAuthController();
     Object.assign(controller, {
@@ -402,24 +415,24 @@ describe("OAuthController refresh rotation grace window (#1024)", () => {
       json: (obj: unknown, status: number = 200) => ({ obj, status })
     });
     const result = await controller.deleteConnection("tok2", req({}), res) as JsonOut;
-    expect(result.status).toBe(200);
-    expect(repos.oAuthToken.deleteWithPredecessors).toHaveBeenCalledWith("tok2");
+    assert.equal(result.status, 200);
+    assertCalledWith(repos.oAuthToken.deleteWithPredecessors, "tok2");
   });
 
   it("still refuses a refresh token past its own expiry", async () => {
     const rows = [{ ...tvToken(), expiresAt: new Date(Date.now() - DAY) }];
     const { refresh } = refreshController(rows);
     const result = await refresh("old");
-    expect(result.status).toBe(400);
-    expect(result.obj.error).toBe("invalid_grant");
+    assert.equal(result.status, 400);
+    assert.equal(result.obj.error, "invalid_grant");
   });
 });
 
 describe("OAuthController device authorization client check", () => {
   function deviceAuthController(client: ClientRow) {
     const repos = {
-      oAuthClient: { loadByClientId: jest.fn(async () => client) },
-      oAuthDeviceCode: { save: jest.fn(async (d: OAuthDeviceCode) => d) }
+      oAuthClient: { loadByClientId: mock.fn(async () => client) },
+      oAuthDeviceCode: { save: mock.fn(async (d: OAuthDeviceCode) => d) }
     };
     const controller = new OAuthController();
     Object.assign(controller, {
@@ -433,15 +446,15 @@ describe("OAuthController device authorization client check", () => {
   it("refuses device codes for self-registered clients, which only sign in with a code and PKCE", async () => {
     const { controller, repos } = deviceAuthController({ id: "cl1", clientId: "pub1", name: "Church TV", clientSecret: null, redirectUris: "https://claude.ai/api/mcp/auth_callback", selfRegistered: 1 });
     const result = await controller.deviceAuthorize(req({ body: { client_id: "pub1" } }), res) as JsonOut;
-    expect(result.status).toBe(400);
-    expect(result.obj.error).toBe("invalid_client");
-    expect(repos.oAuthDeviceCode.save).not.toHaveBeenCalled();
+    assert.equal(result.status, 400);
+    assert.equal(result.obj.error, "invalid_client");
+    assert.equal(repos.oAuthDeviceCode.save.mock.callCount(), 0);
   });
 
   it("still issues device codes for clients we registered", async () => {
     const { controller, repos } = deviceAuthController({ id: "cl2", clientId: "freeplay", name: "FreePlay", clientSecret: "s", redirectUris: "", selfRegistered: 0 });
     const result = await controller.deviceAuthorize(req({ body: { client_id: "freeplay" } }), res) as JsonOut;
-    expect(result.obj.device_code).toBe("dc");
-    expect(repos.oAuthDeviceCode.save).toHaveBeenCalled();
+    assert.equal(result.obj.device_code, "dc");
+    assert.ok(repos.oAuthDeviceCode.save.mock.callCount() > 0);
   });
 });

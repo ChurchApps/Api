@@ -1,18 +1,24 @@
 import "reflect-metadata";
-jest.mock("../MembershipBaseController", () => ({ MembershipBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } }));
-const initialize = jest.fn((..._args: unknown[]): void => undefined);
-const buildPrompt = jest.fn(async (text: string) => `prompt:${text}`);
-const getCompletion = jest.fn(async (..._args: unknown[]) => [{ field: "firstName", value: "Ada", operator: "equals" }]);
-jest.mock("../../helpers/index", () => ({
-  Permissions: { people: { view: "peopleView", edit: "peopleEdit" } },
-  OpenAiHelper: { initialize: (...a: unknown[]) => initialize(...a), buildPrompt: (...a: [string]) => buildPrompt(...a), getCompletion: (...a: unknown[]) => getCompletion(...a) },
-  PersonHelper: {}
-}));
-jest.mock("@churchapps/apihelper", () => ({ ArrayHelper: { getAllOperator: (arr: unknown[]) => arr } }));
+import assert from "node:assert/strict";
+import { beforeEach, describe, it, mock } from "node:test";
+import type express from "express";
+import { assertCalledWith } from "../../../../__tests__/assertHelpers.js";
+import type { Person } from "../../models/index.js";
 
-import express from "express";
-import { QueryController } from "../QueryController.js";
-import { Person } from "../../models/index.js";
+mock.module("../MembershipBaseController.js", { exports: { MembershipBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } } });
+const initialize = mock.fn((..._args: unknown[]): void => undefined);
+const buildPrompt = mock.fn(async (text: string) => `prompt:${text}`);
+const getCompletion = mock.fn(async (..._args: unknown[]) => [{ field: "firstName", value: "Ada", operator: "equals" }]);
+mock.module("../../helpers/index.js", {
+  exports: {
+    Permissions: { people: { view: "peopleView", edit: "peopleEdit" } },
+    OpenAiHelper: { initialize: (...a: unknown[]) => initialize(...a), buildPrompt: (...a: [string]) => buildPrompt(...a), getCompletion: (...a: unknown[]) => getCompletion(...a) },
+    PersonHelper: {}
+  }
+});
+mock.module("@churchapps/apihelper", { exports: { ArrayHelper: { getAllOperator: (arr: unknown[]) => arr } } });
+
+const { QueryController } = await import("../QueryController.js");
 
 type JsonResult = { obj: unknown; status: number };
 type QueryControllerOpts = { people?: Person[]; churchId?: string; access?: string[] };
@@ -24,7 +30,7 @@ function queryController(opts: QueryControllerOpts = {}) {
   const people = opts.people ?? [{ id: "p1", firstName: "Ada", churchId: "c1" }];
   const repos = {
     person: {
-      loadAll: jest.fn(async () => people),
+      loadAll: mock.fn(async () => people),
       convertAllToModelWithPermissions: (_c: string, arr: Person[]) => arr
     }
   };
@@ -39,26 +45,26 @@ function queryController(opts: QueryControllerOpts = {}) {
 }
 
 beforeEach(() => {
-  initialize.mockClear();
-  buildPrompt.mockClear();
-  getCompletion.mockClear();
+  initialize.mock.resetCalls();
+  buildPrompt.mock.resetCalls();
+  getCompletion.mock.resetCalls();
 });
 
 describe("QueryController.queryMembers authorization", () => {
   it("rejects a JWT without people.view (401, no loadAll)", async () => {
     const { controller, repos } = queryController({ access: [] });
     const result = (await controller.queryMembers(queryRequest({ text: "all members", siteUrl: "https://evil.example", churchId: "other" }), res)) as JsonResult;
-    expect(result.status).toBe(401);
-    expect(repos.person.loadAll).not.toHaveBeenCalled();
-    expect(getCompletion).not.toHaveBeenCalled();
+    assert.equal(result.status, 401);
+    assert.equal(repos.person.loadAll.mock.callCount(), 0);
+    assert.equal(getCompletion.mock.callCount(), 0);
   });
 
   it("allows a caller with people.view and loads people for the JWT church", async () => {
     const { controller, repos } = queryController({ access: ["peopleView"], churchId: "c1" });
     const result = await controller.queryMembers(queryRequest({ text: "first name Ada", siteUrl: "https://evil.example", churchId: "other" }), res);
-    expect(repos.person.loadAll).toHaveBeenCalledWith("c1");
-    expect(getCompletion).toHaveBeenCalledTimes(1);
-    expect(getCompletion.mock.calls[0].length).toBe(1);
-    expect(result).toEqual([{ id: "p1", firstName: "Ada", churchId: "c1" }]);
+    assertCalledWith(repos.person.loadAll, "c1");
+    assert.equal(getCompletion.mock.callCount(), 1);
+    assert.equal(getCompletion.mock.calls[0].arguments.length, 1);
+    assert.deepEqual(result, [{ id: "p1", firstName: "Ada", churchId: "c1" }]);
   });
 });

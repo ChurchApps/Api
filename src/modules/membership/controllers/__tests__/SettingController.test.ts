@@ -1,17 +1,21 @@
 import "reflect-metadata";
-jest.mock("../MembershipBaseController", () => ({ MembershipBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } }));
-jest.mock("../../helpers/index", () => ({ Permissions: { settings: { edit: "settingsEdit" } }, FileStorageHelper: {}, Environment: {} }));
-jest.mock("../../models/index", () => ({}));
-jest.mock("@churchapps/apihelper", () => ({}));
+import assert from "node:assert/strict";
+import { describe, it, mock } from "node:test";
+import { assertCalledWith } from "../../../../__tests__/assertHelpers.js";
+import type express from "express";
 
-import express from "express";
-import { MembershipSettingController } from "../SettingController.js";
+mock.module("../MembershipBaseController.js", { exports: { MembershipBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } } });
+mock.module("../../helpers/index.js", { exports: { Permissions: { settings: { edit: "settingsEdit" } }, FileStorageHelper: {}, Environment: {} } });
+mock.module("../../models/index.js", { exports: {} });
+mock.module("@churchapps/apihelper", { exports: {} });
+
+const { MembershipSettingController } = await import("../SettingController.js");
 
 const req = {} as express.Request<{}, {}, null>;
 const res = {} as express.Response;
 
 function settingController(access: string[]) {
-  const repos = { setting: { delete: jest.fn(async () => {}) } };
+  const repos = { setting: { delete: mock.fn(async (..._args: unknown[]) => {}) } };
   const au = { id: "u1", churchId: "c1", checkAccess: (perm: string) => access.includes(perm) };
   const controller = new MembershipSettingController();
   Object.assign(controller, {
@@ -26,16 +30,16 @@ function settingController(access: string[]) {
 describe("MembershipSettingController delete", () => {
   it("deletes the setting scoped to the caller's church", async () => {
     const { controller, repos } = settingController(["settingsEdit"]);
-    expect(typeof controller.delete).toBe("function");
+    assert.equal(typeof controller.delete, "function");
     await controller.delete("s1", req, res);
-    expect(repos.setting.delete).toHaveBeenCalledWith("c1", "s1");
+    assertCalledWith(repos.setting.delete, "c1", "s1");
   });
 
   it("requires settings edit access", async () => {
     const { controller, repos } = settingController([]);
-    expect(typeof controller.delete).toBe("function");
+    assert.equal(typeof controller.delete, "function");
     const result = (await controller.delete("s1", req, res)) as { status: number };
-    expect(result.status).toBe(401);
-    expect(repos.setting.delete).not.toHaveBeenCalled();
+    assert.equal(result.status, 401);
+    assert.equal(repos.setting.delete.mock.callCount(), 0);
   });
 });

@@ -1,11 +1,14 @@
 import "reflect-metadata";
-jest.mock("../../../../shared/modules/index", () => ({ getAttendanceModuleGateway: jest.fn(), getGivingModuleGateway: jest.fn() }));
-jest.mock("../PersonConditionHelper", () => ({ PersonConditionHelper: { applyOne: jest.fn(), usesThisMonth: () => false } }));
-jest.mock("../../db/index", () => ({ getDb: jest.fn() }));
+import assert from "node:assert/strict";
+import { describe, it, mock } from "node:test";
+import type { List, ListRuleGroup } from "../../models/index.js";
+import type { Repos } from "../../repositories/index.js";
 
-import { ListRuleHelper } from "../ListRuleHelper";
-import type { List, ListRuleGroup } from "../../models";
-import type { Repos } from "../../repositories";
+mock.module("../../../../shared/modules/index.js", { exports: { getAttendanceModuleGateway: mock.fn(), getGivingModuleGateway: mock.fn() } });
+mock.module("../PersonConditionHelper.js", { exports: { PersonConditionHelper: { applyOne: mock.fn(), usesThisMonth: () => false } } });
+mock.module("../../db/index.js", { exports: { getDb: mock.fn() } });
+
+const { ListRuleHelper } = await import("../ListRuleHelper.js");
 
 // A list rule on a custom field reveals who has which value, so it needs the field's view permission,
 // including through a list that references another list.
@@ -22,9 +25,9 @@ const LISTS: Record<string, List> = {
 };
 
 const repos = {
-  list: { load: jest.fn(async (_c: string, id: string) => LISTS[id]) },
+  list: { load: mock.fn(async (_c: string, id: string) => LISTS[id]) },
   customField: {
-    loadByIds: jest.fn(async (_c: string, ids: string[]) => FIELDS.filter((f) => ids.includes(f.id))),
+    loadByIds: mock.fn(async (_c: string, ids: string[]) => FIELDS.filter((f) => ids.includes(f.id))),
     convertAllToModel: (rows: typeof FIELDS) => rows.map((r) => ({ ...r, config: r.configJson ? JSON.parse(r.configJson) : null }))
   }
 } as unknown as Repos;
@@ -38,24 +41,24 @@ const confidential = user(["People__View", "People__Edit", "People__View Confide
 
 describe("ListRuleHelper.usesRestrictedFields", () => {
   it("flags a field rule the caller can't view, and passes one they can", async () => {
-    expect(await ListRuleHelper.usesRestrictedFields("c1", fieldRule("bg"), staff, repos)).toBe(true);
-    expect(await ListRuleHelper.usesRestrictedFields("c1", fieldRule("bg"), confidential, repos)).toBe(false);
-    expect(await ListRuleHelper.usesRestrictedFields("c1", fieldRule("shirt"), staff, repos)).toBe(false);
+    assert.equal(await ListRuleHelper.usesRestrictedFields("c1", fieldRule("bg"), staff, repos), true);
+    assert.equal(await ListRuleHelper.usesRestrictedFields("c1", fieldRule("bg"), confidential, repos), false);
+    assert.equal(await ListRuleHelper.usesRestrictedFields("c1", fieldRule("shirt"), staff, repos), false);
   });
 
   it("also catches personField_<id> conditions and nested groups", async () => {
     const rules: ListRuleGroup = { match: "all", conditions: [], groups: [{ match: "any", conditions: [{ provider: "person", field: "personField_bg", operator: "equals", value: "x" }] }] };
-    expect(await ListRuleHelper.usesRestrictedFields("c1", rules, staff, repos)).toBe(true);
+    assert.equal(await ListRuleHelper.usesRestrictedFields("c1", rules, staff, repos), true);
   });
 
   it("follows referenced lists, without looping", async () => {
-    expect(await ListRuleHelper.usesRestrictedFields("c1", LISTS.wrapper.rules, staff, repos)).toBe(true);
-    expect(await ListRuleHelper.usesRestrictedFields("c1", LISTS.wrapper.rules, confidential, repos)).toBe(false);
-    expect(await ListRuleHelper.usesRestrictedFields("c1", LISTS.loopA.rules, staff, repos)).toBe(false);
+    assert.equal(await ListRuleHelper.usesRestrictedFields("c1", LISTS.wrapper.rules, staff, repos), true);
+    assert.equal(await ListRuleHelper.usesRestrictedFields("c1", LISTS.wrapper.rules, confidential, repos), false);
+    assert.equal(await ListRuleHelper.usesRestrictedFields("c1", LISTS.loopA.rules, staff, repos), false);
   });
 
   it("is false for rules without custom fields, and for no rules", async () => {
-    expect(await ListRuleHelper.usesRestrictedFields("c1", { match: "all", conditions: [{ provider: "person", field: "membershipStatus", operator: "equals", value: "Member" }] }, staff, repos)).toBe(false);
-    expect(await ListRuleHelper.usesRestrictedFields("c1", undefined, staff, repos)).toBe(false);
+    assert.equal(await ListRuleHelper.usesRestrictedFields("c1", { match: "all", conditions: [{ provider: "person", field: "membershipStatus", operator: "equals", value: "Member" }] }, staff, repos), false);
+    assert.equal(await ListRuleHelper.usesRestrictedFields("c1", undefined, staff, repos), false);
   });
 });

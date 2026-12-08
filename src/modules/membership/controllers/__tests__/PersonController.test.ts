@@ -1,28 +1,40 @@
 import "reflect-metadata";
-jest.mock("../MembershipBaseController", () => ({ MembershipBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } }));
-const sendTransactional = jest.fn();
-const throttleAllow = jest.fn(async (..._args: unknown[]) => true);
-const throttleRecord = jest.fn(async (..._args: unknown[]) => {});
-jest.mock("../../helpers/index", () => ({
-  Permissions: { people: { edit: "peopleEdit", editSelf: "peopleEditSelf", view: "peopleView", viewNames: "peopleViewNames" }, attendance: { checkin: "attendanceCheckin" }, server: { admin: "serverAdmin" } },
-  UserChurchHelper: { createForPersonEmailUpdate: jest.fn() },
-  PersonHelper: { getPerson: jest.fn(), registerGuestHousehold: jest.fn(), savePhoto: jest.fn(), applyPendingPhoto: jest.fn() },
-  Environment: { supportEmail: "support@test" },
-  AuditLogHelper: { getClientIp: () => "1.2.3.4" },
-  LoginRateLimiter: { getClientIp: () => "1.2.3.4" },
-  PublicPersonRateLimiter: { allow: jest.fn(() => true), reset: jest.fn() },
-  PublicEmailThrottle: { allow: (...args: unknown[]) => throttleAllow(...args), record: (...args: unknown[]) => throttleRecord(...args) },
-  PublicChurchContext: { bind: jest.fn(() => ({ churchId: null as string, mismatch: false })) }
-}));
-jest.mock("../../../../shared/helpers/TransactionalEmailHelper.js", () => ({ TransactionalEmailHelper: { sendTransactional: (...args: unknown[]) => sendTransactional(...args) } }));
-jest.mock("../../models/requests", () => ({}));
-jest.mock("../../../../shared/webhooks/index", () => ({ WebhookDispatcher: { emit: jest.fn() } }));
-jest.mock("@churchapps/apihelper", () => ({ ArrayHelper: { getIds: (): string[] => [], getUnique: (a: unknown[]) => a }, FileStorageHelper: { store: jest.fn() } }));
-
-import { PersonController } from "../PersonController.js";
-import { PersonHelper, PublicChurchContext, PublicPersonRateLimiter } from "../../helpers/index.js";
+import assert from "node:assert/strict";
+import { beforeEach, describe, it, mock } from "node:test";
 import type express from "express";
-import { ContactInfo, Name, Person } from "../../models/index.js";
+import type { ContactInfo, Name, Person } from "../../models/index.js";
+import { assertCalledWith, assertCalledWithMatching, assertObjectContains } from "../../../../__tests__/assertHelpers.js";
+
+mock.module("../MembershipBaseController.js", { exports: { MembershipBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } } });
+let sendTransactional = mock.fn((..._args: unknown[]): unknown => undefined);
+const throttleAllow = mock.fn(async (..._args: unknown[]) => true);
+const throttleRecord = mock.fn(async (..._args: unknown[]) => {});
+const getPerson = mock.fn(async (..._args: unknown[]): Promise<unknown> => undefined);
+const registerGuestHousehold = mock.fn(async (..._args: unknown[]): Promise<unknown> => undefined);
+const rateLimitAllow = mock.fn((..._args: unknown[]) => true);
+const bindChurch = mock.fn((..._args: unknown[]) => ({ churchId: null as string, mismatch: false }));
+mock.module("../../helpers/index.js", {
+  exports: {
+    Permissions: { people: { edit: "peopleEdit", editSelf: "peopleEditSelf", view: "peopleView", viewNames: "peopleViewNames" }, attendance: { checkin: "attendanceCheckin" }, server: { admin: "serverAdmin" } },
+    UserChurchHelper: { createForPersonEmailUpdate: mock.fn() },
+    PersonHelper: { getPerson, registerGuestHousehold, savePhoto: mock.fn(), applyPendingPhoto: mock.fn() },
+    Environment: { supportEmail: "support@test" },
+    AuditLogHelper: { getClientIp: () => "1.2.3.4" },
+    LoginRateLimiter: { getClientIp: () => "1.2.3.4" },
+    PublicPersonRateLimiter: { allow: rateLimitAllow, reset: mock.fn() },
+    PublicEmailThrottle: { allow: (...args: unknown[]) => throttleAllow(...args), record: (...args: unknown[]) => throttleRecord(...args) },
+    PublicChurchContext: { bind: bindChurch },
+    PersonConditionHelper: {},
+    ListRuleHelper: {}
+  }
+});
+mock.module("../../../../shared/helpers/TransactionalEmailHelper.js", { exports: { TransactionalEmailHelper: { sendTransactional: (...args: unknown[]) => sendTransactional(...args) } } });
+mock.module("../../models/requests.js", { exports: {} });
+mock.module("../../../../shared/webhooks/index.js", { exports: { WebhookDispatcher: { emit: mock.fn() } } });
+mock.module("@churchapps/apihelper", { exports: { ArrayHelper: { getIds: (): string[] => [], getUnique: (a: unknown[]) => a }, FileStorageHelper: { store: mock.fn() } } });
+
+const { PersonController } = await import("../PersonController.js");
+type PersonController = InstanceType<typeof PersonController>;
 
 // Loose DB-style person row used as repo output in these tests.
 interface PersonRow {
@@ -77,7 +89,7 @@ interface FakeUser {
   checkAccess: (perm: string) => boolean;
 }
 
-type MockRepos = Record<string, Record<string, jest.Mock>>;
+type MockRepos = Record<string, Record<string, ReturnType<typeof mock.fn>>>;
 
 interface JsonOut { obj: unknown; status: number }
 
@@ -96,18 +108,18 @@ function wireActions(controller: PersonController, au: FakeUser) {
 function personController(opts: ControllerOpts = {}) {
   const repos: MockRepos = {
     person: {
-      save: jest.fn(async (p: Person) => { if (!p.id) p.id = "genP"; return p; }),
-      convertAllToModelWithPermissions: jest.fn((_c: string, arr: PersonRow[]) => arr),
-      convertToModelWithPermissions: jest.fn((_c: string, data: PersonRow) => data),
-      convertToModel: jest.fn((_c: string, data: PersonRow) => data),
-      convertToPreferenceModel: jest.fn((_c: string, data: PersonRow) => data),
-      load: jest.fn(async () => opts.person ?? null),
-      delete: jest.fn(),
-      deleteByIds: jest.fn(),
-      findPossibleDuplicates: jest.fn(async () => opts.duplicates ?? []),
-      findPossibleDuplicatePairs: jest.fn(async () => opts.duplicatePairs ?? []),
-      loadByIds: jest.fn(async () => opts.rowsByIds ?? []),
-      convertAllToBasicModel: jest.fn((_c: string, rows: PersonRow[]) => rows.map((r) => ({
+      save: mock.fn(async (p: Person) => { if (!p.id) p.id = "genP"; return p; }),
+      convertAllToModelWithPermissions: mock.fn((_c: string, arr: PersonRow[]) => arr),
+      convertToModelWithPermissions: mock.fn((_c: string, data: PersonRow) => data),
+      convertToModel: mock.fn((_c: string, data: PersonRow) => data),
+      convertToPreferenceModel: mock.fn((_c: string, data: PersonRow) => data),
+      load: mock.fn(async () => opts.person ?? null),
+      delete: mock.fn(),
+      deleteByIds: mock.fn(),
+      findPossibleDuplicates: mock.fn(async () => opts.duplicates ?? []),
+      findPossibleDuplicatePairs: mock.fn(async () => opts.duplicatePairs ?? []),
+      loadByIds: mock.fn(async () => opts.rowsByIds ?? []),
+      convertAllToBasicModel: mock.fn((_c: string, rows: PersonRow[]) => rows.map((r) => ({
         id: r.id,
         name: { display: r.displayName ?? r.name?.display ?? "" },
         photo: r.photo,
@@ -117,16 +129,16 @@ function personController(opts: ControllerOpts = {}) {
         anniversary: r.anniversary
       })))
     },
-    groupMember: { isPublicGroupLeader: jest.fn(async () => opts.isPublicGroupLeader ?? false), loadForPeople: jest.fn(async (): Promise<unknown[]> => []), loadForPerson: jest.fn(async (): Promise<unknown[]> => []) },
-    auditLog: { loadCount: jest.fn(async () => 0), create: jest.fn() },
-    household: { deleteUnused: jest.fn(), save: jest.fn(async (h: { id?: string }) => { h.id = "genH"; return h; }) },
-    formSubmission: { convertAllToModel: jest.fn((_c: string, rows: unknown[]) => rows), loadForContent: jest.fn(async (): Promise<unknown[]> => []) },
-    visibilityPreference: { loadForPerson: jest.fn(async (): Promise<unknown> => null), loadForPeople: jest.fn(async (): Promise<unknown[]> => []) },
-    church: { loadById: jest.fn(async () => opts.church ?? { id: "c1" }) },
+    groupMember: { isPublicGroupLeader: mock.fn(async () => opts.isPublicGroupLeader ?? false), loadForPeople: mock.fn(async (): Promise<unknown[]> => []), loadForPerson: mock.fn(async (): Promise<unknown[]> => []) },
+    auditLog: { loadCount: mock.fn(async () => 0), create: mock.fn() },
+    household: { deleteUnused: mock.fn(), save: mock.fn(async (h: { id?: string }) => { h.id = "genH"; return h; }) },
+    formSubmission: { convertAllToModel: mock.fn((_c: string, rows: unknown[]) => rows), loadForContent: mock.fn(async (): Promise<unknown[]> => []) },
+    visibilityPreference: { loadForPerson: mock.fn(async (): Promise<unknown> => null), loadForPeople: mock.fn(async (): Promise<unknown[]> => []) },
+    church: { loadById: mock.fn(async () => opts.church ?? { id: "c1" }) },
     setting: {
-      loadPublicSettings: jest.fn(async () => (opts.settings ?? []).filter((r) => r.public !== 0)),
-      loadAll: jest.fn(async () => opts.settings ?? []),
-      convertAllToModel: jest.fn((_c: string, rows: SettingRow[]) => rows)
+      loadPublicSettings: mock.fn(async () => (opts.settings ?? []).filter((r) => r.public !== 0)),
+      loadAll: mock.fn(async () => opts.settings ?? []),
+      convertAllToModel: mock.fn((_c: string, rows: SettingRow[]) => rows)
     }
   };
   const au: FakeUser = { churchId: opts.churchId ?? "c1", id: opts.userId === undefined ? "u1" : opts.userId, personId: opts.personId ?? "p1", permissions: opts.permissions ?? [], membershipStatus: opts.membershipStatus ?? "Guest", checkAccess: (perm: string) => (opts.access ?? []).includes(perm) };
@@ -151,48 +163,48 @@ describe("PersonController.save authorization", () => {
   it("blocks a caller with neither people.edit nor a matching editSelf (401, nothing saved)", async () => {
     const { controller, repos } = personController({ access: [] });
     const result = (await controller.save(saveReq([{ id: "p2" }]) as express.Request, res)) as JsonOut;
-    expect(result.status).toBe(401);
-    expect(repos.person.save).not.toHaveBeenCalled();
+    assert.equal(result.status, 401);
+    assert.equal(repos.person.save.mock.callCount(), 0);
   });
 
   it("allows a caller with people.edit to save others", async () => {
     const { controller, repos } = personController({ access: ["peopleEdit"] });
     await controller.save(saveReq([{ id: "p2" }]) as express.Request, res);
-    expect(repos.person.save).toHaveBeenCalledTimes(1);
+    assert.equal(repos.person.save.mock.callCount(), 1);
   });
 
   it("gives a new person a household named from the last name when none is supplied", async () => {
     const { controller, repos } = personController({ access: ["peopleEdit"] });
     const person: Person = { name: { first: "Zacchaeus", last: "Smith" } };
     await controller.save(saveReq([person]) as express.Request, res);
-    expect(repos.household.save).toHaveBeenCalledWith(expect.objectContaining({ churchId: "c1", name: "Smith" }));
-    expect(person.householdId).toBe("genH");
-    expect(repos.person.save).toHaveBeenCalledWith(expect.objectContaining({ householdId: "genH" }));
+    assertCalledWithMatching(repos.household.save, { churchId: "c1", name: "Smith" });
+    assert.equal(person.householdId, "genH");
+    assertCalledWithMatching(repos.person.save, { householdId: "genH" });
   });
 
   it("keeps a supplied householdId and never creates one for an existing person", async () => {
     const { controller, repos } = personController({ access: ["peopleEdit"] });
     await controller.save(saveReq([{ name: { last: "Smith" }, householdId: "h9" }, { id: "p2", name: { last: "Jones" } }]) as express.Request, res);
-    expect(repos.household.save).not.toHaveBeenCalled();
+    assert.equal(repos.household.save.mock.callCount(), 0);
   });
 
   it("allows editSelf when body[0].id matches the caller's personId", async () => {
     const { controller, repos } = personController({ access: ["peopleEditSelf"], personId: "p1", person: { id: "p1", membershipStatus: "Guest", householdId: "h1", householdRole: "Head" } });
     await controller.save(saveReq([{ id: "p1" }]) as express.Request, res);
-    expect(repos.person.save).toHaveBeenCalledTimes(1);
+    assert.equal(repos.person.save.mock.callCount(), 1);
   });
 
   it("keeps membershipStatus and household when a member edits themselves", async () => {
     const { controller, repos } = personController({ access: ["peopleEditSelf"], personId: "p1", person: { id: "p1", membershipStatus: "Guest", householdId: "h1", householdRole: "Head" } });
     await controller.save(saveReq([{ id: "p1", membershipStatus: "Staff", householdId: "victimHousehold", householdRole: "Spouse" }]) as express.Request, res);
-    expect(repos.person.save).toHaveBeenCalledWith(expect.objectContaining({ membershipStatus: "Guest", householdId: "h1", householdRole: "Head" }));
+    assertCalledWithMatching(repos.person.save, { membershipStatus: "Guest", householdId: "h1", householdRole: "Head" });
   });
 
   it("keeps internal fields when a member edits themselves", async () => {
     const existing = { id: "p1", campusId: "cam1", conversationId: "conv1", donorNumber: "42", importKey: "imp1" };
     const { controller, repos } = personController({ access: ["peopleEditSelf"], personId: "p1", person: existing });
     await controller.save(saveReq([{ id: "p1", campusId: "cam2", conversationId: "victimConv", donorNumber: "7", importKey: "x" }]) as express.Request, res);
-    expect(repos.person.save).toHaveBeenCalledWith(expect.objectContaining({ campusId: "cam1", conversationId: "conv1", donorNumber: "42", importKey: "imp1" }));
+    assertCalledWithMatching(repos.person.save, { campusId: "cam1", conversationId: "conv1", donorNumber: "42", importKey: "imp1" });
   });
 
   it("keeps an admin's Disable private messages flag when a member edits themselves (#1680)", async () => {
@@ -201,28 +213,28 @@ describe("PersonController.save authorization", () => {
       const body: Person = { id: "p1" };
       if (sent !== undefined) (body as unknown as Record<string, unknown>).disablePrivateMessages = sent;
       await controller.save(saveReq([body]) as express.Request, res);
-      expect(repos.person.save).toHaveBeenCalledWith(expect.objectContaining({ disablePrivateMessages: true }));
+      assertCalledWithMatching(repos.person.save, { disablePrivateMessages: true });
     }
   });
 
   it("lets people.edit set and clear Disable private messages", async () => {
     const { controller, repos } = personController({ access: ["peopleEdit"], person: { id: "p2", disablePrivateMessages: true } });
     await controller.save(saveReq([{ id: "p2", disablePrivateMessages: false }]) as express.Request, res);
-    expect(repos.person.save).toHaveBeenCalledWith(expect.objectContaining({ disablePrivateMessages: false }));
+    assertCalledWithMatching(repos.person.save, { disablePrivateMessages: false });
   });
 
   it("blocks editSelf when body[0].id does not match the caller's personId", async () => {
     const { controller, repos } = personController({ access: ["peopleEditSelf"], personId: "p1" });
     const result = (await controller.save(saveReq([{ id: "someoneElse" }]) as express.Request, res)) as JsonOut;
-    expect(result.status).toBe(401);
-    expect(repos.person.save).not.toHaveBeenCalled();
+    assert.equal(result.status, 401);
+    assert.equal(repos.person.save.mock.callCount(), 0);
   });
 
   it("blocks editSelf when a second, unrelated person is smuggled in the same array", async () => {
     const { controller, repos } = personController({ access: ["peopleEditSelf"], personId: "p1" });
     const result = (await controller.save(saveReq([{ id: "p1" }, { id: "someoneElse" }]) as express.Request, res)) as JsonOut;
-    expect(result.status).toBe(401);
-    expect(repos.person.save).not.toHaveBeenCalled();
+    assert.equal(result.status, 401);
+    assert.equal(repos.person.save.mock.callCount(), 0);
   });
 });
 
@@ -230,34 +242,34 @@ describe("PersonController.get authorization", () => {
   it("lets a caller load their own record with no view permission and no member status", async () => {
     const { controller, repos } = personController({ personId: "p1", access: [], membershipStatus: "Guest", person: { id: "p1", name: {} } });
     const result = (await controller.get("p1", req, res)) as Person;
-    expect(repos.person.load).toHaveBeenCalled();
-    expect(result).toMatchObject({ id: "p1" });
+    assert.ok(repos.person.load.mock.callCount() > 0);
+    assertObjectContains(result, { id: "p1" });
   });
 
   it("blocks a non-self caller without view permission or member status (401)", async () => {
     const { controller, repos } = personController({ personId: "p1", access: [], membershipStatus: "Guest" });
     const result = (await controller.get("p2", req, res)) as JsonOut;
-    expect(result.status).toBe(401);
-    expect(repos.person.load).not.toHaveBeenCalled();
+    assert.equal(result.status, 401);
+    assert.equal(repos.person.load.mock.callCount(), 0);
   });
 
   it("allows a non-self caller with people.view", async () => {
     const { controller, repos } = personController({ personId: "p1", access: ["peopleView"], person: { id: "p2", name: {} } });
     await controller.get("p2", req, res);
-    expect(repos.person.load).toHaveBeenCalled();
+    assert.ok(repos.person.load.mock.callCount() > 0);
   });
 
   it("uses directory visibility for a member without people.view and does not attach form submissions", async () => {
     const { controller, repos } = personController({ personId: "p1", access: [], membershipStatus: "Member", person: { id: "p2", name: {}, contactInfo: {} } });
     await controller.get("p2", req, res);
-    expect(repos.formSubmission.loadForContent).not.toHaveBeenCalled();
+    assert.equal(repos.formSubmission.loadForContent.mock.callCount(), 0);
   });
 });
 
 describe("PersonController.apiEmails", () => {
   it("is not registered", () => {
-    expect(Object.getOwnPropertyNames(PersonController.prototype)).not.toContain("apiEmails");
-    expect(Reflect.get(new PersonController(), "apiEmails")).toBeUndefined();
+    assert.ok(!Object.getOwnPropertyNames(PersonController.prototype).includes("apiEmails"));
+    assert.equal(Reflect.get(new PersonController(), "apiEmails"), undefined);
   });
 });
 
@@ -265,15 +277,15 @@ describe("PersonController.delete / bulkDelete authorization", () => {
   it("delete blocks a caller without people.edit (401, nothing deleted)", async () => {
     const { controller, repos } = personController({ access: [] });
     const result = (await controller.delete("p1", req, res)) as JsonOut;
-    expect(result.status).toBe(401);
-    expect(repos.person.delete).not.toHaveBeenCalled();
+    assert.equal(result.status, 401);
+    assert.equal(repos.person.delete.mock.callCount(), 0);
   });
 
   it("bulkDelete blocks a caller without people.edit (401)", async () => {
     const { controller, repos } = personController({ access: [] });
     const result = (await controller.bulkDelete(makeReq({ body: { personIds: ["p1"] } }), res)) as JsonOut;
-    expect(result.status).toBe(401);
-    expect(repos.person.deleteByIds).not.toHaveBeenCalled();
+    assert.equal(result.status, 401);
+    assert.equal(repos.person.deleteByIds.mock.callCount(), 0);
   });
 });
 
@@ -282,54 +294,55 @@ const loadBody = { churchId: "c1", email: "pat@example.com", firstName: "Pat", l
 
 describe("PersonController.guestRegister", () => {
   beforeEach(() => {
-    (PublicChurchContext.bind as jest.Mock).mockReturnValue({ churchId: null, mismatch: false });
-    (PublicPersonRateLimiter.allow as jest.Mock).mockReturnValue(true);
-    (PersonHelper.registerGuestHousehold as jest.Mock).mockClear().mockResolvedValue({ householdId: "h1", people: [] });
+    bindChurch.mock.mockImplementation(() => ({ churchId: null, mismatch: false }));
+    rateLimitAllow.mock.mockImplementation(() => true);
+    registerGuestHousehold.mock.resetCalls();
+    registerGuestHousehold.mock.mockImplementation(async () => ({ householdId: "h1", people: [] }));
   });
 
   it("rejects when guest registration is not enabled", async () => {
     const { controller, repos } = personController({ settings: [] });
     const result = (await controller.guestRegister(makeReq({ body: guestBody, headers: {} }), res)) as JsonOut;
-    expect(result.status).toBe(401);
-    expect(PersonHelper.registerGuestHousehold).not.toHaveBeenCalled();
-    expect(repos.church.loadById).toHaveBeenCalledWith("c1");
+    assert.equal(result.status, 401);
+    assert.equal(registerGuestHousehold.mock.callCount(), 0);
+    assertCalledWith(repos.church.loadById, "c1");
   });
 
   it("rejects an archived church", async () => {
     const { controller } = personController({ church: { id: "c1", archivedDate: new Date() }, settings: [{ keyName: "enableQRGuestRegistration", value: "true" }] });
     const result = (await controller.guestRegister(makeReq({ body: guestBody, headers: {} }), res)) as JsonOut;
-    expect(result.status).toBe(401);
-    expect(PersonHelper.registerGuestHousehold).not.toHaveBeenCalled();
+    assert.equal(result.status, 401);
+    assert.equal(registerGuestHousehold.mock.callCount(), 0);
   });
 
   it("rate-limits after the church is bound", async () => {
     const { controller } = personController({ settings: [{ keyName: "enableQRGuestRegistration", value: "true" }] });
-    (PublicPersonRateLimiter.allow as jest.Mock).mockReturnValue(false);
+    rateLimitAllow.mock.mockImplementation(() => false);
     const result = (await controller.guestRegister(makeReq({ body: guestBody, headers: {} }), res)) as JsonOut;
-    expect(result.status).toBe(429);
-    expect(PersonHelper.registerGuestHousehold).not.toHaveBeenCalled();
+    assert.equal(result.status, 429);
+    assert.equal(registerGuestHousehold.mock.callCount(), 0);
   });
 
   it("registers when the church enabled QR guest registration", async () => {
     const { controller } = personController({ settings: [{ keyName: "enableQRGuestRegistration", value: "true" }] });
     const result = await controller.guestRegister(makeReq({ body: guestBody, headers: {} }), res);
-    expect(PersonHelper.registerGuestHousehold).toHaveBeenCalledWith("c1", { members: guestBody.members }, undefined, false);
-    expect(result).toEqual({ householdId: "h1", people: [] });
+    assertCalledWith(registerGuestHousehold, "c1", { members: guestBody.members }, undefined, false);
+    assert.deepEqual(result, { householdId: "h1", people: [] });
   });
 
   it("uses a signed site/JWT church and ignores the opt-in setting", async () => {
-    (PublicChurchContext.bind as jest.Mock).mockReturnValue({ churchId: "c1", mismatch: false });
+    bindChurch.mock.mockImplementation(() => ({ churchId: "c1", mismatch: false }));
     const { controller } = personController({ settings: [] });
     await controller.guestRegister(makeReq({ body: guestBody, headers: {} }), res);
-    expect(PersonHelper.registerGuestHousehold).toHaveBeenCalledWith("c1", { members: guestBody.members }, undefined, false);
+    assertCalledWith(registerGuestHousehold, "c1", { members: guestBody.members }, undefined, false);
   });
 
   it("rejects a claimed churchId that does not match the signed context", async () => {
-    (PublicChurchContext.bind as jest.Mock).mockReturnValue({ churchId: null, mismatch: true });
+    bindChurch.mock.mockImplementation(() => ({ churchId: null, mismatch: true }));
     const { controller } = personController({ settings: [{ keyName: "enableQRGuestRegistration", value: "true" }] });
     const result = (await controller.guestRegister(makeReq({ body: guestBody, headers: {} }), res)) as JsonOut;
-    expect(result.status).toBe(401);
-    expect(PersonHelper.registerGuestHousehold).not.toHaveBeenCalled();
+    assert.equal(result.status, 401);
+    assert.equal(registerGuestHousehold.mock.callCount(), 0);
   });
 });
 
@@ -342,9 +355,10 @@ describe("PersonController.guestRegister profile fields", () => {
   };
 
   beforeEach(() => {
-    (PublicChurchContext.bind as jest.Mock).mockReturnValue({ churchId: null, mismatch: false });
-    (PublicPersonRateLimiter.allow as jest.Mock).mockReturnValue(true);
-    (PersonHelper.registerGuestHousehold as jest.Mock).mockClear().mockResolvedValue({ householdId: "h1", people: [] });
+    bindChurch.mock.mockImplementation(() => ({ churchId: null, mismatch: false }));
+    rateLimitAllow.mock.mockImplementation(() => true);
+    registerGuestHousehold.mock.resetCalls();
+    registerGuestHousehold.mock.mockImplementation(async () => ({ householdId: "h1", people: [] }));
   });
 
   it("passes included fields through, with an email for every member (#1554)", async () => {
@@ -357,7 +371,7 @@ describe("PersonController.guestRegister profile fields", () => {
       address: { address1: "1 Main St", address2: "", city: "Springfield", state: "IL", zip: "62701" },
       maritalStatus: "Married"
     });
-    expect(PersonHelper.registerGuestHousehold).toHaveBeenCalledWith("c1", {
+    assertCalledWith(registerGuestHousehold, "c1", {
       members: [
         { firstName: "Pat", lastName: "Visitor", email: "pat@example.com", phone: "555-0100", birthDate: "1990-04-02", gender: "Female" },
         { firstName: "Sam", lastName: "Visitor", email: "kid@example.com", grade: "3" }
@@ -373,34 +387,34 @@ describe("PersonController.guestRegister profile fields", () => {
       address: { address1: "1 Main St", city: "X", state: "IL", zip: "1" },
       maritalStatus: "Single"
     });
-    expect(PersonHelper.registerGuestHousehold).toHaveBeenCalledWith("c1", { members: [{ firstName: "Pat", lastName: "Visitor" }] }, undefined, false);
+    assertCalledWith(registerGuestHousehold, "c1", { members: [{ firstName: "Pat", lastName: "Visitor" }] }, undefined, false);
   });
 
   it("rejects a missing required field", async () => {
     const r1 = await register([enabled, fields({ email: "required" })], { members: [{ firstName: "Pat", lastName: "Visitor" }] });
-    expect(r1.status).toBe(400);
+    assert.equal(r1.status, 400);
     const r2 = await register([enabled, fields({ address: "required" })], { members: [{ firstName: "Pat", lastName: "Visitor" }], address: { address1: "1 Main St", city: "X", state: "IL" } });
-    expect(r2.status).toBe(400);
+    assert.equal(r2.status, 400);
     const r3 = await register([enabled, fields({ grade: "required" })], { members: [{ firstName: "Pat", lastName: "Visitor", grade: "K" }, { firstName: "Sam", lastName: "Visitor" }] });
-    expect(r3.status).toBe(400);
-    expect(PersonHelper.registerGuestHousehold).not.toHaveBeenCalled();
+    assert.equal(r3.status, 400);
+    assert.equal(registerGuestHousehold.mock.callCount(), 0);
   });
 
   it("rejects an unknown gender, marital status or grade", async () => {
     const settings = [enabled, fields({ gender: "optional", maritalStatus: "optional", grade: "optional" })];
-    expect((await register(settings, { members: [{ firstName: "Pat", lastName: "V", gender: "Other" }] })).status).toBe(400);
-    expect((await register(settings, { members: [{ firstName: "Pat", lastName: "V" }], maritalStatus: "Complicated" })).status).toBe(400);
-    expect((await register(settings, { members: [{ firstName: "Pat", lastName: "V", grade: "13" }] })).status).toBe(400);
-    expect(PersonHelper.registerGuestHousehold).not.toHaveBeenCalled();
+    assert.equal((await register(settings, { members: [{ firstName: "Pat", lastName: "V", gender: "Other" }] })).status, 400);
+    assert.equal((await register(settings, { members: [{ firstName: "Pat", lastName: "V" }], maritalStatus: "Complicated" })).status, 400);
+    assert.equal((await register(settings, { members: [{ firstName: "Pat", lastName: "V", grade: "13" }] })).status, 400);
+    assert.equal(registerGuestHousehold.mock.callCount(), 0);
   });
 
   it("passes each member's title through only when the church includes it, and enforces required", async () => {
     await register([enabled, fields({ title: "optional" })], { members: [{ firstName: "Pat", lastName: "Visitor", title: " Dr " }, { firstName: "Sam", lastName: "Visitor", title: "" }] });
-    expect(PersonHelper.registerGuestHousehold).toHaveBeenLastCalledWith("c1", { members: [{ firstName: "Pat", lastName: "Visitor", title: "Dr" }, { firstName: "Sam", lastName: "Visitor" }] }, undefined, false);
+    assert.deepEqual(registerGuestHousehold.mock.calls.at(-1)?.arguments, ["c1", { members: [{ firstName: "Pat", lastName: "Visitor", title: "Dr" }, { firstName: "Sam", lastName: "Visitor" }] }, undefined, false]);
     await register([enabled], { members: [{ firstName: "Pat", lastName: "Visitor", title: "Dr" }] });
-    expect(PersonHelper.registerGuestHousehold).toHaveBeenLastCalledWith("c1", { members: [{ firstName: "Pat", lastName: "Visitor" }] }, undefined, false);
+    assert.deepEqual(registerGuestHousehold.mock.calls.at(-1)?.arguments, ["c1", { members: [{ firstName: "Pat", lastName: "Visitor" }] }, undefined, false]);
     const r = await register([enabled, fields({ title: "required" })], { members: [{ firstName: "Pat", lastName: "Visitor" }] });
-    expect(r.status).toBe(400);
+    assert.equal(r.status, 400);
   });
 
   it("rejects a future, impossible or too-old birth date", async () => {
@@ -408,9 +422,9 @@ describe("PersonController.guestRegister profile fields", () => {
     const nextYear = new Date().getUTCFullYear() + 1;
     for (const birthDate of [`${nextYear}-01-01`, "2001-02-30", "1800-01-01", "01/02/1990"]) {
       const r = await register(settings, { members: [{ firstName: "Pat", lastName: "V", birthDate }] });
-      expect(r.status).toBe(400);
+      assert.equal(r.status, 400);
     }
-    expect(PersonHelper.registerGuestHousehold).not.toHaveBeenCalled();
+    assert.equal(registerGuestHousehold.mock.callCount(), 0);
   });
 });
 
@@ -422,132 +436,136 @@ describe("PersonController.guestRegister group and comments", () => {
   };
 
   beforeEach(() => {
-    (PublicChurchContext.bind as jest.Mock).mockReturnValue({ churchId: null, mismatch: false });
-    (PublicPersonRateLimiter.allow as jest.Mock).mockReturnValue(true);
-    (PersonHelper.registerGuestHousehold as jest.Mock).mockClear().mockResolvedValue({ householdId: "h1", people: [] });
+    bindChurch.mock.mockImplementation(() => ({ churchId: null, mismatch: false }));
+    rateLimitAllow.mock.mockImplementation(() => true);
+    registerGuestHousehold.mock.resetCalls();
+    registerGuestHousehold.mock.mockImplementation(async () => ({ householdId: "h1", people: [] }));
   });
 
   it("passes the church's private guest group to the household save", async () => {
     await register([enabled, { keyName: "guestRegistrationGroupId", value: "g1", public: 0 }], { members: [{ firstName: "Pat", lastName: "Visitor" }] });
-    expect(PersonHelper.registerGuestHousehold).toHaveBeenCalledWith("c1", { members: [{ firstName: "Pat", lastName: "Visitor" }] }, "g1", false);
+    assertCalledWith(registerGuestHousehold, "c1", { members: [{ firstName: "Pat", lastName: "Visitor" }] }, "g1", false);
   });
 
   it("passes the church's private record-attendance switch along with the group", async () => {
     await register([enabled, { keyName: "guestRegistrationGroupId", value: "g1", public: 0 }, { keyName: "guestRegistrationRecordAttendance", value: "true", public: 0 }], { members: [{ firstName: "Pat", lastName: "Visitor" }] });
-    expect(PersonHelper.registerGuestHousehold).toHaveBeenCalledWith("c1", { members: [{ firstName: "Pat", lastName: "Visitor" }] }, "g1", true);
+    assertCalledWith(registerGuestHousehold, "c1", { members: [{ firstName: "Pat", lastName: "Visitor" }] }, "g1", true);
   });
 
   it("ignores a group the guest sends in the body", async () => {
     await register([enabled], { members: [{ firstName: "Pat", lastName: "Visitor" }], groupId: "g-evil" });
-    expect(PersonHelper.registerGuestHousehold).toHaveBeenCalledWith("c1", { members: [{ firstName: "Pat", lastName: "Visitor" }] }, undefined, false);
+    assertCalledWith(registerGuestHousehold, "c1", { members: [{ firstName: "Pat", lastName: "Visitor" }] }, undefined, false);
   });
 
   it("keeps the comment only when the church included it, and enforces required", async () => {
     const fields = (modes: Record<string, string>) => ({ keyName: "guestRegistrationFields", value: JSON.stringify(modes) });
     await register([enabled], { members: [{ firstName: "Pat", lastName: "Visitor" }], comments: "Hi" });
-    expect((PersonHelper.registerGuestHousehold as jest.Mock).mock.calls[0][1].comments).toBeUndefined();
+    assert.equal(registerGuestHousehold.mock.calls[0].arguments[1].comments, undefined);
     await register([enabled, fields({ comments: "optional" })], { members: [{ firstName: "Pat", lastName: "Visitor" }], comments: "  Loved the picnic  " });
-    expect((PersonHelper.registerGuestHousehold as jest.Mock).mock.calls[1][1].comments).toBe("Loved the picnic");
+    assert.equal(registerGuestHousehold.mock.calls[1].arguments[1].comments, "Loved the picnic");
     await register([enabled, fields({ comments: "optional" })], { members: [{ firstName: "Pat", lastName: "Visitor" }], comments: "x".repeat(1200) });
-    expect((PersonHelper.registerGuestHousehold as jest.Mock).mock.calls[2][1].comments).toHaveLength(1000);
+    assert.equal((registerGuestHousehold.mock.calls[2].arguments[1].comments).length, 1000);
     const r = await register([enabled, fields({ comments: "required" })], { members: [{ firstName: "Pat", lastName: "Visitor" }] });
-    expect(r.status).toBe(400);
+    assert.equal(r.status, 400);
   });
 });
 
 describe("PersonController.guestRegisterOptions", () => {
   beforeEach(() => {
-    (PublicChurchContext.bind as jest.Mock).mockReturnValue({ churchId: null, mismatch: false });
-    (PublicPersonRateLimiter.allow as jest.Mock).mockReturnValue(true);
+    bindChurch.mock.mockImplementation(() => ({ churchId: null, mismatch: false }));
+    rateLimitAllow.mock.mockImplementation(() => true);
   });
 
   it("returns the defaults when the church has not set a checklist", async () => {
     const { controller } = personController({ settings: [{ keyName: "enableQRGuestRegistration", value: "true" }] });
     const result = await controller.guestRegisterOptions(makeReq({ query: { churchId: "c1" }, headers: {} }), res);
-    expect(result).toEqual({ title: "off", email: "optional", phone: "optional", householdRole: "optional", address: "off", birthDate: "off", gender: "off", maritalStatus: "off", grade: "off", comments: "off", photo: "off" });
+    assert.deepEqual(result, { title: "off", email: "optional", phone: "optional", householdRole: "optional", address: "off", birthDate: "off", gender: "off", maritalStatus: "off", grade: "off", comments: "off", photo: "off" });
   });
 
   it("returns the saved checklist and ignores unknown modes", async () => {
     const settings = [{ keyName: "enableQRGuestRegistration", value: "true" }, { keyName: "guestRegistrationFields", value: JSON.stringify({ address: "required", grade: "optional", gender: "bogus" }) }];
     const { controller } = personController({ settings });
     const result = await controller.guestRegisterOptions(makeReq({ query: { churchId: "c1" }, headers: {} }), res);
-    expect(result).toMatchObject({ address: "required", grade: "optional", gender: "off" });
+    assertObjectContains(result, { address: "required", grade: "optional", gender: "off" });
   });
 
   it("rejects when guest registration is not enabled", async () => {
     const { controller } = personController({ settings: [] });
     const result = (await controller.guestRegisterOptions(makeReq({ query: { churchId: "c1" }, headers: {} }), res)) as JsonOut;
-    expect(result.status).toBe(401);
+    assert.equal(result.status, 401);
   });
 });
 
 describe("PersonController.loadOrCreate", () => {
   beforeEach(() => {
-    (PublicChurchContext.bind as jest.Mock).mockReturnValue({ churchId: null, mismatch: false });
-    (PublicPersonRateLimiter.allow as jest.Mock).mockReturnValue(true);
-    (PersonHelper.getPerson as jest.Mock).mockClear().mockResolvedValue({ id: "p1", name: { first: "Pat", last: "Guest" }, contactInfo: { email: "secret@x.com", mobilePhone: "555" } });
+    bindChurch.mock.mockImplementation(() => ({ churchId: null, mismatch: false }));
+    rateLimitAllow.mock.mockImplementation(() => true);
+    getPerson.mock.resetCalls();
+    getPerson.mock.mockImplementation(async () => ({ id: "p1", name: { first: "Pat", last: "Guest" }, contactInfo: { email: "secret@x.com", mobilePhone: "555" } }));
   });
 
   it("rejects a missing churchId", async () => {
     const { controller } = personController();
     const result = (await controller.loadOrCreate(makeReq({ body: { email: "a@b.com", firstName: "A", lastName: "B" }, headers: {} }), res)) as JsonOut;
-    expect(result.status).toBe(400);
-    expect(PersonHelper.getPerson).not.toHaveBeenCalled();
+    assert.equal(result.status, 400);
+    assert.equal(getPerson.mock.callCount(), 0);
   });
 
   it("rejects an archived church on the anon path", async () => {
     const { controller } = personController({ church: { id: "c1", archivedDate: new Date() } });
     const result = (await controller.loadOrCreate(makeReq({ body: loadBody, headers: {} }), res)) as JsonOut;
-    expect(result.status).toBe(401);
-    expect(PersonHelper.getPerson).not.toHaveBeenCalled();
+    assert.equal(result.status, 401);
+    assert.equal(getPerson.mock.callCount(), 0);
   });
 
   it("rate-limits the anon path", async () => {
     const { controller } = personController();
-    (PublicPersonRateLimiter.allow as jest.Mock).mockReturnValue(false);
+    rateLimitAllow.mock.mockImplementation(() => false);
     const result = (await controller.loadOrCreate(makeReq({ body: loadBody, headers: {} }), res)) as JsonOut;
-    expect(result.status).toBe(429);
-    expect(PersonHelper.getPerson).not.toHaveBeenCalled();
+    assert.equal(result.status, 429);
+    assert.equal(getPerson.mock.callCount(), 0);
   });
 
   it("does not restore and does not return contactInfo", async () => {
     const { controller } = personController();
     const result = (await controller.loadOrCreate(makeReq({ body: loadBody, headers: {} }), res)) as Person;
-    expect(PersonHelper.getPerson).toHaveBeenCalledWith("c1", "pat@example.com", "Pat", "Guest", false, false);
-    expect(result).toEqual({ id: "p1", name: { first: "Pat", last: "Guest", display: "Pat Guest" } });
-    expect(result.contactInfo).toBeUndefined();
+    assertCalledWith(getPerson, "c1", "pat@example.com", "Pat", "Guest", false, false);
+    assert.deepEqual(result, { id: "p1", name: { first: "Pat", last: "Guest", display: "Pat Guest" } });
+    assert.equal(result.contactInfo, undefined);
   });
 
   it("echoes the submitted name, not an existing member's stored name", async () => {
-    (PersonHelper.getPerson as jest.Mock).mockResolvedValueOnce({ id: "p9", name: { first: "Real", last: "Member", display: "Real Member" } });
+    getPerson.mock.mockImplementationOnce(async () => ({ id: "p9", name: { first: "Real", last: "Member", display: "Real Member" } }));
     const { controller } = personController();
     const result = await controller.loadOrCreate(makeReq({ body: loadBody, headers: {} }), res);
-    expect(result).toEqual({ id: "p9", name: { first: "Pat", last: "Guest", display: "Pat Guest" } });
+    assert.deepEqual(result, { id: "p9", name: { first: "Pat", last: "Guest", display: "Pat Guest" } });
   });
 
   it("uses the JWT/site church and skips the anon church lookup", async () => {
-    (PublicChurchContext.bind as jest.Mock).mockReturnValue({ churchId: "c1", mismatch: false });
+    bindChurch.mock.mockImplementation(() => ({ churchId: "c1", mismatch: false }));
     const { controller, repos } = personController();
     await controller.loadOrCreate(makeReq({ body: loadBody, headers: {} }), res);
-    expect(repos.church.loadById).not.toHaveBeenCalled();
-    expect(PersonHelper.getPerson).toHaveBeenCalledWith("c1", "pat@example.com", "Pat", "Guest", false, false);
+    assert.equal(repos.church.loadById.mock.callCount(), 0);
+    assertCalledWith(getPerson, "c1", "pat@example.com", "Pat", "Guest", false, false);
   });
 
   it("rejects a claimed churchId that does not match the signed context", async () => {
-    (PublicChurchContext.bind as jest.Mock).mockReturnValue({ churchId: null, mismatch: true });
+    bindChurch.mock.mockImplementation(() => ({ churchId: null, mismatch: true }));
     const { controller } = personController();
     const result = (await controller.loadOrCreate(makeReq({ body: loadBody, headers: {} }), res)) as JsonOut;
-    expect(result.status).toBe(401);
-    expect(PersonHelper.getPerson).not.toHaveBeenCalled();
+    assert.equal(result.status, 401);
+    assert.equal(getPerson.mock.callCount(), 0);
   });
 });
 
 describe("PersonController.publicEmail", () => {
   beforeEach(() => {
-    sendTransactional.mockReset();
-    throttleAllow.mockClear().mockResolvedValue(true);
-    throttleRecord.mockClear();
-    (PublicPersonRateLimiter.allow as jest.Mock).mockReturnValue(true);
+    // jest's mockReset(): a fresh mock with no implementation.
+    sendTransactional = mock.fn((..._args: unknown[]): unknown => undefined);
+    throttleAllow.mock.resetCalls();
+    throttleAllow.mock.mockImplementation(async () => true);
+    throttleRecord.mock.resetCalls();
+    rateLimitAllow.mock.mockImplementation(() => true);
   });
 
   const emailReq = (body: Record<string, unknown> = {}) => makeReq({ body: { churchId: "c1", personId: "leader1", subject: "Hi", body: "Hello<br />there", appName: "B1", ...body }, headers: {} });
@@ -555,50 +573,50 @@ describe("PersonController.publicEmail", () => {
   it("rejects a missing churchId or personId (400, no send)", async () => {
     const { controller } = personController({ isPublicGroupLeader: true, person: { email: "a@x.com" } });
     const result = (await controller.publicEmail(emailReq({ churchId: "", personId: "leader1" }), res)) as JsonOut;
-    expect(result.status).toBe(400);
-    expect(sendTransactional).not.toHaveBeenCalled();
+    assert.equal(result.status, 400);
+    assert.equal(sendTransactional.mock.callCount(), 0);
   });
 
   it("rejects a non-leader personId (401, no send)", async () => {
     const { controller, repos } = personController({ isPublicGroupLeader: false, person: { email: "member@x.com" } });
     const result = (await controller.publicEmail(emailReq({ personId: "member9" }), res)) as JsonOut;
-    expect(result.status).toBe(401);
-    expect(repos.groupMember.isPublicGroupLeader).toHaveBeenCalledWith("c1", "member9", undefined);
-    expect(repos.person.load).not.toHaveBeenCalled();
-    expect(sendTransactional).not.toHaveBeenCalled();
+    assert.equal(result.status, 401);
+    assertCalledWith(repos.groupMember.isPublicGroupLeader, "c1", "member9", undefined);
+    assert.equal(repos.person.load.mock.callCount(), 0);
+    assert.equal(sendTransactional.mock.callCount(), 0);
   });
 
   it("scopes the leader check to the group named in the body", async () => {
     const { controller, repos } = personController({ isPublicGroupLeader: true, person: { email: "leader@x.com" } });
     await controller.publicEmail(emailReq({ groupId: "g1" }), res);
-    expect(repos.groupMember.isPublicGroupLeader).toHaveBeenCalledWith("c1", "leader1", "g1");
+    assertCalledWith(repos.groupMember.isPublicGroupLeader, "c1", "leader1", "g1");
   });
 
   it("rejects a leader of some other group when a groupId is supplied (401, no send)", async () => {
     const { controller, repos } = personController({ isPublicGroupLeader: false, person: { email: "leader@x.com" } });
     const result = (await controller.publicEmail(emailReq({ groupId: "g2" }), res)) as JsonOut;
-    expect(result.status).toBe(401);
-    expect(repos.groupMember.isPublicGroupLeader).toHaveBeenCalledWith("c1", "leader1", "g2");
-    expect(sendTransactional).not.toHaveBeenCalled();
+    assert.equal(result.status, 401);
+    assertCalledWith(repos.groupMember.isPublicGroupLeader, "c1", "leader1", "g2");
+    assert.equal(sendTransactional.mock.callCount(), 0);
   });
 
   it("rejects when the per-IP burst guard is exhausted (429, no send)", async () => {
-    (PublicPersonRateLimiter.allow as jest.Mock).mockReturnValue(false);
+    rateLimitAllow.mock.mockImplementation(() => false);
     const { controller, repos } = personController({ isPublicGroupLeader: true, person: { email: "a@x.com" } });
     const result = (await controller.publicEmail(emailReq(), res)) as JsonOut;
-    expect(result.status).toBe(429);
-    expect(repos.groupMember.isPublicGroupLeader).not.toHaveBeenCalled();
-    expect(sendTransactional).not.toHaveBeenCalled();
+    assert.equal(result.status, 429);
+    assert.equal(repos.groupMember.isPublicGroupLeader.mock.callCount(), 0);
+    assert.equal(sendTransactional.mock.callCount(), 0);
   });
 
   it("rejects when the durable per-target throttle is exhausted (429, no send)", async () => {
-    throttleAllow.mockResolvedValue(false);
+    throttleAllow.mock.mockImplementation(async () => false);
     const { controller, repos } = personController({ isPublicGroupLeader: true, person: { email: "a@x.com" } });
     const result = (await controller.publicEmail(emailReq(), res)) as JsonOut;
-    expect(result.status).toBe(429);
-    expect(throttleAllow).toHaveBeenCalledWith(repos, "c1", "leader1");
-    expect(repos.person.load).not.toHaveBeenCalled();
-    expect(sendTransactional).not.toHaveBeenCalled();
+    assert.equal(result.status, 429);
+    assertCalledWith(throttleAllow, repos, "c1", "leader1");
+    assert.equal(repos.person.load.mock.callCount(), 0);
+    assert.equal(sendTransactional.mock.callCount(), 0);
   });
 
   it("returns the same error for a public leader with no email as for a non-leader (no oracle)", async () => {
@@ -606,24 +624,24 @@ describe("PersonController.publicEmail", () => {
     const notLeader = personController({ isPublicGroupLeader: false, person: { email: "member@x.com" } });
     const noEmailResult = (await noEmail.controller.publicEmail(emailReq(), res)) as JsonOut;
     const notLeaderResult = (await notLeader.controller.publicEmail(emailReq(), res)) as JsonOut;
-    expect(noEmailResult.status).toBe(401);
-    expect(noEmailResult).toEqual(notLeaderResult);
-    expect(sendTransactional).not.toHaveBeenCalled();
+    assert.equal(noEmailResult.status, 401);
+    assert.deepEqual(noEmailResult, notLeaderResult);
+    assert.equal(sendTransactional.mock.callCount(), 0);
   });
 
   it("sends and records the send when the person is a public group leader", async () => {
     const { controller, repos } = personController({ isPublicGroupLeader: true, person: { email: "leader@x.com" } });
     const result = await controller.publicEmail(emailReq({ subject: "Contact Request For Youth", body: "First Name: Pat<br />Message: hi" }), res);
-    expect(result).toEqual({ success: true });
-    expect(repos.groupMember.isPublicGroupLeader).toHaveBeenCalledWith("c1", "leader1", undefined);
-    expect(throttleRecord).toHaveBeenCalledWith(repos, "c1", "leader1", "1.2.3.4");
-    expect(sendTransactional).toHaveBeenCalledWith("support@test", "leader@x.com", "B1", null, "Contact Request For Youth", "First Name: Pat<br />Message: hi");
+    assert.deepEqual(result, { success: true });
+    assertCalledWith(repos.groupMember.isPublicGroupLeader, "c1", "leader1", undefined);
+    assertCalledWith(throttleRecord, repos, "c1", "leader1", "1.2.3.4");
+    assertCalledWith(sendTransactional, "support@test", "leader@x.com", "B1", null, "Contact Request For Youth", "First Name: Pat<br />Message: hi");
   });
 
   it("escapes attacker-supplied html but keeps the form's line breaks", async () => {
     const { controller } = personController({ isPublicGroupLeader: true, person: { email: "leader@x.com" } });
     await controller.publicEmail(emailReq({ subject: "<b>x</b>", body: "a<br />b<script>alert(1)</script>" }), res);
-    expect(sendTransactional).toHaveBeenCalledWith("support@test", "leader@x.com", "B1", null, "&lt;b&gt;x&lt;/b&gt;", "a<br />b&lt;script&gt;alert(1)&lt;/script&gt;");
+    assertCalledWith(sendTransactional, "support@test", "leader@x.com", "B1", null, "&lt;b&gt;x&lt;/b&gt;", "a<br />b&lt;script&gt;alert(1)&lt;/script&gt;");
   });
 });
 
@@ -642,9 +660,9 @@ describe("PersonController contact visibility levels", () => {
 
   function visController(opts: VisOpts) {
     const { controller, repos } = personController({ personId: "p1", access: [], membershipStatus: "Member", person: { ...target, contactInfo: { ...target.contactInfo } }, settings: opts.settings ?? [] });
-    repos.visibilityPreference = { loadForPerson: jest.fn(async (): Promise<unknown> => null), loadForPeople: jest.fn(async () => opts.prefs ?? []) };
-    repos.groupMember.loadForPeople = jest.fn(async () => opts.groupRows ?? []);
-    repos.person.loadMembersByVisibility = jest.fn(async () => [{ ...target, contactInfo: { ...target.contactInfo } }]);
+    repos.visibilityPreference = { loadForPerson: mock.fn(async (): Promise<unknown> => null), loadForPeople: mock.fn(async () => opts.prefs ?? []) };
+    repos.groupMember.loadForPeople = mock.fn(async () => opts.groupRows ?? []);
+    repos.person.loadMembersByVisibility = mock.fn(async () => [{ ...target, contactInfo: { ...target.contactInfo } }]);
     wireActions(controller, { churchId: "c1", id: "u1", personId: "p1", membershipStatus: "Member", groupIds: opts.groupIds ?? [], leaderGroupIds: opts.leaderGroupIds ?? [], checkAccess: () => false });
     return { controller, repos };
   }
@@ -653,46 +671,46 @@ describe("PersonController contact visibility levels", () => {
     const settings = [{ keyName: "emailVisibility", value: "leaders" }, { keyName: "phoneVisibility", value: "leaders" }, { keyName: "addressVisibility", value: "leaders" }];
     const { controller } = visController({ settings, groupRows: sharedGroup, groupIds: ["g1"], leaderGroupIds: ["g1"] });
     const result = (await controller.get("p2", req, res)) as Person;
-    expect(result.contactInfo.email).toBe("donald@x.org");
-    expect(result.contactInfo.mobilePhone).toBe("555");
-    expect(result.contactInfo.address1).toBe("1 Main");
+    assert.equal(result.contactInfo.email, "donald@x.org");
+    assert.equal(result.contactInfo.mobilePhone, "555");
+    assert.equal(result.contactInfo.address1, "1 Main");
   });
 
   it("'leaders' church default: a plain group-mate sees none of it", async () => {
     const settings = [{ keyName: "emailVisibility", value: "leaders" }, { keyName: "phoneVisibility", value: "leaders" }, { keyName: "addressVisibility", value: "leaders" }];
     const { controller } = visController({ settings, groupRows: sharedGroup, groupIds: ["g1"] });
     const result = (await controller.get("p2", req, res)) as Person;
-    expect(result.contactInfo.email).toBeUndefined();
-    expect(result.contactInfo.mobilePhone).toBeUndefined();
-    expect(result.contactInfo.homePhone).toBeUndefined();
-    expect(result.contactInfo.address1).toBeUndefined();
+    assert.equal(result.contactInfo.email, undefined);
+    assert.equal(result.contactInfo.mobilePhone, undefined);
+    assert.equal(result.contactInfo.homePhone, undefined);
+    assert.equal(result.contactInfo.address1, undefined);
   });
 
   it("'staff' person preference: even a group leader sees nothing", async () => {
     const prefs = [{ personId: "p2", address: "staff", phoneNumber: "staff", email: "staff" }];
     const { controller } = visController({ prefs, groupRows: sharedGroup, groupIds: ["g1"], leaderGroupIds: ["g1"] });
     const result = (await controller.get("p2", req, res)) as Person;
-    expect(result.contactInfo.email).toBeUndefined();
-    expect(result.contactInfo.mobilePhone).toBeUndefined();
-    expect(result.contactInfo.address1).toBeUndefined();
+    assert.equal(result.contactInfo.email, undefined);
+    assert.equal(result.contactInfo.mobilePhone, undefined);
+    assert.equal(result.contactInfo.address1, undefined);
   });
 
   it("staff with people.view bypass every level", async () => {
     const { controller, repos } = personController({ personId: "p1", access: ["peopleView"], person: { ...target, contactInfo: { ...target.contactInfo } }, settings: [{ keyName: "emailVisibility", value: "staff" }] });
-    repos.visibilityPreference = { loadForPerson: jest.fn(async (): Promise<unknown> => null), loadForPeople: jest.fn(async () => [{ personId: "p2", email: "staff" }]) };
+    repos.visibilityPreference = { loadForPerson: mock.fn(async (): Promise<unknown> => null), loadForPeople: mock.fn(async () => [{ personId: "p2", email: "staff" }]) };
     const result = (await controller.get("p2", req, res)) as Person;
-    expect(result.contactInfo.email).toBe("donald@x.org");
+    assert.equal(result.contactInfo.email, "donald@x.org");
   });
 
   it("the directory list (GET /people) redacts with the same rules", async () => {
     const settings = [{ keyName: "emailVisibility", value: "leaders" }, { keyName: "phoneVisibility", value: "staff" }, { keyName: "addressVisibility", value: "everyone" }];
     const { controller } = visController({ settings, groupRows: sharedGroup, groupIds: ["g1"] });
     const result = (await controller.getAll(makeReq({ query: {} }), res)) as Person[];
-    expect(result).toHaveLength(1);
-    expect(result[0].name.display).toBe("Donald Clark");
-    expect(result[0].contactInfo.email).toBeUndefined();
-    expect(result[0].contactInfo.mobilePhone).toBeUndefined();
-    expect(result[0].contactInfo.address1).toBe("1 Main");
+    assert.equal(result.length, 1);
+    assert.equal(result[0].name.display, "Donald Clark");
+    assert.equal(result[0].contactInfo.email, undefined);
+    assert.equal(result[0].contactInfo.mobilePhone, undefined);
+    assert.equal(result[0].contactInfo.address1, "1 Main");
   });
 });
 
@@ -700,22 +718,22 @@ describe("PersonController.duplicates", () => {
   it("blocks a caller without people.view or member status (401)", async () => {
     const { controller, repos } = personController({ access: [], membershipStatus: "Guest" });
     const result = (await controller.duplicates(makeReq({ body: { email: "a@b.com" } }), res)) as JsonOut;
-    expect(result.status).toBe(401);
-    expect(repos.person.findPossibleDuplicates).not.toHaveBeenCalled();
+    assert.equal(result.status, 401);
+    assert.equal(repos.person.findPossibleDuplicates.mock.callCount(), 0);
   });
 
   it("passes email/phone/name/birthDate through and returns matches", async () => {
     const match = { id: "p2", name: { display: "Donald Clark" } };
     const { controller, repos } = personController({ access: ["peopleView"], duplicates: [match] });
     const result = (await controller.duplicates(makeReq({ body: { email: "donald@x.org", phone: "555-1212", firstName: "Donald", lastName: "Clark", birthDate: "1980-01-01" } }), res)) as Person[];
-    expect(repos.person.findPossibleDuplicates).toHaveBeenCalledWith("c1", { email: "donald@x.org", phone: "555-1212", firstName: "Donald", lastName: "Clark", birthDate: new Date("1980-01-01") });
-    expect(result).toEqual([match]);
+    assertCalledWith(repos.person.findPossibleDuplicates, "c1", { email: "donald@x.org", phone: "555-1212", firstName: "Donald", lastName: "Clark", birthDate: new Date("1980-01-01") });
+    assert.deepEqual(result, [match]);
   });
 
   it("returns [] when the repo finds no matches", async () => {
     const { controller } = personController({ access: ["peopleView"], duplicates: [] });
     const result = (await controller.duplicates(makeReq({ body: { email: "nobody@x.org" } }), res)) as Person[];
-    expect(result).toEqual([]);
+    assert.deepEqual(result, []);
   });
 });
 
@@ -723,8 +741,8 @@ describe("PersonController.getPossibleDuplicates", () => {
   it("requires people.edit (401 for view-only)", async () => {
     const { controller, repos } = personController({ access: ["peopleView"] });
     const result = (await controller.getPossibleDuplicates(req, res)) as JsonOut;
-    expect(result.status).toBe(401);
-    expect(repos.person.findPossibleDuplicatePairs).not.toHaveBeenCalled();
+    assert.equal(result.status, 401);
+    assert.equal(repos.person.findPossibleDuplicatePairs.mock.callCount(), 0);
   });
 
   it("returns pairs with both people, sorted by the first person's name, dropping pairs with a missing person", async () => {
@@ -741,9 +759,9 @@ describe("PersonController.getPossibleDuplicates", () => {
     ];
     const { controller, repos } = personController({ access: ["peopleEdit"], duplicatePairs, rowsByIds: rows });
     const result = await controller.getPossibleDuplicates(req, res);
-    expect(repos.person.findPossibleDuplicatePairs).toHaveBeenCalledWith("c1");
-    expect(repos.person.loadByIds).toHaveBeenCalledWith("c1", ["a", "b", "c", "d", "gone"]);
-    expect(result).toEqual([
+    assertCalledWith(repos.person.findPossibleDuplicatePairs, "c1");
+    assertCalledWith(repos.person.loadByIds, "c1", ["a", "b", "c", "d", "gone"]);
+    assert.deepEqual(result, [
       { person1: rows[2], person2: rows[3], matchedOn: ["phone", "nameBirthDate"] },
       { person1: rows[0], person2: rows[1], matchedOn: ["email"] }
     ]);
@@ -756,59 +774,59 @@ describe("PersonController directory visibility gate", () => {
   function dirController(opts: { directoryVisibility?: string; membershipStatus?: string }) {
     const settings = opts.directoryVisibility ? [{ keyName: "directoryVisibility", value: opts.directoryVisibility }] : [];
     const { controller, repos } = personController({ personId: "p1", access: [], membershipStatus: opts.membershipStatus, settings });
-    repos.person.loadAlphabetical = jest.fn(async () => [{ id: "p2", name: { display: "Donald Clark" }, membershipStatus: "Member" }]);
-    repos.person.loadMembersByVisibility = jest.fn(async () => [{ id: "p2", name: { display: "Donald Clark" }, membershipStatus: "Member" }]);
-    repos.person.convertAllToBasicModel = jest.fn((_c: string, rows: PersonRow[]) => rows);
+    repos.person.loadAlphabetical = mock.fn(async () => [{ id: "p2", name: { display: "Donald Clark" }, membershipStatus: "Member" }]);
+    repos.person.loadMembersByVisibility = mock.fn(async () => [{ id: "p2", name: { display: "Donald Clark" }, membershipStatus: "Member" }]);
+    repos.person.convertAllToBasicModel = mock.fn((_c: string, rows: PersonRow[]) => rows);
     return { controller, repos };
   }
 
   it("lets a Regular Attendee load the directory list when the church allows Regular Attendees", async () => {
     const { controller, repos } = dirController({ membershipStatus: "Regular Attendee", directoryVisibility: "Regular Attendees" });
     const result = (await controller.getList(makeReq({ query: {} }), res)) as JsonOut;
-    expect(result.status).not.toBe(401);
-    expect(repos.person.loadAlphabetical).toHaveBeenCalled();
+    assert.notEqual(result.status, 401);
+    assert.ok(repos.person.loadAlphabetical.mock.callCount() > 0);
   });
 
   it("lets a Visitor load the directory list when the church allows Everyone", async () => {
     const { controller, repos } = dirController({ membershipStatus: "Visitor", directoryVisibility: "Everyone" });
     const result = (await controller.getList(makeReq({ query: {} }), res)) as JsonOut;
-    expect(result.status).not.toBe(401);
-    expect(repos.person.loadAlphabetical).toHaveBeenCalled();
+    assert.notEqual(result.status, 401);
+    assert.ok(repos.person.loadAlphabetical.mock.callCount() > 0);
   });
 
   it("lets a Regular Attendee load GET /people/directory/all when the church allows Regular Attendees", async () => {
     const { controller, repos } = dirController({ membershipStatus: "Regular Attendee", directoryVisibility: "Regular Attendees" });
     const result = (await controller.getDirectoryPeople("all", makeReq({ query: {} }), res)) as JsonOut;
-    expect(result.status).not.toBe(401);
-    expect(repos.person.loadMembersByVisibility).toHaveBeenCalledWith("c1", "Regular Attendees");
+    assert.notEqual(result.status, 401);
+    assertCalledWith(repos.person.loadMembersByVisibility, "c1", "Regular Attendees");
   });
 
   it("still blocks a Regular Attendee when the church is set to Members", async () => {
     const { controller, repos } = dirController({ membershipStatus: "Regular Attendee", directoryVisibility: "Members" });
     const result = (await controller.getList(makeReq({ query: {} }), res)) as JsonOut;
-    expect(result.status).toBe(401);
-    expect(repos.person.loadAlphabetical).not.toHaveBeenCalled();
+    assert.equal(result.status, 401);
+    assert.equal(repos.person.loadAlphabetical.mock.callCount(), 0);
   });
 
   it("still blocks a Visitor when the church has no directoryVisibility setting (defaults to Members)", async () => {
     const { controller, repos } = dirController({ membershipStatus: "Visitor" });
     const result = (await controller.getList(makeReq({ query: {} }), res)) as JsonOut;
-    expect(result.status).toBe(401);
-    expect(repos.person.loadAlphabetical).not.toHaveBeenCalled();
+    assert.equal(result.status, 401);
+    assert.equal(repos.person.loadAlphabetical.mock.callCount(), 0);
   });
 
   it("blocks a Staff-status person without People View when the church is set to Admins Only (#1316)", async () => {
     const { controller, repos } = dirController({ membershipStatus: "Staff", directoryVisibility: "Staff" });
     const result = (await controller.getList(makeReq({ query: {} }), res)) as JsonOut;
-    expect(result.status).toBe(401);
-    expect(repos.person.loadAlphabetical).not.toHaveBeenCalled();
+    assert.equal(result.status, 401);
+    assert.equal(repos.person.loadAlphabetical.mock.callCount(), 0);
   });
 
   it("still blocks a Member when the church is set to Staff only", async () => {
     const { controller, repos } = dirController({ membershipStatus: "Member", directoryVisibility: "Staff" });
     const result = (await controller.getList(makeReq({ query: {} }), res)) as JsonOut;
-    expect(result.status).toBe(401);
-    expect(repos.person.loadAlphabetical).not.toHaveBeenCalled();
+    assert.equal(result.status, 401);
+    assert.equal(repos.person.loadAlphabetical.mock.callCount(), 0);
   });
 });
 
@@ -821,20 +839,20 @@ describe("PersonController names lookup", () => {
   it("returns name and photo for every supplied id in one call when the caller has any church permission", async () => {
     const { controller, repos } = personController({ permissions: ["GivingApi_Donations__Edit"], rowsByIds: nameRows });
     const result = (await controller.postNames(makeReq({ body: { peopleIds: ["p1", " p1 ", "p2"] } }), res)) as Person[];
-    expect(repos.person.loadByIds).toHaveBeenCalledTimes(1);
-    expect(repos.person.loadByIds).toHaveBeenCalledWith("c1", ["p1", "p2"]);
-    expect(result).toEqual([
+    assert.equal(repos.person.loadByIds.mock.callCount(), 1);
+    assertCalledWith(repos.person.loadByIds, "c1", ["p1", "p2"]);
+    assert.deepEqual(result, [
       { id: "p1", name: { display: "Ada Lovelace", first: "Ada", last: "Lovelace" }, photo: "a.png" },
       { id: "p2", name: { display: "Ben Clark", first: "Ben", last: "Clark" }, photo: "b.png" }
     ]);
-    expect(JSON.stringify(result)).not.toMatch(/email|birthDate|anniversary|membershipStatus|mobilePhone|contactInfo/);
+    assert.doesNotMatch(JSON.stringify(result), /email|birthDate|anniversary|membershipStatus|mobilePhone|contactInfo/);
   });
 
   it("accepts the same id list on the query string", async () => {
     const { controller, repos } = personController({ permissions: ["AttendanceApi_Attendance__View"], rowsByIds: nameRows });
     const result = (await controller.getNames(makeReq({ query: { ids: "p1,p2" } }), res)) as Person[];
-    expect(repos.person.loadByIds).toHaveBeenCalledWith("c1", ["p1", "p2"]);
-    expect(result).toEqual([
+    assertCalledWith(repos.person.loadByIds, "c1", ["p1", "p2"]);
+    assert.deepEqual(result, [
       { id: "p1", name: { display: "Ada Lovelace", first: "Ada", last: "Lovelace" }, photo: "a.png" },
       { id: "p2", name: { display: "Ben Clark", first: "Ben", last: "Clark" }, photo: "b.png" }
     ]);
@@ -843,22 +861,22 @@ describe("PersonController names lookup", () => {
   it("returns 401 for a signed-in caller with no permissions and does not load people", async () => {
     const { controller, repos } = personController({ permissions: [], rowsByIds: nameRows });
     const result = (await controller.postNames(makeReq({ body: { peopleIds: ["p1"] } }), res)) as JsonOut;
-    expect(result.status).toBe(401);
-    expect(repos.person.loadByIds).not.toHaveBeenCalled();
+    assert.equal(result.status, 401);
+    assert.equal(repos.person.loadByIds.mock.callCount(), 0);
   });
 
   it("returns 401 when the caller is not signed in", async () => {
     const { controller, repos } = personController({ userId: "", permissions: ["GivingApi_Donations__View"], rowsByIds: nameRows });
     const result = (await controller.postNames(makeReq({ body: { peopleIds: ["p1"] } }), res)) as JsonOut;
-    expect(result.status).toBe(401);
-    expect(repos.person.loadByIds).not.toHaveBeenCalled();
+    assert.equal(result.status, 401);
+    assert.equal(repos.person.loadByIds.mock.callCount(), 0);
   });
 
   it("returns [] for an empty list without querying", async () => {
     const { controller, repos } = personController({ permissions: ["GivingApi_Donations__Edit"] });
     const result = (await controller.postNames(makeReq({ body: { peopleIds: [] } }), res)) as Person[];
-    expect(result).toEqual([]);
-    expect(repos.person.loadByIds).not.toHaveBeenCalled();
+    assert.deepEqual(result, []);
+    assert.equal(repos.person.loadByIds.mock.callCount(), 0);
   });
 });
 
@@ -866,79 +884,79 @@ describe("PersonController names-only search (View People Names Only)", () => {
   const searchRows = [{ id: "p2", displayName: "Donald Clark", photo: "d.png", membershipStatus: "Visitor", birthDate: "1970-01-01", householdId: "h2", contactInfo: { email: "donald@x.org", mobilePhone: "555" } }];
   function searchController(access: string[]) {
     const { controller, repos } = personController({ access, membershipStatus: "Guest" });
-    repos.person.search = jest.fn(async () => searchRows);
-    repos.person.searchEmail = jest.fn(async () => searchRows);
-    repos.person.convertAllToBasicModel = jest.fn((_c: string, rows: PersonRow[]) => rows.map((r) => ({ id: r.id, name: { display: r.displayName }, contactInfo: {}, photo: r.photo, membershipStatus: r.membershipStatus })));
-    repos.person.convertAllToModelWithPermissions = jest.fn((_c: string, rows: PersonRow[]) => rows);
+    repos.person.search = mock.fn(async () => searchRows);
+    repos.person.searchEmail = mock.fn(async () => searchRows);
+    repos.person.convertAllToBasicModel = mock.fn((_c: string, rows: PersonRow[]) => rows.map((r) => ({ id: r.id, name: { display: r.displayName }, contactInfo: {}, photo: r.photo, membershipStatus: r.membershipStatus })));
+    repos.person.convertAllToModelWithPermissions = mock.fn((_c: string, rows: PersonRow[]) => rows);
     return { controller, repos };
   }
 
   it("GET /search returns only id, name, photo and status for a View Names role, with opted-out people filtered", async () => {
     const { controller, repos } = searchController(["peopleViewNames"]);
     const result = (await controller.search(makeReq({ query: { term: "Donald" } }), res)) as Person[];
-    expect(repos.person.search).toHaveBeenCalledWith("c1", "Donald", true);
-    expect(result).toEqual([{ id: "p2", name: { display: "Donald Clark" }, contactInfo: {}, photo: "d.png", membershipStatus: "Visitor" }]);
-    expect(JSON.stringify(result)).not.toMatch(/donald@x.org|birthDate|householdId|mobilePhone/);
-    expect(repos.person.convertAllToModelWithPermissions).not.toHaveBeenCalled();
+    assertCalledWith(repos.person.search, "c1", "Donald", true);
+    assert.deepEqual(result, [{ id: "p2", name: { display: "Donald Clark" }, contactInfo: {}, photo: "d.png", membershipStatus: "Visitor" }]);
+    assert.doesNotMatch(JSON.stringify(result), /donald@x.org|birthDate|householdId|mobilePhone/);
+    assert.equal(repos.person.convertAllToModelWithPermissions.mock.callCount(), 0);
   });
 
   it("POST /search returns the same names-only result for a View Names role", async () => {
     const { controller, repos } = searchController(["peopleViewNames"]);
     const result = (await controller.searchPost(makeReq({ body: { term: "Donald" } }), res)) as Person[];
-    expect(repos.person.search).toHaveBeenCalledWith("c1", "Donald", true);
-    expect(result).toEqual([{ id: "p2", name: { display: "Donald Clark" }, contactInfo: {}, photo: "d.png", membershipStatus: "Visitor" }]);
+    assertCalledWith(repos.person.search, "c1", "Donald", true);
+    assert.deepEqual(result, [{ id: "p2", name: { display: "Donald Clark" }, contactInfo: {}, photo: "d.png", membershipStatus: "Visitor" }]);
   });
 
   it("does not allow email lookups with View Names only", async () => {
     const { controller, repos } = searchController(["peopleViewNames"]);
     const result = (await controller.searchPost(makeReq({ body: { email: "donald@x.org" } }), res)) as Person[];
-    expect(result).toEqual([]);
-    expect(repos.person.searchEmail).not.toHaveBeenCalled();
+    assert.deepEqual(result, []);
+    assert.equal(repos.person.searchEmail.mock.callCount(), 0);
   });
 
   it("returns 401 from both search endpoints with neither View People nor View Names", async () => {
     const { controller, repos } = searchController([]);
     const getResult = (await controller.search(makeReq({ query: { term: "Donald" } }), res)) as JsonOut;
     const postResult = (await controller.searchPost(makeReq({ body: { term: "Donald" } }), res)) as JsonOut;
-    expect(getResult.status).toBe(401);
-    expect(postResult.status).toBe(401);
-    expect(repos.person.search).not.toHaveBeenCalled();
+    assert.equal(getResult.status, 401);
+    assert.equal(postResult.status, 401);
+    assert.equal(repos.person.search.mock.callCount(), 0);
   });
 
   it("returns a visitor for a Member with View Names, because directory access would hide them", async () => {
     const { controller, repos } = personController({ access: ["peopleViewNames"], membershipStatus: "Member" });
-    repos.person.search = jest.fn(async () => searchRows);
-    repos.person.convertAllToBasicModel = jest.fn((_c: string, rows: PersonRow[]) => rows.map((r) => ({ id: r.id, name: { display: r.displayName }, contactInfo: {}, photo: r.photo, membershipStatus: r.membershipStatus })));
-    repos.person.convertAllToModelWithPermissions = jest.fn((_c: string, rows: PersonRow[]) => rows);
+    repos.person.search = mock.fn(async () => searchRows);
+    repos.person.convertAllToBasicModel = mock.fn((_c: string, rows: PersonRow[]) => rows.map((r) => ({ id: r.id, name: { display: r.displayName }, contactInfo: {}, photo: r.photo, membershipStatus: r.membershipStatus })));
+    repos.person.convertAllToModelWithPermissions = mock.fn((_c: string, rows: PersonRow[]) => rows);
     const result = (await controller.searchPost(makeReq({ body: { term: "Donald" } }), res)) as Person[];
-    expect(repos.person.convertAllToBasicModel).toHaveBeenCalled();
-    expect(repos.person.convertAllToModelWithPermissions).not.toHaveBeenCalled();
-    expect(result).toEqual([{ id: "p2", name: { display: "Donald Clark" }, contactInfo: {}, photo: "d.png", membershipStatus: "Visitor" }]);
+    assert.ok(repos.person.convertAllToBasicModel.mock.callCount() > 0);
+    assert.equal(repos.person.convertAllToModelWithPermissions.mock.callCount(), 0);
+    assert.deepEqual(result, [{ id: "p2", name: { display: "Donald Clark" }, contactInfo: {}, photo: "d.png", membershipStatus: "Visitor" }]);
   });
 
   it("keeps the full View People result unchanged", async () => {
     const { controller, repos } = searchController(["peopleView"]);
     const result = (await controller.searchPost(makeReq({ body: { term: "Donald" } }), res)) as Person[];
-    expect(repos.person.convertAllToModelWithPermissions).toHaveBeenCalled();
-    expect(repos.person.convertAllToBasicModel).not.toHaveBeenCalled();
-    expect(result[0].contactInfo.email).toBe("donald@x.org");
+    assert.ok(repos.person.convertAllToModelWithPermissions.mock.callCount() > 0);
+    assert.equal(repos.person.convertAllToBasicModel.mock.callCount(), 0);
+    assert.equal(result[0].contactInfo.email, "donald@x.org");
   });
 
   it("GET /recent returns the names-only recent list for a View Names role", async () => {
     const { controller, repos } = searchController(["peopleViewNames"]);
-    repos.person.loadRecent = jest.fn(async () => searchRows);
+    repos.person.loadRecent = mock.fn(async () => searchRows);
     const result = (await controller.getRecent(makeReq({ query: {} }), res)) as Person[];
-    expect(repos.person.loadRecent).toHaveBeenCalledWith("c1", true);
-    expect(result).toEqual([{ id: "p2", name: { display: "Donald Clark" }, contactInfo: {}, photo: "d.png", membershipStatus: "Visitor" }]);
-    expect(repos.person.convertAllToModelWithPermissions).not.toHaveBeenCalled();
+    assertCalledWith(repos.person.loadRecent, "c1", true);
+    assert.deepEqual(result, [{ id: "p2", name: { display: "Donald Clark" }, contactInfo: {}, photo: "d.png", membershipStatus: "Visitor" }]);
+    assert.equal(repos.person.convertAllToModelWithPermissions.mock.callCount(), 0);
   });
 
   it("GET /recent returns 401 with neither View People nor View Names", async () => {
     const { controller, repos } = searchController([]);
-    repos.person.loadRecent = jest.fn(async () => searchRows);
+    repos.person.loadRecent = mock.fn(async () => searchRows);
     const result = (await controller.getRecent(makeReq({ query: {} }), res)) as JsonOut;
-    expect(result.status).toBe(401);
-    expect(repos.person.loadRecent).not.toHaveBeenCalled();
+    assert.equal(result.status, 401);
+    assert.equal(repos.person.loadRecent.mock.callCount(), 0);
   });
 });
 
@@ -950,34 +968,34 @@ describe("PersonController /ids names-only (issue 1308)", () => {
 
   function idsController(access: string[], membershipStatus = "Member") {
     const { controller, repos } = personController({ access, membershipStatus, rowsByIds: rows, personId: "me" });
-    repos.person.convertAllToBasicModel = jest.fn((_c: string, list: PersonRow[]) => list.map((r) => ({ id: r.id, name: { display: r.displayName }, photo: r.photo })));
-    repos.person.convertAllToModelWithPermissions = jest.fn((_c: string, list: PersonRow[]) => list);
+    repos.person.convertAllToBasicModel = mock.fn((_c: string, list: PersonRow[]) => list.map((r) => ({ id: r.id, name: { display: r.displayName }, photo: r.photo })));
+    repos.person.convertAllToModelWithPermissions = mock.fn((_c: string, list: PersonRow[]) => list);
     return { controller, repos };
   }
 
   it("returns id, name and photo for View Names, keeps visitors, and drops opted-out people", async () => {
     const { controller, repos } = idsController(["peopleViewNames"], "Member");
     const result = (await controller.getMultiple(makeReq({ query: { ids: "visitor,hidden" } }), res)) as Person[];
-    const passed = (repos.person.convertAllToBasicModel as jest.Mock).mock.calls[0][1];
-    expect(passed.map((p: PersonRow) => p.id)).toEqual(["visitor"]);
-    expect(repos.person.convertAllToModelWithPermissions).not.toHaveBeenCalled();
-    expect(result).toEqual([{ id: "visitor", name: { display: "Zacchaeus Attendance" }, photo: "z.png" }]);
-    expect(JSON.stringify(result)).not.toMatch(/email|birthDate|contactInfo|z@x.org/);
+    const passed = repos.person.convertAllToBasicModel.mock.calls[0].arguments[1];
+    assert.deepEqual(passed.map((p: PersonRow) => p.id), ["visitor"]);
+    assert.equal(repos.person.convertAllToModelWithPermissions.mock.callCount(), 0);
+    assert.deepEqual(result, [{ id: "visitor", name: { display: "Zacchaeus Attendance" }, photo: "z.png" }]);
+    assert.doesNotMatch(JSON.stringify(result), /email|birthDate|contactInfo|z@x.org/);
   });
 
   it("returns 401 with neither View People, View Names, nor directory access and does not load people", async () => {
     const { controller, repos } = idsController([], "Guest");
     const result = (await controller.getMultiple(makeReq({ query: { ids: "visitor" } }), res)) as JsonOut;
-    expect(result.status).toBe(401);
-    expect(repos.person.loadByIds).not.toHaveBeenCalled();
+    assert.equal(result.status, 401);
+    assert.equal(repos.person.loadByIds.mock.callCount(), 0);
   });
 
   it("keeps the full model for View People", async () => {
     const { controller, repos } = idsController(["peopleView"], "Guest");
     const result = (await controller.getMultiple(makeReq({ query: { ids: "visitor,hidden" } }), res)) as Person[];
-    expect(repos.person.convertAllToModelWithPermissions).toHaveBeenCalled();
-    expect(repos.person.convertAllToBasicModel).not.toHaveBeenCalled();
-    expect(result[0].contactInfo.email).toBe("z@x.org");
+    assert.ok(repos.person.convertAllToModelWithPermissions.mock.callCount() > 0);
+    assert.equal(repos.person.convertAllToBasicModel.mock.callCount(), 0);
+    assert.equal(result[0].contactInfo.email, "z@x.org");
   });
 });
 
@@ -988,30 +1006,36 @@ describe("PersonController.addFamilyMember", () => {
   it("creates the person in the caller's household with the role, title and phone", async () => {
     const { controller, repos } = personController({ access: ["peopleEditSelf"], person: { id: "p1", householdId: "h9", name: { last: "Clark" } }, settings: [] });
     const result = (await controller.addFamilyMember(makeReq({ body }), res)) as Person;
-    expect(repos.person.save).toHaveBeenCalledTimes(1);
-    expect(repos.person.save.mock.calls[0][0]).toMatchObject({ churchId: "c1", householdId: "h9", householdRole: "Child", name: { first: "Sam", last: "Clark", prefix: "Mr" }, contactInfo: { mobilePhone: "555-0102" } });
-    expect(result.id).toBe("genP");
+    assert.equal(repos.person.save.mock.callCount(), 1);
+    // toMatchObject is recursive: name and contactInfo are matched as subsets too.
+    const saved = repos.person.save.mock.calls[0].arguments[0] as Person;
+    assertObjectContains(saved, { churchId: "c1", householdId: "h9", householdRole: "Child" });
+    assertObjectContains(saved.name, { first: "Sam", last: "Clark", prefix: "Mr" });
+    assertObjectContains(saved.contactInfo, { mobilePhone: "555-0102" });
+    assert.equal(result.id, "genP");
   });
 
   it("falls back to Other and the caller's last name", async () => {
     const { controller, repos } = personController({ access: ["peopleEditSelf"], person: { id: "p1", householdId: "h9", name: { last: "Clark" } }, settings: [] });
     await controller.addFamilyMember(makeReq({ body: { first: "Sam", householdRole: "Boss" } }), res);
-    expect(repos.person.save.mock.calls[0][0]).toMatchObject({ householdRole: "Other", name: { first: "Sam", last: "Clark" } });
+    const saved = repos.person.save.mock.calls[0].arguments[0] as Person;
+    assertObjectContains(saved, { householdRole: "Other" });
+    assertObjectContains(saved.name, { first: "Sam", last: "Clark" });
   });
 
   it("refuses when the church reviews directory changes", async () => {
     const { controller, repos } = personController({ access: ["peopleEditSelf"], person: { id: "p1", householdId: "h9", name: {} }, settings: [{ keyName: "directoryApprovalGroupId", value: "g1" }] });
     const result = (await controller.addFamilyMember(makeReq({ body }), res)) as JsonOut;
-    expect(result.status).toBe(403);
-    expect(repos.person.save).not.toHaveBeenCalled();
+    assert.equal(result.status, 403);
+    assert.equal(repos.person.save.mock.callCount(), 0);
   });
 
   it("refuses a caller without editSelf, and a missing first name", async () => {
     const denied = personController({ access: [], person: { id: "p1", householdId: "h9", name: {} }, settings: [] });
-    expect(((await denied.controller.addFamilyMember(makeReq({ body }), res)) as JsonOut).status).toBe(401);
+    assert.equal(((await denied.controller.addFamilyMember(makeReq({ body }), res)) as JsonOut).status, 401);
     const blank = personController({ access: ["peopleEditSelf"], person: { id: "p1", householdId: "h9", name: {} }, settings: [] });
-    expect(((await blank.controller.addFamilyMember(makeReq({ body: { first: " " } }), res)) as JsonOut).status).toBe(400);
-    expect(blank.repos.person.save).not.toHaveBeenCalled();
+    assert.equal(((await blank.controller.addFamilyMember(makeReq({ body: { first: " " } }), res)) as JsonOut).status, 400);
+    assert.equal(blank.repos.person.save.mock.callCount(), 0);
   });
 });
 
@@ -1026,35 +1050,35 @@ describe("PersonController opted-out people in staff lists", () => {
   function listController(access: string[], membershipStatus = "Guest") {
     const settings = [{ keyName: "directoryVisibility", value: "Members" }];
     const { controller, repos } = personController({ access, membershipStatus, settings });
-    repos.person.loadAlphabetical = jest.fn(async (_c: string, _size: number, filterOptedOut: boolean) => visible(filterOptedOut));
-    repos.person.loadRecent = jest.fn(async (_c: string, filterOptedOut: boolean) => visible(filterOptedOut));
-    repos.person.search = jest.fn(async (_c: string, _t: string, filterOptedOut: boolean) => visible(filterOptedOut));
+    repos.person.loadAlphabetical = mock.fn(async (_c: string, _size: number, filterOptedOut: boolean) => visible(filterOptedOut));
+    repos.person.loadRecent = mock.fn(async (_c: string, filterOptedOut: boolean) => visible(filterOptedOut));
+    repos.person.search = mock.fn(async (_c: string, _t: string, filterOptedOut: boolean) => visible(filterOptedOut));
     return { controller, repos };
   }
 
   it("GET /list includes an opted-out person for a View People caller who is not a server admin", async () => {
     const { controller } = listController(["peopleView"]);
     const result = (await controller.getList(makeReq({ query: {} }), res)) as Person[];
-    expect(result.map((p) => p.id)).toEqual(["p2", "p3"]);
+    assert.deepEqual(result.map((p) => p.id), ["p2", "p3"]);
   });
 
   it("GET /recent includes an opted-out person for a View People caller who is not a server admin", async () => {
     const { controller } = listController(["peopleView"]);
     const result = (await controller.getRecent(makeReq({ query: {} }), res)) as Person[];
-    expect(result.map((p) => p.id)).toEqual(["p2", "p3"]);
+    assert.deepEqual(result.map((p) => p.id), ["p2", "p3"]);
   });
 
   it("GET /search includes an opted-out person for a View People caller who is not a server admin", async () => {
     const { controller } = listController(["peopleView"]);
     const result = (await controller.search(makeReq({ query: { term: "Clark" } }), res)) as Person[];
-    expect(result.map((p) => p.id)).toEqual(["p2", "p3"]);
+    assert.deepEqual(result.map((p) => p.id), ["p2", "p3"]);
   });
 
   it("still hides an opted-out person from a member browsing the directory", async () => {
     const { controller } = listController([], "Member");
     const list = (await controller.getList(makeReq({ query: {} }), res)) as Person[];
     const recent = (await controller.getRecent(makeReq({ query: {} }), res)) as Person[];
-    expect(list.map((p) => p.id)).toEqual(["p2"]);
-    expect(recent.map((p) => p.id)).toEqual(["p2"]);
+    assert.deepEqual(list.map((p) => p.id), ["p2"]);
+    assert.deepEqual(recent.map((p) => p.id), ["p2"]);
   });
 });
