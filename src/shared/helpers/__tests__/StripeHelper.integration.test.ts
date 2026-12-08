@@ -1,6 +1,6 @@
 // Multi-currency integration tests (skipped unless STRIPE_INTEGRATION_TESTS=1 and STRIPE_TEST_SECRET_KEY set).
-// Run: STRIPE_INTEGRATION_TESTS=1 STRIPE_TEST_SECRET_KEY=sk_test_... yarn test:node src/shared/helpers/__tests__/StripeHelper.integration.test.ts
-// On Windows PowerShell: $env:STRIPE_INTEGRATION_TESTS="1"; $env:STRIPE_TEST_SECRET_KEY="sk_test_..."; yarn test:node src/shared/helpers/__tests__/StripeHelper.integration.test.ts
+// Run: STRIPE_INTEGRATION_TESTS=1 STRIPE_TEST_SECRET_KEY=sk_test_... yarn test src/shared/helpers/__tests__/StripeHelper.integration.test.ts
+// On Windows PowerShell: $env:STRIPE_INTEGRATION_TESTS="1"; $env:STRIPE_TEST_SECRET_KEY="sk_test_..."; yarn test src/shared/helpers/__tests__/StripeHelper.integration.test.ts
 // Note: creates real test-mode resources (sandboxed, no money moves).
 import assert from "node:assert/strict";
 import { before, describe, it } from "node:test";

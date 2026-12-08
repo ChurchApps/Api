@@ -63,7 +63,7 @@ Focused tests use synthetic people and delivery adapters. The opt-in MySQL integ
 # Disposable container; no real credentials or records
 # Bind only localhost; stop/remove after verification.
 docker run --name churchapps-confirmation-test --rm -d -e MYSQL_ALLOW_EMPTY_PASSWORD=yes -p 127.0.0.1:33307:3306 mysql:8.0
-CONFIRMATION_TEST_MYSQL=1 CONFIRMATION_TEST_PORT=33307 yarn exec jest --runInBand --coverage=false AssignmentConfirmationDatabase
+CONFIRMATION_TEST_MYSQL=1 CONFIRMATION_TEST_PORT=33307 yarn test src/modules/doing/repositories/__tests__/AssignmentConfirmationDatabase.test.ts
 docker stop churchapps-confirmation-test
 ```
 

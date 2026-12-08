@@ -1,7 +1,7 @@
 import { describe, it, mock } from "node:test";
 import { assertCalledWithMatching } from "../../../__tests__/assertHelpers.js";
 
-// Jest mocked stripe globally (src/test-setup.ts); node:test has none, so stub the constructor here.
+// There is no global stripe mock, so stub the constructor here.
 mock.module("stripe", { exports: { default: mock.fn(function () { return {}; }) } });
 
 const { StripeHelper } = await import("../StripeHelper.js");
