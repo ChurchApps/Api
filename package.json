@@ -23,7 +23,7 @@
     "migrate:fingerprints": "tsx tools/migration-fingerprints.ts",
     "build:playground": "cd src/playground && yarn exec tsc && node ../../tools/copy-files.mjs 0 dist index.html",
     "build:prod": "yarn clean && yarn exec tsc -p tsconfig.prod.json && yarn copy-assets && yarn build:migrations",
-    "build-layer": "rm -rf layer && mkdir -p layer/nodejs && node tools/build-layer-package.mjs && cp yarn.lock layer/nodejs/yarn.lock && cd layer/nodejs && yarn install",
+    "build-layer": "rm -rf layer && mkdir -p layer/nodejs && node tools/build-layer-package.mjs && cp yarn.lock layer/nodejs/yarn.lock && cd layer/nodejs && yarn install && node ../../tools/build-layer-package.mjs --verify",
     "rebuild-layer": "yarn clean-layer && yarn build-layer",
     "clean-layer": "rm -rf layer",
     "serverless-local": "serverless offline --stage dev --httpPort 8084",
