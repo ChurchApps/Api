@@ -121,6 +121,10 @@ package:
     - "!README.md"
     - "!serverless.yml"
     - "!layer/**"
+    # Dev-only configs that import devDependencies; nothing on Lambda loads them.
+    - "!eslint.config.js"
+    - "!jest.config.cjs"
+    - "!webpack.config.cjs"
 
 layers:
   dependencies:
