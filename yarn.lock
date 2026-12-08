@@ -1301,10 +1301,11 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@churchapps/apihelper@npm:^1.1.7":
-  version: 1.1.7
-  resolution: "@churchapps/apihelper@npm:1.1.7"
+"@churchapps/apihelper@npm:^1.1.8":
+  version: 1.1.8
+  resolution: "@churchapps/apihelper@npm:1.1.8"
   dependencies:
+    "@aws-sdk/client-cloudwatch-logs": "npm:^3.862.0"
     "@aws-sdk/client-s3": "npm:^3.862.0"
     "@aws-sdk/client-ses": "npm:^3.862.0"
     "@aws-sdk/client-ssm": "npm:^3.862.0"
@@ -1320,7 +1321,7 @@ __metadata:
     winston-cloudwatch: "npm:^6.3.0"
   peerDependencies:
     "@churchapps/helpers": ^2.0.0
-  checksum: 10c0/b2010ce2a2d72aae84b8c429e0cbf5d76d669d528338243f25dbf3853f8da0f2ef453c481abf1599e78685705c3cfc0198e535131b5028437a4fab4366b75b8b
+  checksum: 10c0/190438670fe6c4db25faeb5eb19beaeeaf5fded98b80766c42a5e289194bf9d99c96fcd4b31b8b8211d0d7f9bf860ab4bc9d21e1d4bbfd6edc98257d5923fb61
   languageName: node
   linkType: hard
 
@@ -3821,7 +3822,7 @@ __metadata:
     "@aws-sdk/client-s3": "npm:^3.862.0"
     "@aws-sdk/client-ssm": "npm:^3.862.0"
     "@aws-sdk/s3-request-presigner": "npm:3.1057.0"
-    "@churchapps/apihelper": "npm:^1.1.7"
+    "@churchapps/apihelper": "npm:^1.1.8"
     "@churchapps/content-providers": "npm:^0.18.3"
     "@churchapps/customizations": "npm:^0.1.0"
     "@churchapps/helpers": "npm:^2.18.2"
