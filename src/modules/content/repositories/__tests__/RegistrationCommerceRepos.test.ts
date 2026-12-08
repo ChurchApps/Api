@@ -1,30 +1,38 @@
 import "reflect-metadata";
-jest.mock("@churchapps/apihelper", () => ({
-  UniqueIdHelper: { shortId: () => "gen_id" },
-  DateHelper: { toMysqlDate: (d: Date) => d }
-}));
-jest.mock("../../db/index", () => ({ getDb: jest.fn() }));
+import assert from "node:assert/strict";
+import { beforeEach, describe, it, mock } from "node:test";
+import { assertContainsEqual, assertObjectContains } from "../../../../__tests__/assertHelpers.js";
+
+mock.module("@churchapps/apihelper", {
+  exports: {
+    UniqueIdHelper: { shortId: () => "gen_id" },
+    DateHelper: { toMysqlDate: (d: Date) => d }
+  }
+});
+const getDb = mock.fn<(...args: unknown[]) => unknown>();
+mock.module("../../db/index.js", { exports: { getDb } });
 
 // The atomic guards run via kysely's tagged `sql` template; mock it to capture the
 // query text and return a configurable affected-rows result.
 let sqlResult: { numAffectedRows: bigint } = { numAffectedRows: 0n };
 const sqlCalls: string[] = [];
-jest.mock("kysely", () => ({
-  sql: Object.assign(
-    (strings: TemplateStringsArray, ..._vals: unknown[]) => ({
-      execute: async () => {
-        sqlCalls.push(strings.join("?"));
-        return sqlResult;
-      }
-    }),
-    { ref: () => ({}) }
-  )
-}));
+mock.module("kysely", {
+  exports: {
+    sql: Object.assign(
+      (strings: TemplateStringsArray, ..._vals: unknown[]) => ({
+        execute: async () => {
+          sqlCalls.push(strings.join("?"));
+          return sqlResult;
+        }
+      }),
+      { ref: () => ({}) }
+    )
+  }
+});
 
-import { getDb } from "../../db/index.js";
-import { RegistrationRepo } from "../RegistrationRepo.js";
-import { RegistrationMemberRepo } from "../RegistrationMemberRepo.js";
-import { RegistrationSelectionChoiceRepo } from "../RegistrationSelectionChoiceRepo.js";
+const { RegistrationRepo } = await import("../RegistrationRepo.js");
+const { RegistrationMemberRepo } = await import("../RegistrationMemberRepo.js");
+const { RegistrationSelectionChoiceRepo } = await import("../RegistrationSelectionChoiceRepo.js");
 
 function recordingDb(results: { execute?: unknown; executeTakeFirst?: unknown } = {}) {
   const proxy: Record<string, unknown> = new Proxy({}, {
@@ -45,82 +53,82 @@ beforeEach(() => {
 
 describe("RegistrationRepo.atomicInsertWithCapacityCheck", () => {
   it("returns false when the guarded INSERT affects 0 rows (event full)", async () => {
-    (getDb as jest.Mock).mockReturnValue(recordingDb());
+    getDb.mock.mockImplementation(() => recordingDb());
     sqlResult = { numAffectedRows: 0n };
     const ok = await new RegistrationRepo().atomicInsertWithCapacityCheck({ churchId: "c1", eventId: "e1", status: "confirmed" }, 50);
-    expect(ok).toBe(false);
-    expect(sqlCalls[0]).toContain("status IN ('pending','confirmed')");
+    assert.equal(ok, false);
+    assert.ok(sqlCalls[0].includes("status IN ('pending','confirmed')"));
   });
 
   it("returns true when a slot is available", async () => {
-    (getDb as jest.Mock).mockReturnValue(recordingDb());
+    getDb.mock.mockImplementation(() => recordingDb());
     sqlResult = { numAffectedRows: 1n };
     const ok = await new RegistrationRepo().atomicInsertWithCapacityCheck({ churchId: "c1", eventId: "e1", status: "confirmed" }, 50);
-    expect(ok).toBe(true);
+    assert.equal(ok, true);
   });
 
   it("skips the guard entirely when capacity is null", async () => {
-    (getDb as jest.Mock).mockReturnValue(recordingDb());
+    getDb.mock.mockImplementation(() => recordingDb());
     const ok = await new RegistrationRepo().atomicInsertWithCapacityCheck({ churchId: "c1", eventId: "e1", status: "confirmed" }, null);
-    expect(ok).toBe(true);
-    expect(sqlCalls.length).toBe(0);
+    assert.equal(ok, true);
+    assert.equal(sqlCalls.length, 0);
   });
 });
 
 describe("RegistrationMemberRepo.atomicInsertWithTypeCapacity", () => {
   it("returns false when the per-type guard rejects (type full)", async () => {
-    (getDb as jest.Mock).mockReturnValue(recordingDb());
+    getDb.mock.mockImplementation(() => recordingDb());
     sqlResult = { numAffectedRows: 0n };
     const ok = await new RegistrationMemberRepo().atomicInsertWithTypeCapacity({ churchId: "c1", registrationId: "r1", registrationTypeId: "t1", firstName: "A", lastName: "B" }, 2);
-    expect(ok).toBe(false);
-    expect(sqlCalls[0]).toContain("m.registrationTypeId=");
+    assert.equal(ok, false);
+    assert.ok(sqlCalls[0].includes("m.registrationTypeId="));
   });
 
   it("does a plain insert (no guard) when the type has no capacity", async () => {
-    (getDb as jest.Mock).mockReturnValue(recordingDb());
+    getDb.mock.mockImplementation(() => recordingDb());
     const ok = await new RegistrationMemberRepo().atomicInsertWithTypeCapacity({ churchId: "c1", registrationId: "r1", registrationTypeId: "t1" }, null);
-    expect(ok).toBe(true);
-    expect(sqlCalls.length).toBe(0);
+    assert.equal(ok, true);
+    assert.equal(sqlCalls.length, 0);
   });
 });
 
 describe("RegistrationSelectionChoiceRepo.atomicInsertWithCapacityCheck", () => {
   it("uses a SUM(quantity) guard and returns false when it would exceed capacity", async () => {
-    (getDb as jest.Mock).mockReturnValue(recordingDb());
+    getDb.mock.mockImplementation(() => recordingDb());
     sqlResult = { numAffectedRows: 0n };
     const ok = await new RegistrationSelectionChoiceRepo().atomicInsertWithCapacityCheck({ churchId: "c1", registrationId: "r1", selectionId: "s1", quantity: 3 }, 50);
-    expect(ok).toBe(false);
-    expect(sqlCalls[0]).toContain("SUM(c.quantity)");
+    assert.equal(ok, false);
+    assert.ok(sqlCalls[0].includes("SUM(c.quantity)"));
   });
 });
 
 describe("RegistrationRepo.promoteFromWaitlist", () => {
   it("returns null when there is no waitlisted candidate", async () => {
-    (getDb as jest.Mock).mockReturnValue(recordingDb({ executeTakeFirst: null }));
+    getDb.mock.mockImplementation(() => recordingDb({ executeTakeFirst: null }));
     const promoted = await new RegistrationRepo().promoteFromWaitlist("c1", "e1", 50);
-    expect(promoted).toBeNull();
+    assert.equal(promoted, null);
   });
 
   it("promotes the oldest waitlisted row via a guarded UPDATE when a spot frees", async () => {
-    (getDb as jest.Mock).mockReturnValue(recordingDb({ executeTakeFirst: { id: "r9", personId: "p9", status: "waitlisted", totalAmount: 25, amountPaid: 0 } }));
+    getDb.mock.mockImplementation(() => recordingDb({ executeTakeFirst: { id: "r9", personId: "p9", status: "waitlisted", totalAmount: 25, amountPaid: 0 } }));
     sqlResult = { numAffectedRows: 1n };
     const promoted = await new RegistrationRepo().promoteFromWaitlist("c1", "e1", 50);
-    expect(promoted).toMatchObject({ id: "r9", status: "pending" });
-    expect(sqlCalls[0]).toContain("status='waitlisted'");
+    assertObjectContains(promoted, { id: "r9", status: "pending" });
+    assert.ok(sqlCalls[0].includes("status='waitlisted'"));
   });
 
   it("confirms a free registration straight off the waitlist", async () => {
-    (getDb as jest.Mock).mockReturnValue(recordingDb({ executeTakeFirst: { id: "r9", status: "waitlisted", totalAmount: 0, amountPaid: 0 } }));
+    getDb.mock.mockImplementation(() => recordingDb({ executeTakeFirst: { id: "r9", status: "waitlisted", totalAmount: 0, amountPaid: 0 } }));
     sqlResult = { numAffectedRows: 1n };
     const promoted = await new RegistrationRepo().promoteFromWaitlist("c1", "e1", 50);
-    expect(promoted).toMatchObject({ id: "r9", status: "confirmed" });
+    assertObjectContains(promoted, { id: "r9", status: "confirmed" });
   });
 
   it("returns null when the guarded UPDATE loses the race (0 rows)", async () => {
-    (getDb as jest.Mock).mockReturnValue(recordingDb({ executeTakeFirst: { id: "r9", status: "waitlisted" } }));
+    getDb.mock.mockImplementation(() => recordingDb({ executeTakeFirst: { id: "r9", status: "waitlisted" } }));
     sqlResult = { numAffectedRows: 0n };
     const promoted = await new RegistrationRepo().promoteFromWaitlist("c1", "e1", 50);
-    expect(promoted).toBeNull();
+    assert.equal(promoted, null);
   });
 });
 
@@ -139,17 +147,17 @@ describe("RegistrationRepo.loadRegisteredPersonIds", () => {
   }
 
   it("skips the query when there is nobody to check", async () => {
-    (getDb as jest.Mock).mockClear();
-    expect(await new RegistrationRepo().loadRegisteredPersonIds("c1", "e1", [])).toEqual([]);
-    expect(getDb).not.toHaveBeenCalled();
+    getDb.mock.resetCalls();
+    assert.deepEqual(await new RegistrationRepo().loadRegisteredPersonIds("c1", "e1", []), []);
+    assert.equal(getDb.mock.callCount(), 0);
   });
 
   it("scopes to the church and event, ignores cancelled registrations, and dedupes", async () => {
     const { proxy, wheres } = whereRecordingDb([{ personId: "p1" }, { personId: "p1" }, { personId: null }]);
-    (getDb as jest.Mock).mockReturnValue(proxy);
+    getDb.mock.mockImplementation(() => proxy);
     const ids = await new RegistrationRepo().loadRegisteredPersonIds("c1", "e1", ["p1", "p2"], "r1");
-    expect(ids).toEqual(["p1"]);
-    expect(wheres).toEqual(expect.arrayContaining([
+    assert.deepEqual(ids, ["p1"]);
+    for (const expected of [
       ["churchId", "=", "c1"],
       ["eventId", "=", "e1"],
       ["status", "<>", "cancelled"],
@@ -160,6 +168,6 @@ describe("RegistrationRepo.loadRegisteredPersonIds", () => {
       ["r.status", "<>", "cancelled"],
       ["m.personId", "in", ["p1", "p2"]],
       ["r.id", "<>", "r1"]
-    ]));
+    ]) assertContainsEqual(wheres, expected);
   });
 });

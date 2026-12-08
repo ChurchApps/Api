@@ -1,20 +1,26 @@
 import "reflect-metadata";
-import express from "express";
-jest.mock("../ContentBaseController", () => ({ ContentBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } }));
-jest.mock("../../helpers/index", () => ({
-  CalendarHelper: { addExceptionDates: jest.fn(async (): Promise<void> => undefined) },
-  HolidayHelper: { getHolidays: jest.fn() },
-  Permissions: { content: { edit: "contentEdit" }, calendars: { admin: "calAdmin" } }
-}));
-jest.mock("../../helpers/ApprovalHelper", () => ({ ApprovalHelper: { determineStatus: jest.fn() } }));
-jest.mock("../../helpers/ConflictHelper", () => ({ ConflictHelper: { findConflicts: jest.fn() } }));
-jest.mock("../../helpers/IcsHelper", () => ({ IcsHelper: { parseEvents: jest.fn() } }));
-jest.mock("../../../../shared/webhooks/index", () => ({ WebhookDispatcher: { emit: jest.fn() } }));
-jest.mock("../../../../shared/modules/index", () => ({ getMembershipModuleGateway: () => ({}) }));
-jest.mock("../../../../shared/helpers/NotificationService", () => ({ NotificationService: { createNotifications: jest.fn() } }));
+import assert from "node:assert/strict";
+import { describe, it, mock } from "node:test";
+import type express from "express";
+import type { Event, EventBooking } from "../../models/index.js";
+import { assertCalledWith } from "../../../../__tests__/assertHelpers.js";
 
-import { EventController } from "../EventController.js";
-import { Event, EventBooking } from "../../models/index.js";
+mock.module("../ContentBaseController.js", { exports: { ContentBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } } });
+mock.module("../../helpers/index.js", {
+  exports: {
+    CalendarHelper: { addExceptionDates: mock.fn(async (): Promise<void> => undefined) },
+    HolidayHelper: { getHolidays: mock.fn() },
+    Permissions: { content: { edit: "contentEdit" }, calendars: { admin: "calAdmin" } }
+  }
+});
+mock.module("../../helpers/ApprovalHelper.js", { exports: { ApprovalHelper: { determineStatus: mock.fn() } } });
+mock.module("../../helpers/ConflictHelper.js", { exports: { ConflictHelper: { findConflicts: mock.fn() } } });
+mock.module("../../helpers/IcsHelper.js", { exports: { IcsHelper: { parseEvents: mock.fn() } } });
+mock.module("../../../../shared/webhooks/index.js", { exports: { WebhookDispatcher: { emit: mock.fn() } } });
+mock.module("../../../../shared/modules/index.js", { exports: { getMembershipModuleGateway: () => ({}) } });
+mock.module("../../../../shared/helpers/NotificationService.js", { exports: { NotificationService: { createNotifications: mock.fn() } } });
+
+const { EventController } = await import("../EventController.js");
 
 type JsonResult = { obj: unknown; status: number };
 type NamedBooking = EventBooking & { roomName?: string; resourceName?: string };
@@ -28,8 +34,8 @@ const build = (event: Event, bookings: NamedBooking[] = []) => {
   const controller = new EventController();
   Object.assign(controller, {
     repos: {
-      event: { load: jest.fn(async () => event) },
-      eventBooking: { loadForEvent: jest.fn(async () => bookings) }
+      event: { load: mock.fn(async () => event) },
+      eventBooking: { loadForEvent: mock.fn(async () => bookings) }
     },
     actionWrapperAnon: (_req: express.Request, _res: express.Response, action: () => unknown) => action()
   });
@@ -44,29 +50,29 @@ describe("EventController public event", () => {
       { resourceId: "x1", resourceName: "Projector", status: "approved" }
     ]);
     const result = (await controller.getPublicById("c1", "e1", req, {} as express.Response)) as PublicEvent;
-    expect(result.photoUrl).toBe("https://cdn/x.jpg");
-    expect(result.roomNames).toEqual(["Sanctuary"]);
-    expect(result.bookings).toBeUndefined();
+    assert.equal(result.photoUrl, "https://cdn/x.jpg");
+    assert.deepEqual(result.roomNames, ["Sanctuary"]);
+    assert.equal(result.bookings, undefined);
   });
 
   it("hides private, non-registerable events", async () => {
     const controller = build({ ...publicEvent, visibility: "private" });
-    expect(await controller.getPublicById("c1", "e1", req, {} as express.Response)).toBeNull();
+    assert.equal(await controller.getPublicById("c1", "e1", req, {} as express.Response), null);
   });
 
   it("serves a single-event ics", async () => {
     const controller = build(publicEvent);
-    const res: Partial<express.Response> = { status: jest.fn(() => res as express.Response), send: jest.fn(), set: jest.fn() };
-    await controller.getPublicIcal("c1", "e1", req, res as express.Response);
-    expect(res.set).toHaveBeenCalledWith("Content-Type", "text/calendar");
-    const body = jest.mocked(res.send).mock.calls[0][0];
-    expect(body).toContain("BEGIN:VEVENT");
-    expect(body).toContain("SUMMARY:Sunday Service");
+    const res = { status: mock.fn((): express.Response => res as unknown as express.Response), send: mock.fn((_body?: unknown) => undefined), set: mock.fn() };
+    await controller.getPublicIcal("c1", "e1", req, res as unknown as express.Response);
+    assertCalledWith(res.set, "Content-Type", "text/calendar");
+    const body = res.send.mock.calls[0].arguments[0];
+    assert.ok(body.includes("BEGIN:VEVENT"));
+    assert.ok(body.includes("SUMMARY:Sunday Service"));
   });
 
   it("returns 404 ics for a hidden event", async () => {
     const controller = build({ ...publicEvent, approvalStatus: "pending" });
     const result = await controller.getPublicIcal("c1", "e1", req, {} as express.Response);
-    expect((result as JsonResult).status).toBe(404);
+    assert.equal((result as JsonResult).status, 404);
   });
 });

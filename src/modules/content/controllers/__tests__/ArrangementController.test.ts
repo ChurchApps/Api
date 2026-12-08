@@ -1,12 +1,20 @@
 import "reflect-metadata";
-import express from "express";
-jest.mock("../ContentBaseController", () => ({ ContentBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } }));
-jest.mock("../../helpers/index", () => ({ Permissions: { content: { edit: "contentEdit" } } }));
-jest.mock("../../helpers/StorageResolver", () => ({ StorageResolver: { forFile: jest.fn(), keyFromUrl: jest.fn((u: string) => (u || "").split("?")[0]) } }));
+import assert from "node:assert/strict";
+import { beforeEach, describe, it, mock } from "node:test";
+import type express from "express";
+import type { Arrangement, File } from "../../models/index.js";
+import { assertCalledWith } from "../../../../__tests__/assertHelpers.js";
 
-import { ArrangementController } from "../ArrangementController.js";
-import { StorageResolver } from "../../helpers/StorageResolver.js";
-import { Arrangement, File } from "../../models/index.js";
+const StorageResolver = {
+  forFile: mock.fn(),
+  keyFromUrl: mock.fn((u: string) => (u || "").split("?")[0])
+};
+mock.module("../ContentBaseController.js", { exports: { ContentBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } } });
+mock.module("../../helpers/index.js", { exports: { Permissions: { content: { edit: "contentEdit" } } } });
+mock.module("../../helpers/StorageResolver.js", { exports: { StorageResolver } });
+
+const { ArrangementController } = await import("../ArrangementController.js");
+type ArrangementController = InstanceType<typeof ArrangementController>;
 
 type JsonResult = { obj: unknown; status: number };
 interface Opts { files?: File[]; existing?: Arrangement; remaining?: Arrangement[]; freeShowIds?: string[]; checkAccess?: boolean }
@@ -16,22 +24,22 @@ const res = {} as express.Response;
 
 function makeController(opts: Opts = {}) {
   const files = opts.files ?? [];
-  const remove = jest.fn(async (_key: string): Promise<void> => undefined);
+  const remove = mock.fn(async (_key: string): Promise<void> => undefined);
   const repos = {
     arrangement: {
-      load: jest.fn(async () => opts.existing ?? null),
-      delete: jest.fn(async (): Promise<void> => undefined),
-      loadBySongId: jest.fn(async () => opts.remaining ?? [{ id: "other" }]),
-      loadAll: jest.fn(async () => (opts.freeShowIds ?? []).map((freeShowId: string) => ({ id: "a-" + freeShowId, lyrics: "long lyrics", freeShowId }))),
-      loadFreeShowIds: jest.fn(async () => opts.freeShowIds ?? []),
-      loadAllSummary: jest.fn(async () => [{ id: "a1", songId: "s1", songDetailId: "sd1", name: "Default" }])
+      load: mock.fn(async () => opts.existing ?? null),
+      delete: mock.fn(async (): Promise<void> => undefined),
+      loadBySongId: mock.fn(async () => opts.remaining ?? [{ id: "other" }]),
+      loadAll: mock.fn(async () => (opts.freeShowIds ?? []).map((freeShowId: string) => ({ id: "a-" + freeShowId, lyrics: "long lyrics", freeShowId }))),
+      loadFreeShowIds: mock.fn(async () => opts.freeShowIds ?? []),
+      loadAllSummary: mock.fn(async () => [{ id: "a1", songId: "s1", songDetailId: "sd1", name: "Default" }])
     },
-    arrangementKey: { deleteForArrangement: jest.fn(async (): Promise<void> => undefined) },
+    arrangementKey: { deleteForArrangement: mock.fn(async (): Promise<void> => undefined) },
     file: {
-      loadForContent: jest.fn(async () => files),
-      deleteForContent: jest.fn(async (): Promise<void> => undefined)
+      loadForContent: mock.fn(async () => files),
+      deleteForContent: mock.fn(async (): Promise<void> => undefined)
     },
-    song: { delete: jest.fn(async (): Promise<void> => undefined) },
+    song: { delete: mock.fn(async (): Promise<void> => undefined) },
     storageProvider: {}
   };
   const au = { churchId: "c1", checkAccess: () => opts.checkAccess ?? true };
@@ -41,21 +49,21 @@ function makeController(opts: Opts = {}) {
     actionWrapper: (_req: express.Request, _res: express.Response, action: (a: typeof au) => unknown) => action(au),
     json: (obj: unknown, status: number) => ({ obj, status })
   });
-  (StorageResolver.forFile as jest.Mock).mockResolvedValue({ provider: { remove } });
+  StorageResolver.forFile.mock.mockImplementation(async () => ({ provider: { remove } }));
   return { controller, repos, remove };
 }
 
 describe("ArrangementController.delete", () => {
   beforeEach(() => {
-    (StorageResolver.forFile as jest.Mock).mockReset();
-    (StorageResolver.keyFromUrl as jest.Mock).mockClear();
+    StorageResolver.forFile = mock.fn();
+    StorageResolver.keyFromUrl.mock.resetCalls();
   });
 
   it("rejects without content-edit permission", async () => {
     const { controller, repos } = makeController({ checkAccess: false });
     const result = (await controller.delete("a1", req, res)) as JsonResult;
-    expect(result.status).toBe(401);
-    expect(repos.arrangement.delete).not.toHaveBeenCalled();
+    assert.equal(result.status, 401);
+    assert.equal(repos.arrangement.delete.mock.callCount(), 0);
   });
 
   it("removes arrangement audio from storage and deletes the file rows", async () => {
@@ -65,20 +73,20 @@ describe("ArrangementController.delete", () => {
     ];
     const { controller, repos, remove } = makeController({ existing: { id: "a1", songId: "s1" }, files });
     await controller.delete("a1", req, res);
-    expect(repos.arrangementKey.deleteForArrangement).toHaveBeenCalledWith("c1", "a1");
-    expect(repos.file.loadForContent).toHaveBeenCalledWith("c1", "arrangement", "a1");
-    expect(remove).toHaveBeenCalledTimes(2);
-    expect(remove).toHaveBeenCalledWith("ext-1");
-    expect(StorageResolver.keyFromUrl).toHaveBeenCalledWith("https://cdn.test/f2.mp3?dt=1");
-    expect(repos.file.deleteForContent).toHaveBeenCalledWith("c1", "arrangement", "a1");
-    expect(repos.song.delete).not.toHaveBeenCalled();
+    assertCalledWith(repos.arrangementKey.deleteForArrangement, "c1", "a1");
+    assertCalledWith(repos.file.loadForContent, "c1", "arrangement", "a1");
+    assert.equal(remove.mock.callCount(), 2);
+    assertCalledWith(remove, "ext-1");
+    assertCalledWith(StorageResolver.keyFromUrl, "https://cdn.test/f2.mp3?dt=1");
+    assertCalledWith(repos.file.deleteForContent, "c1", "arrangement", "a1");
+    assert.equal(repos.song.delete.mock.callCount(), 0);
   });
 
   it("skips file cleanup when the arrangement has no files", async () => {
     const { controller, repos, remove } = makeController({ existing: { id: "a1", songId: "s1" }, files: [] });
     await controller.delete("a1", req, res);
-    expect(remove).not.toHaveBeenCalled();
-    expect(repos.file.deleteForContent).not.toHaveBeenCalled();
+    assert.equal(remove.mock.callCount(), 0);
+    assert.equal(repos.file.deleteForContent.mock.callCount(), 0);
   });
 });
 
@@ -89,23 +97,23 @@ describe("ArrangementController.getMissingFreeShowArrangements", () => {
     const { controller } = makeController({ freeShowIds: ["b", "d"] });
     const result = await post(controller, ["c", "b", "a", "c", "d"]);
     // A bare array passes through json() with no status.
-    expect(result.obj).toEqual(["c", "a", "c"]);
+    assert.deepEqual(result.obj, ["c", "a", "c"]);
   });
 
   it("reads only the freeShow ids, once, and never loads every arrangement with its lyrics", async () => {
     const { controller, repos } = makeController({ freeShowIds: ["b"] });
     await post(controller, ["a", "b"]);
-    expect(repos.arrangement.loadFreeShowIds).toHaveBeenCalledTimes(1);
-    expect(repos.arrangement.loadFreeShowIds).toHaveBeenCalledWith("c1");
-    expect(repos.arrangement.loadAll).not.toHaveBeenCalled();
+    assert.equal(repos.arrangement.loadFreeShowIds.mock.callCount(), 1);
+    assertCalledWith(repos.arrangement.loadFreeShowIds, "c1");
+    assert.equal(repos.arrangement.loadAll.mock.callCount(), 0);
   });
 
   it("still answers 401 without content edit and 400 for a bad body", async () => {
     const denied = makeController({ checkAccess: false });
-    expect((await post(denied.controller, ["a"])).status).toBe(401);
-    expect(denied.repos.arrangement.loadFreeShowIds).not.toHaveBeenCalled();
+    assert.equal((await post(denied.controller, ["a"])).status, 401);
+    assert.equal(denied.repos.arrangement.loadFreeShowIds.mock.callCount(), 0);
     const { controller } = makeController();
-    expect((await post(controller, "a")).status).toBe(400);
+    assert.equal((await post(controller, "a")).status, 400);
   });
 });
 
@@ -115,14 +123,14 @@ describe("ArrangementController.getAll", () => {
   it("returns arrangements without lyrics when summary=1", async () => {
     const { controller, repos } = makeController({ freeShowIds: ["b"] });
     const result = (await controller.getAll({ query: { summary: "1" } } as unknown as express.Request, res)) as Arrangement[];
-    expect(repos.arrangement.loadAll).not.toHaveBeenCalled();
-    expect(repos.arrangement.loadAllSummary).toHaveBeenCalledWith("c1");
-    expect(result.every((a) => a.lyrics === undefined)).toBe(true);
+    assert.equal(repos.arrangement.loadAll.mock.callCount(), 0);
+    assertCalledWith(repos.arrangement.loadAllSummary, "c1");
+    assert.equal(result.every((a) => a.lyrics === undefined), true);
   });
 
   it("still returns full arrangements without the flag", async () => {
     const { controller, repos } = makeController({ freeShowIds: ["b"] });
     await controller.getAll({ query: {} } as unknown as express.Request, res);
-    expect(repos.arrangement.loadAll).toHaveBeenCalledWith("c1");
+    assertCalledWith(repos.arrangement.loadAll, "c1");
   });
 });

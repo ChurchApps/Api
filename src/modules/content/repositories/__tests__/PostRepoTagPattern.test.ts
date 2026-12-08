@@ -1,26 +1,29 @@
 import "reflect-metadata";
-jest.mock("../../db/index", () => ({ getDb: jest.fn() }));
-jest.mock("@churchapps/apihelper", () => ({ UniqueIdHelper: { shortId: () => "gen_id" } }));
+import assert from "node:assert/strict";
+import { describe, it, mock } from "node:test";
 
-import { PostRepo } from "../PostRepo.js";
+mock.module("../../db/index.js", { exports: { getDb: mock.fn() } });
+mock.module("@churchapps/apihelper", { exports: { UniqueIdHelper: { shortId: () => "gen_id" } } });
+
+const { PostRepo } = await import("../PostRepo.js");
 
 // Mirrors MySQL REGEXP closely enough for these cases: [[:space:]] becomes \s.
 const matches = (tags: string, tag: string) => new RegExp(PostRepo.tagPattern(tag).replace(/\[\[:space:\]\]/g, "\\s"), "i").test(tags);
 
 describe("PostRepo.tagPattern", () => {
   it("matches a whole tag anywhere in the comma-separated list", () => {
-    expect(matches("art", "art")).toBe(true);
-    expect(matches("music, art", "art")).toBe(true);
-    expect(matches("art,heart", "art")).toBe(true);
+    assert.equal(matches("art", "art"), true);
+    assert.equal(matches("music, art", "art"), true);
+    assert.equal(matches("art,heart", "art"), true);
   });
 
   it("does not match a tag that only contains the word", () => {
-    expect(matches("heart, music", "art")).toBe(false);
-    expect(matches("artsy", "art")).toBe(false);
+    assert.equal(matches("heart, music", "art"), false);
+    assert.equal(matches("artsy", "art"), false);
   });
 
   it("escapes regex characters in the tag", () => {
-    expect(matches("c++, music", "c++")).toBe(true);
-    expect(matches("cxx", "c.x")).toBe(false);
+    assert.equal(matches("c++, music", "c++"), true);
+    assert.equal(matches("cxx", "c.x"), false);
   });
 });

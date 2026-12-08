@@ -1,10 +1,12 @@
-jest.mock("axios", () => ({ __esModule: true, default: { get: jest.fn() } }));
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, describe, it, mock } from "node:test";
+import { assertObjectContains, objectContains } from "../../../../__tests__/assertHelpers.js";
 
-import axios from "axios";
-import { PodcastFeedError, PodcastFeedHelper } from "../PodcastFeedHelper.js";
-import { UrlValidator } from "../../../../shared/webhooks/UrlValidator.js";
+const axiosMock = { get: mock.fn() };
+mock.module("axios", { exports: { default: axiosMock } });
 
-const mockedGet = axios.get as jest.Mock;
+const { PodcastFeedError, PodcastFeedHelper } = await import("../PodcastFeedHelper.js");
+const { UrlValidator } = await import("../../../../shared/webhooks/UrlValidator.js");
 
 const FEED_XML = `<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:content="http://purl.org/rss/1.0/modules/content/">
@@ -46,91 +48,90 @@ const okResponse = (data: string) => ({ status: 200, data, headers: {} });
 
 describe("PodcastFeedHelper", () => {
   beforeEach(() => {
-    mockedGet.mockReset();
+    axiosMock.get = mock.fn();
     PodcastFeedHelper.clearCache();
-    jest.spyOn(UrlValidator, "resolvesToPrivate").mockImplementation(async (host: string) => host.endsWith(".internal-only.test"));
+    mock.method(UrlValidator, "resolvesToPrivate", async (host: string) => host.endsWith(".internal-only.test"));
   });
 
-  afterEach(() => { jest.restoreAllMocks(); });
+  afterEach(() => { mock.restoreAll(); });
 
   describe("parse", () => {
     it("normalizes channel and episode fields from an iTunes-style feed", () => {
       const feed = PodcastFeedHelper.parse(FEED_XML);
-      expect(feed.title).toBe("Grace Community Podcast");
-      expect(feed.author).toBe("Donald Clark");
-      expect(feed.image).toBe("https://cdn.example.com/artwork.png");
-      expect(feed.episodes).toHaveLength(3);
+      assert.equal(feed.title, "Grace Community Podcast");
+      assert.equal(feed.author, "Donald Clark");
+      assert.equal(feed.image, "https://cdn.example.com/artwork.png");
+      assert.equal(feed.episodes.length, 3);
 
       const [ruth, first, blog] = feed.episodes;
-      expect(ruth).toMatchObject({ guid: "ep-2-guid", title: "Walking Through Ruth", audioUrl: "https://cdn.example.com/audio/ep-2.mp3", audioType: "audio/mpeg", duration: 2853, episodeNumber: 2, image: "https://cdn.example.com/ep-2.png" });
-      expect(ruth.pubDate).toBe("2026-09-05T12:00:00.000Z");
-      expect(ruth.description).toBe("Donald Clark & Sarah Miller open the book of Ruth.\n\nShow notes at https://grace.example.com/ruth");
+      assertObjectContains(ruth, { guid: "ep-2-guid", title: "Walking Through Ruth", audioUrl: "https://cdn.example.com/audio/ep-2.mp3", audioType: "audio/mpeg", duration: 2853, episodeNumber: 2, image: "https://cdn.example.com/ep-2.png" });
+      assert.equal(ruth.pubDate, "2026-09-05T12:00:00.000Z");
+      assert.equal(ruth.description, "Donald Clark & Sarah Miller open the book of Ruth.\n\nShow notes at https://grace.example.com/ruth");
 
-      expect(first).toMatchObject({ title: "Welcome to the Podcast", description: "Our very first episode.", duration: 1800, episodeNumber: 1 });
-      expect(first.image).toBe("https://cdn.example.com/artwork.png");
+      assertObjectContains(first, { title: "Welcome to the Podcast", description: "Our very first episode.", duration: 1800, episodeNumber: 1 });
+      assert.equal(first.image, "https://cdn.example.com/artwork.png");
 
-      expect(blog).toMatchObject({ audioUrl: "", pubDate: "", duration: 725, episodeNumber: null, guid: "https://grace.example.com/blog/1" });
+      assertObjectContains(blog, { audioUrl: "", pubDate: "", duration: 725, episodeNumber: null, guid: "https://grace.example.com/blog/1" });
     });
 
     it("rejects XML that is not an RSS channel", () => {
-      expect(() => PodcastFeedHelper.parse("<feed xmlns=\"http://www.w3.org/2005/Atom\"><title>Atom</title></feed>")).toThrow(PodcastFeedError);
-      expect(() => PodcastFeedHelper.parse("<html><body>Not a feed</body></html>")).toThrow("not an RSS podcast feed");
+      assert.throws(() => PodcastFeedHelper.parse("<feed xmlns=\"http://www.w3.org/2005/Atom\"><title>Atom</title></feed>"), PodcastFeedError);
+      assert.throws(() => PodcastFeedHelper.parse("<html><body>Not a feed</body></html>"), (e: Error) => e.message.includes("not an RSS podcast feed"));
     });
   });
 
   describe("validateUrl", () => {
     it("accepts public http(s) hosts", async () => {
-      expect(await PodcastFeedHelper.validateUrl("https://feeds.example.com/podcast.xml")).toBeNull();
-      expect(await PodcastFeedHelper.validateUrl("http://feeds.example.com/podcast.xml")).toBeNull();
+      assert.equal(await PodcastFeedHelper.validateUrl("https://feeds.example.com/podcast.xml"), null);
+      assert.equal(await PodcastFeedHelper.validateUrl("http://feeds.example.com/podcast.xml"), null);
     });
 
     it("rejects non-http schemes, loopback, private and metadata addresses", async () => {
-      expect(await PodcastFeedHelper.validateUrl("ftp://feeds.example.com/podcast.xml")).toMatch(/http/);
-      expect(await PodcastFeedHelper.validateUrl("not a url")).toBe("Invalid feed URL");
-      expect(await PodcastFeedHelper.validateUrl("http://localhost:8084/content/sermons/rss/CHU1")).toBe("Feed URL host is not allowed");
-      expect(await PodcastFeedHelper.validateUrl("http://127.0.0.1/feed")).toBe("Feed URL host is not allowed");
-      expect(await PodcastFeedHelper.validateUrl("http://10.0.0.5/feed")).toBe("Feed URL host is not allowed");
-      expect(await PodcastFeedHelper.validateUrl("http://169.254.169.254/latest/meta-data")).toBe("Feed URL host is not allowed");
-      expect(await PodcastFeedHelper.validateUrl("https://db.internal-only.test/feed")).toBe("Feed URL resolves to a private address");
+      assert.match(await PodcastFeedHelper.validateUrl("ftp://feeds.example.com/podcast.xml"), /http/);
+      assert.equal(await PodcastFeedHelper.validateUrl("not a url"), "Invalid feed URL");
+      assert.equal(await PodcastFeedHelper.validateUrl("http://localhost:8084/content/sermons/rss/CHU1"), "Feed URL host is not allowed");
+      assert.equal(await PodcastFeedHelper.validateUrl("http://127.0.0.1/feed"), "Feed URL host is not allowed");
+      assert.equal(await PodcastFeedHelper.validateUrl("http://10.0.0.5/feed"), "Feed URL host is not allowed");
+      assert.equal(await PodcastFeedHelper.validateUrl("http://169.254.169.254/latest/meta-data"), "Feed URL host is not allowed");
+      assert.equal(await PodcastFeedHelper.validateUrl("https://db.internal-only.test/feed"), "Feed URL resolves to a private address");
     });
   });
 
   describe("load", () => {
     it("fetches, parses and caches the feed for repeat requests", async () => {
-      mockedGet.mockResolvedValue(okResponse(FEED_XML));
+      axiosMock.get.mock.mockImplementation(async () => okResponse(FEED_XML));
       const first = await PodcastFeedHelper.load("https://feeds.example.com/podcast.xml");
       const second = await PodcastFeedHelper.load("https://feeds.example.com/podcast.xml");
-      expect(first.episodes[0].title).toBe("Walking Through Ruth");
-      expect(second).toBe(first);
-      expect(mockedGet).toHaveBeenCalledTimes(1);
-      expect(mockedGet.mock.calls[0][1]).toMatchObject({ timeout: 8000, maxRedirects: 0, responseType: "text" });
+      assert.equal(first.episodes[0].title, "Walking Through Ruth");
+      assert.equal(second, first);
+      assert.equal(axiosMock.get.mock.callCount(), 1);
+      assertObjectContains(axiosMock.get.mock.calls[0].arguments[1], { timeout: 8000, maxRedirects: 0, responseType: "text" });
     });
 
     it("refuses to fetch blocked hosts without making a request", async () => {
-      await expect(PodcastFeedHelper.load("http://192.168.1.10/feed.xml")).rejects.toMatchObject({ status: 400, message: "Feed URL host is not allowed" });
-      expect(mockedGet).not.toHaveBeenCalled();
+      await assert.rejects(PodcastFeedHelper.load("http://192.168.1.10/feed.xml"), (e) => objectContains(e, { status: 400, message: "Feed URL host is not allowed" }));
+      assert.equal(axiosMock.get.mock.callCount(), 0);
     });
 
     it("follows a public redirect but stops at a redirect into a private host", async () => {
-      mockedGet
-        .mockResolvedValueOnce({ status: 301, data: "", headers: { location: "https://cdn.example.com/podcast.xml" } })
-        .mockResolvedValueOnce(okResponse(FEED_XML));
+      axiosMock.get.mock.mockImplementationOnce(async () => ({ status: 301, data: "", headers: { location: "https://cdn.example.com/podcast.xml" } }), 0);
+      axiosMock.get.mock.mockImplementationOnce(async () => okResponse(FEED_XML), 1);
       const feed = await PodcastFeedHelper.load("https://feeds.example.com/podcast.xml");
-      expect(feed.title).toBe("Grace Community Podcast");
-      expect(mockedGet.mock.calls[1][0]).toBe("https://cdn.example.com/podcast.xml");
+      assert.equal(feed.title, "Grace Community Podcast");
+      assert.equal(axiosMock.get.mock.calls[1].arguments[0], "https://cdn.example.com/podcast.xml");
 
       PodcastFeedHelper.clearCache();
-      mockedGet.mockReset();
-      mockedGet.mockResolvedValueOnce({ status: 302, data: "", headers: { location: "http://169.254.169.254/latest/meta-data" } });
-      await expect(PodcastFeedHelper.load("https://feeds.example.com/other.xml")).rejects.toMatchObject({ status: 400 });
-      expect(mockedGet).toHaveBeenCalledTimes(1);
+      axiosMock.get = mock.fn();
+      axiosMock.get.mock.mockImplementationOnce(async () => ({ status: 302, data: "", headers: { location: "http://169.254.169.254/latest/meta-data" } }));
+      await assert.rejects(PodcastFeedHelper.load("https://feeds.example.com/other.xml"), (e) => objectContains(e, { status: 400 }));
+      assert.equal(axiosMock.get.mock.callCount(), 1);
     });
 
     it("reports unreachable feeds as a 502 and unparseable bodies as a 422", async () => {
-      mockedGet.mockRejectedValueOnce(new Error("ECONNRESET"));
-      await expect(PodcastFeedHelper.load("https://feeds.example.com/down.xml")).rejects.toMatchObject({ status: 502 });
-      mockedGet.mockResolvedValueOnce(okResponse("<html><body>oops</body></html>"));
-      await expect(PodcastFeedHelper.load("https://feeds.example.com/html.xml")).rejects.toMatchObject({ status: 422 });
+      axiosMock.get.mock.mockImplementationOnce(async () => { throw new Error("ECONNRESET"); });
+      await assert.rejects(PodcastFeedHelper.load("https://feeds.example.com/down.xml"), (e) => objectContains(e, { status: 502 }));
+      axiosMock.get.mock.mockImplementationOnce(async () => okResponse("<html><body>oops</body></html>"));
+      await assert.rejects(PodcastFeedHelper.load("https://feeds.example.com/html.xml"), (e) => objectContains(e, { status: 422 }));
     });
   });
 });

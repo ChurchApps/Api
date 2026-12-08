@@ -1,9 +1,12 @@
 import "reflect-metadata";
-jest.mock("../../db/index", () => ({ getDb: jest.fn() }));
-jest.mock("@churchapps/apihelper", () => ({ UniqueIdHelper: { shortId: () => "gen_id" } }));
+import assert from "node:assert/strict";
+import { afterEach, describe, it, mock } from "node:test";
 
-import { getDb } from "../../db/index.js";
-import { ArrangementRepo } from "../ArrangementRepo.js";
+const getDb = mock.fn<(...args: unknown[]) => unknown>();
+mock.module("../../db/index.js", { exports: { getDb } });
+mock.module("@churchapps/apihelper", { exports: { DateHelper: undefined, UniqueIdHelper: { shortId: () => "gen_id" } } });
+
+const { ArrangementRepo } = await import("../ArrangementRepo.js");
 
 function recordingDb(rows: unknown[]) {
   const calls: { method: string; args: unknown[] }[] = [];
@@ -18,40 +21,42 @@ function recordingDb(rows: unknown[]) {
 }
 
 describe("ArrangementRepo.loadFreeShowIds", () => {
-  afterEach(() => jest.restoreAllMocks());
+  afterEach(() => getDb.mock.restore());
 
   it("selects only freeShowId for the church and drops blank ids", async () => {
     const { proxy, calls } = recordingDb([{ freeShowId: "a" }, { freeShowId: "" }, { freeShowId: "b" }]);
-    (getDb as jest.Mock).mockReturnValue(proxy);
+    getDb.mock.mockImplementation(() => proxy);
 
     const ids = await new ArrangementRepo().loadFreeShowIds("c1");
 
-    expect(ids).toEqual(["a", "b"]);
-    expect(calls.find((c) => c.method === "selectFrom")?.args[0]).toBe("arrangements as a");
-    expect(calls.find((c) => c.method === "select")?.args[0]).toEqual(["a.freeShowId"]);
-    expect(calls.some((c) => c.method === "selectAll")).toBe(false);
-    expect(calls.find((c) => c.method === "where" && c.args[0] === "a.churchId")?.args).toEqual(["a.churchId", "=", "c1"]);
-    expect(calls.find((c) => c.method === "where" && c.args[0] === "a.freeShowId")?.args).toEqual(["a.freeShowId", "is not", null]);
+    assert.deepEqual(ids, ["a", "b"]);
+    assert.equal(calls.find((c) => c.method === "selectFrom")?.args[0], "arrangements as a");
+    assert.deepEqual(calls.find((c) => c.method === "select")?.args[0], ["a.freeShowId"]);
+    assert.equal(calls.some((c) => c.method === "selectAll"), false);
+    assert.deepEqual(calls.find((c) => c.method === "where" && c.args[0] === "a.churchId")?.args, ["a.churchId", "=", "c1"]);
+    assert.deepEqual(calls.find((c) => c.method === "where" && c.args[0] === "a.freeShowId")?.args, ["a.freeShowId", "is not", null]);
   });
 
   it("only counts arrangements whose song still exists (FreeShow#3999)", async () => {
     const { proxy, calls } = recordingDb([]);
-    (getDb as jest.Mock).mockReturnValue(proxy);
+    getDb.mock.mockImplementation(() => proxy);
     await new ArrangementRepo().loadFreeShowIds("c1");
-    expect(calls.find((c) => c.method === "innerJoin")?.args[0]).toBe("songs as s");
+    assert.equal(calls.find((c) => c.method === "innerJoin")?.args[0], "songs as s");
   });
 });
 
 describe("ArrangementRepo song-scoped FreeShow lookups", () => {
-  it.each([
+  for (const [method, args, column] of [
     ["loadByFreeShowId", ["c1", "fs1"], "a.freeShowId"],
     ["loadBySongDetailId", ["c1", "sd1"], "a.songDetailId"]
-  ])("%s joins live songs and selects only arrangement columns", async (method, args, column) => {
-    const { proxy, calls } = recordingDb([]);
-    (getDb as jest.Mock).mockReturnValue(proxy);
-    await new ArrangementRepo()[method as "loadByFreeShowId" | "loadBySongDetailId"](args[0], args[1]);
-    expect(calls.find((c) => c.method === "innerJoin")?.args[0]).toBe("songs as s");
-    expect(calls.find((c) => c.method === "selectAll")?.args).toEqual(["a"]);
-    expect(calls.find((c) => c.method === "where" && c.args[0] === column)?.args).toEqual([column, "=", args[1]]);
-  });
+  ] as const) {
+    it(`${method} joins live songs and selects only arrangement columns`, async () => {
+      const { proxy, calls } = recordingDb([]);
+      getDb.mock.mockImplementation(() => proxy);
+      await new ArrangementRepo()[method](args[0], args[1]);
+      assert.equal(calls.find((c) => c.method === "innerJoin")?.args[0], "songs as s");
+      assert.deepEqual(calls.find((c) => c.method === "selectAll")?.args, ["a"]);
+      assert.deepEqual(calls.find((c) => c.method === "where" && c.args[0] === column)?.args, [column, "=", args[1]]);
+    });
+  }
 });

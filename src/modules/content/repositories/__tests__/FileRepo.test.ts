@@ -1,9 +1,12 @@
 import "reflect-metadata";
-jest.mock("../../db/index", () => ({ getDb: jest.fn() }));
-jest.mock("@churchapps/apihelper", () => ({ UniqueIdHelper: { shortId: () => "gen_id" } }));
+import assert from "node:assert/strict";
+import { afterEach, describe, it, mock } from "node:test";
 
-import { getDb } from "../../db/index.js";
-import { FileRepo } from "../FileRepo.js";
+const getDb = mock.fn<(...args: unknown[]) => unknown>();
+mock.module("../../db/index.js", { exports: { getDb } });
+mock.module("@churchapps/apihelper", { exports: { UniqueIdHelper: { shortId: () => "gen_id" } } });
+
+const { FileRepo } = await import("../FileRepo.js");
 
 function recordingDb() {
   const calls: { method: string; args: unknown[] }[] = [];
@@ -18,18 +21,18 @@ function recordingDb() {
 }
 
 describe("FileRepo.deleteForContent", () => {
-  afterEach(() => jest.restoreAllMocks());
+  afterEach(() => getDb.mock.restore());
 
   it("deletes files scoped to church, contentType, and contentId", async () => {
     const { proxy, calls } = recordingDb();
-    (getDb as jest.Mock).mockReturnValue(proxy);
+    getDb.mock.mockImplementation(() => proxy);
     await new FileRepo().deleteForContent("c1", "arrangement", "a1");
-    expect(calls.find((c) => c.method === "deleteFrom")?.args[0]).toBe("files");
+    assert.equal(calls.find((c) => c.method === "deleteFrom")?.args[0], "files");
     const church = calls.find((c) => c.method === "where" && c.args[0] === "churchId");
     const type = calls.find((c) => c.method === "where" && c.args[0] === "contentType");
     const id = calls.find((c) => c.method === "where" && c.args[0] === "contentId");
-    expect(church?.args).toEqual(["churchId", "=", "c1"]);
-    expect(type?.args).toEqual(["contentType", "=", "arrangement"]);
-    expect(id?.args).toEqual(["contentId", "=", "a1"]);
+    assert.deepEqual(church?.args, ["churchId", "=", "c1"]);
+    assert.deepEqual(type?.args, ["contentType", "=", "arrangement"]);
+    assert.deepEqual(id?.args, ["contentId", "=", "a1"]);
   });
 });

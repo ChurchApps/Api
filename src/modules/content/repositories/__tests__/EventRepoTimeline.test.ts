@@ -1,12 +1,15 @@
 import "reflect-metadata";
-jest.mock("../../db/index", () => ({ getDb: jest.fn() }));
-jest.mock("@churchapps/apihelper", () => ({ __esModule: true, DateHelper: {}, UniqueIdHelper: { shortId: () => "gen_id" } }));
-
+import assert from "node:assert/strict";
+import { describe, it, mock } from "node:test";
 import { CompiledQuery, DummyDriver, Kysely, MysqlAdapter, MysqlIntrospector, MysqlQueryCompiler } from "kysely";
 import type { ContentDatabase } from "../../db/DatabaseTypes.js";
-import { EventRepo } from "../EventRepo";
 
-const { getDb } = jest.requireMock("../../db/index");
+const getDb = mock.fn<(...args: unknown[]) => unknown>();
+mock.module("../../db/index.js", { exports: { getDb } });
+mock.module("@churchapps/apihelper", { exports: { DateHelper: {}, UniqueIdHelper: { shortId: () => "gen_id" } } });
+
+const { EventRepo } = await import("../EventRepo.js");
+type EventRepo = InstanceType<typeof EventRepo>;
 
 function capturingDb() {
   const queries: { sql: string; parameters: readonly unknown[] }[] = [];
@@ -31,9 +34,9 @@ function capturingDb() {
 
 const run = async (fn: (repo: EventRepo) => Promise<unknown>) => {
   const { db, queries } = capturingDb();
-  getDb.mockReturnValue(db);
+  getDb.mock.mockImplementation(() => db);
   await fn(new EventRepo());
-  expect(queries).toHaveLength(1);
+  assert.equal(queries.length, 1);
   return queries[0].sql.replace(/\s+/g, " ");
 };
 
@@ -41,16 +44,16 @@ const run = async (fn: (repo: EventRepo) => Promise<unknown>) => {
 describe("EventRepo timeline visibility", () => {
   it("guest with no groups only gets public events, even via curated calendars or eventIds", async () => {
     const q = await run((r) => r.loadTimeline("C1", [], ["E1"]));
-    expect(q).toMatch(/where churchId=\? AND visibility='public' AND \(\(/);
+    assert.match(q, /where churchId=\? AND visibility='public' AND \(\(/);
   });
 
   it("members also get private events from their own groups", async () => {
     const q = await run((r) => r.loadTimeline("C1", ["G1", "G2"], []));
-    expect(q).toMatch(/where churchId=\? AND \(visibility='public' OR groupId IN \(\?,\?\)\) AND \(\(/);
+    assert.match(q, /where churchId=\? AND \(visibility='public' OR groupId IN \(\?,\?\)\) AND \(\(/);
   });
 
   it("group timeline doesn't expose a group's private events to non-members", async () => {
     const q = await run((r) => r.loadTimelineGroup("C1", "CONF", [], ["E1"]));
-    expect(q).toMatch(/where churchId=\? AND visibility='public' AND \(\(/);
+    assert.match(q, /where churchId=\? AND visibility='public' AND \(\(/);
   });
 });

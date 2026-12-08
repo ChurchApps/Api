@@ -1,12 +1,14 @@
 import "reflect-metadata";
-jest.mock("../../db/index", () => ({ getDb: jest.fn() }));
-jest.mock("@churchapps/apihelper", () => ({ __esModule: true, UniqueIdHelper: { shortId: () => "gen_id" } }));
-
+import assert from "node:assert/strict";
+import { describe, it, mock } from "node:test";
 import { CompiledQuery, DummyDriver, Kysely, MysqlAdapter, MysqlIntrospector, MysqlQueryCompiler, QueryResult } from "kysely";
 import type { ContentDatabase } from "../../db/DatabaseTypes.js";
-import { ResourceRepo } from "../ResourceRepo";
 
-const { getDb } = jest.requireMock("../../db/index");
+const getDb = mock.fn<(...args: unknown[]) => unknown>();
+mock.module("../../db/index.js", { exports: { getDb } });
+mock.module("@churchapps/apihelper", { exports: { DateHelper: undefined, UniqueIdHelper: { shortId: () => "gen_id" } } });
+
+const { ResourceRepo } = await import("../ResourceRepo.js");
 
 function capturingDb() {
   const queries: { sql: string; parameters: readonly unknown[] }[] = [];
@@ -31,13 +33,15 @@ function capturingDb() {
 
 // #1659: clearing the quantity box on an existing resource must save it as empty, not keep the old number.
 describe("ResourceRepo.save clearing the quantity", () => {
-  it.each([["undefined", undefined], ["null", null]])("writes quantity = NULL when it is %s", async (_label, value) => {
-    const { db, queries } = capturingDb();
-    getDb.mockReturnValue(db);
-    await new ResourceRepo().save({ id: "res1", churchId: "church1", name: "Projector", quantity: value });
-    expect(queries).toHaveLength(1);
-    expect(queries[0].sql).toContain("`quantity` = ?");
-    const cols = queries[0].sql.match(/`(\w+)` = \?/g).map((c) => c.replace(/[`= ?]/g, ""));
-    expect(queries[0].parameters[cols.indexOf("quantity")]).toBeNull();
-  });
+  for (const [label, value] of [["undefined", undefined], ["null", null]] as const) {
+    it(`writes quantity = NULL when it is ${label}`, async () => {
+      const { db, queries } = capturingDb();
+      getDb.mock.mockImplementation(() => db);
+      await new ResourceRepo().save({ id: "res1", churchId: "church1", name: "Projector", quantity: value });
+      assert.equal(queries.length, 1);
+      assert.ok(queries[0].sql.includes("`quantity` = ?"));
+      const cols = queries[0].sql.match(/`(\w+)` = \?/g).map((c) => c.replace(/[`= ?]/g, ""));
+      assert.equal(queries[0].parameters[cols.indexOf("quantity")], null);
+    });
+  }
 });

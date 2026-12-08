@@ -1,32 +1,41 @@
 import "reflect-metadata";
-import express from "express";
-jest.mock("../ContentBaseController", () => ({ ContentBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } }));
-jest.mock("../../../../shared/helpers/index", () => ({
-  Environment: { contentApi: "https://api.test/content", jwtSecret: "test-secret" },
-  Permissions: { content: { edit: "contentEdit" }, people: { view: "peopleView", edit: "peopleEdit" } }
-}));
-jest.mock("../../helpers/index", () => ({ Permissions: { content: { edit: "contentEdit" }, people: { view: "peopleView", edit: "peopleEdit" } } }));
-jest.mock("../../helpers/StorageResolver", () => ({ StorageResolver: { forFile: jest.fn(), forChurch: jest.fn(), forUrl: jest.fn(), publicUrl: jest.fn(), keyFromUrl: jest.fn((u: string) => (u || "").split("?")[0]) } }));
-jest.mock("../../helpers/ByosAuth", () => ({ BYOS_PROVIDERS: ["googledrive", "dropbox", "onedrive"] }));
-jest.mock("../../helpers/MinistryStuffStorageProvider", () => ({ QuotaExceededError: class QuotaExceededError extends Error {} }));
-const defaultProvider = { store: jest.fn(async () => "stored"), remove: jest.fn(async (): Promise<void> => undefined) };
-jest.mock("@churchapps/apihelper", () => ({
-  __esModule: true,
-  EnvironmentBase: { fileStore: "disk", s3Bucket: "bucket" },
-  StorageProviderFactory: { getDefault: () => defaultProvider },
-  inferContentTypeFromKey: jest.fn(() => "application/pdf"),
-  resolveMaxUploadBytes: jest.fn((n: number) => n)
-}));
-jest.mock("../../helpers/GoogleDriveStorageProvider", () => ({ GoogleDriveStorageProvider: class {} }));
-jest.mock("@aws-sdk/s3-presigned-post", () => ({ createPresignedPost: jest.fn() }));
-jest.mock("@aws-sdk/s3-request-presigner", () => ({ getSignedUrl: jest.fn() }));
-jest.mock("@aws-sdk/client-s3", () => ({ S3Client: class {}, PutObjectCommand: class {}, GetObjectCommand: class {} }));
+import assert from "node:assert/strict";
+import { beforeEach, describe, it, mock } from "node:test";
+import { isDeepStrictEqual } from "node:util";
+import type express from "express";
+import type { File, Link } from "../../models/index.js";
+import { assertCalledWith, callArgs } from "../../../../__tests__/assertHelpers.js";
 
-import { FileController } from "../FileController.js";
-import { LinkController } from "../LinkController.js";
-import { StorageResolver } from "../../helpers/StorageResolver.js";
-import { isPublicDiskFilePath } from "../../helpers/PublicFileAccess.js";
-import { File, Link } from "../../models/index.js";
+mock.module("../ContentBaseController.js", { exports: { ContentBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } } });
+mock.module("../../../../shared/helpers/index.js", {
+  exports: {
+    Environment: { contentApi: "https://api.test/content", jwtSecret: "test-secret" },
+    Permissions: { content: { edit: "contentEdit" }, people: { view: "peopleView", edit: "peopleEdit" } }
+  }
+});
+mock.module("../../helpers/index.js", { exports: { Permissions: { content: { edit: "contentEdit" }, people: { view: "peopleView", edit: "peopleEdit" } } } });
+const StorageResolver = { forFile: mock.fn(), forChurch: mock.fn(), forUrl: mock.fn(), publicUrl: mock.fn(), keyFromUrl: mock.fn((u: string) => (u || "").split("?")[0]) };
+mock.module("../../helpers/StorageResolver.js", { exports: { StorageResolver } });
+mock.module("../../helpers/ByosAuth.js", { exports: { BYOS_PROVIDERS: ["googledrive", "dropbox", "onedrive"] } });
+mock.module("../../helpers/MinistryStuffStorageProvider.js", { exports: { QuotaExceededError: class QuotaExceededError extends Error {} } });
+const defaultProvider = { store: mock.fn(async (..._a: unknown[]) => "stored"), remove: mock.fn(async (_key: string): Promise<void> => undefined) };
+mock.module("@churchapps/apihelper", {
+  exports: {
+    EnvironmentBase: { fileStore: "disk", s3Bucket: "bucket" },
+    StorageProviderFactory: { getDefault: () => defaultProvider },
+    inferContentTypeFromKey: mock.fn(() => "application/pdf"),
+    resolveMaxUploadBytes: mock.fn((n: number) => n)
+  }
+});
+mock.module("../../helpers/GoogleDriveStorageProvider.js", { exports: { GoogleDriveStorageProvider: class {} } });
+mock.module("@aws-sdk/s3-presigned-post", { exports: { createPresignedPost: mock.fn() } });
+mock.module("@aws-sdk/s3-request-presigner", { exports: { getSignedUrl: mock.fn() } });
+mock.module("@aws-sdk/client-s3", { exports: { S3Client: class {}, PutObjectCommand: class {}, GetObjectCommand: class {} } });
+
+const { FileController } = await import("../FileController.js");
+const { LinkController } = await import("../LinkController.js");
+const { isPublicDiskFilePath } = await import("../../helpers/PublicFileAccess.js");
+const { PersonFileStorage } = await import("../../helpers/PersonFileStorage.js");
 
 type JsonResult = { obj: { error?: string }; status: number };
 const req = (r: { body?: unknown; query?: Record<string, string> } = {}) => r as express.Request;
@@ -43,12 +52,12 @@ type StaffUser = ReturnType<typeof staff>;
 function makeFileController(opts: { au?: StaffUser; file?: File; files?: File[]; totalBytes?: number } = {}) {
   const repos = {
     file: {
-      load: jest.fn(async () => opts.file ?? null),
-      loadById: jest.fn(async () => opts.file ?? null),
-      loadForContent: jest.fn(async () => opts.files ?? []),
-      loadTotalBytes: jest.fn(async () => ({ size: opts.totalBytes ?? 0 })),
-      save: jest.fn(async (f: File) => ({ ...f, id: f.id || "new1" })),
-      delete: jest.fn(async (): Promise<void> => undefined)
+      load: mock.fn(async () => opts.file ?? null),
+      loadById: mock.fn(async () => opts.file ?? null),
+      loadForContent: mock.fn(async () => opts.files ?? []),
+      loadTotalBytes: mock.fn(async () => ({ size: opts.totalBytes ?? 0 })),
+      save: mock.fn(async (f: File) => ({ ...f, id: f.id || "new1" })),
+      delete: mock.fn(async (): Promise<void> => undefined)
     },
     storageProvider: {}
   };
@@ -63,35 +72,35 @@ function makeFileController(opts: { au?: StaffUser; file?: File; files?: File[];
   return { controller, repos };
 }
 
-function resSpy(): Partial<express.Response> {
-  return { set: jest.fn(), redirect: jest.fn(), send: jest.fn() };
+function resSpy() {
+  return { set: mock.fn(), redirect: mock.fn(), send: mock.fn() };
 }
 
 beforeEach(() => {
   Object.assign(FileController, { mintedUrlCache: new Map() });
-  (StorageResolver.forChurch as jest.Mock).mockReset();
-  defaultProvider.store.mockClear();
-  defaultProvider.remove.mockClear();
+  StorageResolver.forChurch = mock.fn();
+  defaultProvider.store.mock.resetCalls();
+  defaultProvider.remove.mock.resetCalls();
 });
 
 describe("person documents - listing", () => {
   it("rejects a church member without View People", async () => {
     const { controller, repos } = makeFileController({ au: staff(["contentEdit"]), files: [personFile] });
     const result = (await controller.getByContent("person", "per1", req(), noRes)) as JsonResult;
-    expect(result.status).toBe(401);
-    expect(repos.file.loadForContent).not.toHaveBeenCalled();
+    assert.equal(result.status, 401);
+    assert.equal(repos.file.loadForContent.mock.callCount(), 0);
   });
 
   it("lists a person's documents for staff with View People", async () => {
     const { controller } = makeFileController({ au: staff(["peopleView"]), files: [personFile] });
     const result = await controller.getByContent("person", "per1", req(), noRes);
-    expect(result).toEqual([personFile]);
+    assert.deepEqual(result, [personFile]);
   });
 
   it("hides a single person document from staff without View People", async () => {
     const { controller } = makeFileController({ au: staff(["contentEdit"]), file: personFile });
     const result = (await controller.get("pf1", req(), noRes)) as JsonResult;
-    expect(result.status).toBe(401);
+    assert.equal(result.status, 401);
   });
 });
 
@@ -101,44 +110,45 @@ describe("person documents - upload", () => {
   it("rejects a content editor without Edit People", async () => {
     const { controller, repos } = makeFileController({ au: staff(["contentEdit", "peopleView"]) });
     const result = (await controller.save(req({ body: [{ ...upload }] }), noRes)) as JsonResult;
-    expect(result.status).toBe(401);
-    expect(repos.file.save).not.toHaveBeenCalled();
+    assert.equal(result.status, 401);
+    assert.equal(repos.file.save.mock.callCount(), 0);
   });
 
   it("stores the bytes on the default store, never a church's BYOS provider, and points at the private download route", async () => {
     const { controller, repos } = makeFileController({ au: staff(["peopleEdit"]) });
     const result = (await controller.save(req({ body: [{ ...upload }] }), noRes)) as File[];
-    expect(StorageResolver.forChurch).not.toHaveBeenCalled();
-    expect(defaultProvider.store).toHaveBeenCalledWith("/c1/files/person/per1/baptism.pdf", "application/pdf", expect.any(Buffer));
-    expect(result[0].contentPath).toBe("https://api.test/content/files/download/new1");
-    expect(result[0].externalId).toBe("/c1/files/person/per1/baptism.pdf");
-    expect(result[0].fileContents).toBeNull();
-    expect(repos.file.save).toHaveBeenCalled();
+    assert.equal(StorageResolver.forChurch.mock.callCount(), 0);
+    // toHaveBeenCalledWith(key, type, expect.any(Buffer))
+    assert.ok(callArgs(defaultProvider.store).some(a => a.length === 3 && isDeepStrictEqual(a.slice(0, 2), ["/c1/files/person/per1/baptism.pdf", "application/pdf"]) && a[2] instanceof Buffer));
+    assert.equal(result[0].contentPath, "https://api.test/content/files/download/new1");
+    assert.equal(result[0].externalId, "/c1/files/person/per1/baptism.pdf");
+    assert.equal(result[0].fileContents, null);
+    assert.ok(repos.file.save.mock.callCount() > 0);
   });
 
   it("never updates an existing row through a person upload", async () => {
     const { controller, repos } = makeFileController({ au: staff(["peopleEdit"]) });
     await controller.save(req({ body: [{ ...upload, id: "someoneElsesFile" }] }), noRes);
-    expect(repos.file.save.mock.calls[0][0].id).toBeUndefined();
+    assert.equal(repos.file.save.mock.calls[0].arguments[0].id, undefined);
   });
 
   it("rejects a person id that could escape the folder", async () => {
     const { controller } = makeFileController({ au: staff(["peopleEdit"]) });
     const result = (await controller.save(req({ body: [{ ...upload, contentId: "../x" }] }), noRes)) as JsonResult;
-    expect(result.status).toBe(400);
+    assert.equal(result.status, 400);
   });
 
   it("caps each person at 100 MB", async () => {
     const { controller } = makeFileController({ au: staff(["peopleEdit"]), totalBytes: 99999999 });
     const result = (await controller.save(req({ body: [{ ...upload }] }), noRes)) as JsonResult;
-    expect(result.status).toBe(400);
-    expect(result.obj.error).toBe("storage_quota_exceeded");
+    assert.equal(result.status, 400);
+    assert.equal(result.obj.error, "storage_quota_exceeded");
   });
 
   it("requires Edit People for a presigned person upload", async () => {
     const { controller } = makeFileController({ au: staff(["contentEdit"]) });
     const result = (await controller.getUploadUrl(req({ body: { contentType: "person", contentId: "per1", fileName: "a.pdf", size: 4, mimeType: "application/pdf" } }), noRes)) as JsonResult;
-    expect(result.status).toBe(401);
+    assert.equal(result.status, 401);
   });
 });
 
@@ -146,41 +156,41 @@ describe("person documents - download", () => {
   it("refuses the raw download route without a signed link", async () => {
     const { controller } = makeFileController({ file: personFile });
     const res = resSpy();
-    const result = (await controller.download("pf1", req({ query: {} }), res as express.Response)) as JsonResult;
-    expect(result.status).toBe(401);
-    expect(res.redirect).not.toHaveBeenCalled();
-    expect(res.send).not.toHaveBeenCalled();
+    const result = (await controller.download("pf1", req({ query: {} }), res as unknown as express.Response)) as JsonResult;
+    assert.equal(result.status, 401);
+    assert.equal(res.redirect.mock.callCount(), 0);
+    assert.equal(res.send.mock.callCount(), 0);
   });
 
   it("only mints a download link for staff with View People", async () => {
     const { controller } = makeFileController({ au: staff(["contentEdit"]), file: personFile });
     const result = (await controller.downloadLink("pf1", req(), noRes)) as JsonResult;
-    expect(result.status).toBe(401);
+    assert.equal(result.status, 401);
   });
 
   it("mints a short-lived link that the download route accepts, and rejects a tampered one", async () => {
     const { controller } = makeFileController({ au: staff(["peopleView"]), file: personFile });
     const link = (await controller.downloadLink("pf1", req(), noRes)) as { url: string };
     const url = new URL(link.url);
-    expect(url.pathname).toBe("/content/files/download/pf1");
+    assert.equal(url.pathname, "/content/files/download/pf1");
     const exp = url.searchParams.get("exp");
     const sig = url.searchParams.get("sig");
-    expect(Number(exp)).toBeGreaterThan(Date.now() / 1000);
-    expect(Number(exp)).toBeLessThanOrEqual(Date.now() / 1000 + 600);
+    assert.ok((Number(exp)) > Date.now() / 1000);
+    assert.ok((Number(exp)) <= Date.now() / 1000 + 600);
 
-    const tampered = (await controller.download("pf1", req({ query: { exp: String(Number(exp) + 1000), sig } }), resSpy() as express.Response)) as JsonResult;
-    expect(tampered.status).toBe(401);
+    const tampered = (await controller.download("pf1", req({ query: { exp: String(Number(exp) + 1000), sig } }), resSpy() as unknown as express.Response)) as JsonResult;
+    assert.equal(tampered.status, 401);
 
     const res = resSpy();
-    const readLocal = jest.spyOn(require("../../helpers/PersonFileStorage.js").PersonFileStorage, "readLocal").mockReturnValue(Buffer.from("%PDF"));
-    await controller.download("pf1", req({ query: { exp, sig } }), res as express.Response);
-    expect(readLocal).toHaveBeenCalledWith("/c1/files/person/per1/baptism.pdf");
-    expect(res.set).toHaveBeenCalledWith("Cache-Control", "private, no-store");
-    expect(res.send).toHaveBeenCalled();
+    const readLocal = mock.method(PersonFileStorage, "readLocal", () => Buffer.from("%PDF"));
+    await controller.download("pf1", req({ query: { exp, sig } }), res as unknown as express.Response);
+    assertCalledWith(readLocal, "/c1/files/person/per1/baptism.pdf");
+    assertCalledWith(res.set, "Cache-Control", "private, no-store");
+    assert.ok(res.send.mock.callCount() > 0);
   });
 
   it("does not serve person documents from the public disk path", () => {
-    expect(isPublicDiskFilePath("/c1/files/person/per1/baptism.pdf")).toBe(false);
+    assert.equal((isPublicDiskFilePath("/c1/files/person/per1/baptism.pdf")), false);
   });
 });
 
@@ -188,15 +198,15 @@ describe("person documents - delete", () => {
   it("requires Edit People, not content edit or group membership", async () => {
     const { controller, repos } = makeFileController({ au: staff(["contentEdit", "peopleView"]), file: personFile });
     const result = (await controller.delete("pf1", req(), noRes)) as JsonResult;
-    expect(result.status).toBe(401);
-    expect(repos.file.delete).not.toHaveBeenCalled();
+    assert.equal(result.status, 401);
+    assert.equal(repos.file.delete.mock.callCount(), 0);
   });
 
   it("removes the stored object and the row for Edit People", async () => {
     const { controller, repos } = makeFileController({ au: staff(["peopleEdit"]), file: personFile });
     await controller.delete("pf1", req(), noRes);
-    expect(defaultProvider.remove).toHaveBeenCalledWith("/c1/files/person/per1/baptism.pdf");
-    expect(repos.file.delete).toHaveBeenCalledWith("c1", "pf1");
+    assertCalledWith(defaultProvider.remove, "/c1/files/person/per1/baptism.pdf");
+    assertCalledWith(repos.file.delete, "c1", "pf1");
   });
 });
 
@@ -207,13 +217,13 @@ describe("person documents - links", () => {
   function makeLinkController(opts: { au?: StaffUser; link?: Partial<Link>; links?: Partial<Link>[] } = {}) {
     const repos = {
       link: {
-        load: jest.fn(async () => opts.link ?? null),
-        loadAll: jest.fn(async () => opts.links ?? []),
-        loadByCategory: jest.fn(async () => opts.links ?? []),
-        loadByCategoryAndData: jest.fn(async () => opts.links ?? []),
-        save: jest.fn(async (l: Link) => ({ ...l, id: l.id || "nl1" })),
-        sort: jest.fn(async (): Promise<void> => undefined),
-        delete: jest.fn(async (): Promise<void> => undefined),
+        load: mock.fn(async () => opts.link ?? null),
+        loadAll: mock.fn(async () => opts.links ?? []),
+        loadByCategory: mock.fn(async () => opts.links ?? []),
+        loadByCategoryAndData: mock.fn(async () => opts.links ?? []),
+        save: mock.fn(async (l: Link) => ({ ...l, id: l.id || "nl1" })),
+        sort: mock.fn(async (): Promise<void> => undefined),
+        delete: mock.fn(async (): Promise<void> => undefined),
         convertToModel: (_c: string, d: unknown) => d,
         convertAllToModel: (_c: string, d: unknown) => d
       }
@@ -224,35 +234,35 @@ describe("person documents - links", () => {
       actionWrapperAnon: (_req: express.Request, _res: express.Response, action: () => unknown) => action(),
       actionWrapper: (_req: express.Request, _res: express.Response, action: (a: StaffUser) => unknown) => action(opts.au),
       json: (obj: unknown, status: number) => ({ obj, status }),
-      bumpSiteCache: jest.fn()
+      bumpSiteCache: mock.fn()
     });
     return { controller, repos };
   }
 
   it("never lists person links anonymously", async () => {
     const { controller } = makeLinkController({ links: [personLink, navLink] });
-    expect(await controller.loadAnon("c1", req({ query: { category: "personLink" } }), noRes)).toEqual([]);
-    expect(await controller.loadAnon("c1", req({ query: {} }), noRes)).toEqual([navLink]);
+    assert.deepEqual((await controller.loadAnon("c1", req({ query: { category: "personLink" } }), noRes)), []);
+    assert.deepEqual((await controller.loadAnon("c1", req({ query: {} }), noRes)), [navLink]);
   });
 
   it("lists one person's links only for View People", async () => {
     const denied = makeLinkController({ au: staff(["contentEdit"]), links: [personLink] });
-    expect(((await denied.controller.loadAll(req({ query: { category: "personLink", linkData: "per1" } }), noRes)) as JsonResult).status).toBe(401);
+    assert.equal((((await denied.controller.loadAll(req({ query: { category: "personLink", linkData: "per1" } }), noRes)) as JsonResult).status), 401);
     const allowed = makeLinkController({ au: staff(["peopleView"]), links: [personLink] });
-    expect(await allowed.controller.loadAll(req({ query: { category: "personLink", linkData: "per1" } }), noRes)).toEqual([personLink]);
-    expect(allowed.repos.link.loadByCategoryAndData).toHaveBeenCalledWith("c1", "personLink", "per1");
+    assert.deepEqual((await allowed.controller.loadAll(req({ query: { category: "personLink", linkData: "per1" } }), noRes)), [personLink]);
+    assertCalledWith(allowed.repos.link.loadByCategoryAndData, "c1", "personLink", "per1");
   });
 
   it("adds and deletes person links with Edit People only", async () => {
     const editor = makeLinkController({ au: staff(["contentEdit"]), link: personLink });
-    expect(((await editor.controller.save(req({ body: [{ category: "personLink", linkData: "per1", text: "x", url: "https://x" }] }), noRes)) as JsonResult).status).toBe(401);
-    expect(((await editor.controller.delete("l1", req(), noRes)) as JsonResult).status).toBe(401);
-    expect(editor.repos.link.delete).not.toHaveBeenCalled();
+    assert.equal((((await editor.controller.save(req({ body: [{ category: "personLink", linkData: "per1", text: "x", url: "https://x" }] }), noRes)) as JsonResult).status), 401);
+    assert.equal((((await editor.controller.delete("l1", req(), noRes)) as JsonResult).status), 401);
+    assert.equal(editor.repos.link.delete.mock.callCount(), 0);
 
     const people = makeLinkController({ au: staff(["peopleEdit"]), link: personLink });
     const saved = (await people.controller.save(req({ body: [{ category: "personLink", linkData: "per1", text: "x", url: "https://x" }] }), noRes)) as Link[];
-    expect(saved[0].id).toBe("nl1");
+    assert.equal(saved[0].id, "nl1");
     await people.controller.delete("l1", req(), noRes);
-    expect(people.repos.link.delete).toHaveBeenCalledWith("c1", "l1");
+    assertCalledWith(people.repos.link.delete, "c1", "l1");
   });
 });

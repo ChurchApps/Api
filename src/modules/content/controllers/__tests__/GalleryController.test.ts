@@ -1,17 +1,18 @@
 import "reflect-metadata";
-import express from "express";
-jest.mock("../ContentBaseController", () => ({ ContentBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } }));
-const mockEnvironment = { fileStore: "S3" };
-jest.mock("../../helpers/index", () => ({ Environment: mockEnvironment, Permissions: { content: { edit: "contentEdit" } } }));
-// apihelper ships untransformed ESM; stub the symbols GalleryController uses.
-jest.mock("@churchapps/apihelper", () => ({
-  __esModule: true,
-  AwsHelper: { S3PresignedUrl: jest.fn(async (key: string) => ({ key, url: "https://s3.test/upload" })) },
-  FileStorageHelper: { list: jest.fn(async () => ["c1/gallery/0/1.jpg"]), remove: jest.fn(async () => {}), store: jest.fn(async () => {}) }
-}));
+import assert from "node:assert/strict";
+import { beforeEach, describe, it, mock } from "node:test";
+import type express from "express";
+import { assertCalledWith } from "../../../../__tests__/assertHelpers.js";
 
-import { GalleryController } from "../GalleryController.js";
-import { AwsHelper, FileStorageHelper } from "@churchapps/apihelper";
+mock.module("../ContentBaseController.js", { exports: { ContentBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } } });
+const mockEnvironment = { fileStore: "S3" };
+mock.module("../../helpers/index.js", { exports: { Environment: mockEnvironment, Permissions: { content: { edit: "contentEdit" } } } });
+// Stub the apihelper symbols GalleryController uses.
+const AwsHelper = { S3PresignedUrl: mock.fn(async (key: string) => ({ key, url: "https://s3.test/upload" })) };
+const FileStorageHelper = { list: mock.fn(async (_p?: string): Promise<string[]> => ["c1/gallery/0/1.jpg"]), remove: mock.fn(async (_k?: string) => {}), store: mock.fn(async (_k?: string, _t?: string, _b?: Buffer) => {}) };
+mock.module("@churchapps/apihelper", { exports: { AwsHelper, FileStorageHelper } });
+
+const { GalleryController } = await import("../GalleryController.js");
 
 // Either a successful payload (key / images) or the json(obj, status) stub's error shape.
 type GalleryResult = { key?: string; images?: string[]; obj?: unknown; status?: number };
@@ -40,10 +41,10 @@ function makeController(opts: ControllerOpts = {}) {
 
 beforeEach(() => {
   mockEnvironment.fileStore = "S3";
-  (FileStorageHelper.store as jest.Mock).mockClear();
-  (AwsHelper.S3PresignedUrl as jest.Mock).mockClear();
-  (FileStorageHelper.list as jest.Mock).mockClear();
-  (FileStorageHelper.remove as jest.Mock).mockClear();
+  FileStorageHelper.store.mock.resetCalls();
+  AwsHelper.S3PresignedUrl.mock.resetCalls();
+  FileStorageHelper.list.mock.resetCalls();
+  FileStorageHelper.remove.mock.resetCalls();
 });
 
 describe("GalleryController.getUploadUrl", () => {
@@ -52,15 +53,15 @@ describe("GalleryController.getUploadUrl", () => {
     const { controller } = makeController({ access: ["contentEdit"] });
     const noName = (await controller.getUploadUrl({ body: { folder: "0" } } as express.Request, {} as express.Response)) as GalleryResult;
     const noFolder = (await controller.getUploadUrl({ body: { fileName: "1.jpg" } } as express.Request, {} as express.Response)) as GalleryResult;
-    expect(noName.status).toBe(400);
-    expect(noFolder.status).toBe(400);
-    expect(AwsHelper.S3PresignedUrl).not.toHaveBeenCalled();
+    assert.equal(noName.status, 400);
+    assert.equal(noFolder.status, 400);
+    assert.equal(AwsHelper.S3PresignedUrl.mock.callCount(), 0);
   });
 
   it("issues a presigned url for a content admin", async () => {
     const { controller } = makeController({ access: ["contentEdit"] });
     const result = (await controller.getUploadUrl({ body: { folder: "0", fileName: "1.jpg" } } as express.Request, {} as express.Response)) as GalleryResult;
-    expect(result.key).toBe("c1/gallery/0/1.jpg");
+    assert.equal(result.key, "c1/gallery/0/1.jpg");
   });
 
   // A group leader can already create and edit their group's calendar events (EventController.save
@@ -69,21 +70,21 @@ describe("GalleryController.getUploadUrl", () => {
   it("issues a presigned url for a group leader without content.edit", async () => {
     const { controller } = makeController({ leaderGroupIds: ["g1"] });
     const result = (await controller.getUploadUrl({ body: { folder: "0", fileName: "1.jpg" } } as express.Request, {} as express.Response)) as GalleryResult;
-    expect(result.status).not.toBe(401);
-    expect(result.key).toMatch(/^c1\/gallery\/0\/1-[0-9a-f]{12}\.jpg$/);
+    assert.notEqual(result.status, 401);
+    assert.match(result.key, /^c1\/gallery\/0\/1-[0-9a-f]{12}\.jpg$/);
   });
 
   it("rejects non-image uploads from a group leader", async () => {
     const { controller } = makeController({ leaderGroupIds: ["g1"] });
     const result = (await controller.getUploadUrl({ body: { folder: "0", fileName: "x.html" } } as express.Request, {} as express.Response)) as GalleryResult;
-    expect(result.status).toBe(400);
+    assert.equal(result.status, 400);
   });
 
   it("rejects a plain member who leads no groups", async () => {
     const { controller } = makeController({ groupIds: ["g1"] });
     const result = (await controller.getUploadUrl({ body: { folder: "0", fileName: "1.jpg" } } as express.Request, {} as express.Response)) as GalleryResult;
-    expect(result.status).toBe(401);
-    expect(AwsHelper.S3PresignedUrl).not.toHaveBeenCalled();
+    assert.equal(result.status, 401);
+    assert.equal(AwsHelper.S3PresignedUrl.mock.callCount(), 0);
   });
 });
 
@@ -91,22 +92,22 @@ describe("GalleryController.getAll", () => {
   it("lists gallery images for a group leader without content.edit", async () => {
     const { controller } = makeController({ leaderGroupIds: ["g1"] });
     const result = (await controller.getAll("0", {} as express.Request, {} as express.Response)) as GalleryResult;
-    expect(result.status).not.toBe(401);
-    expect(result.images).toEqual(["c1/gallery/0/1.jpg"]);
+    assert.notEqual(result.status, 401);
+    assert.deepEqual(result.images, ["c1/gallery/0/1.jpg"]);
   });
 
   // The disk store lists bare file names where S3 lists full keys; the dialog builds image urls from full keys.
   it("returns full keys when the disk store lists bare file names", async () => {
-    (FileStorageHelper.list as jest.Mock).mockResolvedValueOnce(["1.png"]);
+    FileStorageHelper.list.mock.mockImplementationOnce(async () => ["1.png"]);
     const { controller } = makeController({ access: ["contentEdit"] });
     const result = (await controller.getAll("1.78", {} as express.Request, {} as express.Response)) as GalleryResult;
-    expect(result.images).toEqual(["c1/gallery/1.78/1.png"]);
+    assert.deepEqual(result.images, ["c1/gallery/1.78/1.png"]);
   });
 
   it("rejects a plain member who leads no groups", async () => {
     const { controller } = makeController({});
     const result = (await controller.getAll("0", {} as express.Request, {} as express.Response)) as GalleryResult;
-    expect(result.status).toBe(401);
+    assert.equal(result.status, 401);
   });
 });
 
@@ -116,14 +117,14 @@ describe("GalleryController.delete", () => {
   it("rejects a group leader without content.edit", async () => {
     const { controller } = makeController({ leaderGroupIds: ["g1"] });
     const result = (await controller.delete("0", "1.jpg", {} as express.Request, {} as express.Response)) as GalleryResult;
-    expect(result.status).toBe(401);
-    expect(FileStorageHelper.remove).not.toHaveBeenCalled();
+    assert.equal(result.status, 401);
+    assert.equal(FileStorageHelper.remove.mock.callCount(), 0);
   });
 
   it("allows a content admin", async () => {
     const { controller } = makeController({ access: ["contentEdit"] });
     await controller.delete("0", "1.jpg", {} as express.Request, {} as express.Response);
-    expect(FileStorageHelper.remove).toHaveBeenCalledWith("c1/gallery/0/1.jpg");
+    assertCalledWith(FileStorageHelper.remove, "c1/gallery/0/1.jpg");
   });
 });
 
@@ -136,23 +137,23 @@ describe("GalleryController.upload", () => {
     mockEnvironment.fileStore = "disk";
     const { controller } = makeController({ access: ["contentEdit"] });
     const result = (await controller.upload({ body: { folder: "1.78", fileName: "1.png", contentType: "image/png", fileContents: png } } as express.Request, {} as express.Response)) as GalleryResult;
-    expect(result.key).toBe("c1/gallery/1.78/1.png");
-    expect(FileStorageHelper.store).toHaveBeenCalledWith("c1/gallery/1.78/1.png", "image/png", Buffer.from("png-bytes"));
+    assert.equal(result.key, "c1/gallery/1.78/1.png");
+    assertCalledWith(FileStorageHelper.store, "c1/gallery/1.78/1.png", "image/png", Buffer.from("png-bytes"));
   });
 
   it("gives a group leader an unguessable name", async () => {
     mockEnvironment.fileStore = "disk";
     const { controller } = makeController({ leaderGroupIds: ["g1"] });
     const result = (await controller.upload({ body: { folder: "1.78", fileName: "1.png", contentType: "image/png", fileContents: png } } as express.Request, {} as express.Response)) as GalleryResult;
-    expect(result.key).toMatch(/^c1\/gallery\/1\.78\/1-[0-9a-f]{12}\.png$/);
+    assert.match(result.key, /^c1\/gallery\/1\.78\/1-[0-9a-f]{12}\.png$/);
   });
 
   it("rejects non-image uploads from a group leader", async () => {
     mockEnvironment.fileStore = "disk";
     const { controller } = makeController({ leaderGroupIds: ["g1"] });
     const result = (await controller.upload({ body: { folder: "1.78", fileName: "x.svg", contentType: "image/svg+xml", fileContents: png } } as express.Request, {} as express.Response)) as GalleryResult;
-    expect(result.status).toBe(400);
-    expect(FileStorageHelper.store).not.toHaveBeenCalled();
+    assert.equal(result.status, 400);
+    assert.equal(FileStorageHelper.store.mock.callCount(), 0);
   });
 
   it("rejects an image over 25 MB, like file uploads", async () => {
@@ -160,21 +161,21 @@ describe("GalleryController.upload", () => {
     const { controller } = makeController({ access: ["contentEdit"] });
     const big = "data:image/png;base64," + Buffer.alloc(26 * 1024 * 1024).toString("base64");
     const result = (await controller.upload({ body: { folder: "1.78", fileName: "1.png", contentType: "image/png", fileContents: big } } as express.Request, {} as express.Response)) as GalleryResult;
-    expect(result.status).toBe(400);
-    expect(FileStorageHelper.store).not.toHaveBeenCalled();
+    assert.equal(result.status, 400);
+    assert.equal(FileStorageHelper.store.mock.callCount(), 0);
   });
 
   it("rejects a plain member who leads no groups", async () => {
     mockEnvironment.fileStore = "disk";
     const { controller } = makeController({ groupIds: ["g1"] });
     const result = (await controller.upload({ body: { folder: "1.78", fileName: "1.png", contentType: "image/png", fileContents: png } } as express.Request, {} as express.Response)) as GalleryResult;
-    expect(result.status).toBe(401);
+    assert.equal(result.status, 401);
   });
 
   it("is not used when files live in S3", async () => {
     const { controller } = makeController({ access: ["contentEdit"] });
     const result = (await controller.upload({ body: { folder: "1.78", fileName: "1.png", contentType: "image/png", fileContents: png } } as express.Request, {} as express.Response)) as GalleryResult;
-    expect(result.status).toBe(400);
-    expect(FileStorageHelper.store).not.toHaveBeenCalled();
+    assert.equal(result.status, 400);
+    assert.equal(FileStorageHelper.store.mock.callCount(), 0);
   });
 });

@@ -1,3 +1,5 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
 import { RecurrenceHelper } from "../RecurrenceHelper.js";
 
 const d = (iso: string) => new Date(iso);
@@ -9,9 +11,9 @@ describe("RecurrenceHelper.getOccurrences", () => {
       d("2026-06-01T00:00:00"),
       d("2026-08-01T00:00:00")
     );
-    expect(result).toHaveLength(1);
-    expect(result[0].start).toEqual(d("2026-07-01T10:00:00"));
-    expect(result[0].end).toEqual(d("2026-07-01T11:00:00"));
+    assert.equal(result.length, 1);
+    assert.deepEqual(result[0].start, d("2026-07-01T10:00:00"));
+    assert.deepEqual(result[0].end, d("2026-07-01T11:00:00"));
   });
 
   it("returns nothing for a non-recurring event outside the window", () => {
@@ -20,7 +22,7 @@ describe("RecurrenceHelper.getOccurrences", () => {
       d("2026-06-01T00:00:00"),
       d("2026-08-01T00:00:00")
     );
-    expect(result).toHaveLength(0);
+    assert.equal(result.length, 0);
   });
 
   it("expands a weekly rule and preserves the event's time-of-day and duration", () => {
@@ -29,12 +31,12 @@ describe("RecurrenceHelper.getOccurrences", () => {
       d("2026-07-01T00:00:00"),
       d("2026-07-31T23:59:59")
     );
-    expect(result).toHaveLength(5);
+    assert.equal(result.length, 5);
     for (const occ of result) {
-      expect(occ.start.getDay()).toBe(3);
-      expect(occ.start.getHours()).toBe(18);
-      expect(occ.start.getMinutes()).toBe(30);
-      expect(occ.end.getTime() - occ.start.getTime()).toBe(90 * 60 * 1000);
+      assert.equal(occ.start.getDay(), 3);
+      assert.equal(occ.start.getHours(), 18);
+      assert.equal(occ.start.getMinutes(), 30);
+      assert.equal(occ.end.getTime() - occ.start.getTime(), 90 * 60 * 1000);
     }
   });
 
@@ -44,7 +46,7 @@ describe("RecurrenceHelper.getOccurrences", () => {
       d("2026-06-01T00:00:00"),
       d("2026-12-31T00:00:00")
     );
-    expect(result).toHaveLength(3);
+    assert.equal(result.length, 3);
   });
 
   it("caps the number of expanded occurrences", () => {
@@ -54,7 +56,7 @@ describe("RecurrenceHelper.getOccurrences", () => {
       d("2030-01-01T00:00:00"),
       10
     );
-    expect(result).toHaveLength(10);
+    assert.equal(result.length, 10);
   });
 
   it("falls back to a single occurrence on an unparseable rule", () => {
@@ -63,7 +65,7 @@ describe("RecurrenceHelper.getOccurrences", () => {
       d("2026-06-01T00:00:00"),
       d("2026-08-01T00:00:00")
     );
-    expect(result).toHaveLength(1);
+    assert.equal(result.length, 1);
   });
   it("omits occurrences whose calendar date is in exceptionDates", () => {
     const start = d("2026-07-01T18:30:00");
@@ -78,16 +80,16 @@ describe("RecurrenceHelper.getOccurrences", () => {
       d("2026-07-31T23:59:59")
     );
     const days = result.map((o) => o.start.getDate());
-    expect(days).toContain(1);
-    expect(days).not.toContain(8);
-    expect(result).toHaveLength(4);
+    assert.ok(days.includes(1));
+    assert.ok(!days.includes(8));
+    assert.equal(result.length, 4);
   });
 });
 
 describe("RecurrenceHelper.overlaps", () => {
   it("detects overlapping and non-overlapping intervals (end exclusive)", () => {
-    expect(RecurrenceHelper.overlaps(d("2026-07-01T10:00:00"), d("2026-07-01T11:00:00"), d("2026-07-01T10:30:00"), d("2026-07-01T11:30:00"))).toBe(true);
-    expect(RecurrenceHelper.overlaps(d("2026-07-01T10:00:00"), d("2026-07-01T11:00:00"), d("2026-07-01T11:00:00"), d("2026-07-01T12:00:00"))).toBe(false);
-    expect(RecurrenceHelper.overlaps(d("2026-07-01T10:00:00"), d("2026-07-01T11:00:00"), d("2026-07-02T10:00:00"), d("2026-07-02T11:00:00"))).toBe(false);
+    assert.equal(RecurrenceHelper.overlaps(d("2026-07-01T10:00:00"), d("2026-07-01T11:00:00"), d("2026-07-01T10:30:00"), d("2026-07-01T11:30:00")), true);
+    assert.equal(RecurrenceHelper.overlaps(d("2026-07-01T10:00:00"), d("2026-07-01T11:00:00"), d("2026-07-01T11:00:00"), d("2026-07-01T12:00:00")), false);
+    assert.equal(RecurrenceHelper.overlaps(d("2026-07-01T10:00:00"), d("2026-07-01T11:00:00"), d("2026-07-02T10:00:00"), d("2026-07-02T11:00:00")), false);
   });
 });

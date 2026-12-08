@@ -1,22 +1,27 @@
 import "reflect-metadata";
-import express from "express";
-jest.mock("../ContentBaseController", () => ({ ContentBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } }));
-jest.mock("../../helpers/index", () => ({ YouTubeHelper: {}, VimeoHelper: {}, OpenAiHelper: {}, Environment: {} }));
-jest.mock("@churchapps/apihelper", () => ({ FileStorageHelper: {} }));
-jest.mock("../../helpers/PersonFileStorage", () => ({ PersonFileStorage: {} }));
-jest.mock("../../helpers/AnonymousRateLimiter", () => ({ AnonymousRateLimiter: {} }));
-jest.mock("../../../../shared/helpers/Permissions", () => ({ Permissions: { streamingServices: { edit: "streamingEdit" } } }));
-jest.mock("../../../../shared/modules/index", () => ({ getMembershipModuleGateway: () => ({}) }));
+import assert from "node:assert/strict";
+import { describe, it, mock } from "node:test";
+import type express from "express";
+import type { Sermon } from "../../models/index.js";
+import type { SermonController as SermonControllerType } from "../SermonController.js";
 
-import { SermonController } from "../SermonController.js";
-import { Sermon } from "../../models/index.js";
+mock.module("../ContentBaseController.js", { exports: { ContentBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } } });
+mock.module("../../helpers/index.js", { exports: { YouTubeHelper: {}, VimeoHelper: {}, OpenAiHelper: {}, Environment: {} } });
+// EnvironmentBase: the Jest factory left it undefined; ESM needs the name to exist.
+mock.module("@churchapps/apihelper", { exports: { FileStorageHelper: {}, EnvironmentBase: undefined } });
+mock.module("../../helpers/PersonFileStorage.js", { exports: { PersonFileStorage: {} } });
+mock.module("../../helpers/AnonymousRateLimiter.js", { exports: { AnonymousRateLimiter: {} } });
+mock.module("../../../../shared/helpers/Permissions.js", { exports: { Permissions: { streamingServices: { edit: "streamingEdit" } } } });
+mock.module("../../../../shared/modules/index.js", { exports: { getMembershipModuleGateway: () => ({}) } });
+
+const { SermonController } = await import("../SermonController.js");
 
 type JsonResult = { obj: unknown; status: number };
 const res = {} as express.Response;
-const save = async (controller: SermonController, body: unknown) => (await controller.save({ body } as express.Request, res)) as JsonResult;
+const save = async (controller: SermonControllerType, body: unknown) => (await controller.save({ body } as express.Request, res)) as JsonResult;
 
 function setup() {
-  const repos = { sermon: { save: jest.fn(async (s: Sermon) => ({ ...s, id: s.id || "s1" })) } };
+  const repos = { sermon: { save: mock.fn(async (s: Sermon) => ({ ...s, id: s.id || "s1" })) } };
   const au = { churchId: "c1", checkAccess: () => true };
   const controller = new SermonController();
   Object.assign(controller, {
@@ -31,21 +36,21 @@ describe("SermonController POST / body shape", () => {
   it("accepts a single sermon object", async () => {
     const { controller, repos } = setup();
     const result = await save(controller, { churchId: "c1", title: "Week 1" });
-    expect(result.status).toBe(200);
-    expect(result.obj).toEqual([{ id: "s1", churchId: "c1", title: "Week 1" }]);
-    expect(repos.sermon.save).toHaveBeenCalledTimes(1);
+    assert.equal(result.status, 200);
+    assert.deepEqual(result.obj, [{ id: "s1", churchId: "c1", title: "Week 1" }]);
+    assert.equal(repos.sermon.save.mock.callCount(), 1);
   });
 
   it("still accepts an array", async () => {
     const { controller } = setup();
     const result = await save(controller, [{ churchId: "c1", title: "A" }, { churchId: "c1", title: "B", id: "s2" }]);
-    expect(result.obj).toHaveLength(2);
+    assert.equal((result.obj as unknown[]).length, 2);
   });
 
   it("answers 400 for an empty body", async () => {
     const { controller, repos } = setup();
     const result = await save(controller, undefined);
-    expect(result.status).toBe(400);
-    expect(repos.sermon.save).not.toHaveBeenCalled();
+    assert.equal(result.status, 400);
+    assert.equal(repos.sermon.save.mock.callCount(), 0);
   });
 });

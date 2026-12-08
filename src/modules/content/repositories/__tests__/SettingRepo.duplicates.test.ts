@@ -1,4 +1,6 @@
 import "reflect-metadata";
+import assert from "node:assert/strict";
+import { after, beforeEach, describe, it, mock } from "node:test";
 import fs from "fs";
 import path from "path";
 import { Kysely, MysqlDialect, sql } from "kysely";
@@ -10,10 +12,10 @@ import { createPool } from "mysql2";
 const db = buildDb();
 let idCounter = 0;
 
-jest.mock("../../db/index", () => ({ getDb: () => db }));
-jest.mock("@churchapps/apihelper", () => ({ __esModule: true, ArrayHelper: {}, UniqueIdHelper: { shortId: () => "tst1173_" + (++idCounter) } }));
+mock.module("../../db/index.js", { exports: { getDb: () => db } });
+mock.module("@churchapps/apihelper", { exports: { ArrayHelper: {}, UniqueIdHelper: { shortId: () => "tst1173_" + (++idCounter) } } });
 
-import { SettingRepo } from "../SettingRepo";
+const { SettingRepo } = await import("../SettingRepo.js");
 
 const CHURCH_ID = "tst1173";
 // settings.public is BIT(1): clients post a number even though Setting types it as a string, and "1" is too long for the column.
@@ -23,7 +25,7 @@ const PUBLIC_OFF = 0 as unknown as string;
 describe("content SettingRepo with duplicate church-level rows", () => {
   beforeEach(cleanup);
 
-  afterAll(async () => {
+  after(async () => {
     await cleanup();
     await db.destroy();
   });
@@ -40,10 +42,10 @@ describe("content SettingRepo with duplicate church-level rows", () => {
 
     const publicResult: Record<string, string> = {};
     (await repo.loadPublicSettings(CHURCH_ID)).forEach((s) => { publicResult[s.keyName] = s.value; });
-    expect(publicResult.announcementBanner).toBe("New banner");
+    assert.equal(publicResult.announcementBanner, "New banner");
 
     const remaining = await sql<{ id: string }>`SELECT id FROM settings WHERE churchId = ${CHURCH_ID} AND keyName = 'announcementBanner'`.execute(db);
-    expect(remaining.rows).toHaveLength(1);
+    assert.equal(remaining.rows.length, 1);
   });
 
   it("a save without an id updates the existing church-level row", async () => {
@@ -52,9 +54,9 @@ describe("content SettingRepo with duplicate church-level rows", () => {
     const second = await repo.save({ churchId: CHURCH_ID, keyName: "hidePublicSite", value: "false", public: PUBLIC_ON });
 
     const rows = (await repo.loadAll(CHURCH_ID)).filter((s) => s.keyName === "hidePublicSite");
-    expect(rows).toHaveLength(1);
-    expect(rows[0].value).toBe("false");
-    expect(second.id).toBe(first.id);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].value, "false");
+    assert.equal(second.id, first.id);
   });
 
   it("leaves user-level rows and multi-row sermon import keys alone", async () => {
@@ -67,9 +69,9 @@ describe("content SettingRepo with duplicate church-level rows", () => {
     await repo.save({ churchId: CHURCH_ID, userId: "user1173", keyName: "theme", value: "light", public: PUBLIC_OFF });
     await repo.save({ churchId: CHURCH_ID, keyName: "youtubeChannelId", value: "chan3", public: PUBLIC_ON });
 
-    expect((await repo.loadAll(CHURCH_ID)).filter((s) => s.keyName === "youtubeChannelId")).toHaveLength(3);
-    expect((await repo.loadAll(CHURCH_ID)).find((s) => s.keyName === "theme").value).toBe("church");
-    expect(await repo.loadUser(CHURCH_ID, "user1173")).toHaveLength(2);
+    assert.equal((await repo.loadAll(CHURCH_ID)).filter((s) => s.keyName === "youtubeChannelId").length, 3);
+    assert.equal((await repo.loadAll(CHURCH_ID)).find((s) => s.keyName === "theme").value, "church");
+    assert.equal((await repo.loadUser(CHURCH_ID, "user1173")).length, 2);
   });
 });
 
@@ -95,7 +97,7 @@ function buildDb(): Kysely<never> {
 
 function contentConnectionString() {
   if (process.env.CONTENT_CONNECTION_STRING) return process.env.CONTENT_CONNECTION_STRING;
-  const envFile = path.resolve(__dirname, "../../../../../.env");
+  const envFile = path.resolve(import.meta.dirname, "../../../../../.env");
   const match = fs.readFileSync(envFile, "utf8").match(/^CONTENT_CONNECTION_STRING=(.*)$/m);
   if (!match) throw new Error("CONTENT_CONNECTION_STRING not found in Api/.env");
   return match[1].trim();

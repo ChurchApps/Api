@@ -1,9 +1,13 @@
 import "reflect-metadata";
-jest.mock("../../db/index", () => ({ getDb: jest.fn() }));
-jest.mock("@churchapps/apihelper", () => ({ UniqueIdHelper: { shortId: () => "gen_id" } }));
+import assert from "node:assert/strict";
+import { afterEach, describe, it, mock } from "node:test";
+import { assertObjectContains } from "../../../../__tests__/assertHelpers.js";
 
-import { getDb } from "../../db/index.js";
-import { RedirectRepo } from "../RedirectRepo.js";
+const getDb = mock.fn<(...args: unknown[]) => unknown>();
+mock.module("../../db/index.js", { exports: { getDb } });
+mock.module("@churchapps/apihelper", { exports: { UniqueIdHelper: { shortId: () => "gen_id" } } });
+
+const { RedirectRepo } = await import("../RedirectRepo.js");
 
 function recordingDb(results: { execute?: unknown; executeTakeFirst?: unknown } = {}) {
   const calls: { method: string; args: unknown[] }[] = [];
@@ -29,74 +33,74 @@ const whereCalls = (calls: { method: string; args: unknown[] }[]) => calls.filte
 
 describe("RedirectRepo.normalizePath", () => {
   it("adds a leading slash and lowercases", () => {
-    expect(RedirectRepo.normalizePath("About-Us")).toBe("/about-us");
+    assert.equal(RedirectRepo.normalizePath("About-Us"), "/about-us");
   });
   it("keeps an existing leading slash", () => {
-    expect(RedirectRepo.normalizePath("/Foo/Bar")).toBe("/foo/bar");
+    assert.equal(RedirectRepo.normalizePath("/Foo/Bar"), "/foo/bar");
   });
   it("trims whitespace", () => {
-    expect(RedirectRepo.normalizePath("  /Foo  ")).toBe("/foo");
+    assert.equal(RedirectRepo.normalizePath("  /Foo  "), "/foo");
   });
   it("strips a trailing slash but preserves root", () => {
-    expect(RedirectRepo.normalizePath("/foo/")).toBe("/foo");
-    expect(RedirectRepo.normalizePath("/")).toBe("/");
+    assert.equal(RedirectRepo.normalizePath("/foo/"), "/foo");
+    assert.equal(RedirectRepo.normalizePath("/"), "/");
   });
   it("passes through empty values", () => {
-    expect(RedirectRepo.normalizePath("")).toBe("");
+    assert.equal(RedirectRepo.normalizePath(""), "");
   });
 });
 
 describe("RedirectRepo persistence", () => {
-  afterEach(() => jest.restoreAllMocks());
+  afterEach(() => getDb.mock.restore());
 
   const redirect = { churchId: "c1", fromPath: "/old", toPath: "/new" };
 
   it("inserts into redirects with a generated id and createdDate on create", async () => {
     const { proxy, calls } = recordingDb();
-    (getDb as jest.Mock).mockReturnValue(proxy);
+    getDb.mock.mockImplementation(() => proxy);
     await new RedirectRepo().save({ ...redirect });
-    expect(firstArg(calls, "insertInto")).toBe("redirects");
+    assert.equal(firstArg(calls, "insertInto"), "redirects");
     const values = firstArg(calls, "values");
-    expect(values).toMatchObject({ id: "gen_id", fromPath: "/old", toPath: "/new" });
-    expect(values.createdDate).toBeInstanceOf(Date);
+    assertObjectContains(values, { id: "gen_id", fromPath: "/old", toPath: "/new" });
+    assert.ok(values.createdDate instanceof Date);
   });
 
   it("updates redirects scoped by id + churchId, without changing churchId", async () => {
     const { proxy, calls } = recordingDb();
-    (getDb as jest.Mock).mockReturnValue(proxy);
+    getDb.mock.mockImplementation(() => proxy);
     await new RedirectRepo().save({ id: "x1", ...redirect });
-    expect(firstArg(calls, "updateTable")).toBe("redirects");
-    expect(firstArg(calls, "set")).toMatchObject({ fromPath: "/old", toPath: "/new" });
-    expect(firstArg(calls, "set")).not.toHaveProperty("churchId");
+    assert.equal(firstArg(calls, "updateTable"), "redirects");
+    assertObjectContains(firstArg(calls, "set"), { fromPath: "/old", toPath: "/new" });
+    assert.equal("churchId" in firstArg(calls, "set"), false);
     const wheres = whereCalls(calls);
-    expect(wheres.some((c) => c.args[0] === "id")).toBe(true);
-    expect(wheres.some((c) => c.args[0] === "churchId")).toBe(true);
+    assert.equal(wheres.some((c) => c.args[0] === "id"), true);
+    assert.equal(wheres.some((c) => c.args[0] === "churchId"), true);
   });
 
   it("delete is scoped by id and churchId", async () => {
     const { proxy, calls } = recordingDb();
-    (getDb as jest.Mock).mockReturnValue(proxy);
+    getDb.mock.mockImplementation(() => proxy);
     await new RedirectRepo().delete("c1", "x1");
-    expect(firstArg(calls, "deleteFrom")).toBe("redirects");
+    assert.equal(firstArg(calls, "deleteFrom"), "redirects");
     const wheres = whereCalls(calls);
-    expect(wheres.some((c) => c.args[0] === "id" && c.args[2] === "x1")).toBe(true);
-    expect(wheres.some((c) => c.args[0] === "churchId" && c.args[2] === "c1")).toBe(true);
+    assert.equal(wheres.some((c) => c.args[0] === "id" && c.args[2] === "x1"), true);
+    assert.equal(wheres.some((c) => c.args[0] === "churchId" && c.args[2] === "c1"), true);
   });
 
   it("loadByFromPath filters by church and fromPath", async () => {
     const { proxy, calls } = recordingDb({ execute: [] });
-    (getDb as jest.Mock).mockReturnValue(proxy);
+    getDb.mock.mockImplementation(() => proxy);
     await new RedirectRepo().loadByFromPath("c1", "/old");
     const wheres = whereCalls(calls);
-    expect(wheres.some((c) => c.args[0] === "churchId" && c.args[2] === "c1")).toBe(true);
-    expect(wheres.some((c) => c.args[0] === "fromPath" && c.args[2] === "/old")).toBe(true);
+    assert.equal(wheres.some((c) => c.args[0] === "churchId" && c.args[2] === "c1"), true);
+    assert.equal(wheres.some((c) => c.args[0] === "fromPath" && c.args[2] === "/old"), true);
   });
 
   it("count returns a number scoped by church", async () => {
     const { proxy, calls } = recordingDb({ executeTakeFirst: { count: 7 } });
-    (getDb as jest.Mock).mockReturnValue(proxy);
+    getDb.mock.mockImplementation(() => proxy);
     const n = await new RedirectRepo().count("c1");
-    expect(n).toBe(7);
-    expect(whereCalls(calls).some((c) => c.args[0] === "churchId" && c.args[2] === "c1")).toBe(true);
+    assert.equal(n, 7);
+    assert.equal(whereCalls(calls).some((c) => c.args[0] === "churchId" && c.args[2] === "c1"), true);
   });
 });

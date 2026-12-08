@@ -1,7 +1,11 @@
-jest.mock("../../../../shared/helpers/Environment.js", () => ({ Environment: { praiseChartsConsumerKey: "k", praiseChartsConsumerSecret: "s" } }));
-jest.mock("../../../../shared/infrastructure/index.js", () => ({ RepoManager: { getRepos: jest.fn(async () => ({})) } }));
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, describe, it, mock } from "node:test";
+import type { PraiseChartsItem } from "../PraiseChartsHelper.js";
 
-import { PraiseChartsHelper, PraiseChartsItem } from "../PraiseChartsHelper.js";
+mock.module("../../../../shared/helpers/Environment.js", { exports: { Environment: { praiseChartsConsumerKey: "k", praiseChartsConsumerSecret: "s" } } });
+mock.module("../../../../shared/infrastructure/index.js", { exports: { RepoManager: { getRepos: mock.fn(async () => ({})) } } });
+
+const { PraiseChartsHelper } = await import("../PraiseChartsHelper.js");
 
 const items = [
   { id: "1", details: { title: "Goodness Of God", artists: { names: "Bethel Music" }, lyrics: "" } },
@@ -10,17 +14,17 @@ const items = [
 
 describe("PraiseChartsHelper.findBestMatch title threshold", () => {
   beforeEach(() => {
-    global.fetch = jest.fn(async () => ({ ok: true, json: async () => ({ arrangements: { items } }) })) as never;
-    jest.spyOn(PraiseChartsHelper, "convertItemToSongDetail").mockImplementation((item: PraiseChartsItem) => ({ praiseChartsId: item.id, title: item.details.title, artist: item.details.artists.names }) as never);
+    mock.method(global, "fetch", async () => ({ ok: true, json: async () => ({ arrangements: { items } }) }));
+    mock.method(PraiseChartsHelper, "convertItemToSongDetail", (item: PraiseChartsItem) => ({ praiseChartsId: item.id, title: item.details.title, artist: item.details.artists.names }) as never);
   });
-  afterEach(() => jest.restoreAllMocks());
+  afterEach(() => mock.restoreAll());
 
   it("rejects a result whose title barely overlaps the search", async () => {
-    expect(await PraiseChartsHelper.findBestMatch("Mungu Ni Mwema God", "Local Choir")).toBeNull();
+    assert.equal(await PraiseChartsHelper.findBestMatch("Mungu Ni Mwema God", "Local Choir"), null);
   });
 
   it("keeps a result that shares most title words", async () => {
     const match = await PraiseChartsHelper.findBestMatch("Amazing Grace", "Phil Wickham");
-    expect(match?.praiseChartsId).toBe("2");
+    assert.equal(match?.praiseChartsId, "2");
   });
 });

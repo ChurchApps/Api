@@ -1,6 +1,7 @@
 [
   "src/modules/attendance",
   "src/modules/bridge",
+  "src/modules/content",
   "src/modules/doing",
   "src/modules/mcp",
   "src/modules/messaging",
