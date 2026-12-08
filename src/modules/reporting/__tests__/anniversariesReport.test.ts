@@ -1,3 +1,5 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
 import fs from "fs";
 import path from "path";
 
@@ -7,13 +9,13 @@ describe("anniversaries report", () => {
   const sql = (report.queries?.[0]?.sqlLines || []).join("\n");
 
   it("exists with keyName anniversaries", () => {
-    expect(fs.existsSync(reportPath)).toBe(true);
-    expect(report.keyName).toBe("anniversaries");
+    assert.equal(fs.existsSync(reportPath), true);
+    assert.equal(report.keyName, "anniversaries");
   });
 
   it("filters on p.anniversary rather than birthDate", () => {
-    expect(sql).toMatch(/p\.anniversary is not null/i);
-    expect(sql).toMatch(/month\(p\.anniversary\) = :month/i);
-    expect(sql).not.toMatch(/birthDate/i);
+    assert.match(sql, /p\.anniversary is not null/i);
+    assert.match(sql, /month\(p\.anniversary\) = :month/i);
+    assert.doesNotMatch(sql, /birthDate/i);
   });
 });

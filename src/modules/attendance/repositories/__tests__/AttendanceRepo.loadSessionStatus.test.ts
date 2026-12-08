@@ -1,4 +1,6 @@
 import "reflect-metadata";
+import assert from "node:assert/strict";
+import { after, before, describe, it, mock } from "node:test";
 import fs from "fs";
 import path from "path";
 import { Kysely, MysqlDialect, sql } from "kysely";
@@ -10,16 +12,16 @@ import { createPool } from "mysql2";
 // The real attendance database, without pulling in Environment/apihelper (ESM-only in Jest).
 const db = buildDb();
 
-jest.mock("../../db/index", () => ({ getDb: () => db }));
-jest.mock("@churchapps/apihelper", () => ({ __esModule: true, DateHelper: { toMysqlDate: jest.fn() } }));
+mock.module("../../db/index.js", { exports: { getDb: () => db } });
+mock.module("@churchapps/apihelper", { exports: { DateHelper: { toMysqlDate: mock.fn() } } });
 
-import { AttendanceRepo } from "../AttendanceRepo.js";
+const { AttendanceRepo } = await import("../AttendanceRepo.js");
 
 const CHURCH_ID = "tst1171";
 const ST_ID = "tst1171st";
 
 describe("AttendanceRepo.loadSessionStatus", () => {
-  beforeAll(async () => {
+  before(async () => {
     await cleanup();
     await db.insertInto("groupServiceTimes" as never).values([
       { id: "tst1171gst1", churchId: CHURCH_ID, groupId: "tst1171g1", serviceTimeId: ST_ID },
@@ -40,7 +42,7 @@ describe("AttendanceRepo.loadSessionStatus", () => {
     ] as never).execute();
   });
 
-  afterAll(async () => {
+  after(async () => {
     await cleanup();
     await db.destroy();
   });
@@ -48,18 +50,18 @@ describe("AttendanceRepo.loadSessionStatus", () => {
   it("returns every group at the service time with its session and attendance count for the date", async () => {
     const rows = await new AttendanceRepo().loadSessionStatus(CHURCH_ID, ST_ID, "2026-09-27");
     const byGroup = Object.fromEntries(rows.map((r) => [r.groupId, r]));
-    expect(Object.keys(byGroup).sort()).toEqual(["tst1171g1", "tst1171g2", "tst1171g3"]);
-    expect(byGroup.tst1171g1.sessionId).toBe("tst1171s1");
-    expect(Number(byGroup.tst1171g1.attendanceCount)).toBe(2);
-    expect(byGroup.tst1171g2.sessionId).toBe("tst1171s2");
-    expect(Number(byGroup.tst1171g2.attendanceCount)).toBe(0);
-    expect(byGroup.tst1171g3.sessionId).toBeNull();
-    expect(Number(byGroup.tst1171g3.attendanceCount)).toBe(0);
+    assert.deepEqual(Object.keys(byGroup).sort(), ["tst1171g1", "tst1171g2", "tst1171g3"]);
+    assert.equal(byGroup.tst1171g1.sessionId, "tst1171s1");
+    assert.equal(Number(byGroup.tst1171g1.attendanceCount), 2);
+    assert.equal(byGroup.tst1171g2.sessionId, "tst1171s2");
+    assert.equal(Number(byGroup.tst1171g2.attendanceCount), 0);
+    assert.equal(byGroup.tst1171g3.sessionId, null);
+    assert.equal(Number(byGroup.tst1171g3.attendanceCount), 0);
   });
 
   it("stays scoped to the church", async () => {
     const rows = await new AttendanceRepo().loadSessionStatus("tst1171x", ST_ID, "2026-09-27");
-    expect(rows).toHaveLength(0);
+    assert.equal(rows.length, 0);
   });
 });
 
@@ -87,7 +89,7 @@ function buildDb(): Kysely<never> {
 
 function attendanceConnectionString() {
   if (process.env.ATTENDANCE_CONNECTION_STRING) return process.env.ATTENDANCE_CONNECTION_STRING;
-  const envFile = path.resolve(__dirname, "../../../../../.env");
+  const envFile = path.resolve(import.meta.dirname, "../../../../../.env");
   const match = fs.readFileSync(envFile, "utf8").match(/^ATTENDANCE_CONNECTION_STRING=(.*)$/m);
   if (!match) throw new Error("ATTENDANCE_CONNECTION_STRING not found in Api/.env");
   return match[1].trim();

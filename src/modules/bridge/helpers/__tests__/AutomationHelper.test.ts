@@ -1,36 +1,46 @@
-jest.mock("../../../../shared/helpers/Environment.js", () => ({ Environment: {} }));
-const createNotificationsMock = jest.fn().mockResolvedValue(undefined);
+import assert from "node:assert/strict";
+import { beforeEach, describe, it, mock } from "node:test";
+import type { Group } from "../../../membership/models/index.js";
+import type { Event } from "../../../content/models/index.js";
+
+mock.module("../../../../shared/helpers/Environment.js", { exports: { Environment: {} } });
+const createNotificationsMock = mock.fn(async (..._args: unknown[]): Promise<unknown> => undefined);
 
 let groupsFixture: Group[] = [];
 let eventsFixture: Event[] = [];
 let sessionsResult: { id: string }[] = [];
 
-jest.mock("../../../../shared/modules/index.js", () => ({
-  getMembershipModuleGateway: () => ({ loadChurch: async () => ({ subDomain: "demo" }) }),
-  getMessagingModuleGateway: () => ({ createNotifications: createNotificationsMock }),
-  getDoingModuleGateway: () => ({})
-}));
-
-jest.mock("../../../../shared/infrastructure/RepoManager.js", () => ({
-  RepoManager: {
-    getRepos: jest.fn((moduleName: string) => {
-      if (moduleName === "membership") {
-        return {
-          group: { loadAttendanceReminderGroups: async () => groupsFixture },
-          groupMember: { loadLeadersForGroup: async () => [{ personId: "PER1" }] }
-        };
-      }
-      if (moduleName === "content") {
-        return { event: { loadForGroup: async () => eventsFixture } };
-      }
-      return {};
-    })
+mock.module("../../../../shared/modules/index.js", {
+  exports: {
+    getMembershipModuleGateway: () => ({ loadChurch: async () => ({ subDomain: "demo" }) }),
+    getMessagingModuleGateway: () => ({ createNotifications: createNotificationsMock }),
+    getDoingModuleGateway: () => ({})
   }
-}));
+});
 
-jest.mock("../../../../shared/infrastructure/KyselyPool.js", () => ({
-  KyselyPool: {
-    getDb: () => {
+mock.module("../../../../shared/infrastructure/RepoManager.js", {
+  exports: {
+    RepoManager: {
+      getRepos: mock.fn((moduleName: string) => {
+        if (moduleName === "membership") {
+          return {
+            group: { loadAttendanceReminderGroups: async () => groupsFixture },
+            groupMember: { loadLeadersForGroup: async () => [{ personId: "PER1" }] }
+          };
+        }
+        if (moduleName === "content") {
+          return { event: { loadForGroup: async () => eventsFixture } };
+        }
+        return {};
+      })
+    }
+  }
+});
+
+mock.module("../../../../shared/infrastructure/KyselyPool.js", {
+  exports: {
+    KyselyPool: {
+      getDb: () => {
       interface BuilderStub { selectFrom: () => BuilderStub; select: () => BuilderStub; where: () => BuilderStub; execute: () => Promise<{ id: string }[]> }
       const builder = {} as BuilderStub;
       builder.selectFrom = () => builder;
@@ -38,15 +48,14 @@ jest.mock("../../../../shared/infrastructure/KyselyPool.js", () => ({
       builder.where = () => builder;
       builder.execute = async () => sessionsResult;
       return builder;
+      }
     }
   }
-}));
+});
 
-jest.mock("../../../content/helpers/CalendarHelper.js", () => ({ CalendarHelper: { addExceptionDates: async () => {} } }));
+mock.module("../../../content/helpers/CalendarHelper.js", { exports: { CalendarHelper: { addExceptionDates: async () => {} } } });
 
-import { AutomationHelper } from "../AutomationHelper.js";
-import type { Group } from "../../../membership/models/index.js";
-import type { Event } from "../../../content/models/index.js";
+const { AutomationHelper } = await import("../AutomationHelper.js");
 
 const yesterday = new Date();
 yesterday.setHours(0, 0, 0, 0);
@@ -62,7 +71,7 @@ function makeYesterdayEvent() {
 
 describe("AutomationHelper.remindGroupAttendance", () => {
   beforeEach(() => {
-    createNotificationsMock.mockClear();
+    createNotificationsMock.mock.resetCalls();
     groupsFixture = [{ id: "GRP1", churchId: "CHU1", name: "Sample Group" }];
     eventsFixture = [makeYesterdayEvent()];
     sessionsResult = [];
@@ -72,25 +81,25 @@ describe("AutomationHelper.remindGroupAttendance", () => {
   it("returns 1 and calls createNotifications when event occurred but no session exists", async () => {
     sessionsResult = [];
     const count = await AutomationHelper.remindGroupAttendance();
-    expect(count).toBe(1);
-    expect(createNotificationsMock).toHaveBeenCalledTimes(1);
-    const notifications = createNotificationsMock.mock.calls[0][0];
-    expect(notifications).toHaveLength(1);
-    expect(notifications[0].personId).toBe("PER1");
-    expect(notifications[0].churchId).toBe("CHU1");
+    assert.equal(count, 1);
+    assert.equal(createNotificationsMock.mock.callCount(), 1);
+    const notifications = createNotificationsMock.mock.calls[0].arguments[0] as { personId: string; churchId: string }[];
+    assert.equal(notifications.length, 1);
+    assert.equal(notifications[0].personId, "PER1");
+    assert.equal(notifications[0].churchId, "CHU1");
   });
 
   it("returns 0 and does not call createNotifications when a session already exists", async () => {
     sessionsResult = [{ id: "S1" }];
     const count = await AutomationHelper.remindGroupAttendance();
-    expect(count).toBe(0);
-    expect(createNotificationsMock).not.toHaveBeenCalled();
+    assert.equal(count, 0);
+    assert.equal(createNotificationsMock.mock.callCount(), 0);
   });
 
   it("returns 0 and does not call createNotifications when no groups have reminders enabled", async () => {
     groupsFixture = [];
     const count = await AutomationHelper.remindGroupAttendance();
-    expect(count).toBe(0);
-    expect(createNotificationsMock).not.toHaveBeenCalled();
+    assert.equal(count, 0);
+    assert.equal(createNotificationsMock.mock.callCount(), 0);
   });
 });

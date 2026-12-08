@@ -1,3 +1,5 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
 import fs from "fs";
 import path from "path";
 
@@ -8,20 +10,20 @@ describe("group attendance report", () => {
   const columns = report.outputs[0].columns;
 
   it("selects the visit check-in time", () => {
-    expect(querySql("main")).toMatch(/v\.checkinTime/);
+    assert.match(querySql("main"), /v\.checkinTime/);
   });
 
   it("selects each person's membership status", () => {
-    expect(querySql("people")).toMatch(/membershipStatus/);
+    assert.match(querySql("people"), /membershipStatus/);
   });
 
   it("outputs Checked In and Membership Status columns after Person", () => {
-    expect(columns.map((c: { header: string }) => c.header)).toEqual(["Session Date", "Service Time", "Group", "Person", "Checked In", "Membership Status"]);
-    expect(columns.find((c: { value: string }) => c.value === "checkinTime")?.formatter).toBe("time");
-    expect(columns.find((c: { value: string }) => c.value === "people.membershipStatus")?.formatter).toBe("string");
+    assert.deepEqual(columns.map((c: { header: string }) => c.header), ["Session Date", "Service Time", "Group", "Person", "Checked In", "Membership Status"]);
+    assert.equal(columns.find((c: { value: string }) => c.value === "checkinTime")?.formatter, "time");
+    assert.equal(columns.find((c: { value: string }) => c.value === "people.membershipStatus")?.formatter, "string");
   });
 
   it("keeps the session, service time and group groupings", () => {
-    expect(report.outputs[0].groupings).toEqual([1, 1, 1]);
+    assert.deepEqual(report.outputs[0].groupings, [1, 1, 1]);
   });
 });

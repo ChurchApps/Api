@@ -1,3 +1,5 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
 import fs from "fs";
 import path from "path";
 
@@ -7,33 +9,33 @@ describe("lapsedGivers report", () => {
   const sql = (report.queries?.[0]?.sqlLines || []).join("\n");
 
   it("exists with keyName lapsedGivers", () => {
-    expect(fs.existsSync(reportPath)).toBe(true);
-    expect(report.keyName).toBe("lapsedGivers");
+    assert.equal(fs.existsSync(reportPath), true);
+    assert.equal(report.keyName, "lapsedGivers");
   });
 
   it("runs against the giving db", () => {
-    expect(report.queries?.[0]?.db).toBe("giving");
+    assert.equal(report.queries?.[0]?.db, "giving");
   });
 
   it("selects gifts in the previous window that have no gift in the current window", () => {
-    expect(sql).toMatch(/donationDate between :prevstart and :prevend/i);
-    expect(sql).toMatch(/donationDate between :currstart and :currend/i);
-    expect(sql).toMatch(/not in/i);
+    assert.match(sql, /donationDate between :prevstart and :prevend/i);
+    assert.match(sql, /donationDate between :currstart and :currend/i);
+    assert.match(sql, /not in/i);
   });
 
   it("excludes anonymous donations", () => {
-    expect(sql).toMatch(/personId is not null/i);
+    assert.match(sql, /personId is not null/i);
   });
 
   it("requires the donations View permission", () => {
     const actions = (report.permissions || []).flatMap((p: { requireOne: { action: string }[] }) => p.requireOne.map((r) => r.action));
-    expect(actions).toContain("View");
+    assert.ok(actions.includes("View"));
   });
 
   it("outputs person, last gift date and previous total", () => {
     const columns = report.outputs?.[0]?.columns || [];
     const values = columns.map((c: { value: string }) => c.value);
-    expect(values).toEqual(["personId", "lastGiftDate", "previousTotal"]);
-    expect(columns.find((c: { value: string }) => c.value === "personId").formatter).toBe("person");
+    assert.deepEqual(values, ["personId", "lastGiftDate", "previousTotal"]);
+    assert.equal(columns.find((c: { value: string }) => c.value === "personId").formatter, "person");
   });
 });

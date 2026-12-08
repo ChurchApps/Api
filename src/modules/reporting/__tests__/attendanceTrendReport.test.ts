@@ -1,3 +1,6 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { assertObjectContains } from "../../../__tests__/assertHelpers.js";
 import fs from "fs";
 import path from "path";
 
@@ -10,21 +13,21 @@ describe("attendanceTrend report", () => {
   const output = (outputType: string) => report.outputs.find((o: { outputType: string }) => o.outputType === outputType);
 
   it("has Start Date and End Date filters", () => {
-    expect(param("startDate")).toMatchObject({ displayName: "Start Date", source: "date", defaultValue: "lastYear" });
-    expect(param("endDate")).toMatchObject({ displayName: "End Date", source: "date", defaultValue: "today" });
+    assertObjectContains(param("startDate"), { displayName: "Start Date", source: "date", defaultValue: "lastYear" });
+    assertObjectContains(param("endDate"), { displayName: "End Date", source: "date", defaultValue: "today" });
   });
 
   it("limits visits to the selected date range", () => {
-    expect(sql).toMatch(/v\.visitDate >= :startDate/);
-    expect(sql).toMatch(/v\.visitDate < DATE_ADD\(:endDate, INTERVAL 1 DAY\)/);
+    assert.match(sql, /v\.visitDate >= :startDate/);
+    assert.match(sql, /v\.visitDate < DATE_ADD\(:endDate, INTERVAL 1 DAY\)/);
   });
 
   it("lists the distinct session dates in each week", () => {
-    expect(sql).toMatch(/GROUP_CONCAT\(DISTINCT DATE_FORMAT\(v\.visitDate.*\) AS sessionDates/);
-    expect(output("table").columns.map((c: { value: string }) => c.value)).toEqual(["week", "visits", "sessionDates"]);
+    assert.match(sql, /GROUP_CONCAT\(DISTINCT DATE_FORMAT\(v\.visitDate.*\) AS sessionDates/);
+    assert.deepEqual(output("table").columns.map((c: { value: string }) => c.value), ["week", "visits", "sessionDates"]);
   });
 
   it("keeps the bar chart as Week / Visits", () => {
-    expect(output("barChart").columns.map((c: { value: string }) => c.value)).toEqual(["week", "visits"]);
+    assert.deepEqual(output("barChart").columns.map((c: { value: string }) => c.value), ["week", "visits"]);
   });
 });
