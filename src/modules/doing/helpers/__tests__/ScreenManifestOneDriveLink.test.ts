@@ -1,13 +1,22 @@
 /** A OneDrive link lookup that never answers falls back to the bearer url instead of holding the manifest build past the Lambda timeout. */
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, describe, it, mock, type Mock } from "node:test";
 
-jest.mock("@churchapps/content-providers", () => ({
-  setProviderSecret: () => undefined,
-  getProviderConfig: () => null,
-  getProvider: () => null
-}));
-jest.mock("../../../../shared/modules/index.js", () => ({ getMembershipModuleGateway: () => ({ loadChurch: async () => null, loadGroup: async () => null }) }));
+mock.module("@churchapps/content-providers", {
+  exports: {
+    setProviderSecret: () => undefined,
+    getProviderConfig: () => null,
+    getProvider: () => null,
+    // Imported by other loaded files; undefined as under jest's factory mock.
+    DEFAULT_MANIFEST_INDEX_URL: undefined,
+    fetchProviderConfig: undefined,
+    TokenHelper: undefined,
+    navigateToPath: undefined
+  }
+});
+mock.module("../../../../shared/modules/index.js", { exports: { getMembershipModuleGateway: () => ({ loadChurch: async () => null, loadGroup: async () => null }) } });
 
-import { ScreenManifestHelper } from "../ScreenManifestHelper.js";
+const { ScreenManifestHelper } = await import("../ScreenManifestHelper.js");
 
 const fileUrl = "https://graph.microsoft.com/v1.0/me/drive/items/FILE1/content";
 
@@ -22,24 +31,24 @@ const directDownload = (c: ReturnType<typeof ctx>) => (ScreenManifestHelper as u
 describe("ScreenManifestHelper OneDrive link lookup", () => {
   const realFetch = global.fetch;
   const linkTimeout = ScreenManifestHelper.linkTimeoutMs;
-  let errorSpy: jest.SpyInstance;
+  let errorSpy: Mock<typeof console.error>;
 
-  beforeEach(() => { errorSpy = jest.spyOn(console, "error").mockImplementation(() => undefined); });
+  beforeEach(() => { errorSpy = mock.method(console, "error", () => undefined); });
   afterEach(() => {
     global.fetch = realFetch;
     ScreenManifestHelper.linkTimeoutMs = linkTimeout;
-    errorSpy.mockRestore();
+    errorSpy.mock.restore();
   });
 
   it("still returns the pre-signed link when OneDrive answers with a redirect", async () => {
-    global.fetch = jest.fn(async () => new Response(null, { status: 302, headers: { location: "https://signed.example.com/f" } }));
-    await expect(directDownload(ctx())).resolves.toEqual({ url: "https://signed.example.com/f" });
+    global.fetch = mock.fn(async () => new Response(null, { status: 302, headers: { location: "https://signed.example.com/f" } }));
+    assert.deepEqual(await directDownload(ctx()), { url: "https://signed.example.com/f" });
   });
 
   it("gives up on a hung lookup and falls back to the bearer url", async () => {
     ScreenManifestHelper.linkTimeoutMs = 50;
     // Hangs until aborted, like the calls SLOW_MANIFEST_PENDING showed waiting at 20 s.
-    const hung = jest.fn((_url: string | URL | Request, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+    const hung = mock.fn((_url: string | URL | Request, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
       init?.signal?.addEventListener("abort", () => reject(init.signal.reason));
     }));
     global.fetch = hung;
@@ -47,7 +56,7 @@ describe("ScreenManifestHelper OneDrive link lookup", () => {
     const guard = new Promise((resolve) => setTimeout(() => resolve("still waiting"), 1000));
     const result = await Promise.race([directDownload(ctx()), guard]);
 
-    expect(result).toEqual({ url: fileUrl, headers: { Authorization: "Bearer tok" } });
-    expect(hung.mock.calls[0][1]?.signal).toBeDefined();
+    assert.deepEqual(result, { url: fileUrl, headers: { Authorization: "Bearer tok" } });
+    assert.notEqual(hung.mock.calls[0].arguments[1]?.signal, undefined);
   });
 });

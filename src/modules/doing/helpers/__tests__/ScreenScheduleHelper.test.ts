@@ -1,6 +1,8 @@
 /** Tests FreePlay screen schedule expansion (church wall clock → instants) and the overlap rule. */
 
-import { ScheduleEntry } from "../../models/index.js";
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import type { ScheduleEntry } from "../../models/index.js";
 import { ScreenScheduleHelper } from "../ScreenScheduleHelper.js";
 
 const TZ = "America/Chicago";
@@ -11,12 +13,12 @@ const disabled: ScheduleEntry = { id: "C", screenGroupId: "G", targetType: "play
 
 describe("ScreenScheduleHelper.playbackEndBehavior", () => {
   it("sends teacher paced for a schedule saved as hold last", () => {
-    expect(ScreenScheduleHelper.playbackEndBehavior("holdLast")).toBe("teacherPaced");
-    expect(ScreenScheduleHelper.playbackEndBehavior("teacherPaced")).toBe("teacherPaced");
-    expect(ScreenScheduleHelper.playbackEndBehavior("loop")).toBe("loop");
-    expect(ScreenScheduleHelper.playbackEndBehavior("fallback")).toBe("fallback");
-    expect(ScreenScheduleHelper.playbackEndBehavior(undefined)).toBe("loop");
-    expect(ScreenScheduleHelper.playbackEndBehavior("")).toBe("loop");
+    assert.equal(ScreenScheduleHelper.playbackEndBehavior("holdLast"), "teacherPaced");
+    assert.equal(ScreenScheduleHelper.playbackEndBehavior("teacherPaced"), "teacherPaced");
+    assert.equal(ScreenScheduleHelper.playbackEndBehavior("loop"), "loop");
+    assert.equal(ScreenScheduleHelper.playbackEndBehavior("fallback"), "fallback");
+    assert.equal(ScreenScheduleHelper.playbackEndBehavior(undefined), "loop");
+    assert.equal(ScreenScheduleHelper.playbackEndBehavior(""), "loop");
   });
 });
 
@@ -25,19 +27,19 @@ describe("ScreenScheduleHelper.expand", () => {
 
   it("expands in the church time zone, keeps the in-progress occurrence and skips disabled entries", () => {
     const occ = ScreenScheduleHelper.expand([dailyLoop, announcement, disabled], now, TZ);
-    expect(occ.some((o) => o.entry.id === "C")).toBe(false);
+    assert.equal(occ.some((o) => o.entry.id === "C"), false);
     const loop = occ.filter((o) => o.entry.id === "A");
-    expect(loop[0].start.toISOString()).toBe("2026-10-19T13:00:00.000Z");
-    expect(loop[0].end.toISOString()).toBe("2026-10-19T17:00:00.000Z");
-    expect(loop.every((o) => o.start < new Date(now.getTime() + 7 * 24 * 3600 * 1000))).toBe(true);
-    expect(occ.filter((o) => o.entry.id === "B").map((o) => o.start.toISOString())).toEqual(["2026-10-19T15:00:00.000Z"]);
+    assert.equal(loop[0].start.toISOString(), "2026-10-19T13:00:00.000Z");
+    assert.equal(loop[0].end.toISOString(), "2026-10-19T17:00:00.000Z");
+    assert.equal(loop.every((o) => o.start < new Date(now.getTime() + 7 * 24 * 3600 * 1000)), true);
+    assert.deepEqual(occ.filter((o) => o.entry.id === "B").map((o) => o.start.toISOString()), ["2026-10-19T15:00:00.000Z"]);
   });
 
   it("holds the wall-clock time across a DST change", () => {
     const occ = ScreenScheduleHelper.expand([dailyLoop], new Date("2026-10-29T12:00:00Z"), TZ);
     const starts = occ.map((o) => o.start.toISOString());
-    expect(starts).toContain("2026-10-31T13:00:00.000Z");
-    expect(starts).toContain("2026-11-02T14:00:00.000Z");
+    assert.ok(starts.includes("2026-10-31T13:00:00.000Z"));
+    assert.ok(starts.includes("2026-11-02T14:00:00.000Z"));
   });
 });
 
@@ -47,32 +49,32 @@ describe("ScreenScheduleHelper.buildTimeline", () => {
   const timeline = ScreenScheduleHelper.buildTimeline(occ);
 
   it("lets the latest start win and resumes the earlier entry afterwards", () => {
-    expect(timeline.map((s) => [s.entry.id, s.start.toISOString(), s.end.toISOString()])).toEqual([
+    assert.deepEqual(timeline.map((s) => [s.entry.id, s.start.toISOString(), s.end.toISOString()]), [
       ["A", "2026-10-19T13:00:00.000Z", "2026-10-19T15:00:00.000Z"],
       ["B", "2026-10-19T15:00:00.000Z", "2026-10-19T16:00:00.000Z"],
       ["A", "2026-10-19T16:00:00.000Z", "2026-10-19T17:00:00.000Z"]
     ]);
-    expect(new Set(timeline.map((s) => s.id)).size).toBe(timeline.length);
+    assert.equal(new Set(timeline.map((s) => s.id)).size, timeline.length);
   });
 
   it("plays scheduled entries over the fallback and leaves gaps to the fallback", () => {
-    expect(ScreenScheduleHelper.segmentAt(timeline, new Date("2026-10-19T15:30:00Z"))?.entry.id).toBe("B");
-    expect(ScreenScheduleHelper.segmentAt(timeline, new Date("2026-10-19T14:30:00Z"))?.entry.id).toBe("A");
-    expect(ScreenScheduleHelper.segmentAt(timeline, new Date("2026-10-19T18:00:00Z"))).toBeNull();
+    assert.equal(ScreenScheduleHelper.segmentAt(timeline, new Date("2026-10-19T15:30:00Z"))?.entry.id, "B");
+    assert.equal(ScreenScheduleHelper.segmentAt(timeline, new Date("2026-10-19T14:30:00Z"))?.entry.id, "A");
+    assert.equal(ScreenScheduleHelper.segmentAt(timeline, new Date("2026-10-19T18:00:00Z")), null);
   });
 });
 
 describe("ScreenScheduleHelper item helpers", () => {
   it("keys the cache on provider, file and url without the query string", () => {
-    expect(ScreenScheduleHelper.cacheKey("dropbox", "f1", "https://x/a.mp4?sig=1")).toBe(ScreenScheduleHelper.cacheKey("dropbox", "f1", "https://x/a.mp4?sig=2"));
-    expect(ScreenScheduleHelper.cacheKey("dropbox", "f1", "https://x/a.mp4")).not.toBe(ScreenScheduleHelper.cacheKey("dropbox", "f2", "https://x/a.mp4"));
+    assert.equal(ScreenScheduleHelper.cacheKey("dropbox", "f1", "https://x/a.mp4?sig=1"), ScreenScheduleHelper.cacheKey("dropbox", "f1", "https://x/a.mp4?sig=2"));
+    assert.notEqual(ScreenScheduleHelper.cacheKey("dropbox", "f1", "https://x/a.mp4"), ScreenScheduleHelper.cacheKey("dropbox", "f2", "https://x/a.mp4"));
   });
 
   it("maps providers to resolve modes", () => {
-    expect(ScreenScheduleHelper.resolveType("freeshow")).toBe("lan");
-    expect(ScreenScheduleHelper.resolveType("googledrive")).toBe("url");
-    expect(ScreenScheduleHelper.resolveType("onedrive")).toBe("url");
-    expect(ScreenScheduleHelper.resolveType("lessonschurch")).toBe("url");
+    assert.equal(ScreenScheduleHelper.resolveType("freeshow"), "lan");
+    assert.equal(ScreenScheduleHelper.resolveType("googledrive"), "url");
+    assert.equal(ScreenScheduleHelper.resolveType("onedrive"), "url");
+    assert.equal(ScreenScheduleHelper.resolveType("lessonschurch"), "url");
   });
 });
 
@@ -80,14 +82,14 @@ describe("ScreenScheduleHelper teacher paced entries", () => {
   it("carries the teacher paced end behaviour onto its occurrences", () => {
     const lesson: ScheduleEntry = { id: "L", screenGroupId: "G", targetType: "planType", targetId: "PL1", start: "2026-10-19T09:00:00", end: "2026-10-19T10:00:00", endBehavior: "teacherPaced", enabled: true };
     const timeline = ScreenScheduleHelper.buildTimeline(ScreenScheduleHelper.expand([lesson], new Date("2026-10-19T13:30:00Z"), TZ));
-    expect(timeline.map((s) => [s.entry.endBehavior, s.start.toISOString(), s.end.toISOString()])).toEqual([["teacherPaced", "2026-10-19T14:00:00.000Z", "2026-10-19T15:00:00.000Z"]]);
+    assert.deepEqual(timeline.map((s) => [s.entry.endBehavior, s.start.toISOString(), s.end.toISOString()]), [["teacherPaced", "2026-10-19T14:00:00.000Z", "2026-10-19T15:00:00.000Z"]]);
   });
 });
 
 describe("ScreenScheduleHelper.mediaTypeFromUrl extensionless video hosts (#1412)", () => {
   it("treats lessons.church externalVideos and Mux URLs as video", () => {
-    expect(ScreenScheduleHelper.mediaTypeFromUrl("https://api.lessons.church/externalVideos/download/9DgTnt_fXPu")).toBe("video");
-    expect(ScreenScheduleHelper.mediaTypeFromUrl("https://stream.mux.com/abc123")).toBe("video");
-    expect(ScreenScheduleHelper.mediaTypeFromUrl("https://content.lessons.church/slide.jpg")).toBe("image");
+    assert.equal(ScreenScheduleHelper.mediaTypeFromUrl("https://api.lessons.church/externalVideos/download/9DgTnt_fXPu"), "video");
+    assert.equal(ScreenScheduleHelper.mediaTypeFromUrl("https://stream.mux.com/abc123"), "video");
+    assert.equal(ScreenScheduleHelper.mediaTypeFromUrl("https://content.lessons.church/slide.jpg"), "image");
   });
 });

@@ -1,19 +1,23 @@
-jest.mock("../AssignmentWorkflowHelper.js", () => ({ AssignmentWorkflowHelper: { workflowType: "assignmentConfirmation" } }));
-jest.mock("@churchapps/apihelper", () => ({ DateHelper: { addDays: (d: Date, n: number) => new Date(d.getTime() + n * 86400000) } }));
-jest.mock("../../../../shared/helpers/NotificationService.js", () => ({ NotificationService: { createNotifications: jest.fn() } }));
-jest.mock("../ConjunctionHelper.js", () => ({ ConjunctionHelper: {} }));
-jest.mock("../StepActionHelper.js", () => ({ StepActionHelper: { runActionsForStep: jest.fn(async (): Promise<void> => undefined) } }));
-jest.mock("../../../../shared/infrastructure/index.js", () => ({ RepoManager: { getRepos: jest.fn() } }));
-jest.mock("../../repositories/index.js", () => ({ Repos: class {} }));
-
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import type { Task, WorkflowStep, WorkflowStepAction, WorkflowStepRoute } from "../../models/index.js";
 import type { Repos } from "../../repositories/Repos.js";
+import { assertCalledWith } from "../../../../__tests__/assertHelpers.js";
+
+mock.module("../AssignmentWorkflowHelper.js", { exports: { AssignmentWorkflowHelper: { workflowType: "assignmentConfirmation" } } });
+mock.module("@churchapps/apihelper", { exports: { DateHelper: { addDays: (d: Date, n: number) => new Date(d.getTime() + n * 86400000) } } });
+mock.module("../../../../shared/helpers/NotificationService.js", { exports: { NotificationService: { createNotifications: mock.fn() } } });
+mock.module("../ConjunctionHelper.js", { exports: { ConjunctionHelper: {} } });
+mock.module("../StepActionHelper.js", { exports: { StepActionHelper: { runActionsForStep: mock.fn(async (): Promise<void> => undefined) } } });
+mock.module("../../../../shared/infrastructure/index.js", { exports: { RepoManager: { getRepos: mock.fn() } } });
+mock.module("../../repositories/index.js", { exports: { Repos: class {} } });
+
 // In-memory fakes return partial rows, so each repo method may resolve to a partial of what the real one returns.
 type Loose<R> = R extends (infer E)[] ? Partial<E>[] : R extends object ? Partial<R> : R;
 type FakeRepo<T> = { [K in keyof T]?: T[K] extends (...args: infer A) => Promise<infer R> ? (...args: A) => Promise<Loose<R>> : T[K] };
 type FakeRepos = { [K in keyof Repos]?: FakeRepo<Repos[K]> };
 
-import { WorkflowHelper } from "../WorkflowHelper.js";
+const { WorkflowHelper } = await import("../WorkflowHelper.js");
 
 // Issue #1408: adding someone to a workflow they are already open in does not give them a second card.
 describe("WorkflowHelper add skips people who already have an open card", () => {
@@ -22,14 +26,14 @@ describe("WorkflowHelper add skips people who already have an open card", () => 
 
   const buildRepos = (openFor: Record<string, Task>) => {
     const mocks = {
-      workflow: { load: jest.fn(async () => ({ id: "w1" })) },
-      workflowStep: { load: jest.fn(async () => step), loadForWorkflow: jest.fn(async () => [step]) },
-      workflowStepAction: { loadForStep: jest.fn(async (): Promise<WorkflowStepAction[]> => []) },
-      workflowStepRoute: { loadForStep: jest.fn(async (): Promise<WorkflowStepRoute[]> => []) },
+      workflow: { load: mock.fn(async () => ({ id: "w1" })) },
+      workflowStep: { load: mock.fn(async () => step), loadForWorkflow: mock.fn(async () => [step]) },
+      workflowStepAction: { loadForStep: mock.fn(async (): Promise<WorkflowStepAction[]> => []) },
+      workflowStepRoute: { loadForStep: mock.fn(async (): Promise<WorkflowStepRoute[]> => []) },
       task: {
-        loadMaxSortForStep: jest.fn(async () => 1),
-        save: jest.fn(async (t: Task) => ({ ...t, id: "t-" + t.associatedWithId })),
-        loadOpenBySubjectInWorkflow: jest.fn(async (_c: string, _w: string, _t: string, id: string) => openFor[id] ?? null)
+        loadMaxSortForStep: mock.fn(async () => 1),
+        save: mock.fn(async (t: Task) => ({ ...t, id: "t-" + t.associatedWithId })),
+        loadOpenBySubjectInWorkflow: mock.fn(async (_c: string, _w: string, _t: string, id: string) => openFor[id] ?? null)
       }
     };
     const fake: FakeRepos = mocks;
@@ -37,22 +41,22 @@ describe("WorkflowHelper add skips people who already have an open card", () => 
   };
 
   // Step actions are covered in WorkflowActionSteps.test.ts; here only the card count matters.
-  beforeEach(() => { jest.spyOn(WorkflowHelper, "onStepEnter").mockResolvedValue(undefined); });
-  afterEach(() => jest.restoreAllMocks());
+  beforeEach(() => { mock.method(WorkflowHelper, "onStepEnter", async (): Promise<undefined> => undefined); });
+  afterEach(() => mock.restoreAll());
 
   it("returns the open card instead of adding a second one", async () => {
     const repos = buildRepos({ pDonald: openCard });
     const result = await WorkflowHelper.addToWorkflow("c1", "w1", { type: "person", id: "pDonald", label: "Donald Clark" }, undefined, undefined, repos);
-    expect(repos.task.loadOpenBySubjectInWorkflow).toHaveBeenCalledWith("c1", "w1", "person", "pDonald");
-    expect(result).toBe(openCard);
-    expect(repos.task.save).not.toHaveBeenCalled();
+    assertCalledWith(repos.task.loadOpenBySubjectInWorkflow, "c1", "w1", "person", "pDonald");
+    assert.equal(result, openCard);
+    assert.equal(repos.task.save.mock.callCount(), 0);
   });
 
   it("adds again when the only card is closed", async () => {
     const repos = buildRepos({});
     const result = await WorkflowHelper.addToWorkflow("c1", "w1", { type: "person", id: "pDonald", label: "Donald Clark" }, undefined, undefined, repos);
-    expect(repos.task.save).toHaveBeenCalled();
-    expect(result?.id).toBe("t-pDonald");
+    assert.ok(repos.task.save.mock.callCount() > 0);
+    assert.equal(result?.id, "t-pDonald");
   });
 
   it("bulk add skips people with an open card and only returns new cards", async () => {
@@ -61,14 +65,14 @@ describe("WorkflowHelper add skips people who already have an open card", () => 
       { type: "person", id: "pDonald", label: "Donald Clark" },
       { type: "person", id: "pCarol", label: "Carol Clark" }
     ], undefined, undefined, repos);
-    expect(result.map((t) => t.associatedWithId)).toEqual(["pCarol"]);
-    expect(new Set(repos.task.save.mock.calls.map((c) => c[0].associatedWithId))).toEqual(new Set(["pCarol"]));
+    assert.deepEqual(result.map((t) => t.associatedWithId), ["pCarol"]);
+    assert.deepEqual(new Set(repos.task.save.mock.calls.map((c) => c.arguments[0].associatedWithId)), new Set(["pCarol"]));
   });
 
   it("leaves trigger adds to the rule's own once-per-person setting", async () => {
     const repos = buildRepos({ pDonald: openCard });
     await WorkflowHelper.addToWorkflow("c1", "w1", { type: "person", id: "pDonald", label: "Donald Clark" }, { type: "system", label: "Trigger" }, "trigger1", repos);
-    expect(repos.task.loadOpenBySubjectInWorkflow).not.toHaveBeenCalled();
-    expect(repos.task.save).toHaveBeenCalled();
+    assert.equal(repos.task.loadOpenBySubjectInWorkflow.mock.callCount(), 0);
+    assert.ok(repos.task.save.mock.callCount() > 0);
   });
 });

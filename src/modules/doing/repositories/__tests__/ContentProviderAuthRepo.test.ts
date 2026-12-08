@@ -1,10 +1,15 @@
 import "reflect-metadata";
-jest.mock("../../db/index", () => ({ getDb: jest.fn() }));
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import { afterEach, describe, it, mock } from "node:test";
+import type { ContentProviderAuth } from "../../models/index.js";
+
+const getDb = mock.fn((): unknown => undefined);
+mock.module("../../db/index.js", { exports: { getDb } });
 // Mirrors apihelper's EncryptionHelper (AES-256-CTR, "base64(iv)|base64(ciphertext)", "" when not a pair).
-jest.mock("@churchapps/apihelper", () => {
-  const crypto = jest.requireActual("crypto");
-  const key = "0123456789abcdef0123456789abcdef";
-  return {
+const key = "0123456789abcdef0123456789abcdef";
+mock.module("@churchapps/apihelper", {
+  exports: {
     UniqueIdHelper: { shortId: () => "gen_id" },
     EncryptionHelper: {
       encrypt: (plain: string) => {
@@ -19,13 +24,11 @@ jest.mock("@churchapps/apihelper", () => {
         return Buffer.concat([decipher.update(Buffer.from(parts[1], "base64")), decipher.final()]).toString();
       }
     }
-  };
+  }
 });
 
-import { EncryptionHelper } from "@churchapps/apihelper";
-import { getDb } from "../../db/index.js";
-import { ContentProviderAuthRepo } from "../ContentProviderAuthRepo.js";
-import type { ContentProviderAuth } from "../../models/index.js";
+const { EncryptionHelper } = await import("@churchapps/apihelper");
+const { ContentProviderAuthRepo } = await import("../ContentProviderAuthRepo.js");
 
 // Records calls on a Kysely chain and returns the given rows from execute/executeTakeFirst.
 function recordingDb(rows: Partial<ContentProviderAuth>[] = []) {
@@ -45,71 +48,71 @@ const baseModel = (): ContentProviderAuth => ({ churchId: "c1", ministryId: "m1"
 
 // Issue #1400: content provider tokens were stored as plain text.
 describe("ContentProviderAuthRepo token encryption", () => {
-  afterEach(() => jest.restoreAllMocks());
+  afterEach(() => mock.restoreAll());
 
   it("encrypts both tokens on create and leaves the caller's model in plain text", async () => {
     const { proxy, calls } = recordingDb();
-    (getDb as jest.Mock).mockReturnValue(proxy);
+    getDb.mock.mockImplementation(() => proxy);
     const model = baseModel();
     const saved = await new ContentProviderAuthRepo().save(model);
 
     const values = calls.find((c) => c.method === "values")?.args[0] as ContentProviderAuth;
-    expect(values.accessToken).not.toBe("sl.access-token");
-    expect(values.accessToken).toContain("|");
-    expect(values.refreshToken).not.toBe("refresh-token");
-    expect(EncryptionHelper.decrypt(values.accessToken)).toBe("sl.access-token");
-    expect(EncryptionHelper.decrypt(values.refreshToken)).toBe("refresh-token");
-    expect(saved.accessToken).toBe("sl.access-token");
-    expect(model.refreshToken).toBe("refresh-token");
+    assert.notEqual(values.accessToken, "sl.access-token");
+    assert.ok(values.accessToken.includes("|"));
+    assert.notEqual(values.refreshToken, "refresh-token");
+    assert.equal(EncryptionHelper.decrypt(values.accessToken), "sl.access-token");
+    assert.equal(EncryptionHelper.decrypt(values.refreshToken), "refresh-token");
+    assert.equal(saved.accessToken, "sl.access-token");
+    assert.equal(model.refreshToken, "refresh-token");
   });
 
   it("encrypts both tokens on update", async () => {
     const { proxy, calls } = recordingDb();
-    (getDb as jest.Mock).mockReturnValue(proxy);
+    getDb.mock.mockImplementation(() => proxy);
     const model = { ...baseModel(), id: "a1" };
     await new ContentProviderAuthRepo().save(model);
 
     const set = calls.find((c) => c.method === "set")?.args[0] as ContentProviderAuth;
-    expect(EncryptionHelper.decrypt(set.accessToken)).toBe("sl.access-token");
-    expect(EncryptionHelper.decrypt(set.refreshToken)).toBe("refresh-token");
-    expect(model.accessToken).toBe("sl.access-token");
+    assert.equal(EncryptionHelper.decrypt(set.accessToken), "sl.access-token");
+    assert.equal(EncryptionHelper.decrypt(set.refreshToken), "refresh-token");
+    assert.equal(model.accessToken, "sl.access-token");
   });
 
   it("keeps an empty refresh token empty", async () => {
     const { proxy, calls } = recordingDb();
-    (getDb as jest.Mock).mockReturnValue(proxy);
+    getDb.mock.mockImplementation(() => proxy);
     await new ContentProviderAuthRepo().save({ ...baseModel(), refreshToken: "" });
-    expect((calls.find((c) => c.method === "values")?.args[0] as ContentProviderAuth).refreshToken).toBe("");
+    assert.equal((calls.find((c) => c.method === "values")?.args[0] as ContentProviderAuth).refreshToken, "");
   });
 
   it("decrypts tokens on load", async () => {
     const row = { id: "a1", churchId: "c1", providerId: "dropbox", accessToken: EncryptionHelper.encrypt("sl.access-token"), refreshToken: EncryptionHelper.encrypt("refresh-token") };
-    (getDb as jest.Mock).mockReturnValue(recordingDb([row]).proxy);
+    getDb.mock.mockImplementation(() => recordingDb([row]).proxy);
     const repo = new ContentProviderAuthRepo();
 
     const one = await repo.load("c1", "a1");
-    expect(one.accessToken).toBe("sl.access-token");
-    expect(one.refreshToken).toBe("refresh-token");
+    assert.equal(one.accessToken, "sl.access-token");
+    assert.equal(one.refreshToken, "refresh-token");
 
     const byProvider = await repo.loadChurchLevelByProvider("c1", "dropbox");
-    expect(byProvider.accessToken).toBe("sl.access-token");
+    assert.equal(byProvider.accessToken, "sl.access-token");
 
     const all = await repo.loadByMinistry("c1", "m1");
-    expect(all[0].accessToken).toBe("sl.access-token");
-    expect(repo.convertAllToModel("c1", all)[0].refreshToken).toBe("refresh-token");
+    assert.equal(all[0].accessToken, "sl.access-token");
+    assert.equal(repo.convertAllToModel("c1", all)[0].refreshToken, "refresh-token");
   });
 
   it("returns legacy plain-text tokens unchanged", async () => {
     const row = { id: "a1", churchId: "c1", providerId: "gdrive", accessToken: "ya29.legacy", refreshToken: "1//legacy", expiresAt: new Date("2026-10-27T12:00:00Z") };
-    (getDb as jest.Mock).mockReturnValue(recordingDb([row]).proxy);
+    getDb.mock.mockImplementation(() => recordingDb([row]).proxy);
     const loaded = await new ContentProviderAuthRepo().loadByMinistryAndProvider("c1", "m1", "gdrive");
-    expect(loaded.accessToken).toBe("ya29.legacy");
-    expect(loaded.refreshToken).toBe("1//legacy");
-    expect(loaded.expiresAt).toEqual(new Date("2026-10-27T12:00:00Z"));
+    assert.equal(loaded.accessToken, "ya29.legacy");
+    assert.equal(loaded.refreshToken, "1//legacy");
+    assert.deepEqual(loaded.expiresAt, new Date("2026-10-27T12:00:00Z"));
   });
 
   it("returns null when nothing is found", async () => {
-    (getDb as jest.Mock).mockReturnValue(recordingDb([]).proxy);
-    expect(await new ContentProviderAuthRepo().load("c1", "missing")).toBeNull();
+    getDb.mock.mockImplementation(() => recordingDb([]).proxy);
+    assert.equal(await new ContentProviderAuthRepo().load("c1", "missing"), null);
   });
 });

@@ -1,36 +1,47 @@
 /** Tests a FreePlay screen scheduled to a plan type whose current plan is a GO Curriculum link, plain or customized (#1310). */
 
+import assert from "node:assert/strict";
+import { afterEach, describe, it, mock } from "node:test";
 import type { ContentProviderAuthData } from "@churchapps/content-providers";
+import type { Repos } from "../../repositories/Repos.js";
+import type { ContentProviderAuth, PlanItem } from "../../models/index.js";
+import { assertCalledWith, assertObjectContains } from "../../../../__tests__/assertHelpers.js";
 
 const goFiles = (path: string) => [
   { id: "g1", title: "Elijah video", mediaType: "video", url: `https://go.example.com${path}/v1.mp4?sig=abc` },
   { id: "g2", title: "Big Bible Story", mediaType: "video", url: `https://go.example.com${path}/v2.mp4?sig=abc`, seconds: 300 }
 ];
-const goPlaylist = jest.fn(async (path: string, auth: ContentProviderAuthData | null) => (auth ? goFiles(path).slice(0, 1) : null));
+const goPlaylist = mock.fn(async (path: string, auth: ContentProviderAuthData | null) => (auth ? goFiles(path).slice(0, 1) : null));
 // GO's instructions are one play action per playlist file, each wrapping that file.
-const goInstructions = jest.fn(async (path: string, auth: ContentProviderAuthData | null) => (auth ? {
+const goInstructions = mock.fn(async (path: string, auth: ContentProviderAuthData | null) => (auth ? {
   name: "Elijah",
   items: goFiles(path).map((f) => ({ id: f.id + "-action", itemType: "action", label: f.title, children: [{ id: f.id, itemType: "file", label: f.title, downloadUrl: f.url, mediaType: f.mediaType, seconds: f.seconds }] }))
 } : null));
 
-jest.mock("@churchapps/content-providers", () => ({
-  setProviderSecret: (): void => undefined,
-  getProviderConfig: (): null => null,
-  TokenHelper: class { isTokenExpired() { return false; } },
-  getProvider: (id: string) => (id === "gocurriculum" ? { requiresAuth: true, getPlaylist: goPlaylist, getInstructions: goInstructions } : null),
-  navigateToPath: jest.requireActual("@churchapps/content-providers").navigateToPath
-}));
-jest.mock("../../../../shared/modules/index.js", () => ({
-  getMembershipModuleGateway: () => ({
-    loadChurch: async () => ({ timeZone: "America/Chicago" }),
-    loadGroup: async (): Promise<null> => null
-  })
-}));
+const { navigateToPath } = await import("@churchapps/content-providers");
+mock.module("@churchapps/content-providers", {
+  exports: {
+    setProviderSecret: (): void => undefined,
+    getProviderConfig: (): null => null,
+    TokenHelper: class { isTokenExpired() { return false; } },
+    getProvider: (id: string) => (id === "gocurriculum" ? { requiresAuth: true, getPlaylist: goPlaylist, getInstructions: goInstructions } : null),
+    navigateToPath,
+    // Names the loaded code imports but these tests never reach (Jest gave undefined).
+    DEFAULT_MANIFEST_INDEX_URL: undefined,
+    fetchProviderConfig: undefined
+  }
+});
+mock.module("../../../../shared/modules/index.js", {
+  exports: {
+    getMembershipModuleGateway: () => ({
+      loadChurch: async () => ({ timeZone: "America/Chicago" }),
+      loadGroup: async (): Promise<null> => null
+    })
+  }
+});
 
-import { ScreenManifestHelper } from "../ScreenManifestHelper.js";
-import { ProviderAuthHelper } from "../ProviderAuthHelper.js";
-import type { Repos } from "../../repositories/Repos.js";
-import type { ContentProviderAuth, PlanItem } from "../../models/index.js";
+const { ScreenManifestHelper } = await import("../ScreenManifestHelper.js");
+const { ProviderAuthHelper } = await import("../ProviderAuthHelper.js");
 
 // Test doubles implement only the repo methods a test reads, with loose return shapes.
 type FakeRepos = { [K in keyof Repos]?: { [M in keyof Repos[K]]?: Repos[K][M] extends (...args: infer A) => unknown ? (...args: A) => unknown : Repos[K][M] } };
@@ -49,21 +60,22 @@ const repos = asRepos({
 const now = new Date("2026-10-19T12:00:00Z");
 
 describe("ScreenManifestHelper.build with a GO Curriculum plan", () => {
-  let getAuth: jest.SpyInstance;
-  afterEach(() => getAuth?.mockRestore());
+  let getAuth: ReturnType<typeof mock.method>;
+  afterEach(() => getAuth?.mock.restore());
 
   it("fills the plan-type entry from the plan's provider using the church's login", async () => {
-    getAuth = jest.spyOn(ProviderAuthHelper, "getAuth").mockResolvedValue({ access_token: "tok", refresh_token: "", token_type: "Bearer", created_at: 0, expires_in: 3600, scope: "" });
+    getAuth = mock.method(ProviderAuthHelper, "getAuth", async () => ({ access_token: "tok", refresh_token: "", token_type: "Bearer", created_at: 0, expires_in: 3600, scope: "" }));
     const manifest = await ScreenManifestHelper.build(repos, "CHU1", "G", now);
-    expect(manifest.occurrences).toHaveLength(1);
-    expect(manifest.occurrences[0].items).toEqual([expect.objectContaining({ title: "Elijah video", mediaType: "video", url: "https://go.example.com/elementary/c1/l1/v1.mp4?sig=abc", providerId: "gocurriculum", fileId: "g1" })]);
-    expect(getAuth).toHaveBeenCalledWith(repos, "CHU1", null, "gocurriculum");
+    assert.equal(manifest.occurrences.length, 1);
+    assert.equal(manifest.occurrences[0].items.length, 1);
+    assertObjectContains(manifest.occurrences[0].items[0], { title: "Elijah video", mediaType: "video", url: "https://go.example.com/elementary/c1/l1/v1.mp4?sig=abc", providerId: "gocurriculum", fileId: "g1" });
+    assertCalledWith(getAuth, repos, "CHU1", null, "gocurriculum");
   });
 
   it("stays empty without throwing when the church has no GO login linked", async () => {
-    getAuth = jest.spyOn(ProviderAuthHelper, "getAuth").mockResolvedValue(null);
+    getAuth = mock.method(ProviderAuthHelper, "getAuth", async (): Promise<null> => null);
     const manifest = await ScreenManifestHelper.build(repos, "CHU1", "G", now);
-    expect(manifest.occurrences).toEqual([]);
+    assert.deepEqual(manifest.occurrences, []);
   });
 });
 
@@ -76,23 +88,23 @@ describe("ScreenManifestHelper.build with a customized GO Curriculum plan", () =
     { id: "I3", parentId: "H1", sort: 3, itemType: "providerFile", label: "ECHO MY GOD.mp4", seconds: 240, link: "https://cdn.example.com/echo.mp4" }
   ];
   const customizedRepos = asRepos({ ...repos, planItem: { loadForPlan: async () => customized.map((i) => ({ ...i })) } });
-  let getAuth: jest.SpyInstance;
-  afterEach(() => getAuth?.mockRestore());
+  let getAuth: ReturnType<typeof mock.method>;
+  afterEach(() => getAuth?.mock.restore());
 
   it("plays the GO lesson items and the added item in plan order", async () => {
-    getAuth = jest.spyOn(ProviderAuthHelper, "getAuth").mockResolvedValue({ access_token: "tok", refresh_token: "", token_type: "Bearer", created_at: 0, expires_in: 3600, scope: "" });
+    getAuth = mock.method(ProviderAuthHelper, "getAuth", async () => ({ access_token: "tok", refresh_token: "", token_type: "Bearer", created_at: 0, expires_in: 3600, scope: "" }));
     const manifest = await ScreenManifestHelper.build(customizedRepos, "CHU1", "G", now);
-    expect(manifest.occurrences).toHaveLength(1);
-    expect(manifest.occurrences[0].items.map((i) => i.title)).toEqual(["Elijah video", "Big Bible Story", "ECHO MY GOD.mp4"]);
-    expect(manifest.occurrences[0].items[0]).toEqual(expect.objectContaining({ url: "https://go.example.com/elementary/c1/l1/v1.mp4?sig=abc", mediaType: "video", providerId: "gocurriculum", fileId: "g1" }));
-    expect(manifest.occurrences[0].items[1]).toEqual(expect.objectContaining({ url: "https://go.example.com/elementary/c1/l1/v2.mp4?sig=abc", seconds: 300, fileId: "g2" }));
-    expect(manifest.occurrences[0].items[2]).toEqual(expect.objectContaining({ url: "https://cdn.example.com/echo.mp4" }));
+    assert.equal(manifest.occurrences.length, 1);
+    assert.deepEqual(manifest.occurrences[0].items.map((i) => i.title), ["Elijah video", "Big Bible Story", "ECHO MY GOD.mp4"]);
+    assertObjectContains(manifest.occurrences[0].items[0], { url: "https://go.example.com/elementary/c1/l1/v1.mp4?sig=abc", mediaType: "video", providerId: "gocurriculum", fileId: "g1" });
+    assertObjectContains(manifest.occurrences[0].items[1], { url: "https://go.example.com/elementary/c1/l1/v2.mp4?sig=abc", seconds: 300, fileId: "g2" });
+    assertObjectContains(manifest.occurrences[0].items[2], { url: "https://cdn.example.com/echo.mp4" });
   });
 
   it("still plays the added item when the church has no GO login linked", async () => {
-    getAuth = jest.spyOn(ProviderAuthHelper, "getAuth").mockResolvedValue(null);
+    getAuth = mock.method(ProviderAuthHelper, "getAuth", async (): Promise<null> => null);
     const manifest = await ScreenManifestHelper.build(customizedRepos, "CHU1", "G", now);
-    expect(manifest.occurrences[0].items.map((i) => i.title)).toEqual(["ECHO MY GOD.mp4"]);
+    assert.deepEqual(manifest.occurrences[0].items.map((i) => i.title), ["ECHO MY GOD.mp4"]);
   });
 });
 
@@ -100,15 +112,15 @@ describe("ScreenManifestHelper.build with GO Curriculum linked to the plan type'
   const lessonPath = "/elementary/c1/l1";
   // B1Admin links GO per ministry, so the church has a Children's Ministry row and no church-level row.
   const contentProviderAuth = {
-    loadByMinistryAndProvider: jest.fn(async (_c: string, ministryId: string, providerId: string) => (ministryId === "MIN1" && providerId === "gocurriculum" ? { id: "CPA1", churchId: "CHU1", ministryId: "MIN1", providerId, accessToken: "tok", refreshToken: "", expiresAt: new Date(Date.now() + 3600 * 1000) } : null)),
-    loadChurchLevelByProvider: jest.fn(async (): Promise<ContentProviderAuth | null> => null)
+    loadByMinistryAndProvider: mock.fn(async (_c: string, ministryId: string, providerId: string) => (ministryId === "MIN1" && providerId === "gocurriculum" ? { id: "CPA1", churchId: "CHU1", ministryId: "MIN1", providerId, accessToken: "tok", refreshToken: "", expiresAt: new Date(Date.now() + 3600 * 1000) } : null)),
+    loadChurchLevelByProvider: mock.fn(async (): Promise<ContentProviderAuth | null> => null)
   };
   const ministryRepos = asRepos({ ...repos, contentProviderAuth, planType: { load: async () => ({ id: "PT1", name: "Elementary", ministryId: "MIN1" }) } });
 
   it("plays a plain GO plan with the ministry's GO login", async () => {
     const manifest = await ScreenManifestHelper.build(ministryRepos, "CHU1", "G", now);
-    expect(manifest.occurrences).toHaveLength(1);
-    expect(manifest.occurrences[0].items.map((i) => i.title)).toEqual(["Elijah video"]);
+    assert.equal(manifest.occurrences.length, 1);
+    assert.deepEqual(manifest.occurrences[0].items.map((i) => i.title), ["Elijah video"]);
   });
 
   it("plays a customized GO plan with the ministry's GO login", async () => {
@@ -118,6 +130,6 @@ describe("ScreenManifestHelper.build with GO Curriculum linked to the plan type'
     ];
     const customizedRepos = asRepos({ ...ministryRepos, planItem: { loadForPlan: async () => customized.map((i) => ({ ...i })) } });
     const manifest = await ScreenManifestHelper.build(customizedRepos, "CHU1", "G", now);
-    expect(manifest.occurrences[0].items.map((i) => i.title)).toEqual(["Elijah video", "ECHO MY GOD.mp4"]);
+    assert.deepEqual(manifest.occurrences[0].items.map((i) => i.title), ["Elijah video", "ECHO MY GOD.mp4"]);
   });
 });

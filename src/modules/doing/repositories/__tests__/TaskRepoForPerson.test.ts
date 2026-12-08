@@ -1,12 +1,14 @@
 import "reflect-metadata";
-jest.mock("../../db/index.js", () => ({ getDb: jest.fn(), withDoingConnection: jest.fn() }));
-jest.mock("@churchapps/apihelper", () => ({ __esModule: true, DateHelper: {}, UniqueIdHelper: { shortId: () => "gen_id" } }));
-
+import assert from "node:assert/strict";
+import { describe, it, mock } from "node:test";
 import { CompiledQuery, DummyDriver, Kysely, MysqlAdapter, MysqlIntrospector, MysqlQueryCompiler } from "kysely";
 import type { DoingDatabase } from "../../db/DatabaseTypes.js";
-import { TaskRepo } from "../TaskRepo.js";
+import { assertContainsEqual } from "../../../../__tests__/assertHelpers.js";
+const getDb = mock.fn();
+mock.module("../../db/index.js", { exports: { getDb, withDoingConnection: mock.fn() } });
+mock.module("@churchapps/apihelper", { exports: { DateHelper: {}, UniqueIdHelper: { shortId: () => "gen_id" } } });
 
-const { getDb } = jest.requireMock("../../db/index.js");
+const { TaskRepo } = await import("../TaskRepo.js");
 
 function capturingDb() {
   const queries: { sql: string; parameters: readonly unknown[] }[] = [];
@@ -31,9 +33,9 @@ function capturingDb() {
 
 const run = async (groupIds?: string[]) => {
   const { db, queries } = capturingDb();
-  getDb.mockReturnValue(db);
+  getDb.mock.mockImplementation(() => db);
   await new TaskRepo().loadForPerson("C1", "P1", "Open", groupIds);
-  expect(queries).toHaveLength(1);
+  assert.equal(queries.length, 1);
   return { sql: queries[0].sql.replace(/\s+/g, " "), parameters: queries[0].parameters };
 };
 
@@ -41,13 +43,13 @@ const run = async (groupIds?: string[]) => {
 describe("TaskRepo.loadForPerson", () => {
   it("includes tasks assigned to the caller's groups", async () => {
     const q = await run(["G1", "G2"]);
-    expect(q.sql).toContain("(`assignedToType` = ? and `assignedToId` in (?, ?))");
-    expect(q.parameters).toEqual(expect.arrayContaining(["group", "G1", "G2"]));
+    assert.ok(q.sql.includes("(`assignedToType` = ? and `assignedToId` in (?, ?))"));
+    for (const p of ["group", "G1", "G2"]) assertContainsEqual(q.parameters, p);
   });
 
   it("keeps the person-only query when the caller has no groups", async () => {
     const q = await run([]);
-    expect(q.sql).not.toContain("in (");
-    expect(q.parameters).not.toContain("group");
+    assert.ok(!q.sql.includes("in ("));
+    assert.ok(!q.parameters.includes("group"));
   });
 });

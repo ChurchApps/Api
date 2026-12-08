@@ -1,12 +1,17 @@
 import "reflect-metadata";
-
-const loadSetting = jest.fn();
-const loadGroup = jest.fn();
-const loadPerson = jest.fn();
-jest.mock("../../../../shared/modules/index", () => ({ getMembershipModuleGateway: () => ({ loadSetting, loadGroup, loadPerson }) }));
-
-import { HouseholdEditHelper } from "../HouseholdEditHelper.js";
+import assert from "node:assert/strict";
+import { beforeEach, describe, it, mock } from "node:test";
 import type { Task } from "../../models/index.js";
+import { assertCalledWith, assertObjectContains } from "../../../../__tests__/assertHelpers.js";
+
+type GatewayFn = (...args: unknown[]) => Promise<unknown>;
+// Recreated in beforeEach (jest's mockReset); the gateway forwards to whichever mock is current.
+let loadSetting = mock.fn<GatewayFn>();
+let loadGroup = mock.fn<GatewayFn>();
+let loadPerson = mock.fn<GatewayFn>();
+mock.module("../../../../shared/modules/index.js", { exports: { getMembershipModuleGateway: () => ({ loadSetting: (...a: unknown[]) => loadSetting(...a), loadGroup: (...a: unknown[]) => loadGroup(...a), loadPerson: (...a: unknown[]) => loadPerson(...a) }) } });
+
+const { HouseholdEditHelper } = await import("../HouseholdEditHelper.js");
 
 const now = new Date("2026-11-23T12:00:00Z");
 const au = { churchId: "c1", personId: "pParent" };
@@ -20,93 +25,93 @@ const request = (overrides: Partial<Task> = {}): Task => ({ associatedWithType: 
 
 beforeEach(() => {
   people = { pParent: { ...parent }, pSpouse: { ...spouse }, pChild: { ...child } };
-  loadPerson.mockReset().mockImplementation(async (churchId: string, id: string) => (churchId === "c1" ? people[id] ?? null : null));
-  loadSetting.mockReset().mockResolvedValue("gApprovers");
-  loadGroup.mockReset().mockResolvedValue({ id: "gApprovers", name: "Directory Approvers" });
+  loadPerson = mock.fn<GatewayFn>(async (churchId, id) => (churchId === "c1" ? people[id as string] ?? null : null));
+  loadSetting = mock.fn<GatewayFn>(async () => "gApprovers");
+  loadGroup = mock.fn<GatewayFn>(async () => ({ id: "gApprovers", name: "Directory Approvers" }));
 });
 
 describe("HouseholdEditHelper.prepareRequest access", () => {
   it("lets a Head file a change for a child in the same household", async () => {
     const task = request();
-    expect(await HouseholdEditHelper.prepareRequest(au, task, now)).toEqual({});
-    expect(loadPerson).toHaveBeenCalledWith("c1", "pParent");
-    expect(loadPerson).toHaveBeenCalledWith("c1", "pChild");
+    assert.deepEqual(await HouseholdEditHelper.prepareRequest(au, task, now), {});
+    assertCalledWith(loadPerson, "c1", "pParent");
+    assertCalledWith(loadPerson, "c1", "pChild");
   });
 
   it("lets a Spouse file a change for a child", async () => {
-    expect(await HouseholdEditHelper.prepareRequest({ churchId: "c1", personId: "pSpouse" }, request(), now)).toEqual({});
+    assert.deepEqual(await HouseholdEditHelper.prepareRequest({ churchId: "c1", personId: "pSpouse" }, request(), now), {});
   });
 
   it("refuses a target in another household", async () => {
     people.pChild.householdId = "h2";
-    expect(await HouseholdEditHelper.prepareRequest(au, request(), now)).toEqual({ status: 401 });
+    assert.deepEqual(await HouseholdEditHelper.prepareRequest(au, request(), now), { status: 401 });
   });
 
   it("refuses when either person has no household", async () => {
     people.pParent.householdId = null;
     people.pChild.householdId = null;
-    expect(await HouseholdEditHelper.prepareRequest(au, request(), now)).toEqual({ status: 401 });
+    assert.deepEqual(await HouseholdEditHelper.prepareRequest(au, request(), now), { status: 401 });
   });
 
   it("refuses a target in another church", async () => {
     // Person loads are scoped to the caller's church, so another church's child is not found.
-    loadPerson.mockImplementation(async (churchId: string, id: string) => (id === "pParent" && churchId === "c1" ? people.pParent : null));
-    expect(await HouseholdEditHelper.prepareRequest(au, request(), now)).toEqual({ status: 401 });
+    loadPerson.mock.mockImplementation(async (churchId, id) => (id === "pParent" && churchId === "c1" ? people.pParent : null));
+    assert.deepEqual(await HouseholdEditHelper.prepareRequest(au, request(), now), { status: 401 });
   });
 
   it("refuses a requester whose role is Child", async () => {
     people.pParent.householdRole = "Child";
     people.pParent.birthDate = new Date("2000-01-01");
-    expect(await HouseholdEditHelper.prepareRequest(au, request(), now)).toEqual({ status: 401 });
+    assert.deepEqual(await HouseholdEditHelper.prepareRequest(au, request(), now), { status: 401 });
   });
 
   it("refuses a requester whose role is Other", async () => {
     people.pParent.householdRole = "Other";
-    expect(await HouseholdEditHelper.prepareRequest(au, request(), now)).toEqual({ status: 401 });
+    assert.deepEqual(await HouseholdEditHelper.prepareRequest(au, request(), now), { status: 401 });
   });
 
   it("refuses a Head who is under 18", async () => {
     people.pParent.birthDate = new Date("2010-01-01");
-    expect(await HouseholdEditHelper.prepareRequest(au, request(), now)).toEqual({ status: 401 });
+    assert.deepEqual(await HouseholdEditHelper.prepareRequest(au, request(), now), { status: 401 });
   });
 
   it("refuses an adult target (Spouse)", async () => {
-    expect(await HouseholdEditHelper.prepareRequest(au, request({ associatedWithId: "pSpouse" }), now)).toEqual({ status: 401 });
+    assert.deepEqual(await HouseholdEditHelper.prepareRequest(au, request({ associatedWithId: "pSpouse" }), now), { status: 401 });
   });
 
   it("refuses a target listed as Child who is 18 or older", async () => {
     people.pChild.birthDate = new Date("2008-11-23");
-    expect(await HouseholdEditHelper.prepareRequest(au, request(), now)).toEqual({ status: 401 });
+    assert.deepEqual(await HouseholdEditHelper.prepareRequest(au, request(), now), { status: 401 });
   });
 
   it("allows a Child with no birth date on file", async () => {
     people.pChild.birthDate = null;
-    expect(await HouseholdEditHelper.prepareRequest(au, request(), now)).toEqual({});
+    assert.deepEqual(await HouseholdEditHelper.prepareRequest(au, request(), now), {});
   });
 
   it("is not a path for the requester's own record", async () => {
-    expect(await HouseholdEditHelper.prepareRequest(au, request({ associatedWithId: "pParent" }), now)).toEqual({ status: 401 });
+    assert.deepEqual(await HouseholdEditHelper.prepareRequest(au, request({ associatedWithId: "pParent" }), now), { status: 401 });
   });
 
   it("refuses adding family members through someone else's request", async () => {
     const data = JSON.stringify([{ field: "familyMember", label: "Add Family Member", value: "{\"first\":\"Pat\"}" }]);
     const result = await HouseholdEditHelper.prepareRequest(au, request({ data }), now);
-    expect(result.status).toBe(400);
+    assert.equal(result.status, 400);
   });
 });
 
 describe("HouseholdEditHelper.prepareRequest approval", () => {
   it("refuses when the church has no approval group, so nothing is saved without review", async () => {
-    loadSetting.mockResolvedValue(null);
+    loadSetting.mock.mockImplementation(async () => null);
     const result = await HouseholdEditHelper.prepareRequest(au, request(), now);
-    expect(result.status).toBe(400);
-    expect(loadSetting).toHaveBeenCalledWith("c1", "directoryApprovalGroupId");
+    assert.equal(result.status, 400);
+    assertCalledWith(loadSetting, "c1", "directoryApprovalGroupId");
   });
 
   it("routes to the approval group and keeps the task open whatever the client sent", async () => {
     const task = request({ id: "t9", status: "Closed", dateClosed: new Date(), assignedToType: "person", assignedToId: "pParent", createdById: "pChild", associatedWithLabel: "x" });
     await HouseholdEditHelper.prepareRequest(au, task, now);
-    expect(task).toMatchObject({
+    assertObjectContains(task, {
       id: undefined,
       churchId: "c1",
       taskType: "directoryUpdate",
@@ -121,7 +126,7 @@ describe("HouseholdEditHelper.prepareRequest approval", () => {
   it("records who submitted the change and for whom", async () => {
     const task = request();
     await HouseholdEditHelper.prepareRequest(au, task, now);
-    expect(task).toMatchObject({
+    assertObjectContains(task, {
       associatedWithType: "person",
       associatedWithId: "pChild",
       associatedWithLabel: "Alex Parent",
@@ -136,8 +141,8 @@ describe("HouseholdEditHelper.prepareRequest approval", () => {
 
 describe("HouseholdEditHelper.age", () => {
   it("counts a birthday that has not come yet this year", () => {
-    expect(HouseholdEditHelper.age(new Date("2008-11-24"), now)).toBe(17);
-    expect(HouseholdEditHelper.age(new Date("2008-11-23"), now)).toBe(18);
-    expect(HouseholdEditHelper.age(null, now)).toBeNull();
+    assert.equal(HouseholdEditHelper.age(new Date("2008-11-24"), now), 17);
+    assert.equal(HouseholdEditHelper.age(new Date("2008-11-23"), now), 18);
+    assert.equal(HouseholdEditHelper.age(null, now), null);
   });
 });

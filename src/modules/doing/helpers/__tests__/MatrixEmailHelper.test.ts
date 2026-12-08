@@ -2,17 +2,22 @@
  * Unit tests for groupOverviewByPerson (the pure grouping) and sendConsolidated
  * (the funnel hand-off) behind the matrix "Email all" consolidated email.
  */
+import assert from "node:assert/strict";
+import { beforeEach, describe, it, mock } from "node:test";
+import type { OverviewEmailRow } from "../MatrixEmailHelper.js";
+import { assertObjectContains } from "../../../../__tests__/assertHelpers.js";
 
-const createNotificationsMock = jest.fn();
-jest.mock("../../../../shared/helpers/NotificationService.js", () => ({ NotificationService: { createNotifications: (...args: unknown[]) => createNotificationsMock(...args) } }));
+// Recreated in beforeEach (jest's mockReset); the module mocks call through these bindings.
+let createNotificationsMock = mock.fn();
+mock.module("../../../../shared/helpers/NotificationService.js", { exports: { NotificationService: { createNotifications: (...args: unknown[]) => createNotificationsMock(...args) } } });
 
-const loadChurchMock = jest.fn();
-const loadPeopleMock = jest.fn();
-jest.mock("../../../../shared/modules/index.js", () => ({ getMembershipModuleGateway: () => ({ loadChurch: loadChurchMock, loadPeople: loadPeopleMock }) }));
+let loadChurchMock = mock.fn();
+let loadPeopleMock = mock.fn();
+mock.module("../../../../shared/modules/index.js", { exports: { getMembershipModuleGateway: () => ({ loadChurch: (...a: unknown[]) => loadChurchMock(...a), loadPeople: (...a: unknown[]) => loadPeopleMock(...a) }) } });
 
-jest.mock("../../../../shared/helpers/Environment.js", () => ({ Environment: {} }));
-import { Environment } from "../../../../shared/helpers/Environment.js";
-import { groupOverviewByPerson, MatrixEmailHelper, type OverviewEmailRow } from "../MatrixEmailHelper.js";
+const Environment: { b1AppRoot?: string } = {};
+mock.module("../../../../shared/helpers/Environment.js", { exports: { Environment } });
+const { groupOverviewByPerson, MatrixEmailHelper } = await import("../MatrixEmailHelper.js");
 
 describe("groupOverviewByPerson", () => {
   it("collapses multiple plans for one person into a single recipient with one item per plan", () => {
@@ -21,9 +26,9 @@ describe("groupOverviewByPerson", () => {
       { personId: "P1", planId: "PL2", planName: "Wed PM", serviceDate: "2026-07-08", positionName: "Bass" }
     ];
     const result = groupOverviewByPerson(rows);
-    expect(result).toHaveLength(1);
-    expect(result[0].personId).toBe("P1");
-    expect(result[0].items.map((i) => i.planName)).toEqual(["Sun AM", "Wed PM"]);
+    assert.equal(result.length, 1);
+    assert.equal(result[0].personId, "P1");
+    assert.deepEqual(result[0].items.map((i) => i.planName), ["Sun AM", "Wed PM"]);
   });
 
   it("merges and de-dupes multiple roles within the same plan", () => {
@@ -33,9 +38,9 @@ describe("groupOverviewByPerson", () => {
       { personId: "P1", planId: "PL1", planName: "Sun AM", serviceDate: "2026-07-05", positionName: "Drums" }
     ];
     const result = groupOverviewByPerson(rows);
-    expect(result).toHaveLength(1);
-    expect(result[0].items).toHaveLength(1);
-    expect(result[0].items[0].positions.sort()).toEqual(["Drums", "Vocals"]);
+    assert.equal(result.length, 1);
+    assert.equal(result[0].items.length, 1);
+    assert.deepEqual(result[0].items[0].positions.sort(), ["Drums", "Vocals"]);
   });
 
   it("sorts a person's plans by service date ascending", () => {
@@ -44,7 +49,7 @@ describe("groupOverviewByPerson", () => {
       { personId: "P1", planId: "PL1", planName: "Earlier", serviceDate: "2026-07-05", positionName: "Drums" }
     ];
     const result = groupOverviewByPerson(rows);
-    expect(result[0].items.map((i) => i.planName)).toEqual(["Earlier", "Later"]);
+    assert.deepEqual(result[0].items.map((i) => i.planName), ["Earlier", "Later"]);
   });
 
   it("drops rows with no personId (unfilled slots)", () => {
@@ -53,8 +58,8 @@ describe("groupOverviewByPerson", () => {
       { personId: "P1", planId: "PL1", planName: "Sun AM", serviceDate: "2026-07-05", positionName: "Drums" }
     ];
     const result = groupOverviewByPerson(rows);
-    expect(result).toHaveLength(1);
-    expect(result[0].personId).toBe("P1");
+    assert.equal(result.length, 1);
+    assert.equal(result[0].personId, "P1");
   });
 
   it("separates distinct people", () => {
@@ -63,21 +68,21 @@ describe("groupOverviewByPerson", () => {
       { personId: "P2", planId: "PL1", planName: "Sun AM", serviceDate: "2026-07-05", positionName: "Bass" }
     ];
     const result = groupOverviewByPerson(rows);
-    expect(result.map((r) => r.personId).sort()).toEqual(["P1", "P2"]);
+    assert.deepEqual(result.map((r) => r.personId).sort(), ["P1", "P2"]);
   });
 });
 
 describe("MatrixEmailHelper.sendConsolidated", () => {
   beforeEach(() => {
-    createNotificationsMock.mockReset();
-    loadChurchMock.mockReset();
-    loadPeopleMock.mockReset();
-    loadChurchMock.mockResolvedValue({ id: "CHU1", name: "Grace Church", subDomain: "grace" });
-    loadPeopleMock.mockResolvedValue([
+    createNotificationsMock = mock.fn();
+    loadChurchMock = mock.fn();
+    loadPeopleMock = mock.fn();
+    loadChurchMock.mock.mockImplementation(async () => ({ id: "CHU1", name: "Grace Church", subDomain: "grace" }));
+    loadPeopleMock.mock.mockImplementation(async () => [
       { id: "P1", displayName: "Pat Person" },
       { id: "P2", displayName: "Sam Servant" }
     ]);
-    createNotificationsMock.mockResolvedValue([{ id: "N1" }, { id: "N2" }]);
+    createNotificationsMock.mock.mockImplementation(async () => [{ id: "N1" }, { id: "N2" }]);
   });
 
   const rows: OverviewEmailRow[] = [
@@ -88,31 +93,31 @@ describe("MatrixEmailHelper.sendConsolidated", () => {
   it("calls NotificationService.createNotifications once, gated to email-only delivery, with an emailByPerson entry for every grouped person", async () => {
     const result = await MatrixEmailHelper.sendConsolidated("CHU1", rows, "MIN1");
 
-    expect(createNotificationsMock).toHaveBeenCalledTimes(1);
+    assert.equal(createNotificationsMock.mock.callCount(), 1);
     const [
       personIds,
       churchId,
       contentType,
       contentId, , , , options
-    ] = createNotificationsMock.mock.calls[0];
-    expect(personIds.sort()).toEqual(["P1", "P2"]);
-    expect(churchId).toBe("CHU1");
-    expect(contentType).toBe("plan");
-    expect(contentId).toBe("MIN1");
-    expect(options).toMatchObject({ category: "serving_schedule", deliveryStartLevel: 2, emailImmediate: true });
-    expect(Object.keys(options.emailByPerson).sort()).toEqual(["P1", "P2"]);
-    expect(options.emailByPerson.P1.html).toContain("Pat");
-    expect(result).toEqual({ sent: 2, failed: 0, capped: false });
+    ] = createNotificationsMock.mock.calls[0].arguments;
+    assert.deepEqual(personIds.sort(), ["P1", "P2"]);
+    assert.equal(churchId, "CHU1");
+    assert.equal(contentType, "plan");
+    assert.equal(contentId, "MIN1");
+    assertObjectContains(options, { category: "serving_schedule", deliveryStartLevel: 2, emailImmediate: true });
+    assert.deepEqual(Object.keys(options.emailByPerson).sort(), ["P1", "P2"]);
+    assert.ok(options.emailByPerson.P1.html.includes("Pat"));
+    assert.deepEqual(result, { sent: 2, failed: 0, capped: false });
   });
 
   it("points \"View your schedule\" at the real plans route, not the non-existent /my/plans", async () => {
     await MatrixEmailHelper.sendConsolidated("CHU1", rows, "MIN1");
     const [
       , , , , , link, , options
-    ] = createNotificationsMock.mock.calls[0];
-    expect(link).toBe("https://grace.b1.church/mobile/plans");
-    expect(options.emailByPerson.P1.html).toContain("https://grace.b1.church/mobile/plans");
-    expect(options.emailByPerson.P1.html).not.toContain("/my/plans");
+    ] = createNotificationsMock.mock.calls[0].arguments;
+    assert.equal(link, "https://grace.b1.church/mobile/plans");
+    assert.ok(options.emailByPerson.P1.html.includes("https://grace.b1.church/mobile/plans"));
+    assert.ok(!options.emailByPerson.P1.html.includes("/my/plans"));
   });
 
   it("points \"View your schedule\" at the install's own member site when B1APP_ROOT is a bare origin (self-hosted)", async () => {
@@ -120,8 +125,8 @@ describe("MatrixEmailHelper.sendConsolidated", () => {
     Environment.b1AppRoot = "https://mychurch.example.org";
     try {
       await MatrixEmailHelper.sendConsolidated("CHU1", rows, "MIN1");
-      const [, , , , , link] = createNotificationsMock.mock.calls[0];
-      expect(link).toBe("https://mychurch.example.org/mobile/plans");
+      const [, , , , , link] = createNotificationsMock.mock.calls[0].arguments;
+      assert.equal(link, "https://mychurch.example.org/mobile/plans");
     } finally {
       Environment.b1AppRoot = saved;
     }
@@ -130,7 +135,7 @@ describe("MatrixEmailHelper.sendConsolidated", () => {
   it("returns zero counts without calling the funnel when there are no assigned people", async () => {
     const result = await MatrixEmailHelper.sendConsolidated("CHU1", [{ personId: null, planId: "PL1", planName: "Sun AM", serviceDate: null, positionName: "Greeter" }], "MIN1");
 
-    expect(createNotificationsMock).not.toHaveBeenCalled();
-    expect(result).toEqual({ sent: 0, failed: 0, capped: false });
+    assert.equal(createNotificationsMock.mock.callCount(), 0);
+    assert.deepEqual(result, { sent: 0, failed: 0, capped: false });
   });
 });

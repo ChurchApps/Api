@@ -1,25 +1,28 @@
 import "reflect-metadata";
-jest.mock("../DoingBaseController", () => ({ DoingBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } }));
-jest.mock("../../../../shared/helpers/index", () => ({ Permissions: { tasks: { admin: "tasks.admin", view: "tasks.view" }, donations: { view: "donations.view" } } }));
+import assert from "node:assert/strict";
+import { describe, it, mock } from "node:test";
+import type express from "express";
+import type { AuthenticatedUser, IPermission } from "@churchapps/apihelper";
+import type { Repos } from "../../repositories/index.js";
+import type { Condition } from "../../models/index.js";
+import { assertCalledWith, assertObjectContains } from "../../../../__tests__/assertHelpers.js";
 
-import express from "express";
-import { AuthenticatedUser, IPermission } from "@churchapps/apihelper";
-import { Repos } from "../../repositories/index.js";
-import { Condition } from "../../models/index.js";
-import { ConditionController } from "../ConditionController.js";
+mock.module("../DoingBaseController.js", { exports: { DoingBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } } });
+mock.module("../../../../shared/helpers/index.js", { exports: { Permissions: { tasks: { admin: "tasks.admin", view: "tasks.view" }, donations: { view: "donations.view" } } } });
 
-type MockRepos = Record<string, Record<string, jest.Mock>>;
+const { ConditionController } = await import("../ConditionController.js");
+
 type JsonOut = { obj: unknown; status: number };
 const req = (r: Partial<express.Request>) => r as express.Request;
 const res = {} as express.Response;
 
 // Permissions are mocked as plain strings, so perms holds those strings.
 function makeController(perms: unknown[], existing: Partial<Condition> | null = null) {
-  const repos: MockRepos = {
+  const repos = {
     condition: {
-      save: jest.fn(async (c: Condition) => ({ ...c, id: c.id || "CON1" })),
-      delete: jest.fn(),
-      load: jest.fn(async () => existing)
+      save: mock.fn(async (c: Condition) => ({ ...c, id: c.id || "CON1" })),
+      delete: mock.fn((..._args: unknown[]) => undefined),
+      load: mock.fn(async () => existing)
     }
   };
   const au = { churchId: "CHU1", checkAccess: (p: IPermission) => perms.includes(p) };
@@ -35,35 +38,35 @@ describe("ConditionController giving conditions", () => {
   it("rejects saving a giving condition without donations View", async () => {
     const { controller, repos } = makeController(["tasks.admin"]);
     const result = (await controller.save(req({ body: [giving] }), res)) as JsonOut;
-    expect(result.status).toBe(401);
-    expect(repos.condition.save).not.toHaveBeenCalled();
+    assert.equal(result.status, 401);
+    assert.equal(repos.condition.save.mock.callCount(), 0);
   });
 
   it("rejects changing an existing giving condition to another field without donations View", async () => {
     const { controller, repos } = makeController(["tasks.admin"], { id: "CON9", churchId: "CHU1", field: "giving" });
     const result = (await controller.save(req({ body: [{ id: "CON9", conjunctionId: "CNJ1", field: "displayName", operator: "=", value: "x" }] }), res)) as JsonOut;
-    expect(result.status).toBe(401);
-    expect(repos.condition.save).not.toHaveBeenCalled();
+    assert.equal(result.status, 401);
+    assert.equal(repos.condition.save.mock.callCount(), 0);
   });
 
   it("rejects deleting a giving condition without donations View", async () => {
     const { controller, repos } = makeController(["tasks.admin"], { id: "CON9", churchId: "CHU1", field: "giving" });
     const result = (await controller.delete("CON9", req({}), res)) as JsonOut;
-    expect(result.status).toBe(401);
-    expect(repos.condition.delete).not.toHaveBeenCalled();
+    assert.equal(result.status, 401);
+    assert.equal(repos.condition.delete.mock.callCount(), 0);
   });
 
   it("saves and deletes giving conditions for someone with tasks admin and donations View", async () => {
     const { controller, repos } = makeController(["tasks.admin", "donations.view"], { id: "CON9", churchId: "CHU1", field: "giving" });
     const saved = (await controller.save(req({ body: [giving] }), res)) as Condition[];
-    expect(saved[0]).toEqual(expect.objectContaining({ churchId: "CHU1", field: "giving" }));
+    assertObjectContains(saved[0], { churchId: "CHU1", field: "giving" });
     await controller.delete("CON9", req({}), res);
-    expect(repos.condition.delete).toHaveBeenCalledWith("CHU1", "CON9");
+    assertCalledWith(repos.condition.delete, "CHU1", "CON9");
   });
 
   it("still saves other conditions with only tasks admin", async () => {
     const { controller, repos } = makeController(["tasks.admin"]);
     await controller.save(req({ body: [{ conjunctionId: "CNJ1", field: "displayName", operator: "=", value: "Donald" }] }), res);
-    expect(repos.condition.save).toHaveBeenCalledTimes(1);
+    assert.equal(repos.condition.save.mock.callCount(), 1);
   });
 });

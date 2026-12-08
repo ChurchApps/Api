@@ -1,9 +1,13 @@
 import "reflect-metadata";
-jest.mock("../../db/index", () => ({ getDb: jest.fn() }));
-jest.mock("@churchapps/apihelper", () => ({ UniqueIdHelper: { shortId: () => "gen_id" } }));
+import assert from "node:assert/strict";
+import { afterEach, describe, it, mock } from "node:test";
+import { assertContainsEqual } from "../../../../__tests__/assertHelpers.js";
 
-import { getDb } from "../../db/index.js";
-import { PlanRepo } from "../PlanRepo.js";
+const getDb = mock.fn((): unknown => undefined);
+mock.module("../../db/index.js", { exports: { getDb } });
+mock.module("@churchapps/apihelper", { exports: { UniqueIdHelper: { shortId: () => "gen_id" } } });
+
+const { PlanRepo } = await import("../PlanRepo.js");
 
 function recordingDb() {
   const calls: { method: string; args: unknown[] }[] = [];
@@ -43,18 +47,18 @@ const evalWhere = (callback: WhereCallback) => {
 
 // Issue #1324: plans of a deleted plan type kept showing under volunteer opportunities.
 describe("PlanRepo.loadSignupPlans", () => {
-  afterEach(() => jest.restoreAllMocks());
+  afterEach(() => mock.restoreAll());
 
   it("left joins planTypes and drops plans whose type no longer exists", async () => {
     const { proxy, calls } = recordingDb();
-    (getDb as jest.Mock).mockReturnValue(proxy);
+    getDb.mock.mockImplementation(() => proxy);
     await new PlanRepo().loadSignupPlans("c1");
 
     const leftJoin = calls.find((c) => c.method === "leftJoin");
-    expect(leftJoin?.args[0]).toBe("planTypes as pt");
-    expect(recordJoin(leftJoin?.args[1] as JoinCallback)).toEqual([["pt.id", "=", "p.planTypeId"], ["pt.churchId", "=", "p.churchId"]]);
+    assert.equal(leftJoin?.args[0], "planTypes as pt");
+    assert.deepEqual(recordJoin(leftJoin?.args[1] as JoinCallback), [["pt.id", "=", "p.planTypeId"], ["pt.churchId", "=", "p.churchId"]]);
 
     const predicates = calls.filter((c) => c.method === "where" && typeof c.args[0] === "function").map((c) => evalWhere(c.args[0] as WhereCallback));
-    expect(predicates).toContainEqual({ or: [{ cmp: ["p.planTypeId", "is", null] }, { cmp: ["pt.id", "is not", null] }] });
+    assertContainsEqual(predicates, { or: [{ cmp: ["p.planTypeId", "is", null] }, { cmp: ["pt.id", "is not", null] }] });
   });
 });

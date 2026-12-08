@@ -1,15 +1,17 @@
 import "reflect-metadata";
-jest.mock("../DoingBaseController", () => ({ DoingBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } }));
-jest.mock("../../helpers/index", () => ({ EventTriggerHelper: {}, ExecutionHelper: {}, RuleEngine: { runScheduled: jest.fn() } }));
-jest.mock("../../../../shared/helpers/index", () => ({ Permissions: {} }));
+import assert from "node:assert/strict";
+import { describe, it, mock } from "node:test";
+mock.module("../DoingBaseController.js", { exports: { DoingBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } } });
+mock.module("../../helpers/index.js", { exports: { EventTriggerHelper: {}, ExecutionHelper: {}, RuleEngine: { runScheduled: mock.fn() } } });
+mock.module("../../../../shared/helpers/index.js", { exports: { Permissions: {} } });
 
-import { WorkflowTriggerController } from "../WorkflowTriggerController.js";
+const { WorkflowTriggerController } = await import("../WorkflowTriggerController.js");
 
 describe("WorkflowTriggerController.keyMatches", () => {
   it("matches only the exact internal key", () => {
-    expect(WorkflowTriggerController.keyMatches("secret", "secret")).toBe(true);
-    expect(WorkflowTriggerController.keyMatches("secreT", "secret")).toBe(false);
-    expect(WorkflowTriggerController.keyMatches("", "secret")).toBe(false);
-    expect(WorkflowTriggerController.keyMatches(undefined, "secret")).toBe(false);
+    assert.equal(WorkflowTriggerController.keyMatches("secret", "secret"), true);
+    assert.equal(WorkflowTriggerController.keyMatches("secreT", "secret"), false);
+    assert.equal(WorkflowTriggerController.keyMatches("", "secret"), false);
+    assert.equal(WorkflowTriggerController.keyMatches(undefined, "secret"), false);
   });
 });
