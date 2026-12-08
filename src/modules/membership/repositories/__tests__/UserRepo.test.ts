@@ -1,13 +1,13 @@
-jest.mock("../../db/index", () => ({ getDb: jest.fn() }));
-jest.mock("@churchapps/apihelper", () => ({ __esModule: true, UniqueIdHelper: { shortId: () => "usr_gen" } }));
-jest.mock("../../helpers/index.js", () => ({
-  __esModule: true,
-  DateHelper: { toMysqlDate: (d: unknown) => d ?? null }
-}));
+import assert from "node:assert/strict";
+import { describe, it, mock } from "node:test";
 
-import { getDb } from "../../db/index.js";
-import { UserRepo } from "../UserRepo.js";
-import { AuthGuidHelper } from "../../helpers/AuthGuidHelper.js";
+const getDb = mock.fn();
+mock.module("../../db/index.js", { exports: { getDb } });
+mock.module("@churchapps/apihelper", { exports: { UniqueIdHelper: { shortId: () => "usr_gen" } } });
+mock.module("../../helpers/index.js", { exports: { DateHelper: { toMysqlDate: (d: unknown) => d ?? null } } });
+
+const { UserRepo } = await import("../UserRepo.js");
+const { AuthGuidHelper } = await import("../../helpers/AuthGuidHelper.js");
 
 type Eb = ((col: string, op: string, val: string) => string) & { or: (arr: string[]) => string[] };
 
@@ -27,18 +27,18 @@ function recordingDb(results: unknown[] = []) {
 describe("UserRepo.loadByAuthGuid", () => {
   it("matches legacy plaintext or the hashed prefix", async () => {
     const { proxy, calls } = recordingDb([]);
-    (getDb as jest.Mock).mockReturnValue(proxy);
+    getDb.mock.mockImplementation(() => proxy);
     const raw = "11111111-1111-4111-8111-111111111111";
     await new UserRepo().loadByAuthGuid(raw);
     const where = calls.find((c) => c.method === "where");
-    expect(where).toBeTruthy();
+    assert.ok(where);
     const ebCalls: { col: string; op: string; val: string }[] = [];
     const eb: Eb = Object.assign(
       (col: string, op: string, val: string) => { ebCalls.push({ col, op, val }); return `${col}${op}${val}`; },
       { or: (arr: string[]) => arr }
     );
     (where.args[0] as (eb: Eb) => unknown)(eb);
-    expect(ebCalls).toEqual([
+    assert.deepEqual(ebCalls, [
       { col: "authGuid", op: "=", val: raw },
       { col: "authGuid", op: "like", val: AuthGuidHelper.hash(raw) + ":%" }
     ]);
@@ -46,19 +46,19 @@ describe("UserRepo.loadByAuthGuid", () => {
 
   it("returns null for an empty guid", async () => {
     const { proxy } = recordingDb([]);
-    (getDb as jest.Mock).mockReturnValue(proxy);
-    expect(await new UserRepo().loadByAuthGuid("")).toBeNull();
+    getDb.mock.mockImplementation(() => proxy);
+    assert.equal(await new UserRepo().loadByAuthGuid(""), null);
   });
 });
 
 describe("UserRepo.consumeAuthGuid", () => {
   it("swaps the guid only while the stored value still matches", async () => {
     const { proxy, calls } = recordingDb([{ numUpdatedRows: BigInt(1) }]);
-    (getDb as jest.Mock).mockReturnValue(proxy);
-    expect(await new UserRepo().consumeAuthGuid("u1", "old", "old:1")).toBe(true);
-    expect(calls.find((c) => c.method === "updateTable")?.args).toEqual(["users"]);
-    expect(calls.find((c) => c.method === "set")?.args).toEqual([{ authGuid: "old:1" }]);
-    expect(calls.filter((c) => c.method === "where").map((c) => c.args)).toEqual([
+    getDb.mock.mockImplementation(() => proxy);
+    assert.equal(await new UserRepo().consumeAuthGuid("u1", "old", "old:1"), true);
+    assert.deepEqual(calls.find((c) => c.method === "updateTable")?.args, ["users"]);
+    assert.deepEqual(calls.find((c) => c.method === "set")?.args, [{ authGuid: "old:1" }]);
+    assert.deepEqual(calls.filter((c) => c.method === "where").map((c) => c.args), [
       ["id", "=", "u1"],
       ["authGuid", "=", "old"]
     ]);
@@ -66,27 +66,27 @@ describe("UserRepo.consumeAuthGuid", () => {
 
   it("reports failure when the race was already lost", async () => {
     const { proxy } = recordingDb([{ numUpdatedRows: BigInt(0) }]);
-    (getDb as jest.Mock).mockReturnValue(proxy);
-    expect(await new UserRepo().consumeAuthGuid("u1", "old", "old:1")).toBe(false);
+    getDb.mock.mockImplementation(() => proxy);
+    assert.equal(await new UserRepo().consumeAuthGuid("u1", "old", "old:1"), false);
   });
 
   it("does not issue a no-op or unguarded update", async () => {
     const { proxy, calls } = recordingDb([{ numUpdatedRows: BigInt(1) }]);
-    (getDb as jest.Mock).mockReturnValue(proxy);
-    expect(await new UserRepo().consumeAuthGuid("u1", "same", "same")).toBe(false);
-    expect(await new UserRepo().consumeAuthGuid("u1", "", "new")).toBe(false);
-    expect(await new UserRepo().consumeAuthGuid("", "old", "new")).toBe(false);
-    expect(calls).toHaveLength(0);
+    getDb.mock.mockImplementation(() => proxy);
+    assert.equal(await new UserRepo().consumeAuthGuid("u1", "same", "same"), false);
+    assert.equal(await new UserRepo().consumeAuthGuid("u1", "", "new"), false);
+    assert.equal(await new UserRepo().consumeAuthGuid("", "old", "new"), false);
+    assert.equal(calls.length, 0);
   });
 });
 
 describe("UserRepo.consumeVerification", () => {
   it("clears the code only while the stored hash still matches", async () => {
     const { proxy, calls } = recordingDb([{ numUpdatedRows: BigInt(1) }]);
-    (getDb as jest.Mock).mockReturnValue(proxy);
-    expect(await new UserRepo().consumeVerification("u1", "login:hash")).toBe(true);
-    expect(calls.find((c) => c.method === "set")?.args).toEqual([{ verificationCode: null, verificationExpires: null, verificationAttempts: 0 }]);
-    expect(calls.filter((c) => c.method === "where").map((c) => c.args)).toEqual([
+    getDb.mock.mockImplementation(() => proxy);
+    assert.equal(await new UserRepo().consumeVerification("u1", "login:hash"), true);
+    assert.deepEqual(calls.find((c) => c.method === "set")?.args, [{ verificationCode: null, verificationExpires: null, verificationAttempts: 0 }]);
+    assert.deepEqual(calls.filter((c) => c.method === "where").map((c) => c.args), [
       ["id", "=", "u1"],
       ["verificationCode", "=", "login:hash"]
     ]);
@@ -94,14 +94,14 @@ describe("UserRepo.consumeVerification", () => {
 
   it("reports failure when another request already used the code", async () => {
     const { proxy } = recordingDb([{ numUpdatedRows: BigInt(0) }]);
-    (getDb as jest.Mock).mockReturnValue(proxy);
-    expect(await new UserRepo().consumeVerification("u1", "login:hash")).toBe(false);
+    getDb.mock.mockImplementation(() => proxy);
+    assert.equal(await new UserRepo().consumeVerification("u1", "login:hash"), false);
   });
 
   it("does not issue an unguarded update", async () => {
     const { proxy, calls } = recordingDb([]);
-    (getDb as jest.Mock).mockReturnValue(proxy);
-    expect(await new UserRepo().consumeVerification("u1", "")).toBe(false);
-    expect(calls).toHaveLength(0);
+    getDb.mock.mockImplementation(() => proxy);
+    assert.equal(await new UserRepo().consumeVerification("u1", ""), false);
+    assert.equal(calls.length, 0);
   });
 });

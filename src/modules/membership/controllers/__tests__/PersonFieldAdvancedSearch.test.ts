@@ -1,9 +1,21 @@
 import "reflect-metadata";
-const filterByFieldConditions = jest.fn(async (_c: string, data: unknown[]) => data);
-jest.mock("../MembershipBaseController", () => ({ MembershipBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } }));
-jest.mock("../../helpers/index", () => {
-  const actual = jest.requireActual("../../helpers/ListRuleHelper");
-  return {
+import assert from "node:assert/strict";
+import { beforeEach, describe, it, mock } from "node:test";
+import type express from "express";
+
+const filterByFieldConditions = mock.fn(async (_c: string, data: unknown[]) => data);
+mock.module("../MembershipBaseController.js", { exports: { MembershipBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } } });
+mock.module("../../../../shared/helpers/TransactionalEmailHelper.js", { exports: { TransactionalEmailHelper: {} } });
+mock.module("../../models/requests.js", { exports: {} });
+mock.module("../../../../shared/webhooks/index.js", { exports: { WebhookDispatcher: { emit: mock.fn() } } });
+mock.module("../../db/index.js", { exports: { getDb: mock.fn() } });
+mock.module("../../../../shared/modules/index.js", { exports: { getAttendanceModuleGateway: mock.fn(), getGivingModuleGateway: mock.fn() } });
+mock.module("../../helpers/PersonConditionHelper.js", { exports: { PersonConditionHelper: { applyOne: mock.fn(), usesThisMonth: () => false } } });
+mock.module("@churchapps/apihelper", { exports: { ArrayHelper: { getIds: (): string[] => [], getUnique: (a: unknown[]) => a }, FileStorageHelper: { store: mock.fn() } } });
+// jest.requireActual: the real ListRuleHelper, loaded after the mocks it depends on.
+const actual = await import("../../helpers/ListRuleHelper.js");
+mock.module("../../helpers/index.js", {
+  exports: {
     PersonConditionHelper: { apply: (data: unknown[]) => data, usesThisMonth: () => false },
     ListRuleHelper: { filterByFieldConditions, hiddenFields: actual.ListRuleHelper.hiddenFields.bind(actual.ListRuleHelper) },
     Permissions: { people: { edit: "peopleEdit", view: "peopleView" } },
@@ -15,18 +27,10 @@ jest.mock("../../helpers/index", () => {
     PublicPersonRateLimiter: {},
     PublicEmailThrottle: {},
     PublicChurchContext: {}
-  };
+  }
 });
-jest.mock("../../../../shared/helpers/TransactionalEmailHelper.js", () => ({ TransactionalEmailHelper: {} }));
-jest.mock("../../models/requests", () => ({}));
-jest.mock("../../../../shared/webhooks/index", () => ({ WebhookDispatcher: { emit: jest.fn() } }));
-jest.mock("../../db/index", () => ({ getDb: jest.fn() }));
-jest.mock("../../../../shared/modules/index", () => ({ getAttendanceModuleGateway: jest.fn(), getGivingModuleGateway: jest.fn() }));
-jest.mock("../../helpers/PersonConditionHelper", () => ({ PersonConditionHelper: { applyOne: jest.fn(), usesThisMonth: () => false } }));
-jest.mock("@churchapps/apihelper", () => ({ ArrayHelper: { getIds: (): string[] => [], getUnique: (a: unknown[]) => a }, FileStorageHelper: { store: jest.fn() } }));
 
-import type express from "express";
-import { PersonController } from "../PersonController.js";
+const { PersonController } = await import("../PersonController.js");
 
 interface JsonOut { obj: unknown; status: number }
 const res = {} as express.Response;
@@ -44,9 +48,9 @@ function setup(perms: string[], directory = false) {
     checkAccess: (p: string | { apiName?: string; contentType: string; action: string }) => typeof p === "string" ? perms.includes(p) : perms.includes(`${p.apiName ? p.apiName + "_" : ""}${p.contentType}__${p.action}`)
   };
   const repos = {
-    person: { loadAll: jest.fn(async () => [{ id: "p1" }]), convertAllToModelWithPermissions: (_c: string, arr: unknown[]) => arr },
+    person: { loadAll: mock.fn(async () => [{ id: "p1" }]), convertAllToModelWithPermissions: (_c: string, arr: unknown[]) => arr },
     customField: {
-      loadByIds: jest.fn(async (_c: string, ids: string[]) => FIELDS.filter((f) => ids.includes(f.id))),
+      loadByIds: mock.fn(async (_c: string, ids: string[]) => FIELDS.filter((f) => ids.includes(f.id))),
       convertAllToModel: (rows: typeof FIELDS) => rows.map((r) => ({ ...r, config: r.configJson ? JSON.parse(r.configJson) : null }))
     }
   };
@@ -61,24 +65,24 @@ function setup(perms: string[], directory = false) {
   return controller;
 }
 
-const search = (c: PersonController, field: string) => c.advancedSearch({ body: [{ field, operator: "equals", value: "x" }] } as express.Request, res);
+const search = (c: InstanceType<typeof PersonController>, field: string) => c.advancedSearch({ body: [{ field, operator: "equals", value: "x" }] } as express.Request, res);
 
 describe("advancedSearch on custom person fields", () => {
-  beforeEach(() => filterByFieldConditions.mockClear());
+  beforeEach(() => filterByFieldConditions.mock.resetCalls());
 
   it("needs People View, not just directory access", async () => {
-    expect(((await search(setup([], true), "personField_shirt")) as JsonOut).status).toBe(403);
-    expect(filterByFieldConditions).not.toHaveBeenCalled();
+    assert.equal(((await search(setup([], true), "personField_shirt")) as JsonOut).status, 403);
+    assert.equal(filterByFieldConditions.mock.callCount(), 0);
   });
 
   it("needs the field's own view permission", async () => {
-    expect(((await search(setup(["peopleView"]), "personField_bg")) as JsonOut).status).toBe(403);
-    expect(filterByFieldConditions).not.toHaveBeenCalled();
-    expect(await search(setup(["peopleView", "People__View Confidential Notes"]), "personField_bg")).toEqual([{ id: "p1" }]);
-    expect(await search(setup(["peopleView"]), "personField_shirt")).toEqual([{ id: "p1" }]);
+    assert.equal(((await search(setup(["peopleView"]), "personField_bg")) as JsonOut).status, 403);
+    assert.equal(filterByFieldConditions.mock.callCount(), 0);
+    assert.deepEqual(await search(setup(["peopleView", "People__View Confidential Notes"]), "personField_bg"), [{ id: "p1" }]);
+    assert.deepEqual(await search(setup(["peopleView"]), "personField_shirt"), [{ id: "p1" }]);
   });
 
   it("leaves directory searches on standard fields alone", async () => {
-    expect(await search(setup([], true), "membershipStatus")).toEqual([{ id: "p1" }]);
+    assert.deepEqual(await search(setup([], true), "membershipStatus"), [{ id: "p1" }]);
   });
 });

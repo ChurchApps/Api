@@ -1,21 +1,27 @@
 import "reflect-metadata";
-jest.mock("../../../../shared/infrastructure/index.js", () => ({ BaseController: class { constructor(_m: string) {} } }));
-jest.mock("../../helpers/index", () => ({
-  Permissions: { forms: { admin: "formsAdmin", edit: "formsEdit" }, people: { view: "peopleView", edit: "peopleEdit" } },
-  LoginRateLimiter: { getClientIp: () => "1.1.1.1" },
-  PublicPersonRateLimiter: { allow: jest.fn(async () => true) }
-}));
-jest.mock("../../models/index", () => ({}));
-jest.mock("../../../../shared/webhooks/index", () => ({ WebhookDispatcher: { emit: jest.fn() } }));
-
-import { MembershipBaseController } from "../MembershipBaseController.js";
-import { MemberPermissionController } from "../MemberPermissionController.js";
-import { HouseholdController } from "../HouseholdController.js";
-import { ClientErrorController } from "../ClientErrorController.js";
-import { PublicPersonRateLimiter } from "../../helpers/index.js";
+import assert from "node:assert/strict";
+import { describe, it, mock } from "node:test";
 import type express from "express";
 import type { AuthenticatedUser } from "@churchapps/apihelper";
-import { ClientError, Household, MemberPermission } from "../../models/index.js";
+import { callArgs } from "../../../../__tests__/assertHelpers.js";
+import type { ClientError, Household, MemberPermission } from "../../models/index.js";
+
+const allow = mock.fn(async () => true);
+mock.module("../../../../shared/infrastructure/index.js", { exports: { BaseController: class { constructor(_m: string) {} } } });
+mock.module("../../helpers/index.js", {
+  exports: {
+    Permissions: { forms: { admin: "formsAdmin", edit: "formsEdit" }, people: { view: "peopleView", edit: "peopleEdit" } },
+    LoginRateLimiter: { getClientIp: () => "1.1.1.1" },
+    PublicPersonRateLimiter: { allow }
+  }
+});
+mock.module("../../models/index.js", { exports: {} });
+mock.module("../../../../shared/webhooks/index.js", { exports: { WebhookDispatcher: { emit: mock.fn() } } });
+
+const { MembershipBaseController } = await import("../MembershipBaseController.js");
+const { MemberPermissionController } = await import("../MemberPermissionController.js");
+const { HouseholdController } = await import("../HouseholdController.js");
+const { ClientErrorController } = await import("../ClientErrorController.js");
 
 interface FakeUser {
   id: string;
@@ -47,8 +53,8 @@ describe("formAccess church scoping", () => {
   function base(formInChurch: boolean, memberRow: Partial<MemberPermission> = null) {
     const repos = {
       form: {
-        load: jest.fn(async () => (formInChurch ? { id: "f1", churchId: "c1" } : null)),
-        loadWithMemberPermissions: jest.fn(async () => memberRow)
+        load: mock.fn(async () => (formInChurch ? { id: "f1", churchId: "c1" } : null)),
+        loadWithMemberPermissions: mock.fn(async () => memberRow)
       }
     };
     const controller = new MembershipBaseController();
@@ -58,57 +64,58 @@ describe("formAccess church scoping", () => {
 
   it("denies a forms.admin for a form in another church", async () => {
     const { controller } = base(false);
-    expect(await controller.formAccess(auFor(["formsAdmin"]) as AuthenticatedUser, "f1")).toBe(false);
+    assert.equal(await controller.formAccess(auFor(["formsAdmin"]) as AuthenticatedUser, "f1"), false);
   });
 
   it("denies a forms.edit for a form in another church", async () => {
     const { controller } = base(false);
-    expect(await controller.formAccess(auFor(["formsEdit"]) as AuthenticatedUser, "f1")).toBe(false);
+    assert.equal(await controller.formAccess(auFor(["formsEdit"]) as AuthenticatedUser, "f1"), false);
   });
 
   it("allows a forms.admin for a form in their church", async () => {
     const { controller } = base(true);
-    expect(await controller.formAccess(auFor(["formsAdmin"]) as AuthenticatedUser, "f1")).toBe(true);
+    assert.equal(await controller.formAccess(auFor(["formsAdmin"]) as AuthenticatedUser, "f1"), true);
   });
 
   it("still honours per-member form permissions", async () => {
     const { controller } = base(true, { contentType: "form", action: "view" });
-    expect(await controller.formAccess(auFor([]) as AuthenticatedUser, "f1", "view")).toBe(true);
-    expect(await controller.formAccess(auFor([]) as AuthenticatedUser, "f1")).toBe(false);
+    assert.equal(await controller.formAccess(auFor([]) as AuthenticatedUser, "f1", "view"), true);
+    assert.equal(await controller.formAccess(auFor([]) as AuthenticatedUser, "f1"), false);
   });
 });
 
 describe("MemberPermissionController id handling", () => {
   it("checks access against the permission's form, not the permission id", async () => {
-    const repos = { memberPermission: { load: jest.fn(async () => ({ id: "mp1", contentId: "f1" })), convertToModel: (_c: string, r: MemberPermission) => r } };
+    const repos = { memberPermission: { load: mock.fn(async () => ({ id: "mp1", contentId: "f1" })), convertToModel: (_c: string, r: MemberPermission) => r } };
     const controller = wire(new MemberPermissionController(), repos, auFor([]));
-    const formAccess = jest.fn(async () => true);
+    const formAccess = mock.fn(async () => true);
     Object.assign(controller, { formAccess });
     await controller.get("mp1", req, res);
-    expect(formAccess).toHaveBeenCalledWith(expect.anything(), "f1", "view");
+    // expect.anything(): any value but null/undefined.
+    assert.ok(callArgs(formAccess).some((a) => a.length === 3 && a[0] != null && a[1] === "f1" && a[2] === "view"));
   });
 
   it("does not let a plain member list another person's form permissions", async () => {
-    const repos = { memberPermission: { loadFormsByPerson: jest.fn(async (): Promise<MemberPermission[]> => []), convertAllToModel: (_c: string, r: MemberPermission[]) => r } };
+    const repos = { memberPermission: { loadFormsByPerson: mock.fn(async (): Promise<MemberPermission[]> => []), convertAllToModel: (_c: string, r: MemberPermission[]) => r } };
     const controller = wire(new MemberPermissionController(), repos, auFor([]));
     const result = (await controller.getByMember("p2", req, res)) as JsonOut;
-    expect(result.status).toBe(401);
-    expect(repos.memberPermission.loadFormsByPerson).not.toHaveBeenCalled();
+    assert.equal(result.status, 401);
+    assert.equal(repos.memberPermission.loadFormsByPerson.mock.callCount(), 0);
   });
 
   it("lets a member list their own form permissions", async () => {
-    const repos = { memberPermission: { loadFormsByPerson: jest.fn(async (): Promise<MemberPermission[]> => []), convertAllToModel: (_c: string, r: MemberPermission[]) => r } };
+    const repos = { memberPermission: { loadFormsByPerson: mock.fn(async (): Promise<MemberPermission[]> => []), convertAllToModel: (_c: string, r: MemberPermission[]) => r } };
     const controller = wire(new MemberPermissionController(), repos, auFor([]));
     await controller.getByMember("p1", req, res);
-    expect(repos.memberPermission.loadFormsByPerson).toHaveBeenCalled();
+    assert.ok(repos.memberPermission.loadFormsByPerson.mock.callCount() > 0);
   });
 });
 
 describe("HouseholdController read permissions", () => {
   function households(perms: string[], selfHouseholdId = "h1") {
     const repos = {
-      household: { load: jest.fn(async () => ({ id: "h9" })), loadAll: jest.fn(async (): Promise<Household[]> => []), convertToModel: (_c: string, r: Household) => r, convertAllToModel: (_c: string, r: Household[]) => r },
-      person: { load: jest.fn(async () => ({ id: "p1", householdId: selfHouseholdId })) }
+      household: { load: mock.fn(async () => ({ id: "h9" })), loadAll: mock.fn(async (): Promise<Household[]> => []), convertToModel: (_c: string, r: Household) => r, convertAllToModel: (_c: string, r: Household[]) => r },
+      person: { load: mock.fn(async () => ({ id: "p1", householdId: selfHouseholdId })) }
     };
     return { controller: wire(new HouseholdController(), repos, auFor(perms)), repos };
   }
@@ -116,47 +123,47 @@ describe("HouseholdController read permissions", () => {
   it("blocks a plain member from listing every household", async () => {
     const { controller, repos } = households([]);
     const result = (await controller.getAll(req, res)) as JsonOut;
-    expect(result.status).toBe(401);
-    expect(repos.household.loadAll).not.toHaveBeenCalled();
+    assert.equal(result.status, 401);
+    assert.equal(repos.household.loadAll.mock.callCount(), 0);
   });
 
   it("blocks a plain member from reading someone else's household", async () => {
     const { controller, repos } = households([]);
     const result = (await controller.get("h9", req, res)) as JsonOut;
-    expect(result.status).toBe(401);
-    expect(repos.household.load).not.toHaveBeenCalled();
+    assert.equal(result.status, 401);
+    assert.equal(repos.household.load.mock.callCount(), 0);
   });
 
   it("lets a member read their own household", async () => {
     const { controller, repos } = households([], "h9");
     await controller.get("h9", req, res);
-    expect(repos.household.load).toHaveBeenCalled();
+    assert.ok(repos.household.load.mock.callCount() > 0);
   });
 
   it("lets people.view staff read any household", async () => {
     const { controller, repos } = households(["peopleView"]);
     await controller.get("h9", req, res);
-    expect(repos.household.load).toHaveBeenCalled();
+    assert.ok(repos.household.load.mock.callCount() > 0);
   });
 });
 
 describe("ClientErrorController anonymous writes", () => {
   function clientErrors(au: FakeUser) {
-    const repos = { clientError: { save: jest.fn(async (e: ClientError) => e), convertAllToModel: (_c: string, r: ClientError[]) => r } };
+    const repos = { clientError: { save: mock.fn(async (e: ClientError) => e), convertAllToModel: (_c: string, r: ClientError[]) => r } };
     return { controller: wire(new ClientErrorController(), repos, au), repos };
   }
 
   it("rate-limits anonymous callers", async () => {
-    (PublicPersonRateLimiter.allow as jest.Mock).mockResolvedValueOnce(false);
+    allow.mock.mockImplementationOnce(async () => false);
     const { controller, repos } = clientErrors({ id: "", churchId: "" });
     const result = (await controller.save({ body: [{ message: "x" }], headers: {} } as express.Request, res)) as JsonOut;
-    expect(result.status).toBe(429);
-    expect(repos.clientError.save).not.toHaveBeenCalled();
+    assert.equal(result.status, 429);
+    assert.equal(repos.clientError.save.mock.callCount(), 0);
   });
 
   it("caps the batch size", async () => {
     const { controller, repos } = clientErrors({ id: "u1", churchId: "c1" });
     await controller.save({ body: Array.from({ length: 50 }, () => ({ message: "x" })), headers: {} } as express.Request, res);
-    expect(repos.clientError.save).toHaveBeenCalledTimes(20);
+    assert.equal(repos.clientError.save.mock.callCount(), 20);
   });
 });

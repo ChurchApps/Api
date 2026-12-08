@@ -1,9 +1,12 @@
 import "reflect-metadata";
-jest.mock("../../db/index", () => ({ getDb: jest.fn() }));
-jest.mock("@churchapps/apihelper", () => ({ __esModule: true, UniqueIdHelper: { shortId: () => "dom_gen" } }));
+import assert from "node:assert/strict";
+import { afterEach, describe, it, mock } from "node:test";
 
-import { getDb } from "../../db/index.js";
-import { DomainRepo } from "../DomainRepo.js";
+const getDb = mock.fn();
+mock.module("../../db/index.js", { exports: { getDb } });
+mock.module("@churchapps/apihelper", { exports: { UniqueIdHelper: { shortId: () => "dom_gen" } } });
+
+const { DomainRepo } = await import("../DomainRepo.js");
 
 interface Call {
   method: string;
@@ -27,86 +30,89 @@ const firstArg = (calls: Call[], method: string) => calls.find((c) => c.method =
 const whereCalls = (calls: Call[]) => calls.filter((c) => c.method === "where");
 
 describe("DomainRepo siteId persistence", () => {
-  afterEach(() => jest.restoreAllMocks());
+  // jest.restoreAllMocks() (Jest 29): getDb is the only mock, so reset it.
+  afterEach(() => { getDb.mock.mockImplementation(() => undefined); getDb.mock.resetCalls(); });
 
   it("create defaults siteId to '' when absent", async () => {
     const { proxy, calls } = recordingDb();
-    (getDb as jest.Mock).mockReturnValue(proxy);
+    getDb.mock.mockImplementation(() => proxy);
     await new DomainRepo().save({ churchId: "c1", domainName: "x.com" });
-    expect(firstArg(calls, "values").siteId).toBe("");
+    assert.equal(firstArg(calls, "values").siteId, "");
   });
 
   it("update writes the provided siteId", async () => {
     const { proxy, calls } = recordingDb();
-    (getDb as jest.Mock).mockReturnValue(proxy);
+    getDb.mock.mockImplementation(() => proxy);
     await new DomainRepo().save({ id: "d1", churchId: "c1", domainName: "x.com", siteId: "s1" });
-    expect(firstArg(calls, "set").siteId).toBe("s1");
+    assert.equal(firstArg(calls, "set").siteId, "s1");
   });
 
   it("clearSiteId sets siteId='' scoped by churchId + siteId", async () => {
     const { proxy, calls } = recordingDb();
-    (getDb as jest.Mock).mockReturnValue(proxy);
+    getDb.mock.mockImplementation(() => proxy);
     await new DomainRepo().clearSiteId("c1", "s1");
-    expect(firstArg(calls, "updateTable")).toBe("domains");
-    expect(firstArg(calls, "set")).toEqual({ siteId: "" });
+    assert.equal(firstArg(calls, "updateTable"), "domains");
+    assert.deepEqual(firstArg(calls, "set"), { siteId: "" });
     const wheres = whereCalls(calls);
-    expect(wheres.some((c) => c.args[0] === "churchId" && c.args[2] === "c1")).toBe(true);
-    expect(wheres.some((c) => c.args[0] === "siteId" && c.args[2] === "s1")).toBe(true);
+    assert.equal(wheres.some((c) => c.args[0] === "churchId" && c.args[2] === "c1"), true);
+    assert.equal(wheres.some((c) => c.args[0] === "siteId" && c.args[2] === "s1"), true);
   });
 });
 
 describe("DomainRepo.loadPairs", () => {
-  afterEach(() => jest.restoreAllMocks());
+  // jest.restoreAllMocks() (Jest 29): getDb is the only mock, so reset it.
+  afterEach(() => { getDb.mock.mockImplementation(() => undefined); getDb.mock.resetCalls(); });
 
   it("joins sites and dials via COALESCE(NULLIF(s.subDomain, ...))", async () => {
     const { proxy, calls } = recordingDb({ execute: [] });
-    (getDb as jest.Mock).mockReturnValue(proxy);
+    getDb.mock.mockImplementation(() => proxy);
     await new DomainRepo().loadPairs();
-    expect(calls.some((c) => c.method === "leftJoin" && c.args[0] === "sites as s")).toBe(true);
+    assert.equal(calls.some((c) => c.method === "leftJoin" && c.args[0] === "sites as s"), true);
     const selectCall = calls.find((c) => c.method === "select");
     const serialized = (selectCall!.args[0] as Array<{ toOperationNode?: () => unknown }>)
       .filter((a) => a && typeof a === "object" && typeof a.toOperationNode === "function")
       .map((a) => JSON.stringify(a.toOperationNode()))
       .join(" ");
-    expect(serialized).toContain("COALESCE");
+    assert.ok(serialized.includes("COALESCE"));
   });
 
   it("excludes www.*, empty, and space-containing domainName rows", async () => {
     const { proxy, calls } = recordingDb({ execute: [] });
-    (getDb as jest.Mock).mockReturnValue(proxy);
+    getDb.mock.mockImplementation(() => proxy);
     await new DomainRepo().loadPairs();
     const wheres = calls.filter((c) => c.method === "where");
-    expect(wheres.some((c) => c.args[0] === "d.domainName" && c.args[1] === "not like" && c.args[2] === "%www.%")).toBe(true);
-    expect(wheres.some((c) => c.args[0] === "d.domainName" && c.args[1] === "<>" && c.args[2] === "")).toBe(true);
-    expect(wheres.some((c) => c.args[0] === "d.domainName" && c.args[1] === "not like" && c.args[2] === "% %")).toBe(true);
+    assert.equal(wheres.some((c) => c.args[0] === "d.domainName" && c.args[1] === "not like" && c.args[2] === "%www.%"), true);
+    assert.equal(wheres.some((c) => c.args[0] === "d.domainName" && c.args[1] === "<>" && c.args[2] === ""), true);
+    assert.equal(wheres.some((c) => c.args[0] === "d.domainName" && c.args[1] === "not like" && c.args[2] === "% %"), true);
   });
 });
 
 describe("DomainRepo.loadByName", () => {
-  afterEach(() => jest.restoreAllMocks());
+  // jest.restoreAllMocks() (Jest 29): getDb is the only mock, so reset it.
+  afterEach(() => { getDb.mock.mockImplementation(() => undefined); getDb.mock.resetCalls(); });
 
   it("lowercases the input and returns an exact hit, joining sites", async () => {
     const { proxy, calls } = recordingDb({ takeFirstQueue: [{ id: "d1", domainName: "x.com" }] });
-    (getDb as jest.Mock).mockReturnValue(proxy);
+    getDb.mock.mockImplementation(() => proxy);
     const row = await new DomainRepo().loadByName("X.com");
-    expect(row).toEqual({ id: "d1", domainName: "x.com" });
-    expect(calls.some((c) => c.method === "leftJoin" && c.args[0] === "sites as s")).toBe(true);
-    expect(whereCalls(calls).some((c) => c.args[0] === "d.domainName" && c.args[2] === "x.com")).toBe(true);
+    assert.deepEqual(row, { id: "d1", domainName: "x.com" });
+    assert.equal(calls.some((c) => c.method === "leftJoin" && c.args[0] === "sites as s"), true);
+    assert.equal(whereCalls(calls).some((c) => c.args[0] === "d.domainName" && c.args[2] === "x.com"), true);
   });
 
   it("retries once with the bare domain when a www.* lookup misses", async () => {
     const { proxy, calls } = recordingDb({ takeFirstQueue: [undefined, { id: "d1", domainName: "x.com" }] });
-    (getDb as jest.Mock).mockReturnValue(proxy);
+    getDb.mock.mockImplementation(() => proxy);
     const row = await new DomainRepo().loadByName("www.X.com");
-    expect(row).toEqual({ id: "d1", domainName: "x.com" });
+    assert.deepEqual(row, { id: "d1", domainName: "x.com" });
     const domWheres = whereCalls(calls).filter((c) => c.args[0] === "d.domainName");
-    expect(domWheres.some((c) => c.args[2] === "www.x.com")).toBe(true);
-    expect(domWheres.some((c) => c.args[2] === "x.com")).toBe(true);
+    assert.equal(domWheres.some((c) => c.args[2] === "www.x.com"), true);
+    assert.equal(domWheres.some((c) => c.args[2] === "x.com"), true);
   });
 
   it("returns null when both the exact and bare lookups miss", async () => {
     const { proxy } = recordingDb({ takeFirstQueue: [undefined, undefined] });
-    (getDb as jest.Mock).mockReturnValue(proxy);
-    expect(await new DomainRepo().loadByName("www.gone.com")).toBeNull();
+    getDb.mock.mockImplementation(() => proxy);
+    assert.equal(await new DomainRepo().loadByName("www.gone.com"), null);
   });
 });

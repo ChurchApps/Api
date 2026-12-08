@@ -1,9 +1,12 @@
 import "reflect-metadata";
-jest.mock("../../db/index", () => ({ getDb: jest.fn() }));
-jest.mock("@churchapps/apihelper", () => ({ __esModule: true, UniqueIdHelper: { shortId: () => "site_gen" } }));
+import assert from "node:assert/strict";
+import { afterEach, describe, it, mock } from "node:test";
 
-import { getDb } from "../../db/index.js";
-import { SiteRepo } from "../SiteRepo.js";
+const getDb = mock.fn((): unknown => undefined);
+mock.module("../../db/index.js", { exports: { getDb } });
+mock.module("@churchapps/apihelper", { exports: { UniqueIdHelper: { shortId: () => "site_gen" } } });
+
+const { SiteRepo } = await import("../SiteRepo.js");
 
 interface Call {
   method: string;
@@ -26,32 +29,32 @@ const firstArg = (calls: Call[], method: string) => calls.find((c) => c.method =
 const whereCalls = (calls: Call[]) => calls.filter((c) => c.method === "where");
 
 describe("SiteRepo persistence", () => {
-  afterEach(() => jest.restoreAllMocks());
+  afterEach(() => mock.restoreAll());
 
   it("create writes id/churchId/name/subDomain with a generated id", async () => {
     const { proxy, calls } = recordingDb();
-    (getDb as jest.Mock).mockReturnValue(proxy);
+    getDb.mock.mockImplementation(() => (proxy));
     await new SiteRepo().save({ churchId: "c1", name: "Main", subDomain: "main" });
-    expect(firstArg(calls, "insertInto")).toBe("sites");
-    expect(firstArg(calls, "values")).toEqual({ id: "site_gen", churchId: "c1", name: "Main", subDomain: "main" });
+    assert.equal(firstArg(calls, "insertInto"), "sites");
+    assert.deepEqual(firstArg(calls, "values"), { id: "site_gen", churchId: "c1", name: "Main", subDomain: "main" });
   });
 
   it("delete is scoped by id and churchId", async () => {
     const { proxy, calls } = recordingDb();
-    (getDb as jest.Mock).mockReturnValue(proxy);
+    getDb.mock.mockImplementation(() => (proxy));
     await new SiteRepo().delete("c1", "s1");
-    expect(firstArg(calls, "deleteFrom")).toBe("sites");
+    assert.equal(firstArg(calls, "deleteFrom"), "sites");
     const wheres = whereCalls(calls);
-    expect(wheres.some((c) => c.args[0] === "id" && c.args[2] === "s1")).toBe(true);
-    expect(wheres.some((c) => c.args[0] === "churchId" && c.args[2] === "c1")).toBe(true);
+    assert.equal(wheres.some((c) => c.args[0] === "id" && c.args[2] === "s1"), true);
+    assert.equal(wheres.some((c) => c.args[0] === "churchId" && c.args[2] === "c1"), true);
   });
 
   it("loadBySubDomain queries the global namespace with no churchId filter", async () => {
     const { proxy, calls } = recordingDb({ executeTakeFirst: null });
-    (getDb as jest.Mock).mockReturnValue(proxy);
+    getDb.mock.mockImplementation(() => (proxy));
     await new SiteRepo().loadBySubDomain("main");
     const wheres = whereCalls(calls);
-    expect(wheres.some((c) => c.args[0] === "subDomain" && c.args[2] === "main")).toBe(true);
-    expect(wheres.some((c) => c.args[0] === "churchId")).toBe(false);
+    assert.equal(wheres.some((c) => c.args[0] === "subDomain" && c.args[2] === "main"), true);
+    assert.equal(wheres.some((c) => c.args[0] === "churchId"), false);
   });
 });

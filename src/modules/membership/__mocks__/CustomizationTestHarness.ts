@@ -1,6 +1,7 @@
 // Builds a membership controller wired to the real custom-field / customization repos (over
 // InMemoryMembershipDb, which the test mocks getDb() to return) and a fake signed-in user.
-// Tests must also jest.mock MembershipBaseController, @churchapps/apihelper and ../db/index.
+// Tests must also mock.module MembershipBaseController, @churchapps/apihelper and ../db/index, then load this file with await import().
+import { mock } from "node:test";
 import type express from "express";
 import { CustomFieldRepo } from "../repositories/CustomFieldRepo.js";
 import { CustomFieldValueRepo } from "../repositories/CustomFieldValueRepo.js";
@@ -40,8 +41,8 @@ export function testRepos() {
     churchCustomization: new ChurchCustomizationRepo(),
     personField: new PersonFieldRepo(),
     personFieldValue: new PersonFieldValueRepo(),
-    webhook: { loadActiveByChurch: jest.fn(async (): Promise<{ id: string; name: string; url: string }[]> => []) },
-    person: { load: jest.fn(async (churchId: string, id: string): Promise<{ id: string; churchId: string } | null> => (churchId === CHURCH_ID && id !== "missing" ? { id, churchId } : null)) }
+    webhook: { loadActiveByChurch: mock.fn(async (): Promise<{ id: string; name: string; url: string }[]> => []) },
+    person: { load: mock.fn(async (churchId: string, id: string): Promise<{ id: string; churchId: string } | null> => (churchId === CHURCH_ID && id !== "missing" ? { id, churchId } : null)) }
   };
 }
 

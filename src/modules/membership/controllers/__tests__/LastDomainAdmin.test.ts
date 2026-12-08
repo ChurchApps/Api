@@ -1,11 +1,14 @@
 import "reflect-metadata";
-jest.mock("../MembershipBaseController", () => ({ MembershipBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } }));
-jest.mock("../../helpers/index", () => ({ Permissions: { roles: { view: "rView", edit: "rEdit" }, server: { admin: "admin" } } }));
+import assert from "node:assert/strict";
+import { describe, it, mock } from "node:test";
+import type express from "express";
+import { assertCalledWith } from "../../../../__tests__/assertHelpers.js";
+import type { MembershipBaseController } from "../MembershipBaseController.js";
+mock.module("../MembershipBaseController.js", { exports: { MembershipBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } } });
+mock.module("../../helpers/index.js", { exports: { Permissions: { roles: { view: "rView", edit: "rEdit" }, server: { admin: "admin" } } } });
 
-import express from "express";
-import { MembershipBaseController } from "../MembershipBaseController.js";
-import { RoleController } from "../RoleController.js";
-import { RoleMemberController } from "../RoleMemberController.js";
+const { RoleController } = await import("../RoleController.js");
+const { RoleMemberController } = await import("../RoleMemberController.js");
 
 type JsonResult = { obj: unknown; status: number };
 
@@ -24,14 +27,14 @@ function wire<T extends MembershipBaseController>(controller: T, repos: Record<s
 
 function roleRepos(roleName: string, sole: boolean) {
   return {
-    role: { loadById: jest.fn(async () => ({ id: "r1", churchId: "c1", name: roleName })), delete: jest.fn() },
-    rolePermission: { deleteForRole: jest.fn() },
+    role: { loadById: mock.fn(async () => ({ id: "r1", churchId: "c1", name: roleName })), delete: mock.fn() },
+    rolePermission: { deleteForRole: mock.fn() },
     roleMember: {
-      loadById: jest.fn(async () => ({ id: "rm1", churchId: "c1", roleId: "r1", userId: "u1" })),
-      isSoleDomainAdmin: jest.fn(async () => sole),
-      delete: jest.fn(),
-      deleteSelf: jest.fn(),
-      deleteForRole: jest.fn()
+      loadById: mock.fn(async () => ({ id: "rm1", churchId: "c1", roleId: "r1", userId: "u1" })),
+      isSoleDomainAdmin: mock.fn(async () => sole),
+      delete: mock.fn(),
+      deleteSelf: mock.fn(),
+      deleteForRole: mock.fn()
     }
   };
 }
@@ -40,37 +43,37 @@ describe("Removing the last Domain Admin", () => {
   it("refuses to delete the only Domain Admins membership", async () => {
     const repos = roleRepos("Domain Admins", true);
     const result = (await wire(new RoleMemberController(), repos).delete("rm1", req, res)) as JsonResult;
-    expect(result.status).toBe(400);
-    expect(repos.roleMember.delete).not.toHaveBeenCalled();
+    assert.equal(result.status, 400);
+    assert.equal(repos.roleMember.delete.mock.callCount(), 0);
   });
 
   it("still deletes a Domain Admins membership when another admin remains", async () => {
     const repos = roleRepos("Domain Admins", false);
     const result = (await wire(new RoleMemberController(), repos).delete("rm1", req, res)) as JsonResult;
-    expect(result.status).toBe(200);
-    expect(repos.roleMember.delete).toHaveBeenCalledWith("rm1", "c1");
+    assert.equal(result.status, 200);
+    assertCalledWith(repos.roleMember.delete, "rm1", "c1");
   });
 
   it("still deletes a membership in another role", async () => {
     const repos = roleRepos("Volunteers", true);
     const result = (await wire(new RoleMemberController(), repos).delete("rm1", req, res)) as JsonResult;
-    expect(result.status).toBe(200);
-    expect(repos.roleMember.delete).toHaveBeenCalled();
+    assert.equal(result.status, 200);
+    assert.ok(repos.roleMember.delete.mock.callCount() > 0);
   });
 
   it("refuses to let the only Domain Admin leave the church", async () => {
     const repos = roleRepos("Domain Admins", true);
     const result = (await wire(new RoleMemberController(), repos).deleteSelf("c1", "u1", req, res)) as JsonResult;
-    expect(result.status).toBe(400);
-    expect(repos.roleMember.isSoleDomainAdmin).toHaveBeenCalledWith("c1", "u1");
-    expect(repos.roleMember.deleteSelf).not.toHaveBeenCalled();
+    assert.equal(result.status, 400);
+    assertCalledWith(repos.roleMember.isSoleDomainAdmin, "c1", "u1");
+    assert.equal(repos.roleMember.deleteSelf.mock.callCount(), 0);
   });
 
   it("refuses to delete the Domain Admins role", async () => {
     const repos = roleRepos("Domain Admins", true);
     const result = (await wire(new RoleController(), repos).delete("r1", req, res)) as JsonResult;
-    expect(result.status).toBe(400);
-    expect(repos.roleMember.deleteForRole).not.toHaveBeenCalled();
-    expect(repos.role.delete).not.toHaveBeenCalled();
+    assert.equal(result.status, 400);
+    assert.equal(repos.roleMember.deleteForRole.mock.callCount(), 0);
+    assert.equal(repos.role.delete.mock.callCount(), 0);
   });
 });

@@ -1,20 +1,23 @@
 import "reflect-metadata";
+import assert from "node:assert/strict";
+import { describe, it, mock } from "node:test";
+import type express from "express";
+import { assertCalledWithMatching } from "../../../../__tests__/assertHelpers.js";
 
-jest.mock("../MembershipBaseController", () => ({ MembershipBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } }));
-jest.mock("../../helpers/index", () => ({ Permissions: {} }));
+mock.module("../MembershipBaseController.js", { exports: { MembershipBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } } });
+mock.module("../../helpers/index.js", { exports: { Permissions: {} } });
 
-import express from "express";
-import { MemberPermissionController } from "../MemberPermissionController.js";
+const { MemberPermissionController } = await import("../MemberPermissionController.js");
 
 type JsonResult = { obj: unknown; status: number };
 const res = {} as express.Response;
 
 function makeController() {
-  const save = jest.fn(async (p: unknown) => p);
+  const save = mock.fn(async (p: unknown) => p);
   const controller = Object.assign(new MemberPermissionController(), {
-    repos: { memberPermission: { save, load: jest.fn(), convertAllToModel: (_c: string, rows: unknown[]) => rows } },
+    repos: { memberPermission: { save, load: mock.fn(), convertAllToModel: (_c: string, rows: unknown[]) => rows } },
     actionWrapper: (_req: unknown, _res: unknown, action: (au: unknown) => Promise<unknown>) => action({ churchId: "c1", personId: "p1", checkAccess: () => true }),
-    formAccess: jest.fn(async () => true),
+    formAccess: mock.fn(async () => true),
     json: (obj: unknown, status: number) => ({ obj, status })
   });
   return { controller, save };
@@ -25,13 +28,13 @@ describe("MemberPermissionController.save", () => {
   it("answers 400 when the body is not an array", async () => {
     const { controller, save } = makeController();
     const result = (await controller.save({ body: { contentId: "f1", memberId: "p2" } } as express.Request, res)) as JsonResult;
-    expect(result.status).toBe(400);
-    expect(save).not.toHaveBeenCalled();
+    assert.equal(result.status, 400);
+    assert.equal(save.mock.callCount(), 0);
   });
 
   it("saves each permission in an array with the caller's churchId", async () => {
     const { controller, save } = makeController();
     await controller.save({ body: [{ contentId: "f1", memberId: "p2" }] } as express.Request, res);
-    expect(save).toHaveBeenCalledWith(expect.objectContaining({ churchId: "c1", contentId: "f1" }));
+    assertCalledWithMatching(save, { churchId: "c1", contentId: "f1" });
   });
 });

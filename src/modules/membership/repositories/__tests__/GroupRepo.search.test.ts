@@ -1,4 +1,6 @@
 import "reflect-metadata";
+import assert from "node:assert/strict";
+import { after, before, describe, it, mock } from "node:test";
 import fs from "fs";
 import path from "path";
 import { Kysely, MysqlDialect, sql } from "kysely";
@@ -11,16 +13,16 @@ import { createPool } from "mysql2";
 // The real membership and attendance databases, without pulling in Environment/apihelper (ESM-only in Jest).
 const dbs: Record<string, Kysely<never>> = { membership: buildDb("MEMBERSHIP"), attendance: buildDb("ATTENDANCE") };
 
-jest.mock("../../../../shared/infrastructure/KyselyPool", () => ({ KyselyPool: { getDb: (moduleName: string) => dbs[moduleName] } }));
-jest.mock("../../../../shared/infrastructure/RepoManager", () => ({ RepoManager: { getRepos: jest.fn() } }));
-jest.mock("@churchapps/apihelper", () => ({ __esModule: true, UniqueIdHelper: { shortId: () => "gen" } }));
+mock.module("../../../../shared/infrastructure/KyselyPool.js", { exports: { KyselyPool: { getDb: (moduleName: string) => dbs[moduleName] } } });
+mock.module("../../../../shared/infrastructure/RepoManager.js", { exports: { RepoManager: { getRepos: mock.fn() } } });
+mock.module("@churchapps/apihelper", { exports: { UniqueIdHelper: { shortId: () => "gen" } } });
 
-import { GroupRepo } from "../GroupRepo";
+const { GroupRepo } = await import("../GroupRepo.js");
 
 const CHURCH_ID = "tstgsrch";
 
 describe("GroupRepo.search", () => {
-  beforeAll(async () => {
+  before(async () => {
     await cleanup();
     await dbs.membership.insertInto("groups" as never).values([
       { id: "tstgsrchg1", churchId: CHURCH_ID, name: "Alpha", categoryName: "Kids", removed: 0 },
@@ -43,7 +45,7 @@ describe("GroupRepo.search", () => {
     ] as never).execute();
   });
 
-  afterAll(async () => {
+  after(async () => {
     await cleanup();
     await dbs.membership.destroy();
     await dbs.attendance.destroy();
@@ -52,23 +54,23 @@ describe("GroupRepo.search", () => {
   const names = (rows: { name?: string }[]) => rows.map((r) => r.name);
 
   it("returns every active group when no filter is set", async () => {
-    expect(names(await new GroupRepo().search(CHURCH_ID, "0", "0", "0"))).toEqual(["Alpha", "Bravo", "Charlie"]);
+    assert.deepEqual(names(await new GroupRepo().search(CHURCH_ID, "0", "0", "0")), ["Alpha", "Bravo", "Charlie"]);
   });
 
   it("filters by service time", async () => {
-    expect(names(await new GroupRepo().search(CHURCH_ID, "0", "0", "tstgsrcht1"))).toEqual(["Alpha"]);
+    assert.deepEqual(names(await new GroupRepo().search(CHURCH_ID, "0", "0", "tstgsrcht1")), ["Alpha"]);
   });
 
   it("filters by service", async () => {
-    expect(names(await new GroupRepo().search(CHURCH_ID, "0", "tstgsrchs2", "0"))).toEqual(["Bravo"]);
+    assert.deepEqual(names(await new GroupRepo().search(CHURCH_ID, "0", "tstgsrchs2", "0")), ["Bravo"]);
   });
 
   it("filters by campus", async () => {
-    expect(names(await new GroupRepo().search(CHURCH_ID, "tstgsrchc1", "0", "0"))).toEqual(["Alpha"]);
+    assert.deepEqual(names(await new GroupRepo().search(CHURCH_ID, "tstgsrchc1", "0", "0")), ["Alpha"]);
   });
 
   it("returns nothing when no group meets at the service time", async () => {
-    expect(await new GroupRepo().search(CHURCH_ID, "0", "0", "tstgsrchnone")).toEqual([]);
+    assert.deepEqual(await new GroupRepo().search(CHURCH_ID, "0", "0", "tstgsrchnone"), []);
   });
 });
 
@@ -97,7 +99,7 @@ function buildDb(prefix: string): Kysely<never> {
 
 function connectionString(key: string) {
   if (process.env[key]) return process.env[key] as string;
-  const envFile = path.resolve(__dirname, "../../../../../.env");
+  const envFile = path.resolve(import.meta.dirname, "../../../../../.env");
   const match = fs.readFileSync(envFile, "utf8").match(new RegExp("^" + key + "=(.*)$", "m"));
   if (!match) throw new Error(key + " not found in Api/.env");
   return match[1].trim();

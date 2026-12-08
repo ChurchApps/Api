@@ -1,3 +1,6 @@
+import assert from "node:assert/strict";
+import { describe, it, mock } from "node:test";
+
 // Records every statement GdprErasureHelper builds, per database, so the custom-field erasure can be checked.
 const statements: { module: string; op: string; table: string; where: unknown[][] }[] = [];
 function recorder(module: string) {
@@ -21,17 +24,17 @@ function recorder(module: string) {
     insertInto: (t: string) => builder("insert", t)
   };
 }
-jest.mock("../../../../shared/infrastructure/KyselyPool.js", () => ({ KyselyPool: { getDb: (module: string) => recorder(module) } }));
-jest.mock("@churchapps/apihelper", () => ({ FileStorageHelper: { remove: jest.fn() } }));
+mock.module("../../../../shared/infrastructure/KyselyPool.js", { exports: { KyselyPool: { getDb: (module: string) => recorder(module) } } });
+mock.module("@churchapps/apihelper", { exports: { FileStorageHelper: { remove: mock.fn() } } });
 
-import { GdprErasureHelper } from "../GdprErasureHelper.js";
+const { GdprErasureHelper } = await import("../GdprErasureHelper.js");
 
 describe("GdprErasureHelper custom field values", () => {
   it("deletes the person's custom field values, scoped to the church and the person entity type", async () => {
-    const repos = { roleMember: { isSoleDomainAdmin: jest.fn(async () => false), deleteSelf: jest.fn() }, user: { delete: jest.fn() } };
+    const repos = { roleMember: { isSoleDomainAdmin: mock.fn(async () => false), deleteSelf: mock.fn() }, user: { delete: mock.fn() } };
     await GdprErasureHelper.anonymize("c1", "p1", null, repos);
     const deletes = statements.filter((s) => s.module === "membership" && s.op === "delete" && s.table === "customFieldValues");
-    expect(deletes).toHaveLength(1);
-    expect(deletes[0].where).toEqual([["churchId", "=", "c1"], ["entityType", "=", "person"], ["entityId", "=", "p1"]]);
+    assert.equal(deletes.length, 1);
+    assert.deepEqual(deletes[0].where, [["churchId", "=", "c1"], ["entityType", "=", "person"], ["entityId", "=", "p1"]]);
   });
 });

@@ -1,9 +1,12 @@
 import "reflect-metadata";
-jest.mock("../MembershipBaseController", () => ({ MembershipBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } }));
-jest.mock("../../models/index", () => ({}));
+import assert from "node:assert/strict";
+import { describe, it, mock } from "node:test";
+import type express from "express";
+import { assertCalledWith } from "../../../../__tests__/assertHelpers.js";
+mock.module("../MembershipBaseController.js", { exports: { MembershipBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } } });
+mock.module("../../models/index.js", { exports: {} });
 
-import express from "express";
-import { QuestionController } from "../QuestionController.js";
+const { QuestionController } = await import("../QuestionController.js");
 
 const req = {} as express.Request<{}, {}, null>;
 const res = {} as express.Response;
@@ -11,9 +14,9 @@ const res = {} as express.Response;
 function questionController() {
   const repos = {
     question: {
-      load: jest.fn(async () => ({ id: "q2", formId: "f1", sort: 2 })),
-      moveQuestionUp: jest.fn(async (): Promise<void> => undefined),
-      moveQuestionDown: jest.fn(async (): Promise<void> => undefined)
+      load: mock.fn(async () => ({ id: "q2", formId: "f1", sort: 2 })),
+      moveQuestionUp: mock.fn(async (): Promise<void> => undefined),
+      moveQuestionDown: mock.fn(async (): Promise<void> => undefined)
     }
   };
   const au = { churchId: "c1", id: "u1" };
@@ -21,7 +24,7 @@ function questionController() {
   Object.assign(controller, {
     repos,
     actionWrapper: (_req: express.Request, _res: express.Response, action: (user: typeof au) => unknown) => action(au),
-    formAccess: jest.fn(async () => true)
+    formAccess: mock.fn(async () => true)
   });
   return { controller, repos };
 }
@@ -32,14 +35,14 @@ describe("QuestionController sort routes (issue 1254)", () => {
   it("responds after moving a question up", async () => {
     const { controller, repos } = questionController();
     const result = await controller.moveQuestionUp("q2", req, res);
-    expect(repos.question.moveQuestionUp).toHaveBeenCalledWith("c1", "q2");
-    expect(result).not.toBeUndefined();
+    assertCalledWith(repos.question.moveQuestionUp, "c1", "q2");
+    assert.notEqual(result, undefined);
   });
 
   it("responds after moving a question down", async () => {
     const { controller, repos } = questionController();
     const result = await controller.moveQuestionDown("q2", req, res);
-    expect(repos.question.moveQuestionDown).toHaveBeenCalledWith("c1", "q2");
-    expect(result).not.toBeUndefined();
+    assertCalledWith(repos.question.moveQuestionDown, "c1", "q2");
+    assert.notEqual(result, undefined);
   });
 });
