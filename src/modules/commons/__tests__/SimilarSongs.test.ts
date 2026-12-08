@@ -1,18 +1,28 @@
 import "reflect-metadata";
+import assert from "node:assert/strict";
+import { describe, it, mock } from "node:test";
 import type express from "express";
 import type { SongView } from "../models/index.js";
-jest.mock("@churchapps/helpers", () => require("../__mocks__/churchappsHelpers"), { virtual: true });
-jest.mock("../controllers/CommonsBaseController", () => ({ CommonsBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } }));
-jest.mock("../helpers/index", () => ({
-  ChordProHelper: { slug: (t: string) => t },
-  ContentLibraryHelper: { fileUrls: () => ({}) },
-  DuplicateHelper: jest.requireActual("../helpers/DuplicateHelper").DuplicateHelper,
-  recordAssetDownload: jest.fn(async () => 0),
-  SubmissionHelper: {}
-}));
 
-import { CommonsSongController } from "../controllers/CommonsSongController.js";
-import { DuplicateHelper } from "../helpers/DuplicateHelper.js";
+mock.module("@churchapps/helpers", { exports: { ...(await import("../__mocks__/churchappsHelpers.js")) } });
+mock.module("../controllers/CommonsBaseController.js", { exports: { CommonsBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } } });
+// jest.requireActual: the real DuplicateHelper, loaded after the mocks above.
+const { DuplicateHelper } = await import("../helpers/DuplicateHelper.js");
+mock.module("../helpers/index.js", {
+  exports: {
+  // imported by the code under test but unused here (Jest gave undefined)
+    isServerAdmin: undefined,
+    ReviewerHelper: undefined,
+    PublishHelper: undefined,
+    ChordProHelper: { slug: (t: string) => t },
+    ContentLibraryHelper: { fileUrls: () => ({}) },
+    DuplicateHelper,
+    recordAssetDownload: mock.fn(async () => 0),
+    SubmissionHelper: {}
+  }
+});
+
+const { CommonsSongController } = await import("../controllers/CommonsSongController.js");
 
 const LIBRARY = [
   { id: "song0000001", title: "Amazing Grace", writer: "John Newton", chordPro: "{title: Amazing Grace}\n{key: G}\n\nVerse 1\n[G]Amazing grace! how [C]sweet the [G]sound,\nthat saved a wretch like [D]me!" },
@@ -21,7 +31,7 @@ const LIBRARY = [
 ];
 
 function songController() {
-  const repos = { song: { loadPublishedForDuplicates: jest.fn(async (): Promise<SongView[]> => LIBRARY) } };
+  const repos = { song: { loadPublishedForDuplicates: mock.fn(async (): Promise<SongView[]> => LIBRARY) } };
   const controller = new CommonsSongController();
   Object.assign(controller, {
     repos,
@@ -35,23 +45,23 @@ const res = {} as express.Response;
 
 describe("DuplicateHelper", () => {
   it("folds case, punctuation and a leading article out of a title", () => {
-    expect(DuplicateHelper.foldName("The Old Rugged Cross")).toBe("oldruggedcross");
-    expect(DuplicateHelper.similarName("Amazing Grace!", "amazing grace")).toBe(true);
-    expect(DuplicateHelper.similarName("Amazing Grace", "Amazing Grace (Live)")).toBe(true);
-    expect(DuplicateHelper.similarName("Amazing Grace", "Every Valley")).toBe(false);
-    expect(DuplicateHelper.similarName("", "Amazing Grace")).toBe(false);
+    assert.equal(DuplicateHelper.foldName("The Old Rugged Cross"), "oldruggedcross");
+    assert.equal(DuplicateHelper.similarName("Amazing Grace!", "amazing grace"), true);
+    assert.equal(DuplicateHelper.similarName("Amazing Grace", "Amazing Grace (Live)"), true);
+    assert.equal(DuplicateHelper.similarName("Amazing Grace", "Every Valley"), false);
+    assert.equal(DuplicateHelper.similarName("", "Amazing Grace"), false);
   });
 
   it("reads the first sung line past directives, stanza labels and chords", () => {
-    expect(DuplicateHelper.firstLine(LIBRARY[0].chordPro)).toBe("Amazing grace! how sweet the sound,");
-    expect(DuplicateHelper.firstLine("Chorus\n[D]Every valley shall be lifted")).toBe("Every valley shall be lifted");
-    expect(DuplicateHelper.firstLine("")).toBe("");
+    assert.equal(DuplicateHelper.firstLine(LIBRARY[0].chordPro), "Amazing grace! how sweet the sound,");
+    assert.equal(DuplicateHelper.firstLine("Chorus\n[D]Every valley shall be lifted"), "Every valley shall be lifted");
+    assert.equal(DuplicateHelper.firstLine(""), "");
   });
 
   it("ranks a title-and-writer match above a title-only one", () => {
     const hits = DuplicateHelper.matches({ title: "Amazing Grace", writer: "John Newton" }, [...LIBRARY, { id: "song0000004", title: "Amazing Grace", writer: "Someone Else", chordPro: "" }]);
-    expect(hits[0]).toEqual({ id: "song0000001", title: "Amazing Grace", writer: "John Newton" });
-    expect(hits).toHaveLength(2);
+    assert.deepEqual(hits[0], { id: "song0000001", title: "Amazing Grace", writer: "John Newton" });
+    assert.equal(hits.length, 2);
   });
 });
 
@@ -59,18 +69,18 @@ describe("GET /commons/songs/similar", () => {
   it("finds the published song behind a retitled submission by its first line", async () => {
     const { controller } = songController();
     const hits = await controller.similar(req({ title: "Grace Astounding", firstLine: "Amazing grace! how sweet the sound," }), res);
-    expect(hits).toEqual([{ id: "song0000001", title: "Amazing Grace", writer: "John Newton" }]);
+    assert.deepEqual(hits, [{ id: "song0000001", title: "Amazing Grace", writer: "John Newton" }]);
   });
 
   it("finds it by title alone and reports nothing for an original song", async () => {
     const { controller } = songController();
-    expect(await controller.similar(req({ title: "the old rugged cross" }), res)).toEqual([{ id: "song0000002", title: "The Old Rugged Cross", writer: "George Bennard" }]);
-    expect(await controller.similar(req({ title: "A Song Nobody Has Written Yet" }), res)).toEqual([]);
+    assert.deepEqual(await controller.similar(req({ title: "the old rugged cross" }), res), [{ id: "song0000002", title: "The Old Rugged Cross", writer: "George Bennard" }]);
+    assert.deepEqual(await controller.similar(req({ title: "A Song Nobody Has Written Yet" }), res), []);
   });
 
   it("does not read the library when there is nothing to match on", async () => {
     const { controller, repos } = songController();
-    expect(await controller.similar(req({ writer: "John Newton" }), res)).toEqual([]);
-    expect(repos.song.loadPublishedForDuplicates).not.toHaveBeenCalled();
+    assert.deepEqual(await controller.similar(req({ writer: "John Newton" }), res), []);
+    assert.equal(repos.song.loadPublishedForDuplicates.mock.callCount(), 0);
   });
 });

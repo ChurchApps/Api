@@ -1,3 +1,5 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
 import { MusicHelper } from "../helpers/MusicHelper.js";
 
 // Minimal format-0 SMF: one track, one note-on/note-off pair per pitch.
@@ -25,13 +27,13 @@ const transpose = (pitches: number[], semis: number) => pitches.map((n) => n + s
 
 describe("MusicHelper.pitchClasses", () => {
   it("counts note-ons per pitch class and ignores note-offs and meta events", () => {
-    expect(MusicHelper.pitchClasses(midi(C_MAJOR_SCALE))).toEqual([
+    assert.deepEqual(MusicHelper.pitchClasses(midi(C_MAJOR_SCALE)), [
       2, 0, 1, 0, 1, 1, 0, 1, 0, 1, 0, 1
     ]);
   });
 
   it("returns an empty histogram for bytes that are not a MIDI file", () => {
-    expect(MusicHelper.pitchClasses(Buffer.from("X:1\nK:G\n"))).toEqual(new Array(12).fill(0));
+    assert.deepEqual(MusicHelper.pitchClasses(Buffer.from("X:1\nK:G\n")), new Array(12).fill(0));
   });
 });
 
@@ -48,49 +50,49 @@ describe("MusicHelper.pitchClasses crafted input", () => {
     const chunk = Buffer.alloc(8);
     chunk.write("MTrk", 0, "latin1");
     chunk.writeUInt32BE(track.length, 4);
-    expect(MusicHelper.pitchClasses(Buffer.concat([head, chunk, track])).length).toBe(12);
+    assert.equal(MusicHelper.pitchClasses(Buffer.concat([head, chunk, track])).length, 12);
   });
 });
 
 describe("MusicHelper.midiKeyRoot", () => {
   it("estimates the tonic of a scale", () => {
-    expect(MusicHelper.midiKeyRoot(midi(C_MAJOR_SCALE))).toBe("C");
+    assert.equal(MusicHelper.midiKeyRoot(midi(C_MAJOR_SCALE)), "C");
   });
 
   it("follows a transposition", () => {
-    expect(MusicHelper.midiKeyRoot(midi(transpose(C_MAJOR_SCALE, 3)))).toBe("Eb");
-    expect(MusicHelper.midiKeyRoot(midi(transpose(C_MAJOR_SCALE, 7)))).toBe("G");
+    assert.equal(MusicHelper.midiKeyRoot(midi(transpose(C_MAJOR_SCALE, 3))), "Eb");
+    assert.equal(MusicHelper.midiKeyRoot(midi(transpose(C_MAJOR_SCALE, 7))), "G");
   });
 
   it("declines to guess from too few notes or unreadable bytes", () => {
-    expect(MusicHelper.midiKeyRoot(midi([60, 62, 64]))).toBe("");
-    expect(MusicHelper.midiKeyRoot(Buffer.from("not a midi file"))).toBe("");
-    expect(MusicHelper.midiKeyRoot(Buffer.alloc(0))).toBe("");
+    assert.equal(MusicHelper.midiKeyRoot(midi([60, 62, 64])), "");
+    assert.equal(MusicHelper.midiKeyRoot(Buffer.from("not a midi file")), "");
+    assert.equal(MusicHelper.midiKeyRoot(Buffer.alloc(0)), "");
   });
 });
 
 describe("MusicHelper key roots", () => {
   it("reads the ABC K: header, including a mode suffix", () => {
-    expect(MusicHelper.abcKeyRoot("X:1\nT:Hymn\nM:4/4\nK:Eb\nCDEF|")).toBe("Eb");
-    expect(MusicHelper.abcKeyRoot("X:1\nK:F#min\n")).toBe("F#");
-    expect(MusicHelper.abcKeyRoot("X:1\nM:3/4\n")).toBe("");
+    assert.equal(MusicHelper.abcKeyRoot("X:1\nT:Hymn\nM:4/4\nK:Eb\nCDEF|"), "Eb");
+    assert.equal(MusicHelper.abcKeyRoot("X:1\nK:F#min\n"), "F#");
+    assert.equal(MusicHelper.abcKeyRoot("X:1\nM:3/4\n"), "");
   });
 
   it("reads the ChordPro {key:} directive", () => {
-    expect(MusicHelper.chordProKeyRoot("{title: Hymn}\n{key: Bb}\n\nVerse 1\n[Bb]Sing")).toBe("Bb");
-    expect(MusicHelper.chordProKeyRoot("Verse 1\n[G]Sing")).toBe("");
+    assert.equal(MusicHelper.chordProKeyRoot("{title: Hymn}\n{key: Bb}\n\nVerse 1\n[Bb]Sing"), "Bb");
+    assert.equal(MusicHelper.chordProKeyRoot("Verse 1\n[G]Sing"), "");
   });
 
   it("strips the mode off a stated key", () => {
-    expect(MusicHelper.keyRoot(" Ebm ")).toBe("Eb");
-    expect(MusicHelper.keyRoot("F#m7")).toBe("F#");
-    expect(MusicHelper.keyRoot("")).toBe("");
+    assert.equal(MusicHelper.keyRoot(" Ebm "), "Eb");
+    assert.equal(MusicHelper.keyRoot("F#m7"), "F#");
+    assert.equal(MusicHelper.keyRoot(""), "");
   });
 
   it("compares roots enharmonically", () => {
-    expect(MusicHelper.sameRoot("D#", "Eb")).toBe(true);
-    expect(MusicHelper.sameRoot("Gm", "G")).toBe(true);
-    expect(MusicHelper.sameRoot("D", "Eb")).toBe(false);
-    expect(MusicHelper.sameRoot("", "C")).toBe(false);
+    assert.equal(MusicHelper.sameRoot("D#", "Eb"), true);
+    assert.equal(MusicHelper.sameRoot("Gm", "G"), true);
+    assert.equal(MusicHelper.sameRoot("D", "Eb"), false);
+    assert.equal(MusicHelper.sameRoot("", "C"), false);
   });
 });
