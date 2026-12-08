@@ -1,17 +1,18 @@
-jest.mock("youtube-captions-scraper", () => ({ getSubtitles: jest.fn() }));
-jest.mock("../../../../shared/helpers/Environment.js", () => ({ Environment: { youTubeApiKey: "test" } }));
-jest.mock("axios", () => ({ get: jest.fn() }));
+import assert from "node:assert/strict";
+import { beforeEach, describe, it, mock } from "node:test";
 
-import axios from "axios";
-import { YouTubeHelper } from "../YouTubeHelper.js";
+const axiosMock = { get: mock.fn() };
+mock.module("youtube-captions-scraper", { exports: { getSubtitles: mock.fn() } });
+mock.module("../../../../shared/helpers/Environment.js", { exports: { Environment: { youTubeApiKey: "test" } } });
+mock.module("axios", { exports: { default: axiosMock, get: axiosMock.get } });
+
+const { YouTubeHelper } = await import("../YouTubeHelper.js");
 
 describe("YouTubeHelper.getVideoPage", () => {
-  const mockGet = axios.get as jest.Mock;
-
-  beforeEach(() => mockGet.mockReset());
+  beforeEach(() => { axiosMock.get = mock.fn(); });
 
   it("decodes HTML entities the search feed puts in titles and descriptions", async () => {
-    mockGet.mockResolvedValueOnce({
+    axiosMock.get.mock.mockImplementationOnce(async () => ({
       data: {
         items: [
           {
@@ -25,9 +26,9 @@ describe("YouTubeHelper.getVideoPage", () => {
           }
         ]
       }
-    });
+    }));
     const result = await YouTubeHelper.getVideoPage("CHU00000001", "UC123", "");
-    expect(result.sermons[0].title).toBe("Plan Your Sunday & More");
-    expect(result.sermons[0].description).toBe("Pastor's \"Q&A\" <live> — &amp;");
+    assert.equal(result.sermons[0].title, "Plan Your Sunday & More");
+    assert.equal(result.sermons[0].description, "Pastor's \"Q&A\" <live> — &amp;");
   });
 });

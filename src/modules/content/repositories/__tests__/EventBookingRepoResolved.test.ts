@@ -1,12 +1,15 @@
 import "reflect-metadata";
-jest.mock("../../db/index", () => ({ getDb: jest.fn() }));
-jest.mock("@churchapps/apihelper", () => ({ __esModule: true, DateHelper: {}, UniqueIdHelper: { shortId: () => "gen_id" } }));
-
+import assert from "node:assert/strict";
+import { describe, it, mock } from "node:test";
 import { CompiledQuery, DummyDriver, Kysely, MysqlAdapter, MysqlIntrospector, MysqlQueryCompiler } from "kysely";
 import type { ContentDatabase } from "../../db/DatabaseTypes.js";
-import { EventBookingRepo } from "../EventBookingRepo";
 
-const { getDb } = jest.requireMock("../../db/index");
+const getDb = mock.fn<(...args: unknown[]) => unknown>();
+mock.module("../../db/index.js", { exports: { getDb } });
+mock.module("@churchapps/apihelper", { exports: { DateHelper: {}, UniqueIdHelper: { shortId: () => "gen_id" } } });
+
+const { EventBookingRepo } = await import("../EventBookingRepo.js");
+type EventBookingRepo = InstanceType<typeof EventBookingRepo>;
 
 function capturingDb() {
   const queries: { sql: string; parameters: readonly unknown[] }[] = [];
@@ -31,9 +34,9 @@ function capturingDb() {
 
 const run = async (fn: (repo: EventBookingRepo) => Promise<unknown>) => {
   const { db, queries } = capturingDb();
-  getDb.mockReturnValue(db);
+  getDb.mock.mockImplementation(() => db);
   await fn(new EventBookingRepo());
-  expect(queries).toHaveLength(1);
+  assert.equal(queries.length, 1);
   return queries[0].sql.replace(/\s+/g, " ");
 };
 
@@ -41,8 +44,8 @@ const run = async (fn: (repo: EventBookingRepo) => Promise<unknown>) => {
 describe("EventBookingRepo.loadResolved", () => {
   it("returns approved and rejected bookings with the same joins as pending", async () => {
     const q = await run((r) => r.loadResolved("C1"));
-    expect(q).toMatch(/inner join `events` on `events`.`id` = `eventBookings`.`eventId`/);
-    expect(q).toMatch(/`rooms`.`approvalGroupId` as `roomApprovalGroupId`/);
-    expect(q).toMatch(/where `eventBookings`.`churchId` = \? and `eventBookings`.`status` in \(\?, \?\) order by `eventBookings`.`resolvedDate` desc/);
+    assert.match(q, /inner join `events` on `events`.`id` = `eventBookings`.`eventId`/);
+    assert.match(q, /`rooms`.`approvalGroupId` as `roomApprovalGroupId`/);
+    assert.match(q, /where `eventBookings`.`churchId` = \? and `eventBookings`.`status` in \(\?, \?\) order by `eventBookings`.`resolvedDate` desc/);
   });
 });

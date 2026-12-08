@@ -1,5 +1,8 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { assertObjectContains } from "../../../../__tests__/assertHelpers.js";
 import { RegistrationPricingHelper } from "../RegistrationPricingHelper.js";
-import { RegistrationCoupon, RegistrationMember, RegistrationSelection, RegistrationType } from "../../models/index.js";
+import type { RegistrationCoupon, RegistrationMember, RegistrationSelection, RegistrationType } from "../../models/index.js";
 
 // MySQL DECIMAL columns arrive as strings (or null), which the helper coerces with Number().
 type DecimalPriceRow<T> = Omit<T, "price"> & { price?: number | string | null };
@@ -19,12 +22,12 @@ const selections = selectionRows as RegistrationSelection[];
 
 describe("RegistrationPricingHelper.isValidQuantity", () => {
   it("accepts omitted or positive integer quantities", () => {
-    expect(RegistrationPricingHelper.isValidQuantity(undefined)).toBe(true);
-    expect(RegistrationPricingHelper.isValidQuantity(3)).toBe(true);
+    assert.equal(RegistrationPricingHelper.isValidQuantity(undefined), true);
+    assert.equal(RegistrationPricingHelper.isValidQuantity(3), true);
   });
 
   it("rejects zero, negative, fractional and non-numeric quantities", () => {
-    for (const q of [0, -1, 1.5, "2", NaN]) expect(RegistrationPricingHelper.isValidQuantity(q)).toBe(false);
+    for (const q of [0, -1, 1.5, "2", NaN]) assert.equal(RegistrationPricingHelper.isValidQuantity(q), false);
   });
 });
 
@@ -33,39 +36,39 @@ describe("RegistrationPricingHelper.computeTotal", () => {
     const members = [{ registrationTypeId: "t1" }, { registrationTypeId: "t2" }];
     const choices = [{ selectionId: "s1", quantity: 2 }];
     // 45 + 15 + 12*2 = 84
-    expect(RegistrationPricingHelper.computeTotal(types, selections, members, choices)).toBe(84);
+    assert.equal(RegistrationPricingHelper.computeTotal(types, selections, members, choices), 84);
   });
 
   it("returns 0 when there are no types or selections (today's free-event behavior)", () => {
-    expect(RegistrationPricingHelper.computeTotal([], [], [{ firstName: "A" } as RegistrationMember], [])).toBe(0);
+    assert.equal(RegistrationPricingHelper.computeTotal([], [], [{ firstName: "A" } as RegistrationMember], []), 0);
   });
 
   it("treats null prices as 0 and defaults quantity to 1", () => {
     const members = [{ registrationTypeId: "t3" }];
     const choices = [{ selectionId: "s2" }, { selectionId: "s1" }];
     // 0 + 0 + 12 = 12
-    expect(RegistrationPricingHelper.computeTotal(types, selections, members, choices)).toBe(12);
+    assert.equal(RegistrationPricingHelper.computeTotal(types, selections, members, choices), 12);
   });
 
   it("ignores unknown type/selection ids", () => {
     const members = [{ registrationTypeId: "nope" }];
     const choices = [{ selectionId: "ghost", quantity: 3 }];
-    expect(RegistrationPricingHelper.computeTotal(types, selections, members, choices)).toBe(0);
+    assert.equal(RegistrationPricingHelper.computeTotal(types, selections, members, choices), 0);
   });
 });
 
 describe("RegistrationPricingHelper.applyDiscount", () => {
   it("applies a percent discount", () => {
-    expect(RegistrationPricingHelper.applyDiscount(100, { discountType: "percent", value: 10 })).toBe(90);
+    assert.equal(RegistrationPricingHelper.applyDiscount(100, { discountType: "percent", value: 10 }), 90);
   });
   it("applies a fixed-amount discount", () => {
-    expect(RegistrationPricingHelper.applyDiscount(100, { discountType: "amount", value: 25 })).toBe(75);
+    assert.equal(RegistrationPricingHelper.applyDiscount(100, { discountType: "amount", value: 25 }), 75);
   });
   it("never drives the total below 0", () => {
-    expect(RegistrationPricingHelper.applyDiscount(20, { discountType: "amount", value: 50 })).toBe(0);
+    assert.equal(RegistrationPricingHelper.applyDiscount(20, { discountType: "amount", value: 50 }), 0);
   });
   it("returns the total unchanged with no coupon", () => {
-    expect(RegistrationPricingHelper.applyDiscount(42.5, null)).toBe(42.5);
+    assert.equal(RegistrationPricingHelper.applyDiscount(42.5, null), 42.5);
   });
 });
 
@@ -74,28 +77,28 @@ describe("RegistrationPricingHelper.validateCoupon", () => {
   const base: RegistrationCoupon = { id: "c1", discountType: "percent", value: 10, active: true };
 
   it("accepts a valid coupon", () => {
-    expect(RegistrationPricingHelper.validateCoupon(base, 2, 0, now)).toMatchObject({ valid: true, discountType: "percent", value: 10 });
+    assertObjectContains(RegistrationPricingHelper.validateCoupon(base, 2, 0, now), { valid: true, discountType: "percent", value: 10 });
   });
   it("rejects a missing coupon", () => {
-    expect(RegistrationPricingHelper.validateCoupon(null, 1, 0, now)).toMatchObject({ valid: false, reason: "not-found" });
+    assertObjectContains(RegistrationPricingHelper.validateCoupon(null, 1, 0, now), { valid: false, reason: "not-found" });
   });
   it("rejects an inactive coupon", () => {
-    expect(RegistrationPricingHelper.validateCoupon({ ...base, active: false }, 1, 0, now).reason).toBe("inactive");
+    assert.equal(RegistrationPricingHelper.validateCoupon({ ...base, active: false }, 1, 0, now).reason, "inactive");
   });
   it("rejects a not-yet-started coupon", () => {
-    expect(RegistrationPricingHelper.validateCoupon({ ...base, startDate: new Date("2026-08-01") }, 1, 0, now).reason).toBe("not-started");
+    assert.equal(RegistrationPricingHelper.validateCoupon({ ...base, startDate: new Date("2026-08-01") }, 1, 0, now).reason, "not-started");
   });
   it("rejects an expired coupon", () => {
-    expect(RegistrationPricingHelper.validateCoupon({ ...base, endDate: new Date("2026-06-01") }, 1, 0, now).reason).toBe("expired");
+    assert.equal(RegistrationPricingHelper.validateCoupon({ ...base, endDate: new Date("2026-06-01") }, 1, 0, now).reason, "expired");
   });
   it("rejects below the minimum member count", () => {
-    expect(RegistrationPricingHelper.validateCoupon({ ...base, minMembers: 3 }, 2, 0, now).reason).toBe("min-members");
+    assert.equal(RegistrationPricingHelper.validateCoupon({ ...base, minMembers: 3 }, 2, 0, now).reason, "min-members");
   });
   it("rejects once max uses is reached", () => {
-    expect(RegistrationPricingHelper.validateCoupon({ ...base, maxUses: 2 }, 1, 2, now).reason).toBe("max-uses");
+    assert.equal(RegistrationPricingHelper.validateCoupon({ ...base, maxUses: 2 }, 1, 2, now).reason, "max-uses");
   });
   it("allows the final use just under maxUses", () => {
-    expect(RegistrationPricingHelper.validateCoupon({ ...base, maxUses: 2 }, 1, 1, now).valid).toBe(true);
+    assert.equal(RegistrationPricingHelper.validateCoupon({ ...base, maxUses: 2 }, 1, 1, now).valid, true);
   });
 });
 
@@ -107,25 +110,25 @@ describe("RegistrationPricingHelper deposits", () => {
   ] as unknown as RegistrationType[];
 
   it("uses a deposit only when it is below the price", () => {
-    expect(RegistrationPricingHelper.depositFor(depositTypes[0])).toBe(50);
-    expect(RegistrationPricingHelper.depositFor(depositTypes[1])).toBeNull();
-    expect(RegistrationPricingHelper.depositFor(depositTypes[2])).toBeNull();
+    assert.equal(RegistrationPricingHelper.depositFor(depositTypes[0]), 50);
+    assert.equal(RegistrationPricingHelper.depositFor(depositTypes[1]), null);
+    assert.equal(RegistrationPricingHelper.depositFor(depositTypes[2]), null);
   });
 
   it("charges deposits per attendee and full price for other types and add-ons", () => {
     const members = [{ registrationTypeId: "d1" }, { registrationTypeId: "d1" }, { registrationTypeId: "d3" }];
     const total = RegistrationPricingHelper.computeTotal(depositTypes, selections, members, [{ selectionId: "s1", quantity: 1 }]);
-    expect(total).toBe(712);
-    expect(RegistrationPricingHelper.computeDueNow(depositTypes, selections, members, [{ selectionId: "s1", quantity: 1 }], total)).toBe(212);
+    assert.equal(total, 712);
+    assert.equal(RegistrationPricingHelper.computeDueNow(depositTypes, selections, members, [{ selectionId: "s1", quantity: 1 }], total), 212);
   });
 
   it("caps the amount due now at the discounted total", () => {
-    expect(RegistrationPricingHelper.computeDueNow(depositTypes, [], [{ registrationTypeId: "d1" }], [], 30)).toBe(30);
+    assert.equal(RegistrationPricingHelper.computeDueNow(depositTypes, [], [{ registrationTypeId: "d1" }], [], 30), 30);
   });
 
   it("accepts an empty deposit or one from above zero up to the price", () => {
     const valid = (depositAmount: unknown) => RegistrationPricingHelper.isValidDeposit({ price: 100, depositAmount } as unknown as RegistrationType);
-    for (const d of [undefined, null, "", 25, "100.00"]) expect(valid(d)).toBe(true);
-    for (const d of [0, -5, 100.01, "abc"]) expect(valid(d)).toBe(false);
+    for (const d of [undefined, null, "", 25, "100.00"]) assert.equal(valid(d), true);
+    for (const d of [0, -5, 100.01, "abc"]) assert.equal(valid(d), false);
   });
 });

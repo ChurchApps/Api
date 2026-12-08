@@ -1,5 +1,12 @@
 // Guards AI-generated sections with new element types (iconFeature, gallery, testimonial, etc.) against catalog contract violations.
-import { validateElementAnswers, ElementTypes } from "@current-element-catalog";
+import assert from "node:assert/strict";
+import path from "node:path";
+import { describe, it } from "node:test";
+import { pathToFileURL } from "node:url";
+
+// Jest mapped "@current-element-catalog" to the workspace-built catalog (<rootDir>/../Packages/helpers/dist/ElementTypes.js); load that same file.
+const catalogPath = path.resolve(import.meta.dirname, "../../../../../../Packages/helpers/dist/ElementTypes.js");
+const { validateElementAnswers, ElementTypes } = await import(pathToFileURL(catalogPath).href);
 
 interface GenElement {
   elementType: string;
@@ -26,7 +33,7 @@ const validateSection = (elements: GenElement[]): string[] => {
       errors.push(`elements[${i}]: answersJSON is not valid JSON`);
       return;
     }
-    validateElementAnswers(el.elementType, answers).forEach((e) => errors.push(`elements[${i}]: ${e}`));
+    validateElementAnswers(el.elementType, answers).forEach((e: string) => errors.push(`elements[${i}]: ${e}`));
   });
   return errors;
 };
@@ -54,13 +61,13 @@ const whatToExpectSection: GenElement[] = [
 describe("AI-generated section validation (current element catalog)", () => {
   it("the new Tier-1 element types exist in the catalog the generator targets", () => {
     ["iconFeature", "gallery", "testimonial", "socialIcons", "countdown", "stats"].forEach((t) => {
-      expect(ElementTypes[t]).toBeDefined();
+      assert.notEqual(ElementTypes[t], undefined);
     });
-    expect(ElementTypes.sermons.answersSchema.properties.layout.enum).toEqual(["browse", "grid", "list", "featuredLatest"]);
+    assert.deepEqual(ElementTypes.sermons.answersSchema.properties.layout.enum, ["browse", "grid", "list", "featuredLatest"]);
   });
 
   it("accepts a representative section that uses the new element types", () => {
-    expect(validateSection(whatToExpectSection)).toEqual([]);
+    assert.deepEqual(validateSection(whatToExpectSection), []);
   });
 
   it("accepts each new element type individually with well-formed answers", () => {
@@ -74,14 +81,14 @@ describe("AI-generated section validation (current element catalog)", () => {
       ["sermons", { layout: "featuredLatest", playlistId: "PL1", showTitles: "true", showDates: "true" }]
     ];
     cases.forEach(([type, answers]) => {
-      expect({ type, errors: validateElementAnswers(type, answers) }).toEqual({ type, errors: [] });
+      assert.deepEqual({ type, errors: validateElementAnswers(type, answers) }, { type, errors: [] });
     });
   });
 
   it("row column count matches its child element count (nesting rule)", () => {
     const row = whatToExpectSection.find((e) => e.elementType === "row")!;
     const cols = JSON.parse(row.answersJSON).columns.split(",").length;
-    expect(row.elements?.length).toBe(cols);
+    assert.equal(row.elements?.length, cols);
   });
 
   it("text elements are non-degenerate (non-empty)", () => {
@@ -89,16 +96,16 @@ describe("AI-generated section validation (current element catalog)", () => {
       .filter((e) => e.elementType === "text")
       .forEach((e) => {
         const text = JSON.parse(e.answersJSON).text as string;
-        expect(text.replace(/<[^>]*>/g, "").trim().length).toBeGreaterThan(0);
+        assert.ok(text.replace(/<[^>]*>/g, "").trim().length > 0);
       });
   });
 
   it("still rejects a type-level schema violation on a known element", () => {
     // textAlignment is schema-typed as a string; a number must be flagged.
-    expect(validateElementAnswers("text", { textAlignment: 5 }).length).toBeGreaterThan(0);
+    assert.ok(validateElementAnswers("text", { textAlignment: 5 }).length > 0);
   });
 
   it("rejects a malformed answer on a new element type (stats.items must be an array)", () => {
-    expect(validateElementAnswers("stats", { items: "not-an-array", columns: 3 }).length).toBeGreaterThan(0);
+    assert.ok(validateElementAnswers("stats", { items: "not-an-array", columns: 3 }).length > 0);
   });
 });

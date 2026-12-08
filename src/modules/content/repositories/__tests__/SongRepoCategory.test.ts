@@ -1,14 +1,16 @@
 import "reflect-metadata";
-jest.mock("../../db/index", () => ({ getDb: jest.fn() }));
-jest.mock("@churchapps/apihelper", () => ({ __esModule: true, DateHelper: { toMysqlDate: (d: unknown) => d }, UniqueIdHelper: { shortId: () => "gen_id" } }));
-
+import assert from "node:assert/strict";
+import { describe, it, mock } from "node:test";
 import { CompiledQuery, DummyDriver, Kysely, MysqlAdapter, MysqlIntrospector, MysqlQueryCompiler, QueryResult } from "kysely";
 import type { ContentDatabase } from "../../db/DatabaseTypes.js";
-import { SongRepo } from "../SongRepo";
-import { SongDetailRepo } from "../SongDetailRepo";
-import { Song } from "../../models/index.js";
+import type { Song } from "../../models/index.js";
 
-const { getDb } = jest.requireMock("../../db/index");
+const getDb = mock.fn<(...args: unknown[]) => unknown>();
+mock.module("../../db/index.js", { exports: { getDb } });
+mock.module("@churchapps/apihelper", { exports: { DateHelper: { toMysqlDate: (d: unknown) => d }, UniqueIdHelper: { shortId: () => "gen_id" } } });
+
+const { SongRepo } = await import("../SongRepo.js");
+const { SongDetailRepo } = await import("../SongDetailRepo.js");
 
 function capturingDb(rows: unknown[] = []) {
   const queries: { sql: string; parameters: readonly unknown[] }[] = [];
@@ -28,7 +30,7 @@ function capturingDb(rows: unknown[] = []) {
       createQueryCompiler: () => new MysqlQueryCompiler()
     }
   });
-  getDb.mockReturnValue(db);
+  getDb.mock.mockImplementation(() => db);
   return queries;
 }
 
@@ -42,35 +44,35 @@ describe("SongRepo category", () => {
   it("writes the category on create, trimmed", async () => {
     const queries = capturingDb();
     await new SongRepo().save({ churchId: "C1", songDetailId: "SD1", name: "Amazing Grace", categoryName: "  Hymns " } as Song);
-    expect(queries[0].sql).toMatch(/insert into `songs` \(.*`categoryName`/);
-    expect(queries[0].parameters).toContain("Hymns");
+    assert.match(queries[0].sql, /insert into `songs` \(.*`categoryName`/);
+    assert.ok(queries[0].parameters.includes("Hymns"));
   });
 
   it("writes the category on update", async () => {
     const queries = capturingDb();
     await new SongRepo().save({ id: "S1", churchId: "C1", songDetailId: "SD1", name: "Amazing Grace", categoryName: "Sunday" } as Song);
-    expect(queries[0].sql).toMatch(/update `songs` set .*`categoryName` = \?/);
-    expect(paramFor(queries[0], "categoryName")).toBe("Sunday");
+    assert.match(queries[0].sql, /update `songs` set .*`categoryName` = \?/);
+    assert.equal(paramFor(queries[0], "categoryName"), "Sunday");
   });
 
   it("leaves the category alone when an update does not send it", async () => {
     const queries = capturingDb();
     await new SongRepo().save({ id: "S1", churchId: "C1", songDetailId: "SD1", name: "Amazing Grace" });
-    expect(queries[0].sql).not.toMatch(/categoryName/);
+    assert.doesNotMatch(queries[0].sql, /categoryName/);
   });
 
   it("clears a blank category to null", async () => {
     const queries = capturingDb();
     await new SongRepo().save({ id: "S1", churchId: "C1", songDetailId: "SD1", name: "Amazing Grace", categoryName: "  " } as Song);
-    expect(paramFor(queries[0], "categoryName")).toBeNull();
+    assert.equal(paramFor(queries[0], "categoryName"), null);
   });
 
   it("lists the church's categories, most used first", async () => {
     const queries = capturingDb([{ categoryName: "Sunday", total: 4 }, { categoryName: "Christmas", total: 1 }]);
     const result = await new SongRepo().loadCategories("C1");
-    expect(result).toEqual(["Sunday", "Christmas"]);
-    expect(queries[0].sql).toMatch(/from `songs`.*`churchId` = \?.*`categoryName` is not null.*group by `categoryName`/);
-    expect(queries[0].parameters).toContain("C1");
+    assert.deepEqual(result, ["Sunday", "Christmas"]);
+    assert.match(queries[0].sql, /from `songs`.*`churchId` = \?.*`categoryName` is not null.*group by `categoryName`/);
+    assert.ok(queries[0].parameters.includes("C1"));
   });
 });
 
@@ -80,17 +82,17 @@ describe("SongDetailRepo category filter", () => {
     const repo = new SongDetailRepo();
     await repo.loadForChurch("C1", 20, 0, undefined, "Sunday");
     await repo.loadCountForChurch("C1", undefined, "Sunday");
-    expect(queries[0].sql).toMatch(/`s`.`categoryName` = \?/);
-    expect(queries[0].sql).toMatch(/`s`.`categoryName`/);
-    expect(queries[0].parameters).toContain("Sunday");
-    expect(queries[1].sql).toMatch(/`s`.`categoryName` = \?/);
-    expect(queries[1].parameters).toContain("Sunday");
+    assert.match(queries[0].sql, /`s`.`categoryName` = \?/);
+    assert.match(queries[0].sql, /`s`.`categoryName`/);
+    assert.ok(queries[0].parameters.includes("Sunday"));
+    assert.match(queries[1].sql, /`s`.`categoryName` = \?/);
+    assert.ok(queries[1].parameters.includes("Sunday"));
   });
 
   it("does not filter by category when none is passed", async () => {
     const queries = capturingDb([{ count: 2 }]);
     const repo = new SongDetailRepo();
     await repo.loadCountForChurch("C1");
-    expect(queries[0].sql).not.toMatch(/categoryName/);
+    assert.doesNotMatch(queries[0].sql, /categoryName/);
   });
 });

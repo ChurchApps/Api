@@ -1,44 +1,44 @@
-jest.mock("axios", () => ({ __esModule: true, default: { post: jest.fn() } }));
-jest.mock("../SubDomainHelper.js", () => ({ SubDomainHelper: { get: jest.fn() } }));
-jest.mock("../../../../shared/helpers/Environment.js", () => ({ Environment: { b1AppRoot: "https://{subdomain}.b1.church" } }));
+import assert from "node:assert/strict";
+import { beforeEach, describe, it, mock } from "node:test";
+import { assertCalledWith } from "../../../../__tests__/assertHelpers.js";
 
-import axios from "axios";
-import { SubDomainHelper } from "../SubDomainHelper.js";
-import { SiteCacheHelper } from "../SiteCacheHelper.js";
+const axiosMock = { post: mock.fn() };
+const subMock = { get: mock.fn() };
+mock.module("axios", { exports: { default: axiosMock } });
+mock.module("../SubDomainHelper.js", { exports: { SubDomainHelper: subMock } });
+mock.module("../../../../shared/helpers/Environment.js", { exports: { Environment: { b1AppRoot: "https://{subdomain}.b1.church" } } });
 
-const post = axios.post as jest.Mock;
-const getSub = SubDomainHelper.get as jest.Mock;
+const { SiteCacheHelper } = await import("../SiteCacheHelper.js");
 
 describe("SiteCacheHelper.revalidate", () => {
   beforeEach(() => {
-    post.mockReset();
-    getSub.mockReset();
-    post.mockResolvedValue({ status: 200 });
+    axiosMock.post = mock.fn(async (): Promise<unknown> => ({ status: 200 }));
+    subMock.get = mock.fn();
   });
 
   it("POSTs B1App /api/revalidate/{sdSlug} for the church subdomain", async () => {
-    getSub.mockResolvedValue("onechurch");
+    subMock.get.mock.mockImplementation(async () => "onechurch");
     await SiteCacheHelper.revalidate("church1");
-    expect(getSub).toHaveBeenCalledWith("church1");
-    expect(post).toHaveBeenCalledWith("https://onechurch.b1.church/api/revalidate/onechurch", null, { timeout: 4000 });
+    assertCalledWith(subMock.get, "church1");
+    assertCalledWith(axiosMock.post, "https://onechurch.b1.church/api/revalidate/onechurch", null, { timeout: 4000 });
   });
 
   it("does nothing without a churchId or subdomain", async () => {
     await SiteCacheHelper.revalidate("");
-    getSub.mockResolvedValue("");
+    subMock.get.mock.mockImplementation(async () => "");
     await SiteCacheHelper.revalidate("church1");
-    expect(post).not.toHaveBeenCalled();
+    assert.equal(axiosMock.post.mock.callCount(), 0);
   });
 
   it("swallows B1App errors so content saves still succeed", async () => {
-    getSub.mockResolvedValue("onechurch");
-    post.mockRejectedValue(new Error("timeout"));
-    await expect(SiteCacheHelper.revalidate("church1")).resolves.toBeUndefined();
+    subMock.get.mock.mockImplementation(async () => "onechurch");
+    axiosMock.post.mock.mockImplementation(async () => { throw new Error("timeout"); });
+    assert.equal(await SiteCacheHelper.revalidate("church1"), undefined);
   });
 
   it("encodes the subdomain in the revalidate path", async () => {
-    getSub.mockResolvedValue("one church");
+    subMock.get.mock.mockImplementation(async () => "one church");
     await SiteCacheHelper.revalidate("church1");
-    expect(post).toHaveBeenCalledWith("https://one church.b1.church/api/revalidate/one%20church", null, { timeout: 4000 });
+    assertCalledWith(axiosMock.post, "https://one church.b1.church/api/revalidate/one%20church", null, { timeout: 4000 });
   });
 });

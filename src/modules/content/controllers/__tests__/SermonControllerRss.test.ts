@@ -1,27 +1,36 @@
 import "reflect-metadata";
-import express from "express";
-jest.mock("../ContentBaseController", () => ({ ContentBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } }));
-jest.mock("../../helpers/index", () => ({
-  YouTubeHelper: {},
-  VimeoHelper: {},
-  OpenAiHelper: {},
-  Environment: {}
-}));
-jest.mock("@churchapps/apihelper", () => ({ FileStorageHelper: {} }));
-jest.mock("../../helpers/PersonFileStorage", () => ({ PersonFileStorage: {} }));
-jest.mock("../../../../shared/helpers/Permissions", () => ({ Permissions: { streamingServices: { edit: "streamingEdit" } } }));
-jest.mock("../../../../shared/modules/index", () => ({
-  getMembershipModuleGateway: () => ({
-    loadChurch: jest.fn(async () => ({ id: "c1", name: "Grace & Peace", subDomain: "grace" })),
-    loadSetting: jest.fn(async () => "https://cdn.test/logo.png")
-  })
-}));
+import assert from "node:assert/strict";
+import { describe, it, mock } from "node:test";
+import type express from "express";
+import type { Setting } from "../../models/index.js";
+import { assertCalledWith } from "../../../../__tests__/assertHelpers.js";
 
-import { SermonController } from "../SermonController.js";
-import { Setting } from "../../models/index.js";
+mock.module("../ContentBaseController.js", { exports: { ContentBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } } });
+mock.module("../../helpers/index.js", {
+  exports: {
+    YouTubeHelper: {},
+    VimeoHelper: {},
+    OpenAiHelper: {},
+    Environment: {}
+  }
+});
+// EnvironmentBase: the Jest factory left it undefined; ESM needs the name to exist.
+mock.module("@churchapps/apihelper", { exports: { FileStorageHelper: {}, EnvironmentBase: undefined } });
+mock.module("../../helpers/PersonFileStorage.js", { exports: { PersonFileStorage: {} } });
+mock.module("../../../../shared/helpers/Permissions.js", { exports: { Permissions: { streamingServices: { edit: "streamingEdit" } } } });
+mock.module("../../../../shared/modules/index.js", {
+  exports: {
+    getMembershipModuleGateway: () => ({
+      loadChurch: mock.fn(async () => ({ id: "c1", name: "Grace & Peace", subDomain: "grace" })),
+      loadSetting: mock.fn(async () => "https://cdn.test/logo.png")
+    })
+  }
+});
+
+const { SermonController } = await import("../SermonController.js");
 
 const makeRes = () => {
-  const res: Partial<express.Response> = { status: jest.fn(() => res as express.Response), send: jest.fn(), set: jest.fn() };
+  const res = { status: mock.fn((): unknown => res), send: mock.fn((_body: string) => {}), set: mock.fn() };
   return res;
 };
 
@@ -35,61 +44,61 @@ const runRss = async () => {
   const controller = new SermonController();
   Object.assign(controller, {
     repos: {
-      sermon: { loadPublicAll: jest.fn(async () => sermons) },
-      setting: { loadByKeyNames: jest.fn(async (): Promise<Setting[]> => []) }
+      sermon: { loadPublicAll: mock.fn(async () => sermons) },
+      setting: { loadByKeyNames: mock.fn(async (): Promise<Setting[]> => []) }
     },
     actionWrapperAnon: (_req: express.Request, _res: express.Response, action: () => unknown) => action()
   });
   const res = makeRes();
   const query: express.Request["query"] = { siteUrl: "https://grace.b1.church/" };
-  await controller.rss("c1", { query } as express.Request, res as express.Response);
-  return { res, body: jest.mocked(res.send).mock.calls[0][0] as string };
+  await controller.rss("c1", { query } as express.Request, res as unknown as express.Response);
+  return { res, body: res.send.mock.calls[0].arguments[0] };
 };
 
 describe("SermonController.rss podcast feed", () => {
   it("includes only sermons with a direct media file", async () => {
     const { body } = await runRss();
-    expect(body).toContain("Uploaded Audio");
-    expect(body).toContain("Direct Video");
-    expect(body).not.toContain("Hope &amp; Healing");
+    assert.ok(body.includes("Uploaded Audio"));
+    assert.ok(body.includes("Direct Video"));
+    assert.ok(!body.includes("Hope &amp; Healing"));
   });
 
   it("emits enclosures with the right mime types", async () => {
     const { body } = await runRss();
-    expect(body).toContain('<enclosure url="https://cdn.test/s2.mp3" type="audio/mpeg"');
-    expect(body).toContain('<enclosure url="https://cdn.test/s3.mp4" type="video/mp4"');
+    assert.ok(body.includes('<enclosure url="https://cdn.test/s2.mp3" type="audio/mpeg"'));
+    assert.ok(body.includes('<enclosure url="https://cdn.test/s3.mp4" type="video/mp4"'));
   });
 
   it("emits the itunes namespace, channel tags and durations", async () => {
     const { res, body } = await runRss();
-    expect(res.set).toHaveBeenCalledWith("Content-Type", "application/rss+xml");
-    expect(body).toContain('xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"');
-    expect(body).toContain("<itunes:author>Grace &amp; Peace</itunes:author>");
-    expect(body).toContain("<itunes:explicit>false</itunes:explicit>");
-    expect(body).toContain('<itunes:category text="Religion &amp; Spirituality">');
-    expect(body).toContain('<itunes:image href="https://cdn.test/logo.png" />');
-    expect(body).toContain("<itunes:duration>30:00</itunes:duration>");
+    assertCalledWith(res.set, "Content-Type", "application/rss+xml");
+    assert.ok(body.includes('xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"'));
+    assert.ok(body.includes("<itunes:author>Grace &amp; Peace</itunes:author>"));
+    assert.ok(body.includes("<itunes:explicit>false</itunes:explicit>"));
+    assert.ok(body.includes('<itunes:category text="Religion &amp; Spirituality">'));
+    assert.ok(body.includes('<itunes:image href="https://cdn.test/logo.png" />'));
+    assert.ok(body.includes("<itunes:duration>30:00</itunes:duration>"));
   });
 
   it("escapes xml and links to the site url without a trailing slash", async () => {
     const { body } = await runRss();
-    expect(body).toContain("<title>Grace &amp; Peace</title>");
-    expect(body).toContain("<link>https://grace.b1.church/sermons/s2</link>");
+    assert.ok(body.includes("<title>Grace &amp; Peace</title>"));
+    assert.ok(body.includes("<link>https://grace.b1.church/sermons/s2</link>"));
   });
 
   it("prefers the podcastTitle and podcastImage settings", async () => {
     const controller = new SermonController();
     Object.assign(controller, {
       repos: {
-        sermon: { loadPublicAll: jest.fn(async () => sermons) },
-        setting: { loadByKeyNames: jest.fn(async () => [{ keyName: "podcastTitle", value: "Grace Sermons" }, { keyName: "podcastImage", value: "https://cdn.test/pod.png" }]) }
+        sermon: { loadPublicAll: mock.fn(async () => sermons) },
+        setting: { loadByKeyNames: mock.fn(async () => [{ keyName: "podcastTitle", value: "Grace Sermons" }, { keyName: "podcastImage", value: "https://cdn.test/pod.png" }]) }
       },
       actionWrapperAnon: (_req: express.Request, _res: express.Response, action: () => unknown) => action()
     });
     const res = makeRes();
-    await controller.rss("c1", { query: {} } as express.Request, res as express.Response);
-    const body = jest.mocked(res.send).mock.calls[0][0] as string;
-    expect(body).toContain("<title>Grace Sermons</title>");
-    expect(body).toContain('<itunes:image href="https://cdn.test/pod.png" />');
+    await controller.rss("c1", { query: {} } as express.Request, res as unknown as express.Response);
+    const body = res.send.mock.calls[0].arguments[0];
+    assert.ok(body.includes("<title>Grace Sermons</title>"));
+    assert.ok(body.includes('<itunes:image href="https://cdn.test/pod.png" />'));
   });
 });

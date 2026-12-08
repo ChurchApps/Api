@@ -1,9 +1,12 @@
 import "reflect-metadata";
-jest.mock("../../db/index", () => ({ getDb: jest.fn() }));
-jest.mock("@churchapps/apihelper", () => ({ UniqueIdHelper: { shortId: () => "gen_id" } }));
+import assert from "node:assert/strict";
+import { describe, it, mock } from "node:test";
 
-import { getDb } from "../../db/index.js";
-import { CuratedEventRepo } from "../CuratedEventRepo.js";
+const getDb = mock.fn<(...args: unknown[]) => unknown>();
+mock.module("../../db/index.js", { exports: { getDb } });
+mock.module("@churchapps/apihelper", { exports: { DateHelper: undefined, UniqueIdHelper: { shortId: () => "gen_id" } } });
+
+const { CuratedEventRepo } = await import("../CuratedEventRepo.js");
 
 function recordingDb() {
   const calls: { method: string; args: unknown[] }[] = [];
@@ -29,16 +32,16 @@ const filtersPublic = (calls: { method: string; args: unknown[] }[]) =>
 describe("CuratedEventRepo.loadForEvents (#1211)", () => {
   it("only returns public events by default (public calendar, ICS feed)", async () => {
     const { proxy, calls } = recordingDb();
-    (getDb as jest.Mock).mockReturnValue(proxy);
+    getDb.mock.mockImplementation(() => proxy);
     await new CuratedEventRepo().loadForEvents("CAL1", "c1");
-    expect(filtersPublic(calls)).toBe(true);
+    assert.equal(filtersPublic(calls), true);
   });
 
   it("includes private events when asked (admin curated calendar)", async () => {
     const { proxy, calls } = recordingDb();
-    (getDb as jest.Mock).mockReturnValue(proxy);
+    getDb.mock.mockImplementation(() => proxy);
     await new CuratedEventRepo().loadForEvents("CAL1", "c1", true);
-    expect(filtersPublic(calls)).toBe(false);
+    assert.equal(filtersPublic(calls), false);
   });
 });
 
@@ -50,9 +53,9 @@ describe("CuratedEventRepo.loadForEvents de-duplicates (#1337)", () => {
       { id: "group", eventId: null, curatedGroupId: "g1", realEventId: "e2", title: "Other" }
     ];
     const chain: Record<string, unknown> = new Proxy({}, { get: (_t, p) => (p === "then" ? undefined : p === "execute" ? async () => rows : () => chain) });
-    (getDb as jest.Mock).mockReturnValue(chain);
+    getDb.mock.mockImplementation(() => chain);
     const result = await new CuratedEventRepo().loadForEvents("CAL1", "c1");
-    expect(result.map((r) => r.realEventId)).toEqual(["e1", "e2"]);
-    expect(result[0].id).toBe("group");
+    assert.deepEqual(result.map((r) => r.realEventId), ["e1", "e2"]);
+    assert.equal(result[0].id, "group");
   });
 });

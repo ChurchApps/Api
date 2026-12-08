@@ -1,13 +1,16 @@
 import "reflect-metadata";
-import express from "express";
-jest.mock("@churchapps/apihelper", () => ({ UniqueIdHelper: { shortId: () => "gen_id" } }));
-jest.mock("../../db/index", () => ({ getDb: jest.fn() }));
-jest.mock("../../helpers/index", () => ({ Permissions: { content: { edit: "contentEdit" } } }));
-jest.mock("../../helpers/TreeHelper.js", () => ({ TreeHelper: {} }));
-jest.mock("../ContentBaseController", () => ({ ContentBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } bumpSiteCache() {} } }));
+import assert from "node:assert/strict";
+import { describe, it, mock } from "node:test";
+import type express from "express";
+import type { PageHistory } from "../../models/index.js";
 
-import { PageHistoryController } from "../PageHistoryController.js";
-import { PageHistory } from "../../models/index.js";
+mock.module("@churchapps/apihelper", { exports: { UniqueIdHelper: { shortId: () => "gen_id" } } });
+mock.module("../../db/index.js", { exports: { getDb: mock.fn() } });
+mock.module("../../helpers/index.js", { exports: { Permissions: { content: { edit: "contentEdit" } } } });
+mock.module("../../helpers/TreeHelper.js", { exports: { TreeHelper: {} } });
+mock.module("../ContentBaseController.js", { exports: { ContentBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } bumpSiteCache() {} } } });
+
+const { PageHistoryController } = await import("../PageHistoryController.js");
 
 const req = {} as express.Request;
 const res = {} as express.Response;
@@ -17,7 +20,7 @@ const res = {} as express.Response;
 const LAMBDA_LIMIT = 6291556;
 
 function make(rows: PageHistory[]) {
-  const repos = { pageHistory: { loadForPage: jest.fn(async () => rows), loadForBlock: jest.fn(async () => rows) } };
+  const repos = { pageHistory: { loadForPage: mock.fn(async () => rows), loadForBlock: mock.fn(async () => rows) } };
   const controller = new PageHistoryController();
   Object.assign(controller, {
     repos,
@@ -32,21 +35,21 @@ const history = (count: number, snapshotBytes: number) =>
 describe("PageHistoryController list size", () => {
   it("keeps the page history response under Lambda's limit, newest entries first", async () => {
     const result = (await make(history(50, 200_000)).getForPage("p1", req, res)) as PageHistory[];
-    expect(JSON.stringify(result).length).toBeLessThan(LAMBDA_LIMIT);
-    expect(result[0].id).toBe("h0");
-    expect(result.length).toBeGreaterThan(1);
+    assert.ok(JSON.stringify(result).length < LAMBDA_LIMIT);
+    assert.equal(result[0].id, "h0");
+    assert.ok(result.length > 1);
   });
 
   it("does the same for block history", async () => {
     const result = await make(history(50, 200_000)).getForBlock("b1", req, res);
-    expect(JSON.stringify(result).length).toBeLessThan(LAMBDA_LIMIT);
+    assert.ok(JSON.stringify(result).length < LAMBDA_LIMIT);
   });
 
   it("returns everything when it fits", async () => {
-    expect(await make(history(50, 1_000)).getForPage("p1", req, res)).toHaveLength(50);
+    assert.equal(((await make(history(50, 1_000)).getForPage("p1", req, res)) as PageHistory[]).length, 50);
   });
 
   it("still returns the newest entry when it alone is large", async () => {
-    expect(await make(history(3, 3_000_000)).getForPage("p1", req, res)).toHaveLength(1);
+    assert.equal(((await make(history(3, 3_000_000)).getForPage("p1", req, res)) as PageHistory[]).length, 1);
   });
 });

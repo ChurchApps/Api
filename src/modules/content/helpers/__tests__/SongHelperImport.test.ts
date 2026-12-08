@@ -2,10 +2,14 @@
 // importSongs fired one unbounded Promise.all over the whole array, so every
 // song hit PraiseCharts at once; the rate-limited failures were then swallowed
 // by importSong's empty catch and silently dropped from the result.
-jest.mock("../PraiseChartsHelper.js", () => ({ PraiseChartsHelper: { findBestMatch: jest.fn(async () => null) } }));
-jest.mock("../../../../shared/infrastructure/index.js", () => ({ RepoManager: { getRepos: jest.fn(async () => ({})) } }));
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, describe, it, mock } from "node:test";
+import type { FreeShowSong } from "../SongHelper.js";
 
-import { SongHelper, FreeShowSong } from "../SongHelper.js";
+mock.module("../PraiseChartsHelper.js", { exports: { PraiseChartsHelper: { findBestMatch: mock.fn(async () => null) } } });
+mock.module("../../../../shared/infrastructure/index.js", { exports: { RepoManager: { getRepos: mock.fn(async () => ({})) } } });
+
+const { SongHelper } = await import("../SongHelper.js");
 
 describe("SongHelper.importSongs concurrency", () => {
   const SONG_COUNT = 250;
@@ -26,7 +30,7 @@ describe("SongHelper.importSongs concurrency", () => {
     inFlight = 0;
     peakInFlight = 0;
     rateLimited = 0;
-    jest.spyOn(SongHelper, "importSong").mockImplementation(async (_churchId: string, song: FreeShowSong) => {
+    mock.method(SongHelper, "importSong", async (_churchId: string, song: FreeShowSong) => {
       inFlight++;
       peakInFlight = Math.max(peakInFlight, inFlight);
       try {
@@ -43,13 +47,13 @@ describe("SongHelper.importSongs concurrency", () => {
     });
   });
 
-  afterEach(() => jest.restoreAllMocks());
+  afterEach(() => mock.restoreAll());
 
   it("keeps concurrent imports bounded so a large sync is not rate limited", async () => {
     const result = await SongHelper.importSongs("CHURCH1", songs);
 
-    expect(peakInFlight).toBeLessThanOrEqual(RATE_LIMIT);
-    expect(rateLimited).toBe(0);
-    expect(result.filter(Boolean)).toHaveLength(SONG_COUNT);
+    assert.ok(peakInFlight <= RATE_LIMIT);
+    assert.equal(rateLimited, 0);
+    assert.equal(result.filter(Boolean).length, SONG_COUNT);
   });
 });

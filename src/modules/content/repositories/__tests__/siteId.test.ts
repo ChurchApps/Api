@@ -1,16 +1,20 @@
 import "reflect-metadata";
-jest.mock("../../db/index", () => ({ getDb: jest.fn() }));
-jest.mock("@churchapps/apihelper", () => ({
-  __esModule: true,
-  UniqueIdHelper: { shortId: () => "gen" },
-  ArrayHelper: { getAll: (arr: Record<string, unknown>[], prop: string, val: unknown) => (arr || []).filter((a) => a[prop] === val) }
-}));
+import assert from "node:assert/strict";
+import { afterEach, describe, it, mock } from "node:test";
 
-import { getDb } from "../../db/index.js";
-import { PageRepo } from "../PageRepo.js";
-import { LinkRepo } from "../LinkRepo.js";
-import { GlobalStyleRepo } from "../GlobalStyleRepo.js";
-import { BlockRepo } from "../BlockRepo.js";
+const getDb = mock.fn<(...args: unknown[]) => unknown>();
+mock.module("../../db/index.js", { exports: { getDb } });
+mock.module("@churchapps/apihelper", {
+  exports: {
+    UniqueIdHelper: { shortId: () => "gen" },
+    ArrayHelper: { getAll: (arr: Record<string, unknown>[], prop: string, val: unknown) => (arr || []).filter((a) => a[prop] === val) }
+  }
+});
+
+const { PageRepo } = await import("../PageRepo.js");
+const { LinkRepo } = await import("../LinkRepo.js");
+const { GlobalStyleRepo } = await import("../GlobalStyleRepo.js");
+const { BlockRepo } = await import("../BlockRepo.js");
 
 function recordingDb(opts: { execute?: unknown; executeTakeFirst?: unknown; takeFirstQueue?: unknown[] } = {}) {
   const calls: { method: string; args: unknown[] }[] = [];
@@ -30,75 +34,75 @@ const firstArg = (calls: Call[], method: string) => calls.find((c) => c.method =
 const whereCalls = (calls: Call[]) => calls.filter((c) => c.method === "where");
 const siteWheres = (calls: Call[]) => whereCalls(calls).filter((c) => c.args[0] === "siteId");
 
-afterEach(() => jest.restoreAllMocks());
+afterEach(() => getDb.mock.restore());
 
 describe("PageRepo siteId", () => {
   it("loadByUrl filters by siteId", async () => {
     const { proxy, calls } = recordingDb({ executeTakeFirst: null });
-    (getDb as jest.Mock).mockReturnValue(proxy);
+    getDb.mock.mockImplementation(() => proxy);
     await new PageRepo().loadByUrl("c1", "/home", "s1");
-    expect(siteWheres(calls).some((c) => c.args[2] === "s1")).toBe(true);
+    assert.equal(siteWheres(calls).some((c) => c.args[2] === "s1"), true);
   });
 
   it("create defaults siteId to ''", async () => {
     const { proxy, calls } = recordingDb();
-    (getDb as jest.Mock).mockReturnValue(proxy);
+    getDb.mock.mockImplementation(() => proxy);
     await new PageRepo().save({ churchId: "c1", url: "/home" });
-    expect(firstArg(calls, "values").siteId).toBe("");
+    assert.equal(firstArg(calls, "values").siteId, "");
   });
 });
 
 describe("LinkRepo siteId", () => {
   it("loadByCategory filters by siteId", async () => {
     const { proxy, calls } = recordingDb({ execute: [] });
-    (getDb as jest.Mock).mockReturnValue(proxy);
+    getDb.mock.mockImplementation(() => proxy);
     await new LinkRepo().loadByCategory("c1", "footer", "s1");
-    expect(siteWheres(calls).some((c) => c.args[2] === "s1")).toBe(true);
+    assert.equal(siteWheres(calls).some((c) => c.args[2] === "s1"), true);
   });
 
   it("sort scopes its reorder query by siteId", async () => {
     const { proxy, calls } = recordingDb({ execute: [] });
-    (getDb as jest.Mock).mockReturnValue(proxy);
+    getDb.mock.mockImplementation(() => proxy);
     await new LinkRepo().sort("c1", "footer", null, "s1");
-    expect(siteWheres(calls).some((c) => c.args[2] === "s1")).toBe(true);
+    assert.equal(siteWheres(calls).some((c) => c.args[2] === "s1"), true);
   });
 });
 
 describe("GlobalStyleRepo siteId fallback", () => {
   it("falls back to the primary row when the site has none", async () => {
     const { proxy, calls } = recordingDb({ takeFirstQueue: [undefined, { id: "g0", siteId: "" }] });
-    (getDb as jest.Mock).mockReturnValue(proxy);
+    getDb.mock.mockImplementation(() => proxy);
     const result = await new GlobalStyleRepo().loadForChurch("c1", "s1");
-    expect(result).toEqual({ id: "g0", siteId: "" });
-    expect(siteWheres(calls).some((c) => c.args[2] === "s1")).toBe(true); // primary query for the site
-    expect(siteWheres(calls).some((c) => c.args[2] === "")).toBe(true);   // fallback query
+    assert.deepEqual(result, { id: "g0", siteId: "" });
+    assert.equal(siteWheres(calls).some((c) => c.args[2] === "s1"), true); // primary query for the site
+    assert.equal(siteWheres(calls).some((c) => c.args[2] === ""), true);   // fallback query
   });
 
   it("does not fall back for the primary site", async () => {
     const { proxy, calls } = recordingDb({ takeFirstQueue: [undefined] });
-    (getDb as jest.Mock).mockReturnValue(proxy);
+    getDb.mock.mockImplementation(() => proxy);
     const result = await new GlobalStyleRepo().loadForChurch("c1", "");
-    expect(result).toBeNull();
-    expect(siteWheres(calls).length).toBe(1); // single query, no fallback
+    assert.equal(result, null);
+    assert.equal(siteWheres(calls).length, 1); // single query, no fallback
   });
 });
 
 describe("BlockRepo siteId", () => {
   it("loadByBlockType with a site uses an IN (['', siteId]) filter", async () => {
     const { proxy, calls } = recordingDb({ execute: [] });
-    (getDb as jest.Mock).mockReturnValue(proxy);
+    getDb.mock.mockImplementation(() => proxy);
     await new BlockRepo().loadByBlockType("c1", "footerBlock", "s1");
     const w = siteWheres(calls)[0];
-    expect(w.args[1]).toBe("in");
-    expect(w.args[2]).toEqual(["", "s1"]);
+    assert.equal(w.args[1], "in");
+    assert.deepEqual(w.args[2], ["", "s1"]);
   });
 
   it("loadByBlockType without a site filters siteId = ''", async () => {
     const { proxy, calls } = recordingDb({ execute: [] });
-    (getDb as jest.Mock).mockReturnValue(proxy);
+    getDb.mock.mockImplementation(() => proxy);
     await new BlockRepo().loadByBlockType("c1", "footerBlock");
     const w = siteWheres(calls)[0];
-    expect(w.args[1]).toBe("=");
-    expect(w.args[2]).toBe("");
+    assert.equal(w.args[1], "=");
+    assert.equal(w.args[2], "");
   });
 });

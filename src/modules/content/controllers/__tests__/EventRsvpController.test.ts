@@ -1,10 +1,14 @@
 import "reflect-metadata";
-import express from "express";
-jest.mock("../ContentBaseController", () => ({ ContentBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } }));
-jest.mock("../../helpers/index", () => ({ Permissions: { groups: { edit: "groupsEdit" } } }));
+import assert from "node:assert/strict";
+import { describe, it, mock } from "node:test";
+import type express from "express";
+import type { Event, EventRsvp } from "../../models/index.js";
+import { assertObjectContains } from "../../../../__tests__/assertHelpers.js";
 
-import { EventRsvpController } from "../EventRsvpController.js";
-import { Event, EventRsvp } from "../../models/index.js";
+mock.module("../ContentBaseController.js", { exports: { ContentBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } } });
+mock.module("../../helpers/index.js", { exports: { Permissions: { groups: { edit: "groupsEdit" } } } });
+
+const { EventRsvpController } = await import("../EventRsvpController.js");
 
 type JsonResult = { obj: unknown; status: number };
 type RsvpRow = { eventId: string; occurrenceStart: string; personId: string; response: string };
@@ -22,12 +26,12 @@ const res = {} as express.Response;
 
 function makeController(opts: Opts = {}) {
   const repos = {
-    event: { load: jest.fn(async () => opts.event) },
+    event: { load: mock.fn(async () => opts.event) },
     eventRsvp: {
-      save: jest.fn(async (m: EventRsvp) => ({ ...m, id: "R1" })),
-      deleteOwn: jest.fn(async (): Promise<void> => undefined),
-      loadForOccurrence: jest.fn(async () => opts.roster ?? []),
-      loadForGroupWindow: jest.fn(async () => opts.window ?? [])
+      save: mock.fn(async (m: EventRsvp) => ({ ...m, id: "R1" })),
+      deleteOwn: mock.fn(async (): Promise<void> => undefined),
+      loadForOccurrence: mock.fn(async () => opts.roster ?? []),
+      loadForGroupWindow: mock.fn(async () => opts.window ?? [])
     }
   };
   const au = {
@@ -52,28 +56,28 @@ describe("EventRsvpController.setRsvp authz", () => {
   it("member of the group can set a response", async () => {
     const { controller, repos } = makeController({ event: { id: "e1", groupId: "g1" }, groupIds: ["g1"] });
     const result = await controller.setRsvp("e1", req, res);
-    expect(repos.eventRsvp.save).toHaveBeenCalled();
-    expect((result as EventRsvp).id).toBe("R1");
+    assert.ok(repos.eventRsvp.save.mock.callCount() > 0);
+    assert.equal((result as EventRsvp).id, "R1");
   });
 
   it("non-member is rejected 401", async () => {
     const { controller, repos } = makeController({ event: { id: "e1", groupId: "g1" }, groupIds: ["other"] });
     const result = await controller.setRsvp("e1", req, res);
-    expect((result as JsonResult).status).toBe(401);
-    expect(repos.eventRsvp.save).not.toHaveBeenCalled();
+    assert.equal((result as JsonResult).status, 401);
+    assert.equal(repos.eventRsvp.save.mock.callCount(), 0);
   });
 
   it("rejects 400 when RSVP is disabled", async () => {
     const { controller, repos } = makeController({ event: { id: "e1", groupId: "g1", rsvpDisabled: true }, groupIds: ["g1"] });
     const result = await controller.setRsvp("e1", req, res);
-    expect((result as JsonResult).status).toBe(400);
-    expect(repos.eventRsvp.save).not.toHaveBeenCalled();
+    assert.equal((result as JsonResult).status, 400);
+    assert.equal(repos.eventRsvp.save.mock.callCount(), 0);
   });
 
   it("rejects 401 when the event has no group", async () => {
     const { controller } = makeController({ event: { id: "e1", groupId: null }, groupIds: ["g1"] });
     const result = await controller.setRsvp("e1", req, res);
-    expect((result as JsonResult).status).toBe(401);
+    assert.equal((result as JsonResult).status, 401);
   });
 });
 
@@ -84,21 +88,21 @@ describe("EventRsvpController.getRoster authz", () => {
   it("group leader can view the roster", async () => {
     const { controller, repos } = makeController({ event: { id: "e1", groupId: "g1" }, leaderGroupIds: ["g1"], roster: [{ personId: "p2", response: "yes" }] });
     const result = await controller.getRoster("e1", req, res);
-    expect(repos.eventRsvp.loadForOccurrence).toHaveBeenCalled();
-    expect(result).toEqual([{ personId: "p2", response: "yes" }]);
+    assert.ok(repos.eventRsvp.loadForOccurrence.mock.callCount() > 0);
+    assert.deepEqual(result, [{ personId: "p2", response: "yes" }]);
   });
 
   it("staff with groups.edit can view the roster", async () => {
     const { controller, repos } = makeController({ event: { id: "e1", groupId: "g1" }, access: ["groupsEdit"] });
     await controller.getRoster("e1", req, res);
-    expect(repos.eventRsvp.loadForOccurrence).toHaveBeenCalled();
+    assert.ok(repos.eventRsvp.loadForOccurrence.mock.callCount() > 0);
   });
 
   it("a plain member (non-leader, non-staff) is rejected 401", async () => {
     const { controller, repos } = makeController({ event: { id: "e1", groupId: "g1" }, groupIds: ["g1"] });
     const result = await controller.getRoster("e1", req, res);
-    expect((result as JsonResult).status).toBe(401);
-    expect(repos.eventRsvp.loadForOccurrence).not.toHaveBeenCalled();
+    assert.equal((result as JsonResult).status, 401);
+    assert.equal(repos.eventRsvp.loadForOccurrence.mock.callCount(), 0);
   });
 });
 
@@ -112,11 +116,11 @@ describe("EventRsvpController.getGroupBatch", () => {
     ];
     const { controller } = makeController({ groupIds: ["g1"], personId: "p1", window });
     const result = await controller.getGroupBatch("g1", { query: {} } as express.Request, res);
-    expect(result).toHaveLength(1);
-    expect((result as Record<string, unknown>[])[0]).toMatchObject({ eventId: "e1", yes: 2, no: 1, maybe: 0, mine: "yes" });
+    assert.equal(result.length, 1);
+    assertObjectContains((result as Record<string, unknown>[])[0], { eventId: "e1", yes: 2, no: 1, maybe: 0, mine: "yes" });
 
     const denied = makeController({ groupIds: ["other"], personId: "p1", window });
     const r2 = await denied.controller.getGroupBatch("g1", { query: {} } as express.Request, res);
-    expect((r2 as JsonResult).status).toBe(401);
+    assert.equal((r2 as JsonResult).status, 401);
   });
 });
