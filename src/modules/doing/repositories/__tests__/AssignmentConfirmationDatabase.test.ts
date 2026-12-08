@@ -1,5 +1,5 @@
 /** Opt-in integration test. Uses only a disposable localhost MySQL database.
- * CONFIRMATION_TEST_MYSQL=1 CONFIRMATION_TEST_PORT=33307 yarn test:node src/modules/doing/repositories/__tests__/AssignmentConfirmationDatabase.test.ts
+ * CONFIRMATION_TEST_MYSQL=1 CONFIRMATION_TEST_PORT=33307 yarn test src/modules/doing/repositories/__tests__/AssignmentConfirmationDatabase.test.ts
  */
 import "reflect-metadata";
 import assert from "node:assert/strict";

@@ -6,7 +6,7 @@ import { assertCalledWithMatching } from "../../../../__tests__/assertHelpers.js
 
 // Stub the Environment helper for unit isolation.
 mock.module("../../Environment.js", { exports: { Environment: { membershipApi: "http://test" } } });
-// Jest auto-mocked stripe globally (src/test-setup.ts); node:test has no global mock, so stub the constructor here.
+// There is no global stripe mock, so stub the constructor here.
 mock.module("stripe", { exports: { default: mock.fn(function () { return {}; }) } });
 
 const { StripeGatewayProvider } = await import("../StripeGatewayProvider.js");

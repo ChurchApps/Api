@@ -1,35 +1,38 @@
+import { describe, it, mock } from "node:test";
+import assert from "node:assert/strict";
+import type { ScheduledEvent, Context } from "aws-lambda";
+
 // Conversation cleanup moved off the request path (ConversationRepo.save) onto the 30-minute timer.
-const cleanup = jest.fn().mockResolvedValue(undefined);
+const cleanup = mock.fn(async () => undefined);
 const jobNames: string[] = [];
 
-jest.mock("../../shared/helpers/Environment.js", () => ({ Environment: { currentEnvironment: "test", init: jest.fn() } }));
-jest.mock("../../shared/helpers/JobRunHelper.js", () => ({ JobRunHelper: { run: jest.fn(async (name: string, fn: () => Promise<unknown>) => { jobNames.push(name); if (name === "conversationCleanup") await fn(); }) } }));
-jest.mock("../../modules/messaging/helpers/NotificationHelper.js", () => ({ NotificationHelper: { init: jest.fn() } }));
-jest.mock("../../modules/messaging/index.js", () => ({ initializeNotificationDelivery: jest.fn() }));
-jest.mock("../../modules/bridge/helpers/AutomationHelper.js", () => ({ AutomationHelper: {} }));
-jest.mock("../../shared/infrastructure/RepoManager.js", () => ({ RepoManager: { getRepos: jest.fn(async () => ({ conversation: { cleanup } })) } }));
+mock.module("../../shared/helpers/Environment.js", { exports: { Environment: { currentEnvironment: "test", init: mock.fn() } } });
+mock.module("../../shared/helpers/JobRunHelper.js", { exports: { JobRunHelper: { run: mock.fn(async (name: string, fn: () => Promise<unknown>) => { jobNames.push(name); if (name === "conversationCleanup") await fn(); }) } } });
+mock.module("../../modules/messaging/helpers/NotificationHelper.js", { exports: { NotificationHelper: { init: mock.fn() } } });
+mock.module("../../modules/messaging/index.js", { exports: { initializeNotificationDelivery: mock.fn() } });
+mock.module("../../modules/bridge/helpers/AutomationHelper.js", { exports: { AutomationHelper: {} } });
+mock.module("../../shared/infrastructure/RepoManager.js", { exports: { RepoManager: { getRepos: mock.fn(async () => ({ conversation: { cleanup } })) } } });
 
-import { ScheduledEvent, Context } from "aws-lambda";
-import { handle30MinTimer } from "../timer-handler.js";
+const { handle30MinTimer } = await import("../timer-handler.js");
 
 describe("handle30MinTimer", () => {
   it("runs the conversation cleanup job", async () => {
-    jest.spyOn(console, "log").mockImplementation(() => undefined);
+    mock.method(console, "log", () => undefined);
     await handle30MinTimer({} as ScheduledEvent, {} as Context);
-    expect(jobNames).toContain("conversationCleanup");
-    expect(cleanup).toHaveBeenCalledTimes(1);
+    assert.ok(jobNames.includes("conversationCleanup"));
+    assert.equal(cleanup.mock.callCount(), 1);
   });
 
   it("resumes waiting workflow cards every 30 minutes, not once a day", async () => {
-    jest.spyOn(console, "log").mockImplementation(() => undefined);
+    mock.method(console, "log", () => undefined);
     await handle30MinTimer({} as ScheduledEvent, {} as Context);
-    expect(jobNames).toContain("workflowSnoozed");
+    assert.ok(jobNames.includes("workflowSnoozed"));
   });
 
   // Birthday and anniversary rules run just after each church's local midnight (ChurchAppsSupport#1656).
   it("runs scheduled workflow rules every 30 minutes", async () => {
-    jest.spyOn(console, "log").mockImplementation(() => undefined);
+    mock.method(console, "log", () => undefined);
     await handle30MinTimer({} as ScheduledEvent, {} as Context);
-    expect(jobNames).toContain("scheduledRules");
+    assert.ok(jobNames.includes("scheduledRules"));
   });
 });

@@ -76,9 +76,15 @@ npm run rebuild-layer   # Clean and rebuild Lambda layer
 yarn deploy-package     # Build + zip + render the demo template into .deploy/ (no AWS access)
 
 # Testing
-npm run test            # Run tests with coverage
-npm run test:watch      # Run tests in watch mode
+yarn test               # Run all tests (node:test)
+yarn test src/modules/attendance   # Only tests under a path
+yarn test:watch         # Watch mode
+yarn test:coverage      # With coverage
 ```
+
+### Tests
+
+Tests use the built-in Node test runner. Put them in `__tests__/` folders next to the code (`src/**/__tests__/*.test.ts`) and import `describe`/`it`/`mock` from `node:test` and assertions from `node:assert/strict`. Mock with `mock.fn`, `mock.method` and `mock.module` (load the code under test with `await import()` after the `mock.module` calls). Shared helpers are in `src/__tests__/assertHelpers.ts`; `tests/run-node-tests.mjs` documents the conventions.
 
 ## Architecture
 
