@@ -1,3 +1,5 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
 import { PreferenceGateHelper } from "../PreferenceGateHelper.js";
 import type { NotificationPreference } from "../../models/index.js";
 
@@ -12,46 +14,46 @@ const QUIET = { quietHoursStart: "22:00:00", quietHoursEnd: "07:00:00", timeZone
 describe("PreferenceGateHelper.evaluate", () => {
   it("Layer 2: master mute suppresses non-locked", () => {
     const r = PreferenceGateHelper.evaluate(CHURCH, PERSON, "event_reminders", "push", { pref: { masterMute: true, allowPush: true } });
-    expect(r.allow).toBe(false);
-    expect(r.reason).toBe("master_mute");
+    assert.equal(r.allow, false);
+    assert.equal(r.reason, "master_mute");
   });
 
   it("Layer 2: allowPush off suppresses the push channel (truthy + numeric 0)", () => {
-    expect(PreferenceGateHelper.evaluate(CHURCH, PERSON, "event_reminders", "push", { pref: { allowPush: false } }).reason).toBe("channel_off");
+    assert.equal(PreferenceGateHelper.evaluate(CHURCH, PERSON, "event_reminders", "push", { pref: { allowPush: false } }).reason, "channel_off");
     const numericOff: Record<string, unknown> = { allowPush: 0 }; // a TINYINT column read back as 0
-    expect(PreferenceGateHelper.evaluate(CHURCH, PERSON, "event_reminders", "push", { pref: numericOff as NotificationPreference }).reason).toBe("channel_off");
+    assert.equal(PreferenceGateHelper.evaluate(CHURCH, PERSON, "event_reminders", "push", { pref: numericOff as NotificationPreference }).reason, "channel_off");
   });
 
   it("Layer 2: emailFrequency=never suppresses the email channel", () => {
     const r = PreferenceGateHelper.evaluate(CHURCH, PERSON, "group_messages", "email", { pref: { emailFrequency: "never" } });
-    expect(r.reason).toBe("channel_off");
+    assert.equal(r.reason, "channel_off");
   });
 
   it("Layer 2: sms requires allowSms (default off)", () => {
-    expect(PreferenceGateHelper.evaluate(CHURCH, PERSON, "announcements", "sms", { pref: {} }).reason).toBe("channel_off");
+    assert.equal(PreferenceGateHelper.evaluate(CHURCH, PERSON, "announcements", "sms", { pref: {} }).reason, "channel_off");
   });
 
   it("Layer 3: transactional reminders bypass quiet hours", () => {
     const r = PreferenceGateHelper.evaluate(CHURCH, PERSON, "event_reminders", "push", { pref: { allowPush: true, ...QUIET }, now: NIGHT });
-    expect(r.allow).toBe(true);
+    assert.equal(r.allow, true);
   });
 
   it("Layer 3: non-transactional pushes defer during quiet hours", () => {
     const r = PreferenceGateHelper.evaluate(CHURCH, PERSON, "announcements", "push", { pref: { allowPush: true, ...QUIET }, now: NIGHT });
-    expect(r.decision).toBe("defer");
-    expect(r.allow).toBe(false);
-    expect(r.reason).toBe("quiet_hours");
-    expect(r.deferUntil).toBeInstanceOf(Date);
+    assert.equal(r.decision, "defer");
+    assert.equal(r.allow, false);
+    assert.equal(r.reason, "quiet_hours");
+    assert.ok(r.deferUntil instanceof Date);
   });
 
   it("Layer 3: outside quiet hours the push goes through", () => {
     const r = PreferenceGateHelper.evaluate(CHURCH, PERSON, "announcements", "push", { pref: { allowPush: true, ...QUIET }, now: NOON });
-    expect(r.allow).toBe(true);
+    assert.equal(r.allow, true);
   });
 
   it("Layer 3: email is never quiet-gated", () => {
     const r = PreferenceGateHelper.evaluate(CHURCH, PERSON, "announcements", "email", { pref: { ...QUIET }, now: NIGHT });
-    expect(r.allow).toBe(true);
+    assert.equal(r.allow, true);
   });
 
   it("Layer 5: an opt-out override suppresses", () => {
@@ -59,15 +61,15 @@ describe("PreferenceGateHelper.evaluate", () => {
       pref: { allowPush: true },
       overrides: [{ categoryKey: "event_reminders", channel: "push", optedIn: false }]
     });
-    expect(r.reason).toBe("category_opt_out");
+    assert.equal(r.reason, "category_opt_out");
   });
 
   it("default-on tier-1 with no overrides is allowed", () => {
-    expect(PreferenceGateHelper.evaluate(CHURCH, PERSON, "event_reminders", "push", { pref: { allowPush: true } }).allow).toBe(true);
+    assert.equal(PreferenceGateHelper.evaluate(CHURCH, PERSON, "event_reminders", "push", { pref: { allowPush: true } }).allow, true);
   });
 
   it("a missing preference row behaves as defaults (allowed)", () => {
-    expect(PreferenceGateHelper.evaluate(CHURCH, PERSON, "event_reminders", "push", { pref: null }).allow).toBe(true);
+    assert.equal(PreferenceGateHelper.evaluate(CHURCH, PERSON, "event_reminders", "push", { pref: null }).allow, true);
   });
 
   it("Layer 6: a fully muted entity suppresses", () => {
@@ -77,7 +79,7 @@ describe("PreferenceGateHelper.evaluate", () => {
       entityId: "E1",
       entityMutes: [{ entityType: "event", entityId: "E1", level: "muted" }]
     });
-    expect(r.reason).toBe("entity_muted");
+    assert.equal(r.reason, "entity_muted");
   });
 
   it("Layer 6: 'mentions' level suppresses non-mentions but allows direct mentions", () => {
@@ -88,8 +90,8 @@ describe("PreferenceGateHelper.evaluate", () => {
       isDirectMention,
       entityMutes: [{ entityType: "group", entityId: "G1", level: "mentions" }]
     });
-    expect(PreferenceGateHelper.evaluate(CHURCH, PERSON, "group_messages", "push", muteCtx(false)).reason).toBe("entity_muted");
-    expect(PreferenceGateHelper.evaluate(CHURCH, PERSON, "group_messages", "push", muteCtx(true)).allow).toBe(true);
+    assert.equal(PreferenceGateHelper.evaluate(CHURCH, PERSON, "group_messages", "push", muteCtx(false)).reason, "entity_muted");
+    assert.equal(PreferenceGateHelper.evaluate(CHURCH, PERSON, "group_messages", "push", muteCtx(true)).allow, true);
   });
 
   it("Layer 6: a mute on a different entity does not suppress", () => {
@@ -99,7 +101,7 @@ describe("PreferenceGateHelper.evaluate", () => {
       entityId: "E1",
       entityMutes: [{ entityType: "event", entityId: "OTHER", level: "muted" }]
     });
-    expect(r.allow).toBe(true);
+    assert.equal(r.allow, true);
   });
 });
 
@@ -109,15 +111,15 @@ describe("PreferenceGateHelper.evaluate quiet-hours deferUntil across DST", () =
   it("spring-forward: defers to the correct UTC instant across the 2026-03-08 CST->CDT jump", () => {
     const now = new Date("2026-03-08T05:30:00Z"); // 23:30 CST on 2026-03-07
     const r = PreferenceGateHelper.evaluate(CHURCH, PERSON, "announcements", "push", { pref: { allowPush: true, ...CHI_QUIET }, now });
-    expect(r.decision).toBe("defer");
-    expect(r.deferUntil?.toISOString()).toBe("2026-03-08T12:00:00.000Z");
+    assert.equal(r.decision, "defer");
+    assert.equal(r.deferUntil?.toISOString(), "2026-03-08T12:00:00.000Z");
   });
 
   it("fall-back: defers to the correct UTC instant across the 2026-11-01 CDT->CST repeat", () => {
     const now = new Date("2026-11-01T04:30:00Z"); // 23:30 CDT on 2026-10-31
     const r = PreferenceGateHelper.evaluate(CHURCH, PERSON, "announcements", "push", { pref: { allowPush: true, ...CHI_QUIET }, now });
-    expect(r.decision).toBe("defer");
-    expect(r.deferUntil?.toISOString()).toBe("2026-11-01T13:00:00.000Z");
+    assert.equal(r.decision, "defer");
+    assert.equal(r.deferUntil?.toISOString(), "2026-11-01T13:00:00.000Z");
   });
 });
 
@@ -128,16 +130,16 @@ describe("PreferenceGateHelper.evaluate with an unusable time zone", () => {
 
   it("falls back to the church time zone when the member's is not a real zone", () => {
     const r = PreferenceGateHelper.evaluate(CHURCH, PERSON, "announcements", "push", { pref: { ...pref, timeZone: "Nowhere/Atlantis " }, churchTimeZone: "UTC", now: NIGHT });
-    expect(r.decision).toBe("defer");
+    assert.equal(r.decision, "defer");
   });
 
   it("accepts a valid zone with stray whitespace", () => {
     const r = PreferenceGateHelper.evaluate(CHURCH, PERSON, "announcements", "push", { pref: { ...pref, timeZone: " UTC " }, now: NIGHT });
-    expect(r.decision).toBe("defer");
+    assert.equal(r.decision, "defer");
   });
 
   it("skips quiet hours instead of throwing when no zone is usable", () => {
     const r = PreferenceGateHelper.evaluate(CHURCH, PERSON, "announcements", "push", { pref: { ...pref, timeZone: "Nowhere/Atlantis" }, churchTimeZone: "", now: NIGHT });
-    expect(r.allow).toBe(true);
+    assert.equal(r.allow, true);
   });
 });

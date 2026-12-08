@@ -1,13 +1,16 @@
 import "reflect-metadata";
-jest.mock("../MessagingBaseController", () => ({ MessagingBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } }));
-jest.mock("../../../../shared/helpers/Permissions", () => ({ Permissions: { groupMembers: { edit: "groupMembersEdit" }, tasks: { admin: "tasksAdmin" } } }));
-jest.mock("../../../../shared/helpers/Environment", () => ({ Environment: { supportEmail: "support@test.org", b1AdminRoot: "" } }));
-jest.mock("../../../../shared/helpers/ChurchEmailLimiter", () => ({ ChurchEmailLimiter: { status: jest.fn(async () => ({ approved: false, paused: false, remaining: 0 })) } }));
-jest.mock("../../../../shared/helpers/TransactionalEmailHelper", () => ({ TransactionalEmailHelper: { sendTransactional: jest.fn(async (): Promise<void> => undefined) } }));
-jest.mock("../../../../shared/infrastructure/RepoManager", () => ({ RepoManager: { getRepos: jest.fn() } }));
+import assert from "node:assert/strict";
+import { describe, it, mock } from "node:test";
+import type express from "express";
 
-import express from "express";
-import { EmailTemplateController } from "../EmailTemplateController.js";
+mock.module("../MessagingBaseController.js", { exports: { MessagingBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } } });
+mock.module("../../../../shared/helpers/Permissions.js", { exports: { Permissions: { groupMembers: { edit: "groupMembersEdit" }, tasks: { admin: "tasksAdmin" } } } });
+mock.module("../../../../shared/helpers/Environment.js", { exports: { Environment: { supportEmail: "support@test.org", b1AdminRoot: "" } } });
+mock.module("../../../../shared/helpers/ChurchEmailLimiter.js", { exports: { ChurchEmailLimiter: { status: mock.fn(async () => ({ approved: false, paused: false, remaining: 0 })) } } });
+mock.module("../../../../shared/helpers/TransactionalEmailHelper.js", { exports: { TransactionalEmailHelper: { sendTransactional: mock.fn(async (): Promise<void> => undefined) } } });
+mock.module("../../../../shared/infrastructure/RepoManager.js", { exports: { RepoManager: { getRepos: mock.fn() } } });
+
+const { EmailTemplateController } = await import("../EmailTemplateController.js");
 
 type SendStatusResult = { approved?: boolean; obj?: unknown; status?: number };
 
@@ -15,7 +18,7 @@ function makeController(granted: string[]) {
   const controller = new EmailTemplateController();
   const au = { churchId: "c1", checkAccess: (p: string) => granted.includes(p) };
   Object.assign(controller, {
-    repos: { deliveryLog: { countByMethodSince: jest.fn(async () => 0) } },
+    repos: { deliveryLog: { countByMethodSince: mock.fn(async () => 0) } },
     actionWrapper: (_req: express.Request, _res: express.Response, action: (a: typeof au) => unknown) => action(au)
   });
   return controller;
@@ -25,16 +28,16 @@ function makeController(granted: string[]) {
 describe("EmailTemplateController.sendStatus access", () => {
   it("answers a tasks admin without group member edit", async () => {
     const result = await makeController(["tasksAdmin"]).sendStatus({} as express.Request, {} as express.Response);
-    expect(result).toEqual({ approved: false, paused: false, remaining: 0, requested: false });
+    assert.deepEqual(result, { approved: false, paused: false, remaining: 0, requested: false });
   });
 
   it("answers a group member editor", async () => {
     const result = (await makeController(["groupMembersEdit"]).sendStatus({} as express.Request, {} as express.Response)) as SendStatusResult;
-    expect(result.approved).toBe(false);
+    assert.equal(result.approved, false);
   });
 
   it("refuses a user with neither permission", async () => {
     const result = await makeController([]).sendStatus({} as express.Request, {} as express.Response);
-    expect(result).toEqual({ obj: {}, status: 401 });
+    assert.deepEqual(result, { obj: {}, status: 401 });
   });
 });

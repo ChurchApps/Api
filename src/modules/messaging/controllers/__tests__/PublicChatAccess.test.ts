@@ -1,25 +1,31 @@
 import "reflect-metadata";
+import assert from "node:assert/strict";
+import { beforeEach, describe, it, mock } from "node:test";
 import type { Request, Response } from "express";
 import type { AuthenticatedUser } from "@churchapps/apihelper";
-import { Connection, Conversation, Message, PrivateMessage } from "../../models/index.js";
+import type { Connection, Conversation, Message, PrivateMessage } from "../../models/index.js";
+import { assertCalledWith, assertCalledWithMatching, assertObjectContains } from "../../../../__tests__/assertHelpers.js";
 
-const decrypt = jest.fn((s: string) => `decrypted:${s}`);
+const decrypt = mock.fn((s: string) => `decrypted:${s}`);
 
 // Only the infrastructure is stubbed — MessagingBaseController itself is the real one, so these tests
 // exercise the actual isAnonPublicConversation / isAuthenticated / isSameChurch gates.
-jest.mock("../../../../shared/infrastructure/index", () => ({ BaseController: class { constructor(_module?: string) {} } }));
-jest.mock("../../repositories/index", () => ({ Repos: class {} }));
-jest.mock("@churchapps/apihelper", () => ({ ArrayHelper: { getOne: jest.fn() }, EncryptionHelper: { decrypt } }));
-jest.mock("../../helpers/DeliveryHelper", () => ({ DeliveryHelper: { sendConversationMessages: jest.fn(), sendAttendance: jest.fn(), sendBlockedIps: jest.fn() } }));
-jest.mock("../../helpers/NotificationHelper", () => ({ NotificationHelper: { checkShouldNotify: jest.fn() } }));
-jest.mock("../../../../shared/helpers/Permissions", () => ({ Permissions: { content: { edit: "contentEdit" }, chat: { host: "chatHost" }, people: { edit: "peopleEdit", viewConfidentialNotes: "peopleViewConfidentialNotes" } } }));
-const loadChurch = jest.fn(async (id: string) => (id === "c1" ? { id } : null));
-jest.mock("../../../../shared/modules/MembershipModuleGateway.js", () => ({ getMembershipModuleGateway: () => ({ loadChurch }) }));
+mock.module("../../../../shared/infrastructure/index.js", { exports: { BaseController: class { constructor(_module?: string) {} } } });
+mock.module("../../repositories/index.js", { exports: { Repos: class {} } });
+mock.module("@churchapps/apihelper", { exports: { ArrayHelper: { getOne: mock.fn() }, EncryptionHelper: { decrypt } } });
+const deliveryHelper = { sendConversationMessages: mock.fn(), sendAttendance: mock.fn(), sendBlockedIps: mock.fn() };
+mock.module("../../helpers/DeliveryHelper.js", { exports: { DeliveryHelper: deliveryHelper } });
+mock.module("../../helpers/NotificationHelper.js", { exports: { NotificationHelper: { checkShouldNotify: mock.fn() } } });
+mock.module("../../../../shared/helpers/Permissions.js", { exports: { Permissions: { content: { edit: "contentEdit" }, chat: { host: "chatHost" }, people: { edit: "peopleEdit", viewConfidentialNotes: "peopleViewConfidentialNotes" } } } });
+const loadChurch = mock.fn(async (id: string) => (id === "c1" ? { id } : null));
+mock.module("../../../../shared/modules/MembershipModuleGateway.js", { exports: { getMembershipModuleGateway: () => ({ loadChurch }) } });
 
-import { ConversationController } from "../ConversationController.js";
-import { MessageController } from "../MessageController.js";
-import { ConnectionController } from "../ConnectionController.js";
-import { DeliveryHelper } from "../../helpers/DeliveryHelper.js";
+const { ConversationController } = await import("../ConversationController.js");
+const { MessageController } = await import("../MessageController.js");
+const { ConnectionController } = await import("../ConnectionController.js");
+type ConversationController = InstanceType<typeof ConversationController>;
+type MessageController = InstanceType<typeof MessageController>;
+type ConnectionController = InstanceType<typeof ConnectionController>;
 
 const publicLive = { id: "live1", churchId: "c1", contentType: "streamingLive", contentId: "svc1", allowAnonymousPosts: true, visibility: "public" };
 const groupConv = { id: "grp1", churchId: "c1", contentType: "group", contentId: "g1", allowAnonymousPosts: true, visibility: "public" };
@@ -69,16 +75,16 @@ interface RepoOpts {
 function conversationRepos(opts: RepoOpts = {}) {
   return {
     conversation: {
-      loadCurrent: jest.fn(async () => opts.current ?? null),
-      loadById: jest.fn<Promise<Conversation | null>, [string, string]>(async () => opts.byId ?? null),
-      loadByIdOnly: jest.fn<Promise<Conversation | null>, [string]>(async () => opts.byIdOnly ?? opts.byId ?? null),
-      loadForContent: jest.fn(async () => opts.forContent ?? []),
-      save: jest.fn(async (c: Conversation) => ({ ...c, id: c.id || "new1" })),
-      updateStats: jest.fn(async (): Promise<void> => undefined),
+      loadCurrent: mock.fn(async () => opts.current ?? null),
+      loadById: mock.fn(async (_churchId: string, _id: string): Promise<Conversation | null> => opts.byId ?? null),
+      loadByIdOnly: mock.fn(async (_id: string): Promise<Conversation | null> => opts.byIdOnly ?? opts.byId ?? null),
+      loadForContent: mock.fn(async () => opts.forContent ?? []),
+      save: mock.fn(async (c: Conversation) => ({ ...c, id: c.id || "new1" })),
+      updateStats: mock.fn(async (): Promise<void> => undefined),
       convertToModel: (c: Conversation) => c,
       convertAllToModel: (rows: Conversation[]) => rows
     },
-    privateMessage: { loadById: jest.fn(async () => opts.privateMessage ?? null) }
+    privateMessage: { loadById: mock.fn(async () => opts.privateMessage ?? null) }
   };
 }
 
@@ -86,9 +92,9 @@ function messageRepos(opts: RepoOpts = {}) {
   return {
     ...conversationRepos(opts),
     message: {
-      loadForConversation: jest.fn(async () => opts.messages ?? [{ id: "m1", conversationId: opts.byId?.id }]),
-      loadById: jest.fn(async () => opts.message ?? { id: "m1", conversationId: opts.byId?.id }),
-      save: jest.fn(async (m: Message) => ({ ...m, id: m.id || "mNew" })),
+      loadForConversation: mock.fn(async () => opts.messages ?? [{ id: "m1", conversationId: opts.byId?.id }]),
+      loadById: mock.fn(async () => opts.message ?? { id: "m1", conversationId: opts.byId?.id }),
+      save: mock.fn(async (m: Message) => ({ ...m, id: m.id || "mNew" })),
       convertToModel: (m: Message) => m,
       convertAllToModel: (rows: Message[]) => rows
     }
@@ -100,12 +106,12 @@ function connectionRepos(opts: RepoOpts = {}) {
   return {
     ...conversationRepos(opts),
     connection: {
-      loadForConversation: jest.fn(async () => opts.connections ?? [{ id: "cn1", displayName: "Anonymous_1" }]),
-      loadBySocketId: jest.fn(async () => opts.socketConnections ?? []),
-      loadById: jest.fn(async () => opts.existingConnection ?? null),
-      save: jest.fn(async (c: Connection) => ({ ...c, id: c.id || `cnNew${++created}` })),
-      delete: jest.fn(async (): Promise<void> => undefined),
-      deleteForRoom: jest.fn(async (): Promise<void> => undefined),
+      loadForConversation: mock.fn(async () => opts.connections ?? [{ id: "cn1", displayName: "Anonymous_1" }]),
+      loadBySocketId: mock.fn(async () => opts.socketConnections ?? []),
+      loadById: mock.fn(async () => opts.existingConnection ?? null),
+      save: mock.fn(async (c: Connection) => ({ ...c, id: c.id || `cnNew${++created}` })),
+      delete: mock.fn(async (): Promise<void> => undefined),
+      deleteForRoom: mock.fn(async (): Promise<void> => undefined),
       convertToModel: (c: Connection) => c,
       convertAllToModel: (rows: Connection[]) => rows
     }
@@ -113,10 +119,11 @@ function connectionRepos(opts: RepoOpts = {}) {
 }
 
 beforeEach(() => {
-  decrypt.mockClear();
-  (DeliveryHelper.sendAttendance as jest.Mock).mockReset();
-  (DeliveryHelper.sendBlockedIps as jest.Mock).mockReset();
-  (DeliveryHelper.sendConversationMessages as jest.Mock).mockReset();
+  decrypt.mock.resetCalls();
+  // mockReset → a fresh mock.fn on the mocked DeliveryHelper.
+  deliveryHelper.sendAttendance = mock.fn();
+  deliveryHelper.sendBlockedIps = mock.fn();
+  deliveryHelper.sendConversationMessages = mock.fn();
 });
 
 describe("ConversationController.current", () => {
@@ -124,25 +131,25 @@ describe("ConversationController.current", () => {
     const repos = conversationRepos({ current: publicLive });
     const controller = attach(new ConversationController(), repos);
     const result = await controller.current("c1", "streamingLive", "svc1", req(), res);
-    expect(result).toMatchObject({ id: "live1", contentType: "streamingLive" });
-    expect(repos.conversation.save).not.toHaveBeenCalled();
-    expect(decrypt).not.toHaveBeenCalled();
+    assertObjectContains(result, { id: "live1", contentType: "streamingLive" });
+    assert.equal(repos.conversation.save.mock.callCount(), 0);
+    assert.equal(decrypt.mock.callCount(), 0);
   });
 
   it("lazily creates the public streamingLive room for anon when the church is real", async () => {
     const repos = conversationRepos({ current: null });
     const controller = attach(new ConversationController(), repos);
     const result = await controller.current("c1", "streamingLive", "svc1", req(), res);
-    expect(repos.conversation.save).toHaveBeenCalled();
-    expect(result).toMatchObject({ contentType: "streamingLive", visibility: "public", allowAnonymousPosts: true });
+    assert.ok(repos.conversation.save.mock.callCount() > 0);
+    assertObjectContains(result, { contentType: "streamingLive", visibility: "public", allowAnonymousPosts: true });
   });
 
   it("404s for anon when the streamingLive room is missing and the church does not exist", async () => {
     const repos = conversationRepos({ current: null });
     const controller = attach(new ConversationController(), repos);
     const result = await controller.current("ghost", "streamingLive", "svc1", req(), res);
-    expect(status(result)).toBe(404);
-    expect(repos.conversation.save).not.toHaveBeenCalled();
+    assert.equal(status(result), 404);
+    assert.equal(repos.conversation.save.mock.callCount(), 0);
   });
 
   it("rejects anon /current for group, person, and privateMessage", async () => {
@@ -150,9 +157,9 @@ describe("ConversationController.current", () => {
       const repos = conversationRepos();
       const controller = attach(new ConversationController(), repos);
       const result = await controller.current("c1", contentType, "x1", req(), res);
-      expect(status(result)).toBe(401);
-      expect(repos.conversation.save).not.toHaveBeenCalled();
-      expect(decrypt).not.toHaveBeenCalled();
+      assert.equal(status(result), 401);
+      assert.equal(repos.conversation.save.mock.callCount(), 0);
+      assert.equal(decrypt.mock.callCount(), 0);
     }
   });
 
@@ -160,26 +167,26 @@ describe("ConversationController.current", () => {
     const repos = conversationRepos();
     const controller = attach(new ConversationController(), repos);
     const result = await controller.current("c1", "streamingLiveHost", "encrypted-room-id-longer-than-eleven", req(), res);
-    expect(status(result)).toBe(401);
-    expect(decrypt).not.toHaveBeenCalled();
-    expect(repos.conversation.save).not.toHaveBeenCalled();
+    assert.equal(status(result), 401);
+    assert.equal(decrypt.mock.callCount(), 0);
+    assert.equal(repos.conversation.save.mock.callCount(), 0);
   });
 
   it("401s an authenticated caller asking for another church's rooms", async () => {
     const repos = conversationRepos();
     const controller = attach(new ConversationController(), repos, { au: memberAu("c2") });
     const result = await controller.current("c1", "group", "g1", req(), res);
-    expect(status(result)).toBe(401);
-    expect(repos.conversation.save).not.toHaveBeenCalled();
+    assert.equal(status(result), 401);
+    assert.equal(repos.conversation.save.mock.callCount(), 0);
   });
 
   it("creates a public livestream room for a same-church authenticated caller", async () => {
     const repos = conversationRepos({ current: null });
     const controller = attach(new ConversationController(), repos, { au: memberAu() });
     const result = await controller.current("c1", "streamingLive", "svc1", req(), res);
-    expect(repos.conversation.save).toHaveBeenCalledWith(expect.objectContaining({ contentType: "streamingLive", visibility: "public", allowAnonymousPosts: true, contentId: "svc1" }));
-    expect((result as Conversation).allowAnonymousPosts).toBe(true);
-    expect(decrypt).not.toHaveBeenCalled();
+    assertCalledWithMatching(repos.conversation.save, { contentType: "streamingLive", visibility: "public", allowAnonymousPosts: true, contentId: "svc1" });
+    assert.equal((result as Conversation).allowAnonymousPosts, true);
+    assert.equal(decrypt.mock.callCount(), 0);
   });
 
   it("does not flip flags on an existing livestream row", async () => {
@@ -187,17 +194,17 @@ describe("ConversationController.current", () => {
     const repos = conversationRepos({ current: existing });
     const controller = attach(new ConversationController(), repos, { au: memberAu() });
     const result = await controller.current("c1", "streamingLive", "svc1", req(), res);
-    expect(result).toEqual(existing);
-    expect(repos.conversation.save).not.toHaveBeenCalled();
+    assert.deepEqual(result, existing);
+    assert.equal(repos.conversation.save.mock.callCount(), 0);
   });
 
   it("ensures a public livestream room when an authenticated host opens host chat", async () => {
     const repos = conversationRepos({ current: null });
     const controller = attach(new ConversationController(), repos, { au: hostAu() });
     await controller.current("c1", "streamingLiveHost", "encrypted-room-id-longer-than-eleven", req(), res);
-    expect(decrypt).toHaveBeenCalledWith("encrypted-room-id-longer-than-eleven");
-    expect(repos.conversation.save).toHaveBeenCalledWith(expect.objectContaining({ contentType: "streamingLiveHost", allowAnonymousPosts: false, contentId: "decrypted:encrypted-room-id-longer-than-eleven" }));
-    expect(repos.conversation.save).toHaveBeenCalledWith(expect.objectContaining({ contentType: "streamingLive", allowAnonymousPosts: true, visibility: "public", contentId: "decrypted:encrypted-room-id-longer-than-eleven" }));
+    assertCalledWith(decrypt, "encrypted-room-id-longer-than-eleven");
+    assertCalledWithMatching(repos.conversation.save, { contentType: "streamingLiveHost", allowAnonymousPosts: false, contentId: "decrypted:encrypted-room-id-longer-than-eleven" });
+    assertCalledWithMatching(repos.conversation.save, { contentType: "streamingLive", allowAnonymousPosts: true, visibility: "public", contentId: "decrypted:encrypted-room-id-longer-than-eleven" });
   });
 });
 
@@ -206,16 +213,16 @@ describe("ConversationController.loadByContent / loadById", () => {
     const repos = conversationRepos({ forContent: [publicLive], byId: publicLive });
     const controller = attach(new ConversationController(), repos);
     const list = await controller.loadByContent("c1", "streamingLive", "svc1", req(), res);
-    expect(list).toEqual([publicLive]);
+    assert.deepEqual(list, [publicLive]);
     const one = await controller.loadById("c1", "live1", req(), res);
-    expect(one).toEqual(publicLive);
+    assert.deepEqual(one, publicLive);
   });
 
   it("401s group and person conversations", async () => {
     const repos = conversationRepos({ forContent: [groupConv], byId: groupConv });
     const controller = attach(new ConversationController(), repos);
-    expect(status(await controller.loadByContent("c1", "group", "g1", req(), res))).toBe(401);
-    expect(status(await controller.loadById("c1", "grp1", req(), res))).toBe(401);
+    assert.equal(status(await controller.loadByContent("c1", "group", "g1", req(), res)), 401);
+    assert.equal(status(await controller.loadById("c1", "grp1", req(), res)), 401);
   });
 });
 
@@ -224,7 +231,7 @@ describe("ConversationController.ensure", () => {
     const repos = conversationRepos({ current: null });
     const controller = attach(new ConversationController(), repos, { au: memberAu() });
     await controller.ensure(req({ body: { contentType: "streamingLive", contentId: "svc1" } }), res);
-    expect(repos.conversation.save).toHaveBeenCalledWith(expect.objectContaining({ churchId: "c1", contentType: "streamingLive", allowAnonymousPosts: true, visibility: "public" }));
+    assertCalledWithMatching(repos.conversation.save, { churchId: "c1", contentType: "streamingLive", allowAnonymousPosts: true, visibility: "public" });
   });
 
   // actionWrapper runs the action for anonymous callers too, so without the explicit JWT check this
@@ -233,25 +240,25 @@ describe("ConversationController.ensure", () => {
     const repos = conversationRepos({ current: null });
     const controller = attach(new ConversationController(), repos);
     const result = await controller.ensure(req({ body: { contentType: "streamingLive", contentId: "svc1" } }), res);
-    expect(status(result)).toBe(401);
-    expect(repos.conversation.save).not.toHaveBeenCalled();
-    expect(repos.conversation.loadCurrent).not.toHaveBeenCalled();
+    assert.equal(status(result), 401);
+    assert.equal(repos.conversation.save.mock.callCount(), 0);
+    assert.equal(repos.conversation.loadCurrent.mock.callCount(), 0);
   });
 
   it("401s a token that carries no church", async () => {
     const repos = conversationRepos({ current: null });
     const controller = attach(new ConversationController(), repos, { au: { id: "u1", churchId: "", checkAccess: (_perm: unknown): boolean => false } as AuthenticatedUser });
     const result = await controller.ensure(req({ body: { contentType: "streamingLive", contentId: "svc1" } }), res);
-    expect(status(result)).toBe(401);
-    expect(repos.conversation.save).not.toHaveBeenCalled();
+    assert.equal(status(result), 401);
+    assert.equal(repos.conversation.save.mock.callCount(), 0);
   });
 
   it("rejects ensure for non-livestream types and for a missing contentId", async () => {
     const repos = conversationRepos();
     const controller = attach(new ConversationController(), repos, { au: memberAu() });
-    expect(status(await controller.ensure(req({ body: { contentType: "group", contentId: "g1" } }), res))).toBe(401);
-    expect(status(await controller.ensure(req({ body: { contentType: "streamingLive" } }), res))).toBe(401);
-    expect(repos.conversation.save).not.toHaveBeenCalled();
+    assert.equal(status(await controller.ensure(req({ body: { contentType: "group", contentId: "g1" } }), res)), 401);
+    assert.equal(status(await controller.ensure(req({ body: { contentType: "streamingLive" } }), res)), 401);
+    assert.equal(repos.conversation.save.mock.callCount(), 0);
   });
 });
 
@@ -260,18 +267,19 @@ describe("MessageController.catchup / loadById / send", () => {
     const repos = messageRepos({ byId: publicLive, messages: [{ id: "m1" }] });
     const controller = attach(new MessageController(), repos);
     const catchup = await controller.catchup("c1", "live1", req(), res);
-    expect(catchup).toEqual([{ id: "m1" }]);
+    assert.deepEqual(catchup, [{ id: "m1" }]);
     const sent = await controller.send(req({ body: [{ churchId: "other", conversationId: "live1", content: "hi", personId: "pHack" }] }), res);
-    expect(repos.message.save).toHaveBeenCalledWith(expect.objectContaining({ personId: null, churchId: "c1", content: "hi" }));
-    expect(sent).toEqual([expect.objectContaining({ personId: null, churchId: "c1" })]);
+    assertCalledWithMatching(repos.message.save, { personId: null, churchId: "c1", content: "hi" });
+    assert.equal((sent as Message[]).length, 1);
+    assertObjectContains((sent as Message[])[0], { personId: null, churchId: "c1" });
   });
 
   it("401s catchup against a group or DM conversation", async () => {
     for (const conv of [groupConv, dmConv]) {
       const repos = messageRepos({ byId: conv });
       const controller = attach(new MessageController(), repos);
-      expect(status(await controller.catchup("c1", conv.id, req(), res))).toBe(401);
-      expect(repos.message.loadForConversation).not.toHaveBeenCalled();
+      assert.equal(status(await controller.catchup("c1", conv.id, req(), res)), 401);
+      assert.equal(repos.message.loadForConversation.mock.callCount(), 0);
     }
   });
 
@@ -279,14 +287,14 @@ describe("MessageController.catchup / loadById / send", () => {
     const repos = messageRepos({ byId: legacyFlag });
     const controller = attach(new MessageController(), repos);
     const result = await controller.send(req({ body: [{ churchId: "c1", conversationId: "leg1", content: "hi" }] }), res);
-    expect(status(result)).toBe(401);
-    expect(repos.message.save).not.toHaveBeenCalled();
+    assert.equal(status(result), 401);
+    assert.equal(repos.message.save.mock.callCount(), 0);
   });
 
   it("401s loadById for a message in a group conversation", async () => {
     const repos = messageRepos({ byId: groupConv, message: { id: "m9", conversationId: "grp1" } });
     const controller = attach(new MessageController(), repos);
-    expect(status(await controller.loadById("c1", "m9", req(), res))).toBe(401);
+    assert.equal(status(await controller.loadById("c1", "m9", req(), res)), 401);
   });
 });
 
@@ -295,27 +303,27 @@ describe("ConnectionController", () => {
     const repos = connectionRepos({ byId: publicLive, byIdOnly: publicLive });
     const controller = attach(new ConnectionController(), repos);
     const listed = await controller.load("c1", "live1", req(), res);
-    expect(listed).toEqual([{ id: "cn1", displayName: "Anonymous_1" }]);
+    assert.deepEqual(listed, [{ id: "cn1", displayName: "Anonymous_1" }]);
     const saved = await controller.save(req({ body: [{ churchId: "attacker", conversationId: "live1", displayName: "Anonymous " }] }), res);
-    expect(repos.connection.save).toHaveBeenCalledWith(expect.objectContaining({ churchId: "c1", conversationId: "live1" }));
-    expect((saved as Connection[])[0].churchId).toBe("c1");
+    assertCalledWithMatching(repos.connection.save, { churchId: "c1", conversationId: "live1" });
+    assert.equal((saved as Connection[])[0].churchId, "c1");
     const left = await controller.leaveRoom("c1", "live1", "sock1", req(), res);
-    expect(left).toEqual({ success: true });
+    assert.deepEqual(left, { success: true });
   });
 
   it("lists only id and displayName so socketIds, personIds and IPs stay private", async () => {
     const repos = connectionRepos({ byId: publicLive, connections: [{ id: "cn1", displayName: "Pat", socketId: "sock1", personId: "p9", ipAddress: "1.2.3.4", churchId: "c1" }] });
     const controller = attach(new ConnectionController(), repos);
-    expect(await controller.load("c1", "live1", req(), res)).toEqual([{ id: "cn1", displayName: "Pat" }]);
+    assert.deepEqual(await controller.load("c1", "live1", req(), res), [{ id: "cn1", displayName: "Pat" }]);
   });
 
   it("401s anon catchup-style join against a group or DM conversation", async () => {
     for (const conv of [groupConv, dmConv]) {
       const repos = connectionRepos({ byId: conv, byIdOnly: conv });
       const controller = attach(new ConnectionController(), repos);
-      expect(status(await controller.load("c1", conv.id, req(), res))).toBe(401);
-      expect(status(await controller.save(req({ body: [{ churchId: "c1", conversationId: conv.id }] }), res))).toBe(401);
-      expect(repos.connection.save).not.toHaveBeenCalled();
+      assert.equal(status(await controller.load("c1", conv.id, req(), res)), 401);
+      assert.equal(status(await controller.save(req({ body: [{ churchId: "c1", conversationId: conv.id }] }), res)), 401);
+      assert.equal(repos.connection.save.mock.callCount(), 0);
     }
   });
 
@@ -323,15 +331,15 @@ describe("ConnectionController", () => {
     const repos = connectionRepos({ byIdOnly: publicLive });
     const controller = attach(new ConnectionController(), repos);
     await controller.save(req({ body: [{ churchId: "evilChurch", conversationId: "live1", socketId: "s1" }] }), res);
-    expect(repos.connection.save).toHaveBeenCalledWith(expect.objectContaining({ churchId: "c1" }));
-    expect(repos.conversation.loadByIdOnly).toHaveBeenCalledWith("live1");
+    assertCalledWithMatching(repos.connection.save, { churchId: "c1" });
+    assertCalledWith(repos.conversation.loadByIdOnly, "live1");
   });
 
   // The batch used to be authorized inside the write loop, so entry 1 was already persisted (and its
   // attendance broadcast) by the time entry 2 was rejected.
   it("writes nothing when a later entry in the batch is unauthorized", async () => {
     const repos = connectionRepos();
-    repos.conversation.loadByIdOnly = jest.fn(async (id: string) => (id === "live1" ? publicLive : groupConv));
+    repos.conversation.loadByIdOnly = mock.fn(async (id: string) => (id === "live1" ? publicLive : groupConv));
     const controller = attach(new ConnectionController(), repos);
     const result = await controller.save(req({
       body: [
@@ -339,29 +347,29 @@ describe("ConnectionController", () => {
         { conversationId: "grp1", socketId: "s2" }
       ]
     }), res);
-    expect(status(result)).toBe(401);
-    expect(repos.connection.save).not.toHaveBeenCalled();
-    expect(DeliveryHelper.sendAttendance).not.toHaveBeenCalled();
+    assert.equal(status(result), 401);
+    assert.equal(repos.connection.save.mock.callCount(), 0);
+    assert.equal(deliveryHelper.sendAttendance.mock.callCount(), 0);
   });
 
   it("rolls back the rows it created when a later save fails", async () => {
     const repos = connectionRepos({ byIdOnly: publicLive });
     let calls = 0;
-    repos.connection.save = jest.fn(async (c: Connection) => {
+    repos.connection.save = mock.fn(async (c: Connection) => {
       calls++;
       if (calls === 2) throw new Error("db down");
       return { ...c, id: `cn${calls}` };
     });
     const controller = attach(new ConnectionController(), repos);
-    await expect(controller.save(req({
+    await assert.rejects(controller.save(req({
       body: [
         { conversationId: "live1", socketId: "s1" },
         { conversationId: "live1", socketId: "s2" }
       ]
-    }), res)).rejects.toThrow("db down");
-    expect(repos.connection.delete).toHaveBeenCalledTimes(1);
-    expect(repos.connection.delete).toHaveBeenCalledWith("c1", "cn1");
-    expect(DeliveryHelper.sendAttendance).not.toHaveBeenCalled();
+    }), res), (e: Error) => e.message.includes("db down"));
+    assert.equal(repos.connection.delete.mock.callCount(), 1);
+    assertCalledWith(repos.connection.delete, "c1", "cn1");
+    assert.equal(deliveryHelper.sendAttendance.mock.callCount(), 0);
   });
 
   it("broadcasts attendance once per room, after every row is written", async () => {
@@ -373,26 +381,26 @@ describe("ConnectionController", () => {
         { conversationId: "live1", socketId: "s2" }
       ]
     }), res);
-    expect(repos.connection.save).toHaveBeenCalledTimes(2);
-    expect(DeliveryHelper.sendAttendance).toHaveBeenCalledTimes(1);
-    expect(DeliveryHelper.sendAttendance).toHaveBeenCalledWith("c1", "live1");
-    expect(DeliveryHelper.sendBlockedIps).toHaveBeenCalledTimes(1);
+    assert.equal(repos.connection.save.mock.callCount(), 2);
+    assert.equal(deliveryHelper.sendAttendance.mock.callCount(), 1);
+    assertCalledWith(deliveryHelper.sendAttendance, "c1", "live1");
+    assert.equal(deliveryHelper.sendBlockedIps.mock.callCount(), 1);
   });
 
   it("drops a connection id that belongs to a different socket instead of updating it", async () => {
     const repos = connectionRepos({ byIdOnly: publicLive, existingConnection: { id: "victim", churchId: "c1", conversationId: "live1", socketId: "victimSocket", displayName: "Pastor" } });
     const controller = attach(new ConnectionController(), repos);
     await controller.save(req({ body: [{ id: "victim", conversationId: "live1", socketId: "attackerSocket", displayName: "Pastor" }] }), res);
-    expect(repos.connection.save.mock.calls[0][0].id).toBeUndefined();
-    expect(repos.connection.save).toHaveBeenCalledWith(expect.objectContaining({ socketId: "attackerSocket" }));
+    assert.equal(repos.connection.save.mock.calls[0].arguments[0].id, undefined);
+    assertCalledWithMatching(repos.connection.save, { socketId: "attackerSocket" });
   });
 
   it("keeps a connection id that already belongs to the same socket and room", async () => {
     const repos = connectionRepos({ byIdOnly: publicLive, existingConnection: { id: "mine", churchId: "c1", conversationId: "live1", socketId: "s1", displayName: "Old" } });
     const controller = attach(new ConnectionController(), repos);
     await controller.save(req({ body: [{ id: "mine", conversationId: "live1", socketId: "s1", displayName: "New" }] }), res);
-    expect(repos.connection.save).toHaveBeenCalledWith(expect.objectContaining({ id: "mine", displayName: "New" }));
-    expect(repos.connection.delete).not.toHaveBeenCalled();
+    assertCalledWithMatching(repos.connection.save, { id: "mine", displayName: "New" });
+    assert.equal(repos.connection.delete.mock.callCount(), 0);
   });
 
   it("setName only updates connections on public livestream rooms", async () => {
@@ -402,42 +410,42 @@ describe("ConnectionController", () => {
         { id: "b", churchId: "c1", conversationId: "grp1", displayName: "Old" }
       ]
     });
-    repos.conversation.loadById = jest.fn(async (_churchId: string, id: string) => id === "live1" ? publicLive : groupConv);
+    repos.conversation.loadById = mock.fn(async (_churchId: string, id: string) => id === "live1" ? publicLive : groupConv);
     const controller = attach(new ConnectionController(), repos);
     await controller.setName(req({ body: { socketId: "s1", name: "Pat" } }), res);
-    expect(repos.connection.save).toHaveBeenCalledTimes(1);
-    expect(repos.connection.save).toHaveBeenCalledWith(expect.objectContaining({ id: "a", displayName: "Pat" }));
+    assert.equal(repos.connection.save.mock.callCount(), 1);
+    assertCalledWithMatching(repos.connection.save, { id: "a", displayName: "Pat" });
   });
 
   it("401s setName when every connection is a private room", async () => {
     const repos = connectionRepos({ socketConnections: [{ id: "b", churchId: "c1", conversationId: "grp1" }] });
-    repos.conversation.loadById = jest.fn<Promise<Conversation | null>, [string, string]>(async () => groupConv);
+    repos.conversation.loadById = mock.fn(async (_churchId: string, _id: string): Promise<Conversation | null> => groupConv);
     const controller = attach(new ConnectionController(), repos);
     const result = await controller.setName(req({ body: { socketId: "s1", name: "Pat" } }), res);
-    expect(status(result)).toBe(401);
-    expect(repos.connection.save).not.toHaveBeenCalled();
+    assert.equal(status(result), 401);
+    assert.equal(repos.connection.save.mock.callCount(), 0);
   });
 
   it("401s an authenticated same-church client without chat.host joining host chat", async () => {
     const repos = connectionRepos({ byIdOnly: hostConv, byId: hostConv });
     const controller = attach(new ConnectionController(), repos, { au: memberAu() });
     const result = await controller.save(req({ body: [{ churchId: "ignored", conversationId: "host1" }] }), res);
-    expect(status(result)).toBe(401);
-    expect(repos.connection.save).not.toHaveBeenCalled();
+    assert.equal(status(result), 401);
+    assert.equal(repos.connection.save.mock.callCount(), 0);
   });
 
   it("allows a chat.host client to join host chat", async () => {
     const repos = connectionRepos({ byIdOnly: hostConv, byId: hostConv });
     const controller = attach(new ConnectionController(), repos, { au: hostAu() });
     await controller.save(req({ body: [{ churchId: "ignored", conversationId: "host1" }] }), res);
-    expect(repos.connection.save).toHaveBeenCalledWith(expect.objectContaining({ churchId: "c1" }));
+    assertCalledWithMatching(repos.connection.save, { churchId: "c1" });
   });
 
   it("401s a different church's authenticated client joining host chat", async () => {
     const repos = connectionRepos({ byIdOnly: hostConv, byId: hostConv });
     const controller = attach(new ConnectionController(), repos, { au: hostAu("c2") });
     const result = await controller.save(req({ body: [{ churchId: "c2", conversationId: "host1" }] }), res);
-    expect(status(result)).toBe(401);
-    expect(repos.connection.save).not.toHaveBeenCalled();
+    assert.equal(status(result), 401);
+    assert.equal(repos.connection.save.mock.callCount(), 0);
   });
 });

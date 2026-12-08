@@ -1,39 +1,45 @@
 import "reflect-metadata";
+import assert from "node:assert/strict";
+import { beforeEach, describe, it, mock } from "node:test";
 import type { Request, Response } from "express";
 import type { AuthenticatedUser } from "@churchapps/apihelper";
-import { Conversation, Message, PrivateMessage } from "../../models/index.js";
+import type { Conversation, Message, PrivateMessage } from "../../models/index.js";
+import { assertCalledWith, assertCalledWithMatching } from "../../../../__tests__/assertHelpers.js";
 
 // The mocked Permissions below are plain strings, so the stub's checks pass strings to checkAccess.
 type PermissionChecker = { checkAccess(perm: unknown): boolean };
 
-jest.mock("../MessagingBaseController", () => ({
-  MessagingBaseController: class {
-    async writeAuditLog() {}
-    json(obj: unknown, status: number) { return { obj, status }; }
-    isPersonNote(contentType?: string) { return contentType === "person" || contentType === "personConfidential"; }
-    canViewPersonNotes(au: PermissionChecker, contentType?: string) {
-      if (!au) return false;
-      return au.checkAccess(contentType === "personConfidential" ? "peopleViewConfidentialNotes" : "peopleEdit");
+mock.module("../MessagingBaseController.js", {
+  exports: {
+    MessagingBaseController: class {
+      async writeAuditLog() {}
+      json(obj: unknown, status: number) { return { obj, status }; }
+      isPersonNote(contentType?: string) { return contentType === "person" || contentType === "personConfidential"; }
+      canViewPersonNotes(au: PermissionChecker, contentType?: string) {
+        if (!au) return false;
+        return au.checkAccess(contentType === "personConfidential" ? "peopleViewConfidentialNotes" : "peopleEdit");
+      }
+      isNote(contentType?: string) { return this.isPersonNote(contentType) || contentType === "groupNote" || contentType === "eventNote"; }
+      isEventRequest(contentType?: string) { return contentType === "eventRequest"; }
+      async canUseNotes(au: AuthenticatedUser, conv: { contentType?: string }) {
+        if (this.isPersonNote(conv?.contentType)) return this.canViewPersonNotes(au, conv.contentType);
+        return false;
+      }
+      isGroupFeed(contentType?: string) { return contentType === "group" || contentType === "groupAnnouncement"; }
+      // Membership-only stand-in; the real toggle/leader rules are covered in MessageParticipation.test.ts.
+      async canPostToGroupFeed(au: AuthenticatedUser, _contentType: string, contentId?: string) { return !!contentId && !!au?.groupIds?.includes(contentId); }
     }
-    isNote(contentType?: string) { return this.isPersonNote(contentType) || contentType === "groupNote" || contentType === "eventNote"; }
-    isEventRequest(contentType?: string) { return contentType === "eventRequest"; }
-    async canUseNotes(au: AuthenticatedUser, conv: { contentType?: string }) {
-      if (this.isPersonNote(conv?.contentType)) return this.canViewPersonNotes(au, conv.contentType);
-      return false;
-    }
-    isGroupFeed(contentType?: string) { return contentType === "group" || contentType === "groupAnnouncement"; }
-    // Membership-only stand-in; the real toggle/leader rules are covered in MessageParticipation.test.ts.
-    async canPostToGroupFeed(au: AuthenticatedUser, _contentType: string, contentId?: string) { return !!contentId && !!au?.groupIds?.includes(contentId); }
   }
-}));
-jest.mock("../../helpers/DeliveryHelper", () => ({ DeliveryHelper: { sendConversationMessages: jest.fn() } }));
-jest.mock("../../helpers/NotificationHelper", () => ({ NotificationHelper: { checkShouldNotify: jest.fn() } }));
-jest.mock("../../../../shared/helpers/Permissions", () => ({ Permissions: { content: { edit: "contentEdit" }, people: { edit: "peopleEdit", viewConfidentialNotes: "peopleViewConfidentialNotes" } } }));
+});
+const deliveryHelper = { sendConversationMessages: mock.fn() };
+mock.module("../../helpers/DeliveryHelper.js", { exports: { DeliveryHelper: deliveryHelper } });
+mock.module("../../helpers/NotificationHelper.js", { exports: { NotificationHelper: { checkShouldNotify: mock.fn() } } });
+mock.module("../../../../shared/helpers/Permissions.js", { exports: { Permissions: { content: { edit: "contentEdit" }, people: { edit: "peopleEdit", viewConfidentialNotes: "peopleViewConfidentialNotes" } } } });
 
-import { MessageController } from "../MessageController.js";
-import { DeliveryHelper } from "../../helpers/DeliveryHelper.js";
+const { MessageController } = await import("../MessageController.js");
+type MessageController = InstanceType<typeof MessageController>;
 
-const sendMock = DeliveryHelper.sendConversationMessages as jest.Mock;
+let sendMock = deliveryHelper.sendConversationMessages;
 
 // What the stubbed json() hands back, and the shape the result assertions read.
 interface JsonStub { obj?: unknown; status?: number }
@@ -53,17 +59,17 @@ interface ControllerOpts {
 function makeController(opts: ControllerOpts = {}) {
   const repos = {
     message: {
-      loadById: jest.fn(async () => opts.message ?? { id: "m1", conversationId: "conv1", personId: "p2" }),
-      save: jest.fn(async (m: Message) => ({ ...m, id: m.id ?? "m9" })),
-      delete: jest.fn(async (): Promise<void> => undefined),
+      loadById: mock.fn(async () => opts.message ?? { id: "m1", conversationId: "conv1", personId: "p2" }),
+      save: mock.fn(async (m: Message) => ({ ...m, id: m.id ?? "m9" })),
+      delete: mock.fn(async (): Promise<void> => undefined),
       convertAllToModel: (r: Message[]) => r
     },
     conversation: {
-      loadById: jest.fn(async () => opts.conversation),
+      loadById: mock.fn(async () => opts.conversation),
       convertToModel: (c: Conversation) => c,
-      updateStats: jest.fn(async (): Promise<void> => undefined)
+      updateStats: mock.fn(async (): Promise<void> => undefined)
     },
-    privateMessage: { loadById: jest.fn(async () => opts.privateMessage), loadByConversationId: jest.fn(async () => opts.privateMessageByConversation ?? null) }
+    privateMessage: { loadById: mock.fn(async () => opts.privateMessage), loadByConversationId: mock.fn(async () => opts.privateMessageByConversation ?? null) }
   };
   const au = {
     churchId: "c1",
@@ -87,68 +93,71 @@ const res = {} as Response;
 
 const groupConv = { id: "conv1", contentType: "group", contentId: "g1" };
 
-beforeEach(() => sendMock.mockReset());
+// mockReset → a fresh mock.fn on the mocked DeliveryHelper.
+beforeEach(() => {
+  sendMock = deliveryHelper.sendConversationMessages = mock.fn();
+});
 
 describe("MessageController.delete authorization", () => {
   it("lets the author delete their own message", async () => {
     const { controller, repos } = makeController({ conversation: groupConv, message: { id: "m1", conversationId: "conv1", personId: "p1" } });
     const result = await controller.delete("m1", emptyReq, res) as JsonStub;
-    expect(repos.message.delete).toHaveBeenCalledWith("c1", "m1");
-    expect(result.status).toBe(200);
-    expect(sendMock).toHaveBeenCalledWith(expect.objectContaining({ action: "deleteMessage" }));
+    assertCalledWith(repos.message.delete, "c1", "m1");
+    assert.equal(result.status, 200);
+    assertCalledWithMatching(sendMock, { action: "deleteMessage" });
   });
 
   it("lets a group leader delete another member's message in their group", async () => {
     const { controller, repos } = makeController({ conversation: groupConv, leaderGroupIds: ["g1"], groupIds: ["g1"] });
     const result = await controller.delete("m1", emptyReq, res) as JsonStub;
-    expect(repos.message.delete).toHaveBeenCalledWith("c1", "m1");
-    expect(result.status).toBe(200);
+    assertCalledWith(repos.message.delete, "c1", "m1");
+    assert.equal(result.status, 200);
   });
 
   it("lets a leader moderate a groupAnnouncement conversation", async () => {
     const { controller, repos } = makeController({ conversation: { id: "conv1", contentType: "groupAnnouncement", contentId: "g1" }, leaderGroupIds: ["g1"] });
     await controller.delete("m1", emptyReq, res);
-    expect(repos.message.delete).toHaveBeenCalled();
+    assert.ok(repos.message.delete.mock.callCount() > 0);
   });
 
   it("rejects a plain group member deleting someone else's message", async () => {
     const { controller, repos } = makeController({ conversation: groupConv, groupIds: ["g1"] });
     const result = await controller.delete("m1", emptyReq, res) as JsonStub;
-    expect(result.status).toBe(401);
-    expect(repos.message.delete).not.toHaveBeenCalled();
+    assert.equal(result.status, 401);
+    assert.equal(repos.message.delete.mock.callCount(), 0);
   });
 
   it("rejects a leader of another group", async () => {
     const { controller, repos } = makeController({ conversation: groupConv, leaderGroupIds: ["g2"], groupIds: ["g1"] });
     const result = await controller.delete("m1", emptyReq, res) as JsonStub;
-    expect(result.status).toBe(401);
-    expect(repos.message.delete).not.toHaveBeenCalled();
+    assert.equal(result.status, 401);
+    assert.equal(repos.message.delete.mock.callCount(), 0);
   });
 
   it("never leader-moderates a person-note conversation", async () => {
     const { controller, repos } = makeController({ conversation: { id: "conv1", contentType: "person", contentId: "g1" }, leaderGroupIds: ["g1"], access: ["contentEdit"] });
     const result = await controller.delete("m1", emptyReq, res) as JsonStub;
-    expect(result.status).toBe(401);
-    expect(repos.message.delete).not.toHaveBeenCalled();
+    assert.equal(result.status, 401);
+    assert.equal(repos.message.delete.mock.callCount(), 0);
   });
 
   it("allows people.edit staff on a person-note conversation", async () => {
     const { controller, repos } = makeController({ conversation: { id: "conv1", contentType: "person", contentId: "p9" }, access: ["peopleEdit"] });
     await controller.delete("m1", emptyReq, res);
-    expect(repos.message.delete).toHaveBeenCalled();
+    assert.ok(repos.message.delete.mock.callCount() > 0);
   });
 
   it("allows staff with content.edit anywhere", async () => {
     const { controller, repos } = makeController({ conversation: groupConv, access: ["contentEdit"] });
     const result = await controller.delete("m1", emptyReq, res) as JsonStub;
-    expect(result.status).toBe(200);
-    expect(repos.message.delete).toHaveBeenCalled();
+    assert.equal(result.status, 200);
+    assert.ok(repos.message.delete.mock.callCount() > 0);
   });
 
   it("404s when the message is missing", async () => {
     const { controller } = makeController({ conversation: groupConv, message: {} });
     const result = await controller.delete("m1", emptyReq, res) as JsonStub;
-    expect(result.status).toBe(404);
+    assert.equal(result.status, 404);
   });
 });
 
@@ -157,29 +166,29 @@ describe("MessageController.save update authorization", () => {
     const { controller, repos } = makeController({ conversation: groupConv, groupIds: ["g1"] });
     const req = { body: [{ id: "m1", conversationId: "conv1", content: "hacked" }] } as SaveRequest;
     const result = await controller.save(req, res) as JsonStub;
-    expect(result.status).toBe(401);
-    expect(repos.message.save).not.toHaveBeenCalled();
+    assert.equal(result.status, 401);
+    assert.equal(repos.message.save.mock.callCount(), 0);
   });
 
   it("does not let a group leader edit another member's message", async () => {
     const { controller, repos } = makeController({ conversation: groupConv, leaderGroupIds: ["g1"], groupIds: ["g1"] });
     const req = { body: [{ id: "m1", conversationId: "conv1", content: "rewritten" }] } as SaveRequest;
     const result = await controller.save(req, res) as JsonStub;
-    expect(result.status).toBe(401);
-    expect(repos.message.save).not.toHaveBeenCalled();
+    assert.equal(result.status, 401);
+    assert.equal(repos.message.save.mock.callCount(), 0);
   });
 
   it("cannot reassign authorship when updating your own message", async () => {
     const { controller, repos } = makeController({ conversation: groupConv, message: { id: "m1", conversationId: "conv1", personId: "p1" } });
     const req = { body: [{ id: "m1", conversationId: "conv1", content: "edited", personId: "p2" }] } as SaveRequest;
     await controller.save(req, res);
-    expect(repos.message.save).toHaveBeenCalledWith(expect.objectContaining({ id: "m1", personId: "p1" }));
+    assertCalledWithMatching(repos.message.save, { id: "m1", personId: "p1" });
   });
 
   it("still creates new messages for the caller", async () => {
     const { controller, repos } = makeController({ conversation: groupConv, groupIds: ["g1"] });
     const req = { body: [{ conversationId: "conv1", content: "hello" }] } as SaveRequest;
     await controller.save(req, res);
-    expect(repos.message.save).toHaveBeenCalledWith(expect.objectContaining({ personId: "p1", content: "hello" }));
+    assertCalledWithMatching(repos.message.save, { personId: "p1", content: "hello" });
   });
 });

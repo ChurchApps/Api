@@ -1,36 +1,38 @@
 import "reflect-metadata";
-jest.mock("../../db/index", () => ({ getDb: jest.fn() }));
-// apihelper ships untransformed ESM; stub the only symbol MessageRepo uses.
-jest.mock("@churchapps/apihelper", () => ({ __esModule: true, UniqueIdHelper: { shortId: () => "msg_generated" } }));
-
+import assert from "node:assert/strict";
+import { describe, it, mock } from "node:test";
 import { CompiledQuery, DatabaseConnection, DummyDriver, Kysely, MysqlAdapter, MysqlIntrospector, MysqlQueryCompiler, QueryResult } from "kysely";
 import type { MessagingDatabase } from "../../db/DatabaseTypes.js";
-import { MessageRepo } from "../MessageRepo.js";
 
-const { getDb } = jest.requireMock("../../db/index");
+const getDb = mock.fn<(...a: unknown[]) => unknown>();
+mock.module("../../db/index.js", { exports: { getDb } });
+// apihelper ships untransformed ESM; stub the only symbol MessageRepo uses.
+mock.module("@churchapps/apihelper", { exports: { UniqueIdHelper: { shortId: () => "msg_generated" } } });
+
+const { MessageRepo } = await import("../MessageRepo.js");
 
 describe("MessageRepo.loadForConversationsPaginated", () => {
   it("loads the page for every conversation in a single query", async () => {
     const { db, queries } = capturingDb();
-    getDb.mockReturnValue(db);
+    getDb.mock.mockImplementation(() => db);
     await new MessageRepo().loadForConversationsPaginated("C1", ["CV1", "CV2", "CV3"], 2, 20);
-    expect(queries).toHaveLength(1);
+    assert.equal(queries.length, 1);
     const parts = queries[0].sql.split(" UNION ALL ");
-    expect(parts).toHaveLength(3);
+    assert.equal(parts.length, 3);
     for (const part of parts) {
-      expect(part).toBe("(SELECT * FROM messages WHERE churchId=? AND conversationId=? ORDER BY timeSent DESC LIMIT ? OFFSET ?)");
+      assert.equal(part, "(SELECT * FROM messages WHERE churchId=? AND conversationId=? ORDER BY timeSent DESC LIMIT ? OFFSET ?)");
     }
-    expect(queries[0].parameters).toEqual([
+    assert.deepEqual(queries[0].parameters, [
       "C1", "CV1", 20, 20, "C1", "CV2", 20, 20, "C1", "CV3", 20, 20
     ]);
   });
 
   it("runs no query when there are no conversations", async () => {
     const { db, queries } = capturingDb();
-    getDb.mockReturnValue(db);
+    getDb.mock.mockImplementation(() => db);
     const result = await new MessageRepo().loadForConversationsPaginated("C1", []);
-    expect(queries).toHaveLength(0);
-    expect(result.size).toBe(0);
+    assert.equal(queries.length, 0);
+    assert.equal(result.size, 0);
   });
 
   it("groups rows by conversation, newest first, keeping database order for equal times", async () => {
@@ -43,11 +45,11 @@ describe("MessageRepo.loadForConversationsPaginated", () => {
       { id: "b2", conversationId: "CV2", timeSent: t(5) }
     ];
     const { db } = capturingDb(rows);
-    getDb.mockReturnValue(db);
+    getDb.mock.mockImplementation(() => db);
     const result = await new MessageRepo().loadForConversationsPaginated("C1", ["CV1", "CV2", "CV3"]);
-    expect(result.get("CV1")!.map((r) => r.id)).toEqual(["a3", "a2", "a1"]);
-    expect(result.get("CV2")!.map((r) => r.id)).toEqual(["b1", "b2"]);
-    expect(result.has("CV3")).toBe(false);
+    assert.deepEqual(result.get("CV1")!.map((r) => r.id), ["a3", "a2", "a1"]);
+    assert.deepEqual(result.get("CV2")!.map((r) => r.id), ["b1", "b2"]);
+    assert.equal(result.has("CV3"), false);
   });
 });
 
