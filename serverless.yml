@@ -16,10 +16,6 @@ custom:
   envLower: ${self:custom.stageToLower.${self:custom.env}, self:custom.env}
   # Public API root for this stage, used in the /mcp 401's WWW-Authenticate header (see GatewayResponseUnauthorized).
   apiUrl: ${file(config/${self:custom.envLower}.json):apiUrl, 'http://localhost:8084'}
-  serverless-offline:
-    httpPort: 8084
-    websocketPort: 8087
-    lambdaPort: 8085
   vpcSettings:
     prod:
       securityGroupIds:
@@ -313,9 +309,6 @@ functions:
     events:
       - sns:
           topicName: ses-feedback-${self:custom.envLower}
-
-plugins:
-  - serverless-offline
 
 resources:
   # Lambda advanced logging. Serverless v3 has no provider.logs.lambda (that is v4), so it is patched onto each function.
