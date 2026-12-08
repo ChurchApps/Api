@@ -1,25 +1,36 @@
 import "reflect-metadata";
-
-jest.mock("../DoingBaseController", () => ({ DoingBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } }));
-jest.mock("../../../../shared/helpers/index", () => ({ PlanAuth: { canEditPlanType: jest.fn(async () => true) } }));
-const applyMock = jest.fn(async (_r: Repos, _c: string, plan: Plan, _opts?: { force?: boolean }): Promise<LessonTrimResult> => ({ planId: plan.id, warning: null }));
-jest.mock("../../helpers/LessonTrimHelper.js", () => ({
-  LessonTrimHelper: {
-    loadInstructions: jest.fn(async () => null),
-    capture: jest.fn((rows: PlanItem[], plan: Plan) => ({ providerId: plan.providerId, savedFromPlanId: plan.id, keep: rows.map((r) => ({ section: r.label, sectionIndex: r.providerContentPath })) })),
-    apply: (...args: [Repos, string, Plan, { force?: boolean }?]) => applyMock(...args)
-  }
-}));
-
-import { PlanTypeController } from "../PlanTypeController.js";
-import { PlanAuth } from "../../../../shared/helpers/index";
-import express from "express";
-import { AuthenticatedUser } from "@churchapps/apihelper";
-import { Repos } from "../../repositories/index.js";
-import { Plan, PlanItem } from "../../models/index.js";
+import assert from "node:assert/strict";
+import { beforeEach, describe, it, mock, type Mock } from "node:test";
+import type express from "express";
+import type { AuthenticatedUser } from "@churchapps/apihelper";
+import type { Repos } from "../../repositories/index.js";
+import type { Plan, PlanItem } from "../../models/index.js";
 import type { LessonTrimKeep, LessonTrimResult } from "../../helpers/LessonTrimHelper.js";
+import { assertCalledWith, callArgs } from "../../../../__tests__/assertHelpers.js";
 
-type MockRepos = Record<string, Record<string, jest.Mock>>;
+mock.module("../DoingBaseController.js", { exports: { DoingBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } } });
+const canEditPlanType = mock.fn(async () => true);
+mock.module("../../../../shared/helpers/index.js", { exports: { PlanAuth: { canEditPlanType } } });
+const applyMock = mock.fn(async (_r: Repos, _c: string, plan: Plan, _opts?: { force?: boolean }): Promise<LessonTrimResult> => ({ planId: plan.id, warning: null }));
+const loadInstructions = mock.fn(async () => null);
+const capture = mock.fn((rows: PlanItem[], plan: Plan) => ({ providerId: plan.providerId, savedFromPlanId: plan.id, keep: rows.map((r) => ({ section: r.label, sectionIndex: r.providerContentPath })) }));
+mock.module("../../helpers/LessonTrimHelper.js", {
+  exports: {
+    LessonTrimHelper: {
+      loadInstructions,
+      capture,
+      apply: (...args: [Repos, string, Plan, { force?: boolean }?]) => applyMock(...args)
+    }
+  }
+});
+
+const { PlanTypeController } = await import("../PlanTypeController.js");
+
+// jest.clearAllMocks(): forget the calls recorded on the module-level mocks.
+const clearAllMocks = () => [canEditPlanType, applyMock, loadInstructions, capture].forEach((fn) => fn.mock.resetCalls());
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type MockRepos = Record<string, Record<string, Mock<(...args: any[]) => any>>>;
 type JsonOut = { obj: unknown; status: number };
 type TrimResponse = { keep: LessonTrimKeep[]; upcoming?: { planId: string }[]; applied?: LessonTrimResult[] };
 const req = (r: Partial<express.Request>) => r as express.Request;
@@ -36,20 +47,20 @@ describe("PlanTypeController.delete", () => {
   let repos: MockRepos;
 
   beforeEach(() => {
-    jest.clearAllMocks();
-    repos = { planType: { delete: jest.fn() } };
+    clearAllMocks();
+    repos = { planType: { delete: mock.fn() } };
   });
 
   it("deletes the plan type", async () => {
     await makeController(repos).delete("pt1", req({}), res);
-    expect(repos.planType.delete).toHaveBeenCalledWith("c1", "pt1");
+    assertCalledWith(repos.planType.delete, "c1", "pt1");
   });
 
   it("deletes nothing when the caller cannot edit the plan type", async () => {
-    (PlanAuth.canEditPlanType as jest.Mock).mockResolvedValueOnce(false);
+    canEditPlanType.mock.mockImplementationOnce(async () => false);
     const result = (await makeController(repos).delete("pt1", req({}), res)) as JsonOut;
-    expect(result.status).toBe(401);
-    expect(repos.planType.delete).not.toHaveBeenCalled();
+    assert.equal(result.status, 401);
+    assert.equal(repos.planType.delete.mock.callCount(), 0);
   });
 });
 
@@ -64,34 +75,34 @@ describe("PlanTypeController.saveLessonTrim", () => {
   ];
   let repos: MockRepos;
   beforeEach(() => {
-    jest.clearAllMocks();
+    clearAllMocks();
     repos = {
-      plan: { load: jest.fn(async (_c: string, id: string) => plans.find((p) => p.id === id)), loadByPlanTypeId: jest.fn(async () => plans) },
-      planItem: { loadForPlan: jest.fn(async () => [{ label: "Opening", providerId: "gocurriculum", providerContentPath: "0", itemType: "providerSection" }]) },
-      planType: { updateLessonTrim: jest.fn() }
+      plan: { load: mock.fn(async (_c: string, id: string) => plans.find((p) => p.id === id)), loadByPlanTypeId: mock.fn(async () => plans) },
+      planItem: { loadForPlan: mock.fn(async () => [{ label: "Opening", providerId: "gocurriculum", providerContentPath: "0", itemType: "providerSection" }]) },
+      planType: { updateLessonTrim: mock.fn() }
     };
   });
   const call = (body: { fromPlanId?: string; applyUpcoming?: boolean; preview?: boolean }) => makeController(repos).saveLessonTrim("pt1", req({ body }), res);
 
   it("previews the kept parts and the upcoming lessons without saving", async () => {
     const result = (await call({ fromPlanId: "P1", preview: true })) as TrimResponse;
-    expect(result.keep).toEqual([{ section: "Opening", sectionIndex: "0" }]);
-    expect(result.upcoming.map((p) => p.planId)).toEqual(["P2"]);
-    expect(repos.planType.updateLessonTrim).not.toHaveBeenCalled();
+    assert.deepEqual(result.keep, [{ section: "Opening", sectionIndex: "0" }]);
+    assert.deepEqual(result.upcoming.map((p) => p.planId), ["P2"]);
+    assert.equal(repos.planType.updateLessonTrim.mock.callCount(), 0);
   });
 
   it("saves the trim on the plan type and re-trims upcoming lessons when asked", async () => {
     const result = (await call({ fromPlanId: "P1", applyUpcoming: true })) as TrimResponse;
-    expect(repos.planType.updateLessonTrim).toHaveBeenCalledWith("c1", "pt1", expect.stringContaining("\"section\":\"Opening\""));
-    expect(applyMock).toHaveBeenCalledTimes(1);
-    expect(applyMock.mock.calls[0][2].id).toBe("P2");
-    expect(applyMock.mock.calls[0][3]).toEqual({ force: true });
-    expect(result.applied).toEqual([{ planId: "P2", warning: null }]);
+    assert.ok(callArgs(repos.planType.updateLessonTrim).some((a) => a.length === 3 && a[0] === "c1" && a[1] === "pt1" && typeof a[2] === "string" && a[2].includes("\"section\":\"Opening\"")));
+    assert.equal(applyMock.mock.callCount(), 1);
+    assert.equal(applyMock.mock.calls[0].arguments[2].id, "P2");
+    assert.deepEqual(applyMock.mock.calls[0].arguments[3], { force: true });
+    assert.deepEqual(result.applied, [{ planId: "P2", warning: null }]);
   });
 
   it("rejects a plan that is not a lesson in this plan type", async () => {
     const result = (await call({ fromPlanId: "P4" })) as JsonOut;
-    expect(result.status).toBe(400);
-    expect(repos.planType.updateLessonTrim).not.toHaveBeenCalled();
+    assert.equal(result.status, 400);
+    assert.equal(repos.planType.updateLessonTrim.mock.callCount(), 0);
   });
 });

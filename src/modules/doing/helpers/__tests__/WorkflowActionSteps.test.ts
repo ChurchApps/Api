@@ -1,46 +1,69 @@
-jest.mock("../AssignmentWorkflowHelper.js", () => ({ AssignmentWorkflowHelper: { workflowType: "assignmentConfirmation", stopIfResolved: jest.fn(async () => false), processPending: jest.fn(async () => 0) } }));
 /** Tests on-enter actions + drip (delay+resume); mocks avoid external deps; repos passed explicitly. */
-
-jest.mock("@churchapps/apihelper", () => ({
-  DateHelper: { addDays: (d: Date, n: number) => new Date(d.getTime() + n * 86400000) },
-  UniqueIdHelper: { shortId: () => "id" + Math.random().toString(36).slice(2, 8) }
-}));
-
-const sendTemplatedEmailMock = jest.fn().mockResolvedValue(true);
-const sendPersonTextMock = jest.fn().mockResolvedValue({ ok: true });
-const addGroupMemberMock = jest.fn().mockResolvedValue(undefined);
-const setPersonFieldMock = jest.fn().mockResolvedValue(undefined);
-const loadPersonMock = jest.fn().mockResolvedValue({ email: "p@example.com" });
-const loadChurchMock = jest.fn().mockResolvedValue({ name: "Demo Church" });
-const recordAttendanceMock = jest.fn().mockResolvedValue(1);
-jest.mock("../../../../shared/modules/index.js", () => ({
-  getMembershipModuleGateway: () => ({ loadPerson: loadPersonMock, loadChurch: loadChurchMock, addGroupMember: addGroupMemberMock, setPersonField: setPersonFieldMock }),
-  getMessagingModuleGateway: () => ({ sendTemplatedEmail: sendTemplatedEmailMock, sendPersonText: sendPersonTextMock }),
-  getAttendanceModuleGateway: () => ({ recordAttendance: recordAttendanceMock })
-}));
-
-jest.mock("../../../../shared/webhooks/UrlValidator.js", () => ({ UrlValidator: { validate: jest.fn().mockResolvedValue(null) } }));
-
-const notifyMock = jest.fn().mockResolvedValue(undefined);
-jest.mock("../../../../shared/helpers/NotificationService.js", () => ({ NotificationService: { createNotifications: notifyMock } }));
-
-jest.mock("../../../../shared/helpers/Environment.js", () => ({ Environment: { b1AdminRoot: "https://admin.test" } }));
-
-const donationExtrasMock = jest.fn(async (_c: string, event: EventContext | undefined) => (event?.donationId ? { amount: "$50.00", fund: "General Fund" } : {}));
-jest.mock("../DonationMergeHelper.js", () => ({ DonationMergeHelper: { extras: donationExtrasMock } }));
-
-jest.mock("../ConjunctionHelper.js", () => ({ ConjunctionHelper: { personMatchesStepRoute: jest.fn().mockResolvedValue(false) } }));
-
-// Avoid loading the DB/Environment chain (Environment.ts uses import.meta.url, which
-// Jest's CJS loader can't parse). Repos are passed in explicitly, so RepoManager is unused.
-jest.mock("../../../../shared/infrastructure/index.js", () => ({ RepoManager: { getRepos: jest.fn() } }));
-jest.mock("../../repositories/index.js", () => ({ Repos: class {} }));
-
-import { WorkflowHelper } from "../WorkflowHelper.js";
+import assert from "node:assert/strict";
+import { beforeEach, describe, it, mock } from "node:test";
+import { isDeepStrictEqual } from "node:util";
 import type { Repos } from "../../repositories/Repos.js";
 import type { Task, Workflow, WorkflowStepAction, WorkflowStepRoute } from "../../models/index.js";
 import type { HistoryEntry } from "../CardData.js";
 import type { EventContext } from "../EventContext.js";
+import { assertCalledWith, assertCalledWithMatching, objectContains } from "../../../../__tests__/assertHelpers.js";
+
+const stopIfResolvedMock = mock.fn(async () => false);
+const processPendingMock = mock.fn(async () => 0);
+mock.module("../AssignmentWorkflowHelper.js", { exports: { AssignmentWorkflowHelper: { workflowType: "assignmentConfirmation", stopIfResolved: stopIfResolvedMock, processPending: processPendingMock } } });
+
+mock.module("@churchapps/apihelper", {
+  exports: {
+    DateHelper: { addDays: (d: Date, n: number) => new Date(d.getTime() + n * 86400000) },
+    UniqueIdHelper: { shortId: () => "id" + Math.random().toString(36).slice(2, 8) }
+  }
+});
+
+type AsyncFn = (...args: unknown[]) => Promise<unknown>;
+const sendTemplatedEmailMock = mock.fn<AsyncFn>(async () => true);
+const sendPersonTextMock = mock.fn<AsyncFn>(async () => ({ ok: true }));
+const addGroupMemberMock = mock.fn<AsyncFn>(async () => undefined);
+const setPersonFieldMock = mock.fn<AsyncFn>(async () => undefined);
+const loadPersonMock = mock.fn<AsyncFn>(async () => ({ email: "p@example.com" }));
+const loadChurchMock = mock.fn<AsyncFn>(async () => ({ name: "Demo Church" }));
+const recordAttendanceMock = mock.fn<AsyncFn>(async () => 1);
+mock.module("../../../../shared/modules/index.js", {
+  exports: {
+    getMembershipModuleGateway: () => ({ loadPerson: loadPersonMock, loadChurch: loadChurchMock, addGroupMember: addGroupMemberMock, setPersonField: setPersonFieldMock }),
+    getMessagingModuleGateway: () => ({ sendTemplatedEmail: sendTemplatedEmailMock, sendPersonText: sendPersonTextMock }),
+    getAttendanceModuleGateway: () => ({ recordAttendance: recordAttendanceMock })
+  }
+});
+
+const validateMock = mock.fn(async () => null);
+mock.module("../../../../shared/webhooks/UrlValidator.js", { exports: { UrlValidator: { validate: validateMock } } });
+
+const notifyMock = mock.fn<AsyncFn>(async () => undefined);
+mock.module("../../../../shared/helpers/NotificationService.js", { exports: { NotificationService: { createNotifications: notifyMock } } });
+
+mock.module("../../../../shared/helpers/Environment.js", { exports: { Environment: { b1AdminRoot: "https://admin.test" } } });
+
+const donationExtrasMock = mock.fn(async (_c: string, event: EventContext | undefined, _format?: string) => (event?.donationId ? { amount: "$50.00", fund: "General Fund" } : {}));
+mock.module("../DonationMergeHelper.js", { exports: { DonationMergeHelper: { extras: donationExtrasMock } } });
+
+const personMatchesStepRouteMock = mock.fn<AsyncFn>(async () => false);
+mock.module("../ConjunctionHelper.js", { exports: { ConjunctionHelper: { personMatchesStepRoute: personMatchesStepRouteMock } } });
+
+// Avoid loading the DB/Environment chain. Repos are passed in explicitly, so RepoManager is unused.
+const getReposMock = mock.fn();
+mock.module("../../../../shared/infrastructure/index.js", { exports: { RepoManager: { getRepos: getReposMock } } });
+mock.module("../../repositories/index.js", { exports: { Repos: class {} } });
+
+const { WorkflowHelper } = await import("../WorkflowHelper.js");
+
+// The recipient objects below list donorNumber: undefined because the helper always sets the key; Jest's toHaveBeenCalledWith ignored undefined properties.
+
+// jest.clearAllMocks(): forget the calls on every module-level mock (implementations stay).
+const gatewayMocks = [sendTemplatedEmailMock, sendPersonTextMock, addGroupMemberMock, setPersonFieldMock, loadPersonMock, loadChurchMock, recordAttendanceMock];
+const otherMocks = [stopIfResolvedMock, processPendingMock, validateMock, notifyMock, donationExtrasMock, personMatchesStepRouteMock, getReposMock];
+function clearAllMocks() {
+  for (const fn of [...gatewayMocks, ...otherMocks]) fn.mock.resetCalls();
+}
 
 type FakeRepos = { [K in keyof Repos]?: { [M in keyof Repos[K]]?: Repos[K][M] extends (...args: infer A) => unknown ? (...args: A) => unknown : Repos[K][M] } };
 const asRepos = (fake: FakeRepos) => fake as Repos;
@@ -51,23 +74,23 @@ function buildRepos(steps: FakeStep[], actionsByStep: Record<string, WorkflowSte
   const stepsById: Record<string, FakeStep> = {};
   steps.forEach((s) => { stepsById[s.id] = s; });
   return {
-    workflow: { load: jest.fn(async (): Promise<Workflow | null> => null) },
-    workflowStepAction: { loadForStep: jest.fn(async (_c: string, stepId: string) => actionsByStep[stepId] || []) },
+    workflow: { load: mock.fn(async (): Promise<Workflow | null> => null) },
+    workflowStepAction: { loadForStep: mock.fn(async (_c: string, stepId: string) => actionsByStep[stepId] || []) },
     workflowStep: {
-      load: jest.fn(async (_c: string, id: string) => stepsById[id] || null),
-      loadForWorkflow: jest.fn(async () => [...steps].sort((a, b) => a.sort - b.sort))
+      load: mock.fn(async (_c: string, id: string) => stepsById[id] || null),
+      loadForWorkflow: mock.fn(async () => [...steps].sort((a, b) => a.sort - b.sort))
     },
-    workflowStepRoute: { loadForStep: jest.fn(async (_c: string, stepId: string) => routesByStep[stepId] || []) },
+    workflowStepRoute: { loadForStep: mock.fn(async (_c: string, stepId: string) => routesByStep[stepId] || []) },
     task: {
-      loadMaxSortForStep: jest.fn(async () => 1),
-      save: jest.fn(async (t: Task) => t),
-      loadSnoozedDueAllChurches: jest.fn(async (): Promise<Task[]> => [])
+      loadMaxSortForStep: mock.fn(async () => 1),
+      save: mock.fn(async (t: Task) => t),
+      loadSnoozedDueAllChurches: mock.fn(async (): Promise<Task[]> => [])
     }
   };
 }
 
 describe("WorkflowHelper on-enter actions", () => {
-  beforeEach(() => { jest.clearAllMocks(); });
+  beforeEach(() => { clearAllMocks(); });
 
   const steps: FakeStep[] = [
     { id: "stepA", workflowId: "wf1", sort: 1, name: "A" },
@@ -81,9 +104,9 @@ describe("WorkflowHelper on-enter actions", () => {
 
     await WorkflowHelper.moveToStep(task, "stepACT", asRepos(repos));
 
-    expect(task.stepId).toBe("stepACT"); // rests for a human; no auto-advance
+    assert.equal(task.stepId, "stepACT"); // rests for a human; no auto-advance
     const data = JSON.parse(task.data);
-    expect(data.history.map((h: HistoryEntry) => h.message)).toContain("Note: hello");
+    assert.ok(data.history.map((h: HistoryEntry) => h.message).includes("Note: hello"));
   });
 
   it("runs on-enter actions and advances when an onEnter 'always' route is present", async () => {
@@ -96,8 +119,8 @@ describe("WorkflowHelper on-enter actions", () => {
 
     await WorkflowHelper.moveToStep(task, "stepACT", asRepos(repos));
 
-    expect(task.stepId).toBe("stepB"); // the always route advanced it after the action ran
-    expect(JSON.parse(task.data).history.map((h: HistoryEntry) => h.message)).toContain("Note: passing through");
+    assert.equal(task.stepId, "stepB"); // the always route advanced it after the action ran
+    assert.ok(JSON.parse(task.data).history.map((h: HistoryEntry) => h.message).includes("Note: passing through"));
   });
 
   it("notifies the step's default assignee once when a card lands on them", async () => {
@@ -107,9 +130,9 @@ describe("WorkflowHelper on-enter actions", () => {
 
     await WorkflowHelper.moveToStep(task, "stepACT", asRepos(repos));
 
-    expect(task.assignedToId).toBe("p9");
-    expect(notifyMock).toHaveBeenCalledTimes(1);
-    expect(notifyMock).toHaveBeenCalledWith(["p9"], "c1", "task", "t1", "You have been assigned a card: Pat");
+    assert.equal(task.assignedToId, "p9");
+    assert.equal(notifyMock.mock.callCount(), 1);
+    assertCalledWith(notifyMock, ["p9"], "c1", "task", "t1", "You have been assigned a card: Pat");
   });
 
   it("does not re-notify when the card already has an assignee", async () => {
@@ -119,13 +142,12 @@ describe("WorkflowHelper on-enter actions", () => {
 
     await WorkflowHelper.moveToStep(task, "stepACT", asRepos(repos));
 
-    expect(task.assignedToId).toBe("p5");
-    expect(notifyMock).not.toHaveBeenCalled();
+    assert.equal(task.assignedToId, "p5");
+    assert.equal(notifyMock.mock.callCount(), 0);
   });
 
   it("treats a route whose condition check throws as not matched and keeps routing", async () => {
-    const { ConjunctionHelper } = jest.requireMock("../ConjunctionHelper.js");
-    ConjunctionHelper.personMatchesStepRoute.mockRejectedValueOnce(new Error("Invalid condition operator: contains"));
+    personMatchesStepRouteMock.mock.mockImplementationOnce(async () => { throw new Error("Invalid condition operator: contains"); });
     const repos = buildRepos(steps, {}, {
       stepACT: [
         { id: "r1", trigger: "onEnter", kind: "personMatch", targetStepId: "stepA" },
@@ -136,8 +158,8 @@ describe("WorkflowHelper on-enter actions", () => {
 
     await WorkflowHelper.moveToStep(task, "stepACT", asRepos(repos));
 
-    expect(task.stepId).toBe("stepB");
-    expect(repos.task.save).toHaveBeenCalled();
+    assert.equal(task.stepId, "stepB");
+    assert.ok(repos.task.save.mock.callCount() > 0);
   });
 
   it("does NOT run on-enter actions on a manual (suppressed) move", async () => {
@@ -146,8 +168,8 @@ describe("WorkflowHelper on-enter actions", () => {
 
     await WorkflowHelper.moveToStep(task, "stepACT", asRepos(repos), true); // manual move
 
-    expect(task.stepId).toBe("stepACT");
-    expect(task.data).toBeUndefined(); // no action ran, no history written
+    assert.equal(task.stepId, "stepACT");
+    assert.equal(task.data, undefined); // no action ran, no history written
   });
 
   it("parks the card on a delay action and saves a resume cursor", async () => {
@@ -156,10 +178,10 @@ describe("WorkflowHelper on-enter actions", () => {
 
     await WorkflowHelper.moveToStep(task, "stepACT", asRepos(repos));
 
-    expect(task.stepId).toBe("stepACT"); // rests on the step while parked
-    expect(task.snoozedUntil).toBeInstanceOf(Date);
-    expect(task.snoozedUntil.getTime()).toBeGreaterThan(Date.now());
-    expect(JSON.parse(task.data).actionCursor).toEqual({ stepId: "stepACT", index: 1 });
+    assert.equal(task.stepId, "stepACT"); // rests on the step while parked
+    assert.ok(task.snoozedUntil instanceof Date);
+    assert.ok(task.snoozedUntil.getTime() > Date.now());
+    assert.deepEqual(JSON.parse(task.data).actionCursor, { stepId: "stepACT", index: 1 });
   });
 
   it("send email then wait then send email: sends, parks, resumes and sends again", async () => {
@@ -173,38 +195,38 @@ describe("WorkflowHelper on-enter actions", () => {
     const task: Task = { churchId: "c1", workflowId: "wf1", stepId: "stepA", associatedWithType: "person", associatedWithId: "p1", associatedWithLabel: "Pat" };
 
     await WorkflowHelper.moveToStep(task, "stepACT", asRepos(repos));
-    expect(sendTemplatedEmailMock).toHaveBeenCalledTimes(1); // first email sent on entry
-    expect(JSON.parse(task.data).actionCursor).toEqual({ stepId: "stepACT", index: 2 });
+    assert.equal(sendTemplatedEmailMock.mock.callCount(), 1); // first email sent on entry
+    assert.deepEqual(JSON.parse(task.data).actionCursor, { stepId: "stepACT", index: 2 });
 
-    repos.task.loadSnoozedDueAllChurches = jest.fn(async () => [task]);
+    repos.task.loadSnoozedDueAllChurches = mock.fn(async () => [task]);
     const count = await WorkflowHelper.processSnoozed(asRepos(repos));
 
-    expect(count).toBe(1);
-    expect(sendTemplatedEmailMock).toHaveBeenCalledTimes(2); // reminder sent after the wait
-    expect(task.stepId).toBe("stepACT"); // no route → rests for a human
-    expect(JSON.parse(task.data).actionCursor).toBeUndefined(); // sequence finished
-    expect(notifyMock).not.toHaveBeenCalled(); // automation wake never pings an assignee
+    assert.equal(count, 1);
+    assert.equal(sendTemplatedEmailMock.mock.callCount(), 2); // reminder sent after the wait
+    assert.equal(task.stepId, "stepACT"); // no route → rests for a human
+    assert.equal(JSON.parse(task.data).actionCursor, undefined); // sequence finished
+    assert.equal(notifyMock.mock.callCount(), 0); // automation wake never pings an assignee
   });
 
   it("notifies the assignee when an ordinary human snooze ends (no cursor)", async () => {
     const repos = buildRepos(steps, {});
     const card: Task = { churchId: "c1", workflowId: "wf1", stepId: "stepA", snoozedUntil: new Date(Date.now() - 1000), assignedToType: "person", assignedToId: "p1", title: "Follow up" };
-    repos.task.loadSnoozedDueAllChurches = jest.fn(async () => [card]);
+    repos.task.loadSnoozedDueAllChurches = mock.fn(async () => [card]);
 
     const count = await WorkflowHelper.processSnoozed(asRepos(repos));
 
-    expect(count).toBe(1);
-    expect(notifyMock).toHaveBeenCalled();
+    assert.equal(count, 1);
+    assert.ok(notifyMock.mock.callCount() > 0);
   });
 
   it("clears the snooze with null so the saved card is not picked up again", async () => {
     const repos = buildRepos(steps, {});
     const card: Task = { churchId: "c1", workflowId: "wf1", stepId: "stepA", snoozedUntil: new Date(Date.now() - 1000), title: "Follow up" };
-    repos.task.loadSnoozedDueAllChurches = jest.fn(async () => [card]);
+    repos.task.loadSnoozedDueAllChurches = mock.fn(async () => [card]);
 
     await WorkflowHelper.processSnoozed(asRepos(repos));
 
-    expect(repos.task.save).toHaveBeenCalledWith(expect.objectContaining({ snoozedUntil: null }));
+    assertCalledWithMatching(repos.task.save, { snoozedUntil: null });
   });
 
   it("runs a non-delay action (addToGroup) then rests", async () => {
@@ -213,8 +235,8 @@ describe("WorkflowHelper on-enter actions", () => {
 
     await WorkflowHelper.moveToStep(task, "stepACT", asRepos(repos));
 
-    expect(addGroupMemberMock).toHaveBeenCalledWith("c1", "g1", "p1");
-    expect(task.stepId).toBe("stepACT");
+    assertCalledWith(addGroupMemberMock, "c1", "g1", "p1");
+    assert.equal(task.stepId, "stepACT");
   });
 
   it("sets a built-in person field", async () => {
@@ -223,8 +245,8 @@ describe("WorkflowHelper on-enter actions", () => {
 
     await WorkflowHelper.moveToStep(task, "stepACT", asRepos(repos));
 
-    expect(setPersonFieldMock).toHaveBeenCalledWith("c1", "p1", "membershipStatus", "Member");
-    expect(JSON.parse(task.data).history.map((h: HistoryEntry) => h.message)).toContain("Set membershipStatus");
+    assertCalledWith(setPersonFieldMock, "c1", "p1", "membershipStatus", "Member");
+    assert.ok(JSON.parse(task.data).history.map((h: HistoryEntry) => h.message).includes("Set membershipStatus"));
   });
 
   it("sets a custom person field and names it on the card", async () => {
@@ -233,26 +255,26 @@ describe("WorkflowHelper on-enter actions", () => {
 
     await WorkflowHelper.moveToStep(task, "stepACT", asRepos(repos));
 
-    expect(setPersonFieldMock).toHaveBeenCalledWith("c1", "p1", "personField_f1", "True");
-    expect(JSON.parse(task.data).history.map((h: HistoryEntry) => h.message)).toContain("Set Baptized");
+    assertCalledWith(setPersonFieldMock, "c1", "p1", "personField_f1", "True");
+    assert.ok(JSON.parse(task.data).history.map((h: HistoryEntry) => h.message).includes("Set Baptized"));
   });
 
   it("records a field the gateway rejects on the card and keeps the card moving", async () => {
-    setPersonFieldMock.mockRejectedValueOnce(new Error("Invalid person field: personField_gone"));
+    setPersonFieldMock.mock.mockImplementationOnce(async () => { throw new Error("Invalid person field: personField_gone"); });
     const repos = buildRepos(steps, { stepACT: [{ actionType: "setField", config: JSON.stringify({ field: "personField_gone", fieldLabel: "Old field", value: "x" }) }] });
     const task: Task = { churchId: "c1", workflowId: "wf1", stepId: "stepA", associatedWithType: "person", associatedWithId: "p1" };
 
     await WorkflowHelper.moveToStep(task, "stepACT", asRepos(repos));
 
     const messages = JSON.parse(task.data).history.map((h: HistoryEntry) => h.message);
-    expect(messages).toContain("Action setField failed: Invalid person field: personField_gone");
-    expect(messages).not.toContain("Set Old field");
-    expect(task.stepId).toBe("stepACT");
+    assert.ok(messages.includes("Action setField failed: Invalid person field: personField_gone"));
+    assert.ok(!messages.includes("Set Old field"));
+    assert.equal(task.stepId, "stepACT");
   });
 });
 
 describe("WorkflowHelper notifyPerson action", () => {
-  beforeEach(() => { jest.clearAllMocks(); });
+  beforeEach(() => { clearAllMocks(); });
 
   const steps: FakeStep[] = [
     { id: "stepA", workflowId: "wf1", sort: 1, name: "New" },
@@ -261,23 +283,22 @@ describe("WorkflowHelper notifyPerson action", () => {
 
   it("emails and notifies the chosen person with the card's person, workflow, step and message", async () => {
     const repos = buildRepos(steps, { stepN: [{ actionType: "notifyPerson", config: JSON.stringify({ personId: "p9", personLabel: "Pastor", message: "Please call" }) }] });
-    repos.workflow.load = jest.fn(async () => ({ id: "wf1", name: "Lapsed Givers" }));
+    repos.workflow.load = mock.fn(async () => ({ id: "wf1", name: "Lapsed Givers" }));
     const task: Task = { id: "t1", churchId: "c1", workflowId: "wf1", stepId: "stepA", title: "Check in", associatedWithType: "person", associatedWithId: "p1", associatedWithLabel: "Donald Clark" };
 
     await WorkflowHelper.moveToStep(task, "stepN", asRepos(repos));
 
-    expect(notifyMock).toHaveBeenCalledTimes(1);
-    expect(notifyMock).toHaveBeenCalledWith(
+    assert.equal(notifyMock.mock.callCount(), 1);
+    assert.ok(notifyMock.mock.calls.some(({ arguments: a }) => a.length === 8 && isDeepStrictEqual(a.slice(0, 7), [
       ["p9"],
       "c1",
       "task",
       "t1",
       "Donald Clark — Lapsed Givers: Pastor call. Please call",
       "https://admin.test/serving/tasks/t1",
-      undefined,
-      expect.objectContaining({ emailImmediate: true })
-    );
-    expect(JSON.parse(task.data).history.map((h: HistoryEntry) => h.message)).toContain("Notified Pastor");
+      undefined
+    ]) && objectContains(a[7], { emailImmediate: true })));
+    assert.ok(JSON.parse(task.data).history.map((h: HistoryEntry) => h.message).includes("Notified Pastor"));
   });
 
   it("counts the email against the church email allowance, since it carries the church's message", async () => {
@@ -286,7 +307,7 @@ describe("WorkflowHelper notifyPerson action", () => {
 
     await WorkflowHelper.moveToStep(task, "stepN", asRepos(repos));
 
-    expect(notifyMock).toHaveBeenCalledWith(["p9"], "c1", "task", "t1", expect.any(String), expect.any(String), undefined, expect.objectContaining({ emailImmediate: true, churchAuthored: true }));
+    assert.ok(notifyMock.mock.calls.some(({ arguments: a }) => a.length === 8 && isDeepStrictEqual(a.slice(0, 4), [["p9"], "c1", "task", "t1"]) && typeof a[4] === "string" && typeof a[5] === "string" && a[6] === undefined && objectContains(a[7], { emailImmediate: true, churchAuthored: true })));
   });
 
   it("does nothing when no person is picked", async () => {
@@ -295,12 +316,12 @@ describe("WorkflowHelper notifyPerson action", () => {
 
     await WorkflowHelper.moveToStep(task, "stepN", asRepos(repos));
 
-    expect(notifyMock).not.toHaveBeenCalled();
+    assert.equal(notifyMock.mock.callCount(), 0);
   });
 });
 
 describe("WorkflowHelper sendText action", () => {
-  beforeEach(() => { jest.clearAllMocks(); });
+  beforeEach(() => { clearAllMocks(); });
 
   const steps: FakeStep[] = [
     { id: "stepA", workflowId: "wf1", sort: 1, name: "A" },
@@ -311,70 +332,71 @@ describe("WorkflowHelper sendText action", () => {
   const historyOf = (task: Task): string[] => JSON.parse(task.data || "{}").history?.map((h: HistoryEntry) => h.message) || [];
 
   it("sends the step's message to the person's mobile phone", async () => {
-    loadPersonMock.mockResolvedValueOnce({ id: "p1", firstName: "Donald", lastName: "Clark", mobilePhone: " 555-0100 " });
+    loadPersonMock.mock.mockImplementationOnce(async () => ({ id: "p1", firstName: "Donald", lastName: "Clark", mobilePhone: " 555-0100 " }));
     const repos = buildRepos(steps, { stepACT: [textAction] });
     const task = newTask();
 
     await WorkflowHelper.moveToStep(task, "stepACT", asRepos(repos));
 
-    expect(sendPersonTextMock).toHaveBeenCalledWith(
+    assertCalledWith(
+      sendPersonTextMock,
       "c1",
       "p1",
-      { phoneNumber: "555-0100", firstName: "Donald", lastName: "Clark", displayName: "Donald Clark" },
+      { phoneNumber: "555-0100", firstName: "Donald", lastName: "Clark", displayName: "Donald Clark", donorNumber: undefined },
       "Hi {{firstName}}, welcome to {{churchName}}!",
       "Demo Church",
       {}
     );
-    expect(historyOf(task)).toContain("Text sent");
+    assert.ok(historyOf(task).includes("Text sent"));
   });
 
   it("passes the person's donor number so {{donorNumber}} resolves", async () => {
-    loadPersonMock.mockResolvedValueOnce({ id: "p1", firstName: "Donald", lastName: "Clark", mobilePhone: "555-0100", donorNumber: "1042" });
+    loadPersonMock.mock.mockImplementationOnce(async () => ({ id: "p1", firstName: "Donald", lastName: "Clark", mobilePhone: "555-0100", donorNumber: "1042" }));
     const repos = buildRepos(steps, { stepACT: [textAction] });
 
     await WorkflowHelper.moveToStep(newTask(), "stepACT", asRepos(repos));
 
-    expect(sendPersonTextMock.mock.calls[0][2]).toEqual(expect.objectContaining({ donorNumber: "1042" }));
+    assert.ok(objectContains(sendPersonTextMock.mock.calls[0].arguments[2], { donorNumber: "1042" }));
   });
 
   it("skips a person who opted out of texts", async () => {
-    loadPersonMock.mockResolvedValueOnce({ id: "p1", firstName: "Donald", mobilePhone: "555-0100", smsOptedOut: 1 });
+    loadPersonMock.mock.mockImplementationOnce(async () => ({ id: "p1", firstName: "Donald", mobilePhone: "555-0100", smsOptedOut: 1 }));
     const repos = buildRepos(steps, { stepACT: [textAction] });
     const task = newTask();
 
     await WorkflowHelper.moveToStep(task, "stepACT", asRepos(repos));
 
-    expect(sendPersonTextMock).not.toHaveBeenCalled();
-    expect(historyOf(task)).toContain("Text skipped: opted out");
+    assert.equal(sendPersonTextMock.mock.callCount(), 0);
+    assert.ok(historyOf(task).includes("Text skipped: opted out"));
   });
 
   it("skips a person with no mobile phone", async () => {
-    loadPersonMock.mockResolvedValueOnce({ id: "p1", firstName: "Donald", mobilePhone: "" });
+    loadPersonMock.mock.mockImplementationOnce(async () => ({ id: "p1", firstName: "Donald", mobilePhone: "" }));
     const repos = buildRepos(steps, { stepACT: [textAction] });
     const task = newTask();
 
     await WorkflowHelper.moveToStep(task, "stepACT", asRepos(repos));
 
-    expect(sendPersonTextMock).not.toHaveBeenCalled();
-    expect(historyOf(task)).not.toContain("Text sent");
-    expect(historyOf(task)).toContain("Text skipped: no mobile phone");
+    assert.equal(sendPersonTextMock.mock.callCount(), 0);
+    assert.ok(!historyOf(task).includes("Text sent"));
+    assert.ok(historyOf(task).includes("Text skipped: no mobile phone"));
   });
 
   it("records a missing provider on the card and keeps running later actions", async () => {
-    loadPersonMock.mockResolvedValueOnce({ id: "p1", firstName: "Donald", mobilePhone: "555-0100" });
-    sendPersonTextMock.mockResolvedValueOnce({ ok: false, reason: "no_provider" });
+    loadPersonMock.mock.mockImplementationOnce(async () => ({ id: "p1", firstName: "Donald", mobilePhone: "555-0100" }));
+    sendPersonTextMock.mock.mockImplementationOnce(async () => ({ ok: false, reason: "no_provider" }));
     const repos = buildRepos(steps, { stepACT: [textAction, { actionType: "addNote", config: JSON.stringify({ note: "after" }) }] });
     const task = newTask();
 
     await WorkflowHelper.moveToStep(task, "stepACT", asRepos(repos));
 
-    expect(historyOf(task)).toContain("Action sendText failed: no_provider");
-    expect(historyOf(task)).toContain("Note: after");
+    assert.ok(historyOf(task).includes("Action sendText failed: no_provider"));
+    assert.ok(historyOf(task).includes("Note: after"));
   });
 });
 
 describe("WorkflowHelper sendEmail action", () => {
-  beforeEach(() => { jest.clearAllMocks(); });
+  beforeEach(() => { clearAllMocks(); });
 
   const steps: FakeStep[] = [
     { id: "stepA", workflowId: "wf1", sort: 1, name: "A" },
@@ -382,17 +404,18 @@ describe("WorkflowHelper sendEmail action", () => {
   ];
 
   it("passes the person's first and last name so {{firstName}} resolves", async () => {
-    loadPersonMock.mockResolvedValueOnce({ id: "p1", email: "donald@example.com", firstName: "Donald", lastName: "Clark" });
+    loadPersonMock.mock.mockImplementationOnce(async () => ({ id: "p1", email: "donald@example.com", firstName: "Donald", lastName: "Clark" }));
     const repos = buildRepos(steps, { stepACT: [{ actionType: "sendEmail", config: JSON.stringify({ templateId: "t1" }) }] });
     const task: Task = { churchId: "c1", workflowId: "wf1", stepId: "stepA", associatedWithType: "person", associatedWithId: "p1", associatedWithLabel: "Donald Clark" };
 
     await WorkflowHelper.moveToStep(task, "stepACT", asRepos(repos));
 
-    expect(sendTemplatedEmailMock).toHaveBeenCalledWith(
+    assertCalledWith(
+      sendTemplatedEmailMock,
       "c1",
       "p1",
       "t1",
-      { email: "donald@example.com", firstName: "Donald", lastName: "Clark", displayName: "Donald Clark" },
+      { email: "donald@example.com", firstName: "Donald", lastName: "Clark", displayName: "Donald Clark", donorNumber: undefined },
       "Demo Church",
       undefined,
       {}
@@ -400,29 +423,30 @@ describe("WorkflowHelper sendEmail action", () => {
   });
 
   it("passes the person's donor number so {{donorNumber}} resolves", async () => {
-    loadPersonMock.mockResolvedValueOnce({ id: "p1", email: "donald@example.com", firstName: "Donald", lastName: "Clark", donorNumber: "1042" });
+    loadPersonMock.mock.mockImplementationOnce(async () => ({ id: "p1", email: "donald@example.com", firstName: "Donald", lastName: "Clark", donorNumber: "1042" }));
     const repos = buildRepos(steps, { stepACT: [{ actionType: "sendEmail", config: JSON.stringify({ templateId: "t1" }) }] });
     const task: Task = { churchId: "c1", workflowId: "wf1", stepId: "stepA", associatedWithType: "person", associatedWithId: "p1", associatedWithLabel: "Donald Clark" };
 
     await WorkflowHelper.moveToStep(task, "stepACT", asRepos(repos));
 
-    expect(sendTemplatedEmailMock.mock.calls[0][3]).toEqual(expect.objectContaining({ donorNumber: "1042" }));
+    assert.ok(objectContains(sendTemplatedEmailMock.mock.calls[0].arguments[3], { donorNumber: "1042" }));
   });
 
   it("stores the gift on a donation-started card and fills the gift fields in its email", async () => {
-    loadPersonMock.mockResolvedValueOnce({ id: "p1", email: "donald@example.com", firstName: "Donald", lastName: "Clark" });
+    loadPersonMock.mock.mockImplementationOnce(async () => ({ id: "p1", email: "donald@example.com", firstName: "Donald", lastName: "Clark" }));
     const repos = buildRepos([{ id: "stepACT", workflowId: "wf1", sort: 1, name: "Auto" }], { stepACT: [{ actionType: "sendEmail", config: JSON.stringify({ templateId: "t1" }) }] });
     const event = { type: "donation.created", donationId: "d1", amount: 50, currency: "usd", method: "Check" };
 
     const card = await WorkflowHelper.addToWorkflow("c1", "wf1", { type: "person", id: "p1", label: "Donald Clark" }, { type: "system", label: "Trigger" }, "t1", asRepos(repos), undefined, 0, event);
 
-    expect(JSON.parse(card?.data || "{}").event).toEqual(event);
-    expect(donationExtrasMock).toHaveBeenCalledWith("c1", event, "html");
-    expect(sendTemplatedEmailMock).toHaveBeenCalledWith(
+    assert.deepEqual(JSON.parse(card?.data || "{}").event, event);
+    assertCalledWith(donationExtrasMock, "c1", event, "html");
+    assertCalledWith(
+      sendTemplatedEmailMock,
       "c1",
       "p1",
       "t1",
-      { email: "donald@example.com", firstName: "Donald", lastName: "Clark", displayName: "Donald Clark" },
+      { email: "donald@example.com", firstName: "Donald", lastName: "Clark", displayName: "Donald Clark", donorNumber: undefined },
       "Demo Church",
       undefined,
       { amount: "$50.00", fund: "General Fund" }
@@ -431,7 +455,7 @@ describe("WorkflowHelper sendEmail action", () => {
 });
 
 describe("WorkflowHelper recordAttendance action", () => {
-  beforeEach(() => { jest.clearAllMocks(); });
+  beforeEach(() => { clearAllMocks(); });
 
   const steps: FakeStep[] = [
     { id: "stepA", workflowId: "wf1", sort: 1, name: "A" },
@@ -446,18 +470,18 @@ describe("WorkflowHelper recordAttendance action", () => {
 
     await WorkflowHelper.moveToStep(task, "stepACT", asRepos(repos));
 
-    expect(recordAttendanceMock).toHaveBeenCalledWith("c1", "p1", "g1", created);
-    expect(JSON.parse(task.data).history.map((h: HistoryEntry) => h.message)).toContain("Attendance recorded: Sunday Night Service");
+    assertCalledWith(recordAttendanceMock, "c1", "p1", "g1", created);
+    assert.ok(JSON.parse(task.data).history.map((h: HistoryEntry) => h.message).includes("Attendance recorded: Sunday Night Service"));
   });
 
   it("notes on the card when no scheduled service is in progress", async () => {
-    recordAttendanceMock.mockResolvedValueOnce(0);
+    recordAttendanceMock.mock.mockImplementationOnce(async () => (0));
     const repos = buildRepos(steps, { stepACT: [action] });
     const task: Task = { churchId: "c1", workflowId: "wf1", stepId: "stepA", associatedWithType: "person", associatedWithId: "p1" };
 
     await WorkflowHelper.moveToStep(task, "stepACT", asRepos(repos));
 
-    expect(JSON.parse(task.data).history.map((h: HistoryEntry) => h.message)).toContain("No scheduled service in progress — attendance not recorded");
+    assert.ok(JSON.parse(task.data).history.map((h: HistoryEntry) => h.message).includes("No scheduled service in progress — attendance not recorded"));
   });
 
   it("skips a card that is not about a person", async () => {
@@ -466,6 +490,6 @@ describe("WorkflowHelper recordAttendance action", () => {
 
     await WorkflowHelper.moveToStep(task, "stepACT", asRepos(repos));
 
-    expect(recordAttendanceMock).not.toHaveBeenCalled();
+    assert.equal(recordAttendanceMock.mock.callCount(), 0);
   });
 });

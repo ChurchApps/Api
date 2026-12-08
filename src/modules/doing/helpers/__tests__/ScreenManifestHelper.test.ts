@@ -1,21 +1,33 @@
 /** Tests the FreePlay screen manifest build: same manifest, one provider-auth lookup per provider instead of one per file. */
-
-jest.mock("@churchapps/content-providers", () => ({
-  setProviderSecret: (): void => undefined,
-  getProviderConfig: (): null => null,
-  getProvider: (id: string) => (id === "googledrive" ? { requiresAuth: true } : id === "publicfeed" ? { requiresAuth: false, getPlaylist: async (): Promise<never[]> => [] } : null)
-}));
-jest.mock("../../../../shared/modules/index.js", () => ({
-  getMembershipModuleGateway: () => ({
-    loadChurch: async () => ({ timeZone: "America/Chicago" }),
-    loadGroup: async (): Promise<null> => null
-  })
-}));
-
-import { ScreenManifestHelper } from "../ScreenManifestHelper.js";
-import { ProviderAuthHelper } from "../ProviderAuthHelper.js";
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, describe, it, mock, type Mock } from "node:test";
 import type { Repos } from "../../repositories/Repos.js";
 import type { Playlist, PlaylistItem } from "../../models/index.js";
+import { assertCalledWith, assertObjectContains } from "../../../../__tests__/assertHelpers.js";
+
+mock.module("@churchapps/content-providers", {
+  exports: {
+    setProviderSecret: (): void => undefined,
+    getProviderConfig: (): null => null,
+    getProvider: (id: string) => (id === "googledrive" ? { requiresAuth: true } : id === "publicfeed" ? { requiresAuth: false, getPlaylist: async (): Promise<never[]> => [] } : null),
+    // Other names the loaded files import (Jest left them undefined).
+    DEFAULT_MANIFEST_INDEX_URL: undefined,
+    fetchProviderConfig: undefined,
+    navigateToPath: undefined,
+    TokenHelper: undefined
+  }
+});
+mock.module("../../../../shared/modules/index.js", {
+  exports: {
+    getMembershipModuleGateway: () => ({
+      loadChurch: async () => ({ timeZone: "America/Chicago" }),
+      loadGroup: async (): Promise<null> => null
+    })
+  }
+});
+
+const { ScreenManifestHelper } = await import("../ScreenManifestHelper.js");
+const { ProviderAuthHelper } = await import("../ProviderAuthHelper.js");
 
 // Test doubles implement only the repo methods a test reads, with loose return shapes.
 type FakeRepos = { [K in keyof Repos]?: { [M in keyof Repos[K]]?: Repos[K][M] extends (...args: infer A) => unknown ? (...args: A) => unknown : Repos[K][M] } };
@@ -44,21 +56,21 @@ const repos = asRepos({
 const now = new Date("2026-10-19T12:00:00Z");
 
 describe("ScreenManifestHelper.build", () => {
-  let getAuth: jest.SpyInstance;
+  let getAuth: Mock<typeof ProviderAuthHelper.getAuth>;
   beforeEach(() => {
-    getAuth = jest.spyOn(ProviderAuthHelper, "getAuth").mockImplementation(async () => {
+    getAuth = mock.method(ProviderAuthHelper, "getAuth", async () => {
       await new Promise((r) => setTimeout(r, 1));
       return { access_token: "tok", refresh_token: "", token_type: "Bearer", created_at: 0, expires_in: 3600, scope: "" };
     });
   });
-  afterEach(() => getAuth.mockRestore());
+  afterEach(() => getAuth.mock.restore());
 
   it("builds the fallback and every occurrence with items in playlist order", async () => {
     const manifest = await ScreenManifestHelper.build(repos, "CHU1", "G", now);
-    expect(manifest.screenGroupName).toBe("Lobby");
-    expect(manifest.fallbackTitle).toBe("Lobby loop");
-    expect(manifest.fallback.map((i) => i.title)).toEqual(["d 0", "d 1", "d 2", "d 3"]);
-    expect(manifest.fallback[0]).toMatchObject({
+    assert.equal(manifest.screenGroupName, "Lobby");
+    assert.equal(manifest.fallbackTitle, "Lobby loop");
+    assert.deepEqual(manifest.fallback.map((i) => i.title), ["d 0", "d 1", "d 2", "d 3"]);
+    assertObjectContains(manifest.fallback[0], {
       url: "https://www.googleapis.com/drive/v3/files/dF0?alt=media",
       headers: { Authorization: "Bearer tok" },
       mediaType: "image",
@@ -69,21 +81,21 @@ describe("ScreenManifestHelper.build", () => {
     });
     const morning = manifest.occurrences.find((o) => o.title === "Morning");
     const evening = manifest.occurrences.find((o) => o.title === "Evening");
-    expect(morning.items.map((i) => i.title)).toEqual(["m 0", "m 1", "m 2", "Logo"]);
-    expect(morning.items[3]).toMatchObject({ url: "https://cdn.example.com/logo.png", headers: undefined, seconds: 5 });
-    expect(evening.items.map((i) => i.fileId)).toEqual(["eF0", "eF1"]);
-    expect(manifest.occurrences.map((o) => o.start)).toEqual([...manifest.occurrences.map((o) => o.start)].sort());
+    assert.deepEqual(morning.items.map((i) => i.title), ["m 0", "m 1", "m 2", "Logo"]);
+    assertObjectContains(morning.items[3], { url: "https://cdn.example.com/logo.png", headers: undefined, seconds: 5 });
+    assert.deepEqual(evening.items.map((i) => i.fileId), ["eF0", "eF1"]);
+    assert.deepEqual(manifest.occurrences.map((o) => o.start), [...manifest.occurrences.map((o) => o.start)].sort());
   });
 
   it("returns the same manifest (rev included) on a rebuild", async () => {
     const a = await ScreenManifestHelper.build(repos, "CHU1", "G", now);
     const b = await ScreenManifestHelper.build(repos, "CHU1", "G", now);
-    expect(b).toEqual(a);
+    assert.deepEqual(b, a);
   });
 
   it("looks up a provider's auth once per build, not once per file", async () => {
     await ScreenManifestHelper.build(repos, "CHU1", "G", now);
-    expect(getAuth).toHaveBeenCalledTimes(1);
-    expect(getAuth).toHaveBeenCalledWith(repos, "CHU1", null, "googledrive");
+    assert.equal(getAuth.mock.callCount(), 1);
+    assertCalledWith(getAuth, repos, "CHU1", null, "googledrive");
   });
 });

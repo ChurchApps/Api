@@ -1,19 +1,30 @@
 /** Issue #1296: a church with no time zone reads schedule blocks in its campus zone, not New York. */
+import assert from "node:assert/strict";
+import { describe, it, mock } from "node:test";
 
-jest.mock("@churchapps/content-providers", () => ({
-  setProviderSecret: (): void => undefined,
-  getProviderConfig: (): null => null,
-  getProvider: (): null => null
-}));
-jest.mock("../../../../shared/modules/index.js", () => ({
-  getMembershipModuleGateway: () => ({
-    loadChurch: async () => ({ id: "CHU1", name: "Church", subDomain: "church", timeZone: null as string | null }),
-    loadCampusTimeZone: async () => "America/Chicago",
-    loadGroup: async (): Promise<null> => null
-  })
-}));
+mock.module("@churchapps/content-providers", {
+  exports: {
+    setProviderSecret: (): void => undefined,
+    getProviderConfig: (): null => null,
+    getProvider: (): null => null,
+    // Imported by other loaded files; undefined as under jest's factory mock.
+    DEFAULT_MANIFEST_INDEX_URL: undefined,
+    fetchProviderConfig: undefined,
+    TokenHelper: undefined,
+    navigateToPath: undefined
+  }
+});
+mock.module("../../../../shared/modules/index.js", {
+  exports: {
+    getMembershipModuleGateway: () => ({
+      loadChurch: async () => ({ id: "CHU1", name: "Church", subDomain: "church", timeZone: null as string | null }),
+      loadCampusTimeZone: async () => "America/Chicago",
+      loadGroup: async (): Promise<null> => null
+    })
+  }
+});
 
-import { ScreenManifestHelper } from "../ScreenManifestHelper.js";
+const { ScreenManifestHelper } = await import("../ScreenManifestHelper.js");
 import type { Repos } from "../../repositories/Repos.js";
 import type { Playlist } from "../../models/index.js";
 
@@ -38,7 +49,7 @@ describe("ScreenManifestHelper.build time zone", () => {
   it("uses the campus zone when the church has none", async () => {
     // 3:47 PM in Central: the 3:50-4:05 PM block is still ahead.
     const manifest = await ScreenManifestHelper.build(repos, "CHU1", "G", new Date("2026-10-18T20:47:00Z"));
-    expect(manifest.occurrences.map((o) => o.start)).toEqual(["2026-10-18T20:50:00.000Z"]);
-    expect(manifest.timeZone).toBe("America/Chicago");
+    assert.deepEqual(manifest.occurrences.map((o) => o.start), ["2026-10-18T20:50:00.000Z"]);
+    assert.equal(manifest.timeZone, "America/Chicago");
   });
 });

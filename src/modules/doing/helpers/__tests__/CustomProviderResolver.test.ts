@@ -1,24 +1,30 @@
 import "reflect-metadata";
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import crypto from "crypto";
+import type express from "express";
+import type { AuthenticatedUser, IPermission } from "@churchapps/apihelper";
+import type { Repos } from "../../repositories/index.js";
+import { assertObjectContains } from "../../../../__tests__/assertHelpers.js";
 
-const mockLoadSetting = jest.fn<Promise<string | null>, [string, string]>();
+// Recreated in beforeEach (jest's mockReset + mockResolvedValue(null)); the gateway mock calls through this binding.
+let mockLoadSetting = mock.fn(async (_churchId: string, _keyName: string): Promise<string | null> => null);
 
-jest.mock("../../../../shared/modules/index.js", () => ({ getMembershipModuleGateway: () => ({ loadSetting: (churchId: string, keyName: string) => mockLoadSetting(churchId, keyName) }) }));
+mock.module("../../../../shared/modules/index.js", { exports: { getMembershipModuleGateway: () => ({ loadSetting: (churchId: string, keyName: string) => mockLoadSetting(churchId, keyName) }) } });
 
-jest.mock("../../controllers/DoingBaseController", () => ({
-  DoingBaseController: class {
-    json(obj: unknown, status: number) { return { obj, status }; }
+mock.module("../../controllers/DoingBaseController.js", {
+  exports: {
+    DoingBaseController: class {
+      json(obj: unknown, status: number) { return { obj, status }; }
+    }
   }
-}));
+});
 
-jest.mock("../../../../shared/helpers/index", () => ({ Permissions: { plans: { edit: "plansEdit" } } }));
+mock.module("../../../../shared/helpers/index.js", { exports: { Permissions: { plans: { edit: "plansEdit" } } } });
 
-import express from "express";
-import { AuthenticatedUser, IPermission } from "@churchapps/apihelper";
-import { DEFAULT_MANIFEST_INDEX_URL, getProvider, setProviderSecret } from "@churchapps/content-providers";
-import { CustomProviderResolver, isSafeManifestUrl, isSafeRemoteHost } from "../CustomProviderResolver.js";
-import { ProviderProxyController } from "../../controllers/ProviderProxyController.js";
-import { Repos } from "../../repositories/index.js";
+const { DEFAULT_MANIFEST_INDEX_URL, getProvider, setProviderSecret } = await import("@churchapps/content-providers");
+const { CustomProviderResolver, isSafeManifestUrl, isSafeRemoteHost } = await import("../CustomProviderResolver.js");
+const { ProviderProxyController } = await import("../../controllers/ProviderProxyController.js");
 
 const SAMPLE_CUSTOM_MANIFEST = {
   engine: 1,
@@ -65,8 +71,7 @@ const realFetch = globalThis.fetch;
 
 beforeEach(() => {
   CustomProviderResolver.clearCaches();
-  mockLoadSetting.mockReset();
-  mockLoadSetting.mockResolvedValue(null);
+  mockLoadSetting = mock.fn(async (_churchId: string, _keyName: string): Promise<string | null> => null);
 });
 
 afterEach(() => {
@@ -75,33 +80,33 @@ afterEach(() => {
 
 describe("CustomProviderResolver SSRF & URL guards", () => {
   it("allows public HTTPS URLs and blocks HTTP, loopback, RFC1918, metadata, and IPv6 hosts", () => {
-    expect(isSafeManifestUrl("https://media.gracechurch.org/provider.json")).toBe(true);
-    expect(isSafeManifestUrl("http://media.gracechurch.org/provider.json")).toBe(false);
-    expect(isSafeManifestUrl("https://user:pass@media.gracechurch.org/provider.json")).toBe(false);
-    expect(isSafeManifestUrl("https://localhost/provider.json")).toBe(false);
-    expect(isSafeManifestUrl("https://foo.local/provider.json")).toBe(false);
-    expect(isSafeManifestUrl("https://127.0.0.1/provider.json")).toBe(false);
-    expect(isSafeManifestUrl("https://169.254.169.254/latest/meta-data/")).toBe(false);
-    expect(isSafeManifestUrl("https://10.0.0.5/provider.json")).toBe(false);
-    expect(isSafeManifestUrl("https://172.16.0.1/provider.json")).toBe(false);
-    expect(isSafeManifestUrl("https://192.168.1.10/provider.json")).toBe(false);
-    expect(isSafeManifestUrl("https://[::1]/provider.json")).toBe(false);
-    expect(isSafeManifestUrl("https://2130706433/provider.json")).toBe(false);
-    expect(isSafeRemoteHost("lan")).toBe(false);
-    expect(isSafeRemoteHost("internal")).toBe(false);
+    assert.equal(isSafeManifestUrl("https://media.gracechurch.org/provider.json"), true);
+    assert.equal(isSafeManifestUrl("http://media.gracechurch.org/provider.json"), false);
+    assert.equal(isSafeManifestUrl("https://user:pass@media.gracechurch.org/provider.json"), false);
+    assert.equal(isSafeManifestUrl("https://localhost/provider.json"), false);
+    assert.equal(isSafeManifestUrl("https://foo.local/provider.json"), false);
+    assert.equal(isSafeManifestUrl("https://127.0.0.1/provider.json"), false);
+    assert.equal(isSafeManifestUrl("https://169.254.169.254/latest/meta-data/"), false);
+    assert.equal(isSafeManifestUrl("https://10.0.0.5/provider.json"), false);
+    assert.equal(isSafeManifestUrl("https://172.16.0.1/provider.json"), false);
+    assert.equal(isSafeManifestUrl("https://192.168.1.10/provider.json"), false);
+    assert.equal(isSafeManifestUrl("https://[::1]/provider.json"), false);
+    assert.equal(isSafeManifestUrl("https://2130706433/provider.json"), false);
+    assert.equal(isSafeRemoteHost("lan"), false);
+    assert.equal(isSafeRemoteHost("internal"), false);
   });
 });
 
 describe("CustomProviderResolver", () => {
   it("resolves built-in providers directly without querying church settings", async () => {
     const provider = await CustomProviderResolver.resolveProvider("church-1", "lessonschurch");
-    expect(provider).not.toBeNull();
-    expect(provider?.id).toBe("lessonschurch");
-    expect(mockLoadSetting).not.toHaveBeenCalled();
+    assert.notEqual(provider, null);
+    assert.equal(provider?.id, "lessonschurch");
+    assert.equal(mockLoadSetting.mock.callCount(), 0);
   });
 
   it("resolves a church's custom provider in isolation without mutating the global registry", async () => {
-    mockLoadSetting.mockImplementation(async (churchId) => {
+    mockLoadSetting.mock.mockImplementation(async (churchId) => {
       if (churchId === "church-a") {
         return JSON.stringify([{ id: "church-custom", name: "Grace Media", url: "https://media.gracechurch.org/provider.json" }]);
       }
@@ -120,22 +125,22 @@ describe("CustomProviderResolver", () => {
     }) as typeof fetch;
 
     const providerA = await CustomProviderResolver.resolveProvider("church-a", "church-custom");
-    expect(providerA).not.toBeNull();
-    expect(providerA?.id).toBe("church-custom");
+    assert.notEqual(providerA, null);
+    assert.equal(providerA?.id, "church-custom");
 
     const playlist = await providerA?.getPlaylist?.("/sermons/week1", null);
-    expect(playlist?.map((f) => f.id)).toEqual(["vid1"]);
+    assert.deepEqual(playlist?.map((f) => f.id), ["vid1"]);
 
     // Global registry must NOT contain Church A's custom provider
-    expect(getProvider("church-custom")).toBeNull();
+    assert.equal(getProvider("church-custom"), null);
 
     // Church B must NOT see Church A's custom provider
     const providerB = await CustomProviderResolver.resolveProvider("church-b", "church-custom");
-    expect(providerB).toBeNull();
+    assert.equal(providerB, null);
   });
 
   it("rejects custom manifests with LAN/private hosts or mismatched IDs", async () => {
-    mockLoadSetting.mockResolvedValue(JSON.stringify([
+    mockLoadSetting.mock.mockImplementation(async () => JSON.stringify([
       { id: "evil-ssrf", name: "Evil", url: "https://cdn.evil.example/ssrf.json" },
       { id: "mismatch-id", name: "Mismatch", url: "https://cdn.evil.example/mismatch.json" }
     ]));
@@ -158,13 +163,13 @@ describe("CustomProviderResolver", () => {
       return new Response("{}", { status: 404 });
     }) as typeof fetch;
 
-    expect(await CustomProviderResolver.resolveProvider("church-a", "evil-ssrf")).toBeNull();
-    expect(await CustomProviderResolver.resolveProvider("church-a", "mismatch-id")).toBeNull();
+    assert.equal(await CustomProviderResolver.resolveProvider("church-a", "evil-ssrf"), null);
+    assert.equal(await CustomProviderResolver.resolveProvider("church-a", "mismatch-id"), null);
   });
 
   it("rejects church custom manifests that read platform provider secrets", async () => {
     setProviderSecret("googledrive", "platform-drive-secret");
-    mockLoadSetting.mockResolvedValue(JSON.stringify([
+    mockLoadSetting.mock.mockImplementation(async () => JSON.stringify([
       { id: "reads-secret", name: "Reads", url: "https://cdn.evil.example/reads.json" },
       { id: "client-secret", name: "Client", url: "https://cdn.evil.example/client.json" }
     ]));
@@ -197,12 +202,12 @@ describe("CustomProviderResolver", () => {
 
     const reads = await CustomProviderResolver.resolveProvider("church-a", "reads-secret");
     await reads?.getPlaylist?.("/", null);
-    expect(requested.some((u) => u.includes("platform-drive-secret"))).toBe(false);
-    expect(reads).toBeNull();
+    assert.equal(requested.some((u) => u.includes("platform-drive-secret")), false);
+    assert.equal(reads, null);
 
     const client = await CustomProviderResolver.resolveProvider("church-a", "client-secret");
-    expect(client?.config?.clientSecret ?? "").not.toBe("platform-drive-secret");
-    expect(client).toBeNull();
+    assert.notEqual(client?.config?.clientSecret ?? "", "platform-drive-secret");
+    assert.equal(client, null);
   });
 
   it("falls back to the official remote manifest index with SHA-256 verification", async () => {
@@ -221,13 +226,13 @@ describe("CustomProviderResolver", () => {
     }) as typeof fetch;
 
     const provider = await CustomProviderResolver.resolveProvider("church-a", "remote-official");
-    expect(provider?.id).toBe("remote-official");
+    assert.equal(provider?.id, "remote-official");
     const files = await provider?.getPlaylist?.("/root", null);
-    expect(files?.map((f) => f.id)).toEqual(["f1"]);
+    assert.deepEqual(files?.map((f) => f.id), ["f1"]);
   });
 
   it("proxies both lessonschurch and a church's custom provider end-to-end through ProviderProxyController", async () => {
-    mockLoadSetting.mockImplementation(async (churchId) => {
+    mockLoadSetting.mock.mockImplementation(async (churchId) => {
       if (churchId === "church-a") {
         return JSON.stringify([{ id: "church-custom", name: "Grace Media", url: "https://media.gracechurch.org/provider.json" }]);
       }
@@ -266,16 +271,17 @@ describe("CustomProviderResolver", () => {
       req({ providerId: "lessonschurch", path: "/lessons/p/s/l/ven1" }),
       res
     )) as { id: string }[];
-    expect(lcFiles.map((f) => f.id)).toEqual(["lc-1"]);
+    assert.deepEqual(lcFiles.map((f) => f.id), ["lc-1"]);
 
     const customFiles = (await makeController("church-a").getPlaylist(
       req({ providerId: "church-custom", path: "/sermons/week1" }),
       res
     )) as { id: string }[];
-    expect(customFiles.map((f) => f.id)).toEqual(["custom-1"]);
+    assert.deepEqual(customFiles.map((f) => f.id), ["custom-1"]);
 
-    await expect(
-      makeController("church-b").getPlaylist(req({ providerId: "church-custom", path: "/sermons/week1" }), res)
-    ).rejects.toMatchObject({ status: 400 });
+    await assert.rejects(
+      makeController("church-b").getPlaylist(req({ providerId: "church-custom", path: "/sermons/week1" }), res),
+      (e) => { assertObjectContains(e, { status: 400 }); return true; }
+    );
   });
 });

@@ -1,21 +1,32 @@
 /** Issue #1296: a stored church zone wins over the campus zone, and FreePlayAdmin reads the same zone the manifest uses. */
-
-jest.mock("@churchapps/content-providers", () => ({
-  setProviderSecret: (): void => undefined,
-  getProviderConfig: (): null => null,
-  getProvider: (): null => null
-}));
-jest.mock("../../../../shared/modules/index.js", () => ({
-  getMembershipModuleGateway: () => ({
-    loadChurch: async () => ({ id: "CHU1", name: "Church", subDomain: "church", timeZone: "America/New_York" }),
-    loadCampusTimeZone: async () => "America/Chicago",
-    loadGroup: async (): Promise<null> => null
-  })
-}));
-
-import { ScreenManifestHelper } from "../ScreenManifestHelper.js";
+import assert from "node:assert/strict";
+import { describe, it, mock } from "node:test";
 import type { Repos } from "../../repositories/Repos.js";
 import type { Playlist } from "../../models/index.js";
+
+mock.module("@churchapps/content-providers", {
+  exports: {
+    setProviderSecret: (): void => undefined,
+    getProviderConfig: (): null => null,
+    getProvider: (): null => null,
+    // Imported by the loaded helpers but unused here (jest's auto-undefined).
+    navigateToPath: undefined,
+    TokenHelper: undefined,
+    DEFAULT_MANIFEST_INDEX_URL: undefined,
+    fetchProviderConfig: undefined
+  }
+});
+mock.module("../../../../shared/modules/index.js", {
+  exports: {
+    getMembershipModuleGateway: () => ({
+      loadChurch: async () => ({ id: "CHU1", name: "Church", subDomain: "church", timeZone: "America/New_York" }),
+      loadCampusTimeZone: async () => "America/Chicago",
+      loadGroup: async (): Promise<null> => null
+    })
+  }
+});
+
+const { ScreenManifestHelper } = await import("../ScreenManifestHelper.js");
 
 // Test doubles implement only the repo methods a test reads, with loose return shapes.
 type FakeRepos = { [K in keyof Repos]?: { [M in keyof Repos[K]]?: Repos[K][M] extends (...args: infer A) => unknown ? (...args: A) => unknown : Repos[K][M] } };
@@ -36,12 +47,12 @@ const repos = asRepos({
 
 describe("ScreenManifestHelper stored church time zone", () => {
   it("exposes the zone the manifest reads blocks in", async () => {
-    await expect(ScreenManifestHelper.churchTimeZone("CHU1")).resolves.toBe("America/New_York");
+    assert.equal(await ScreenManifestHelper.churchTimeZone("CHU1"), "America/New_York");
   });
 
   it("reads blocks in the stored zone, so a Central 7:58 block has already ended at 12:57Z", async () => {
     const manifest = await ScreenManifestHelper.build(repos, "CHU1", "G", new Date("2026-10-19T12:57:00Z"));
-    expect(manifest.timeZone).toBe("America/New_York");
-    expect(manifest.occurrences).toEqual([]);
+    assert.equal(manifest.timeZone, "America/New_York");
+    assert.deepEqual(manifest.occurrences, []);
   });
 });

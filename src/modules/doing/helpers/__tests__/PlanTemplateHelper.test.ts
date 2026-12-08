@@ -1,5 +1,6 @@
 /** Tests plan template capture/apply using in-memory repo fakes. */
-
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
 import { PlanTemplateHelper } from "../PlanTemplateHelper.js";
 import type { PlanTemplateData } from "../PlanTemplateHelper.js";
 import type { Assignment, Plan, PlanItem, PlanItemTime, Position } from "../../models/index.js";
@@ -79,13 +80,13 @@ describe("PlanTemplateHelper", () => {
 
     const data = await PlanTemplateHelper.captureFromPlan(repos, "ch1", "src");
 
-    expect(data.notes).toBe("Welcome friends");
-    expect(data.items).toHaveLength(5);
-    expect(data.positions).toHaveLength(2);
+    assert.equal(data.notes, "Welcome friends");
+    assert.equal(data.items.length, 5);
+    assert.equal(data.positions.length, 2);
     const song = data.items!.find((i) => i.label === "Song A");
-    expect(song.seconds).toBe(300);
-    expect(song.parentId).toBe("H1"); // source-local key preserved in the snapshot
-    expect(data.positions!.find((p) => p.name === "Vocals").count).toBe(3);
+    assert.equal(song.seconds, 300);
+    assert.equal(song.parentId, "H1"); // source-local key preserved in the snapshot
+    assert.equal(data.positions!.find((p) => p.name === "Vocals").count, 3);
   });
 
   it("applies a snapshot to an empty plan, remapping parentId to new ids", async () => {
@@ -97,24 +98,24 @@ describe("PlanTemplateHelper", () => {
     await PlanTemplateHelper.applyToPlan(repos, "ch1", "dst", data, { serviceOrder: true, positions: true });
 
     const dstItems = await repos.planItem.loadForPlan("ch1", "dst");
-    expect(dstItems).toHaveLength(5);
+    assert.equal(dstItems.length, 5);
 
     const headers = dstItems.filter((i) => !i.parentId);
-    expect(headers.map((h) => h.label).sort()).toEqual(["Message", "Worship"]);
+    assert.deepEqual(headers.map((h) => h.label).sort(), ["Message", "Worship"]);
 
     const worship = dstItems.find((i) => i.label === "Worship");
     const children = dstItems.filter((i) => i.parentId === worship.id);
-    expect(children.map((c) => c.label).sort()).toEqual(["Song A", "Song B"]);
+    assert.deepEqual(children.map((c) => c.label).sort(), ["Song A", "Song B"]);
     // remapped to a NEW id, never the source header id
-    expect(worship.id).not.toBe("H1");
-    expect(children.every((c) => c.parentId !== "H1")).toBe(true);
+    assert.notEqual(worship.id, "H1");
+    assert.equal(children.every((c) => c.parentId !== "H1"), true);
 
     const songA = dstItems.find((i) => i.label === "Song A");
-    expect(songA.seconds).toBe(300);
-    expect(songA.sort).toBe(1);
+    assert.equal(songA.seconds, 300);
+    assert.equal(songA.sort, 1);
 
     const dstPositions = await repos.position.loadByPlanId("ch1", "dst");
-    expect(dstPositions.find((p) => p.name === "Vocals").count).toBe(3);
+    assert.equal(dstPositions.find((p) => p.name === "Vocals").count, 3);
   });
 
   it("replaces existing order of service when applying (does not append)", async () => {
@@ -127,8 +128,8 @@ describe("PlanTemplateHelper", () => {
     await PlanTemplateHelper.applyToPlan(repos, "ch1", "dst", data, { serviceOrder: true, positions: false });
 
     const dstItems = await repos.planItem.loadForPlan("ch1", "dst");
-    expect(dstItems.some((i) => i.label === "Stale")).toBe(false);
-    expect(dstItems).toHaveLength(5);
+    assert.equal(dstItems.some((i) => i.label === "Stale"), false);
+    assert.equal(dstItems.length, 5);
   });
 
   it("leaves positions untouched when positions is false", async () => {
@@ -141,8 +142,8 @@ describe("PlanTemplateHelper", () => {
     await PlanTemplateHelper.applyToPlan(repos, "ch1", "dst", data, { serviceOrder: true, positions: false });
 
     const dstPositions = await repos.position.loadByPlanId("ch1", "dst");
-    expect(dstPositions).toHaveLength(1);
-    expect(dstPositions[0].name).toBe("Existing");
+    assert.equal(dstPositions.length, 1);
+    assert.equal(dstPositions[0].name, "Existing");
   });
   it("copies a grandchild whose parent is listed after it", async () => {
     const repos = makeRepos();
@@ -159,8 +160,8 @@ describe("PlanTemplateHelper", () => {
     const dstItems = await repos.planItem.loadForPlan("ch1", "dst");
     const section = dstItems.find((i) => i.label === "Section");
     const action = dstItems.find((i) => i.label === "Action");
-    expect(action).toBeDefined();
-    expect(action.parentId).toBe(section.id);
+    assert.notEqual(action, undefined);
+    assert.equal(action.parentId, section.id);
   });
 
   // Issue #1183: template notes were captured but never applied.
@@ -168,13 +169,13 @@ describe("PlanTemplateHelper", () => {
     const repos = makeRepos();
     repos._store.plans.push({ churchId: "ch1", id: "dst", notes: "" });
     await PlanTemplateHelper.applyToPlan(repos, "ch1", "dst", { notes: "Welcome friends", items: [], positions: [] }, { serviceOrder: false, positions: false });
-    expect((await repos.plan.load("ch1", "dst")).notes).toBe("Welcome friends");
+    assert.equal((await repos.plan.load("ch1", "dst")).notes, "Welcome friends");
   });
 
   it("keeps the plan's notes when the template has none", async () => {
     const repos = makeRepos();
     repos._store.plans.push({ churchId: "ch1", id: "dst", notes: "Keep me" });
     await PlanTemplateHelper.applyToPlan(repos, "ch1", "dst", { notes: "", items: [], positions: [] }, { serviceOrder: false, positions: false });
-    expect((await repos.plan.load("ch1", "dst")).notes).toBe("Keep me");
+    assert.equal((await repos.plan.load("ch1", "dst")).notes, "Keep me");
   });
 });

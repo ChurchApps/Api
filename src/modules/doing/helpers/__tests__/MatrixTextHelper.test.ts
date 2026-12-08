@@ -1,5 +1,13 @@
-jest.mock("../../../../shared/helpers/Environment.js", () => ({ Environment: {} }));
-const sendPersonTextMock = jest.fn() as jest.MockedFunction<MessagingModuleGateway["sendPersonText"]>;
+import assert from "node:assert/strict";
+import { beforeEach, describe, it, mock } from "node:test";
+import type { OverviewEmailRow } from "../MatrixEmailHelper.js";
+import type { MessagingModuleGateway } from "../../../../shared/modules/MessagingModuleGateway.js";
+import { assertObjectContains } from "../../../../__tests__/assertHelpers.js";
+
+type SendPersonText = MessagingModuleGateway["sendPersonText"];
+mock.module("../../../../shared/helpers/Environment.js", { exports: { Environment: {} } });
+const newSendMock = () => mock.fn<SendPersonText>(async () => ({ ok: true }) as Awaited<ReturnType<SendPersonText>>);
+let sendPersonTextMock = newSendMock();
 const people: Record<string, { id: string; firstName: string; lastName: string; mobilePhone: string; smsOptedOut: boolean | number; optedOut?: boolean }> = {
   P1: { id: "P1", firstName: "Donald", lastName: "Clark", mobilePhone: "(555) 010-1000", smsOptedOut: false },
   P2: { id: "P2", firstName: "Carol", lastName: "Clark", mobilePhone: "1-555-010-1000", smsOptedOut: false }, // shares Donald's phone
@@ -7,39 +15,40 @@ const people: Record<string, { id: string; firstName: string; lastName: string; 
   P4: { id: "P4", firstName: "Pat", lastName: "Jones", mobilePhone: "", smsOptedOut: false },
   P5: { id: "P5", firstName: "Lee", lastName: "Wong", mobilePhone: "555-010-5000", smsOptedOut: 0, optedOut: true }
 };
-jest.mock("../../../../shared/modules/index.js", () => ({
-  getMembershipModuleGateway: () => ({ loadPerson: async (_c: string, id: string) => people[id] || null, loadChurch: async () => ({ name: "Grace Church" }) }),
-  getMessagingModuleGateway: () => ({ sendPersonText: sendPersonTextMock })
-}));
+mock.module("../../../../shared/modules/index.js", {
+  exports: {
+    getMembershipModuleGateway: () => ({ loadPerson: async (_c: string, id: string) => people[id] || null, loadChurch: async () => ({ name: "Grace Church" }) }),
+    getMessagingModuleGateway: () => ({ sendPersonText: (...args: Parameters<SendPersonText>) => sendPersonTextMock(...args) })
+  }
+});
 
-import { MatrixTextHelper } from "../MatrixTextHelper.js";
-import type { OverviewEmailRow } from "../MatrixEmailHelper.js";
-import type { MessagingModuleGateway } from "../../../../shared/modules/MessagingModuleGateway.js";
+const { MatrixTextHelper } = await import("../MatrixTextHelper.js");
 
 const rows: OverviewEmailRow[] = ["P1", "P2", "P3", "P4", "P5", "P1"].map((personId, i) => ({ personId, planId: "PL" + (i % 2), planName: "Sunday", serviceDate: "2026-10-18", positionName: "Usher" }));
 rows.push({ personId: null, planId: "PL0", planName: "Sunday", serviceDate: "2026-10-18", positionName: "Greeter" });
 
-beforeEach(() => sendPersonTextMock.mockReset().mockResolvedValue({ ok: true }));
+// jest's mockReset().mockResolvedValue({ ok: true }): a fresh mock each test.
+beforeEach(() => { sendPersonTextMock = newSendMock(); });
 
 describe("MatrixTextHelper", () => {
   it("previews eligible, opted-out and no-phone volunteers once each", async () => {
-    expect(await MatrixTextHelper.preview("CH1", rows)).toEqual({ totalMembers: 5, eligibleCount: 2, optedOutCount: 1, noPhoneCount: 1, capped: false });
-    expect(sendPersonTextMock).not.toHaveBeenCalled();
+    assert.deepEqual(await MatrixTextHelper.preview("CH1", rows), { totalMembers: 5, eligibleCount: 2, optedOutCount: 1, noPhoneCount: 1, capped: false });
+    assert.equal(sendPersonTextMock.mock.callCount(), 0);
   });
 
   it("texts each eligible volunteer through the church's provider", async () => {
     const result = await MatrixTextHelper.send("CH1", rows, "Hi {{firstName}}, thanks for serving!");
-    expect(result).toMatchObject({ recipientCount: 2, successCount: 2, failCount: 0, eligibleCount: 2, optedOutCount: 1, noPhoneCount: 1 });
-    expect(sendPersonTextMock.mock.calls.map((c) => [c[1], c[2].phoneNumber, c[3], c[4]])).toEqual([
+    assertObjectContains(result, { recipientCount: 2, successCount: 2, failCount: 0, eligibleCount: 2, optedOutCount: 1, noPhoneCount: 1 });
+    assert.deepEqual(sendPersonTextMock.mock.calls.map((c) => [c.arguments[1], c.arguments[2].phoneNumber, c.arguments[3], c.arguments[4]]), [
       ["P1", "(555) 010-1000", "Hi {{firstName}}, thanks for serving!", "Grace Church"],
       ["P5", "555-010-5000", "Hi {{firstName}}, thanks for serving!", "Grace Church"]
     ]);
   });
 
   it("stops and reports when the church has no texting provider", async () => {
-    sendPersonTextMock.mockResolvedValue({ ok: false, reason: "no_provider" });
+    sendPersonTextMock.mock.mockImplementation(async () => ({ ok: false, reason: "no_provider" }) as Awaited<ReturnType<SendPersonText>>);
     const result = await MatrixTextHelper.send("CH1", rows, "Hi");
-    expect(result.error).toBe("no_provider");
-    expect(sendPersonTextMock).toHaveBeenCalledTimes(1);
+    assert.equal(result.error, "no_provider");
+    assert.equal(sendPersonTextMock.mock.callCount(), 1);
   });
 });

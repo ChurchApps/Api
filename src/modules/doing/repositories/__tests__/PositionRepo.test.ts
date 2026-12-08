@@ -1,9 +1,11 @@
 import "reflect-metadata";
-jest.mock("../../db/index", () => ({ getDb: jest.fn() }));
-jest.mock("@churchapps/apihelper", () => ({ UniqueIdHelper: { shortId: () => "gen_id" } }));
+import assert from "node:assert/strict";
+import { afterEach, describe, it, mock } from "node:test";
+const getDb = mock.fn();
+mock.module("../../db/index.js", { exports: { getDb } });
+mock.module("@churchapps/apihelper", { exports: { UniqueIdHelper: { shortId: () => "gen_id" } } });
 
-import { getDb } from "../../db/index.js";
-import { PositionRepo } from "../PositionRepo.js";
+const { PositionRepo } = await import("../PositionRepo.js");
 
 function recordingDb() {
   const calls: { method: string; args: unknown[] }[] = [];
@@ -21,20 +23,20 @@ function recordingDb() {
 const orderBys = (calls: { method: string; args: unknown[] }[]) => calls.filter((c) => c.method === "orderBy").map((c) => c.args[0]);
 
 describe("PositionRepo sort order", () => {
-  afterEach(() => jest.restoreAllMocks());
+  afterEach(() => getDb.mock.restore());
 
   // Backs /plans/public/signup; must match the admin order from loadByPlanId (#1245).
   it("sorts loadByPlanIds by category, then name", async () => {
     const { proxy, calls } = recordingDb();
-    (getDb as jest.Mock).mockReturnValue(proxy);
+    getDb.mock.mockImplementation(() => proxy);
     await new PositionRepo().loadByPlanIds("c1", ["pl1", "pl2"]);
-    expect(orderBys(calls)).toEqual(["categoryName", "name"]);
+    assert.deepEqual(orderBys(calls), ["categoryName", "name"]);
   });
 
   it("sorts loadByPlanId by category, then name", async () => {
     const { proxy, calls } = recordingDb();
-    (getDb as jest.Mock).mockReturnValue(proxy);
+    getDb.mock.mockImplementation(() => proxy);
     await new PositionRepo().loadByPlanId("c1", "pl1");
-    expect(orderBys(calls)).toEqual(["categoryName", "name"]);
+    assert.deepEqual(orderBys(calls), ["categoryName", "name"]);
   });
 });

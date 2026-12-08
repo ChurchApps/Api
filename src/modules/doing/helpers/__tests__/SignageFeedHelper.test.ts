@@ -1,5 +1,7 @@
 /** Tests SignPresenter-format signage feed mapping from plan items + a lessons.church venue feed. */
-
+import assert from "node:assert/strict";
+import { afterEach, describe, it, mock } from "node:test";
+import { assertCalledWith } from "../../../../__tests__/assertHelpers.js";
 import { FeedVenue, SignageFeedHelper } from "../SignageFeedHelper.js";
 
 const venueFeed: FeedVenue = {
@@ -35,7 +37,7 @@ describe("SignageFeedHelper.convertFeedFiles", () => {
       { name: "c", url: "http://x/c.jpg" },
       { name: "skipped" }
     ]);
-    expect(files).toEqual([
+    assert.deepEqual(files, [
       { name: "a", url: "http://x/a.mp4", seconds: 30, loopVideo: false },
       { name: "b", url: "http://x/b.mp4", seconds: 3600, loopVideo: true },
       { name: "c", url: "http://x/c.jpg", seconds: 3600, loopVideo: false }
@@ -54,7 +56,7 @@ describe("SignageFeedHelper.buildMessages", () => {
       }
     ];
     const messages = SignageFeedHelper.buildMessages(tree, venueFeed);
-    expect(messages).toEqual([
+    assert.deepEqual(messages, [
       {
         name: "Section 1",
         files: [
@@ -76,8 +78,8 @@ describe("SignageFeedHelper.buildMessages", () => {
       }
     ];
     const messages = SignageFeedHelper.buildMessages(tree, venueFeed);
-    expect(messages.length).toBe(1);
-    expect(messages[0].files.map((f) => f.name)).toEqual(["Loop"]);
+    assert.equal(messages.length, 1);
+    assert.deepEqual(messages[0].files.map((f) => f.name), ["Loop"]);
   });
 
   it("skips songs and plain items but includes providerFile links", () => {
@@ -94,7 +96,7 @@ describe("SignageFeedHelper.buildMessages", () => {
       }
     ];
     const messages = SignageFeedHelper.buildMessages(tree, venueFeed);
-    expect(messages).toEqual([{ name: "Slide", files: [{ name: "Slide", url: "https://cdn.example.com/slide.jpg", seconds: 15, loopVideo: false }] }]);
+    assert.deepEqual(messages, [{ name: "Slide", files: [{ name: "Slide", url: "https://cdn.example.com/slide.jpg", seconds: 15, loopVideo: false }] }]);
   });
 
   it("plays every customized lesson section plus an added external item, in plan order", () => {
@@ -113,25 +115,25 @@ describe("SignageFeedHelper.buildMessages", () => {
       { id: "PI4", itemType: "providerFile", label: "Alive.mp4", link: "https://dl.dropbox.com/alive.mp4", seconds: 200, children: [] }
     ];
     const messages = SignageFeedHelper.buildMessages(tree, venueFeed);
-    expect(messages.map((m) => m.name)).toEqual(["Countdown", "Lesson", "Alive.mp4"]);
-    expect(messages[1].files.map((f) => f.name)).toEqual(["Intro", "Loop"]);
+    assert.deepEqual(messages.map((m) => m.name), ["Countdown", "Lesson", "Alive.mp4"]);
+    assert.deepEqual(messages[1].files.map((f) => f.name), ["Intro", "Loop"]);
   });
 
   it("returns no messages when nothing is playable", () => {
     const tree = [{ id: "PI1", itemType: "header", label: "Notes", children: [{ id: "PI2", itemType: "item", label: "Talk", children: [] }] }];
-    expect(SignageFeedHelper.buildMessages(tree, venueFeed)).toEqual([]);
+    assert.deepEqual(SignageFeedHelper.buildMessages(tree, venueFeed), []);
   });
 });
 
 describe("SignageFeedHelper.buildDefaultMessages", () => {
   it("emits one message per section with playable files", () => {
     const messages = SignageFeedHelper.buildDefaultMessages(venueFeed);
-    expect(messages.map((m) => m.name)).toEqual(["Countdown", "Lesson"]);
-    expect(messages[0].files).toEqual([{ name: "Countdown Video", url: "https://content.lessons.church/countdown.mp4", seconds: 300, loopVideo: false }]);
+    assert.deepEqual(messages.map((m) => m.name), ["Countdown", "Lesson"]);
+    assert.deepEqual(messages[0].files, [{ name: "Countdown Video", url: "https://content.lessons.church/countdown.mp4", seconds: 300, loopVideo: false }]);
   });
 
   it("returns empty for a null feed", () => {
-    expect(SignageFeedHelper.buildDefaultMessages(null)).toEqual([]);
+    assert.deepEqual(SignageFeedHelper.buildDefaultMessages(null), []);
   });
 });
 
@@ -139,34 +141,34 @@ describe("SignageFeedHelper.getVenueId", () => {
   it("prefers a lessonschurch plan item providerPath over plan contentId", () => {
     const plan = { contentId: "VENPLAN" };
     const items = [{ id: "PI1", providerId: "lessonschurch", providerPath: "VENITEM" }];
-    expect(SignageFeedHelper.getVenueId(plan, items)).toBe("VENITEM");
+    assert.equal(SignageFeedHelper.getVenueId(plan, items), "VENITEM");
   });
 
   it("takes the venue id from the end of a customized lesson providerPath", () => {
     const items = [{ id: "PI1", providerId: "lessonschurch", providerPath: "/lessons/P/S/L/VEN1" }];
-    expect(SignageFeedHelper.getVenueId({ contentId: "VENPLAN" }, items)).toBe("VEN1");
+    assert.equal(SignageFeedHelper.getVenueId({ contentId: "VENPLAN" }, items), "VEN1");
   });
 
   it("falls back to plan contentId when the providerPath has no venue segment", () => {
     const items = [{ id: "PI1", providerId: "lessonschurch", providerPath: "/" }];
-    expect(SignageFeedHelper.getVenueId({ contentId: "VENPLAN" }, items)).toBe("VENPLAN");
+    assert.equal(SignageFeedHelper.getVenueId({ contentId: "VENPLAN" }, items), "VENPLAN");
   });
 
   it("falls back to plan contentId when no provider items exist", () => {
-    expect(SignageFeedHelper.getVenueId({ contentId: "VENPLAN" }, [])).toBe("VENPLAN");
+    assert.equal(SignageFeedHelper.getVenueId({ contentId: "VENPLAN" }, []), "VENPLAN");
   });
 
   it("returns null for non-lessons providers", () => {
-    expect(SignageFeedHelper.getVenueId({ providerId: "gocurriculum", contentId: "X" }, [])).toBeNull();
-    expect(SignageFeedHelper.getVenueId({ contentId: "X" }, [{ id: "PI1", providerId: "gocurriculum", providerPath: "Y" }])).toBeNull();
+    assert.equal(SignageFeedHelper.getVenueId({ providerId: "gocurriculum", contentId: "X" }, []), null);
+    assert.equal(SignageFeedHelper.getVenueId({ contentId: "X" }, [{ id: "PI1", providerId: "gocurriculum", providerPath: "Y" }]), null);
   });
 });
 
 describe("SignageFeedHelper.buildPlanFeed", () => {
-  afterEach(() => jest.restoreAllMocks());
+  afterEach(() => mock.restoreAll());
 
   it("keeps the lesson in the feed after the plan is customized", async () => {
-    const fetchSpy = jest.spyOn(SignageFeedHelper, "fetchVenueFeed").mockImplementation(async (venueId: string) => (venueId === "VEN1" ? venueFeed : null));
+    const fetchSpy = mock.method(SignageFeedHelper, "fetchVenueFeed", async (venueId: string) => (venueId === "VEN1" ? venueFeed : null));
     const plan = { providerId: "lessonschurch", contentId: "VEN1" };
     const planItems = [
       { id: "PI1", parentId: null, itemType: "header", label: "Lesson", providerId: "lessonschurch", providerPath: "/lessons/P/S/L/VEN1" },
@@ -175,8 +177,8 @@ describe("SignageFeedHelper.buildPlanFeed", () => {
       { id: "PI4", parentId: null, itemType: "providerFile", label: "Alive.mp4", link: "https://dl.dropbox.com/alive.mp4", seconds: 200 }
     ];
     const { messages } = await SignageFeedHelper.buildPlanFeed(plan, planItems);
-    expect(fetchSpy).toHaveBeenCalledWith("VEN1");
-    expect(messages.map((m) => m.name)).toEqual(["Countdown", "Lesson", "Alive.mp4"]);
+    assertCalledWith(fetchSpy, "VEN1");
+    assert.deepEqual(messages.map((m) => m.name), ["Countdown", "Lesson", "Alive.mp4"]);
   });
 });
 
@@ -186,6 +188,6 @@ describe("SignageFeedHelper lessons.church video file types (#1412)", () => {
       { name: "v", url: "https://api.lessons.church/externalVideos/download/abc", seconds: 60, fileType: "video/mp4" },
       { name: "i", url: "https://content.lessons.church/slide", seconds: 10, fileType: "image/jpeg" }
     ]);
-    expect(files.map((f) => f.mediaType)).toEqual(["video", "image"]);
+    assert.deepEqual(files.map((f) => f.mediaType), ["video", "image"]);
   });
 });

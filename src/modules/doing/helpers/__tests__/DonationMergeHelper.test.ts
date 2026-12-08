@@ -1,10 +1,18 @@
+import assert from "node:assert/strict";
+import { beforeEach, describe, it, mock } from "node:test";
 import type { DonationReceiptSummary } from "../../../../shared/modules/GivingModuleGateway.js";
-const loadDonationSummaryMock = jest.fn();
-jest.mock("../../../../shared/modules/index.js", () => ({ getGivingModuleGateway: () => ({ loadDonationSummary: loadDonationSummaryMock, buildReceiptHtml: (s: DonationReceiptSummary) => jest.requireActual("../../../giving/helpers/ReceiptHelper.js").ReceiptHelper.oneTimeTable(s.funds, s.amount, s.currency) }) }));
-// Mirrors @churchapps/helpers (ESM-only, so Jest cannot load it): Intl formats with the code, then the code is swapped for the symbol.
-jest.mock("@churchapps/apihelper", () => ({ CurrencyHelper: { formatCurrencyWithLocale: (amount: number, currency: string) => new Intl.NumberFormat("en-US", { style: "currency", currency, currencyDisplay: "code" }).format(amount).replace(currency, ({ USD: "$", GHS: "GH\u20b5" } as Record<string, string>)[currency] || currency) } }));
+import { assertCalledWith } from "../../../../__tests__/assertHelpers.js";
 
-import { DonationMergeHelper } from "../DonationMergeHelper.js";
+// Recreated in beforeEach (jest's mockReset); the gateway mock calls through this binding.
+let loadDonationSummaryMock = mock.fn();
+mock.module("../../../../shared/modules/index.js", { exports: { getGivingModuleGateway: () => ({ loadDonationSummary: (...a: unknown[]) => loadDonationSummaryMock(...a), buildReceiptHtml: (s: DonationReceiptSummary) => ReceiptHelper.oneTimeTable(s.funds, s.amount, s.currency) }) } });
+// Mirrors @churchapps/helpers (ESM-only, so Jest cannot load it): Intl formats with the code, then the code is swapped for the symbol.
+mock.module("@churchapps/apihelper", { exports: { CurrencyHelper: { formatCurrencyWithLocale: (amount: number, currency: string) => new Intl.NumberFormat("en-US", { style: "currency", currency, currencyDisplay: "code" }).format(amount).replace(currency, ({ USD: "$", GHS: "GH\u20b5" } as Record<string, string>)[currency] || currency) } } });
+
+// The real ReceiptHelper (jest.requireActual), loaded once the other mocks are registered; buildReceiptHtml above reads it lazily.
+// eslint-disable-next-line import/no-restricted-paths -- as jest.requireActual did, the test renders the giving module's real receipt table
+const { ReceiptHelper } = await import("../../../giving/helpers/ReceiptHelper.js");
+const { DonationMergeHelper } = await import("../DonationMergeHelper.js");
 
 const event = { type: "donation.created", donationId: "d1" };
 const summary = {
@@ -16,45 +24,45 @@ const summary = {
 };
 
 describe("DonationMergeHelper.extras", () => {
-  beforeEach(() => { loadDonationSummaryMock.mockReset(); });
+  beforeEach(() => { loadDonationSummaryMock = mock.fn(); });
 
   it("is empty when the card was not started by a donation", async () => {
-    expect(await DonationMergeHelper.extras("c1", undefined, "html")).toEqual({});
-    expect(await DonationMergeHelper.extras("c1", { type: "person.created" }, "text")).toEqual({});
-    expect(loadDonationSummaryMock).not.toHaveBeenCalled();
+    assert.deepEqual(await DonationMergeHelper.extras("c1", undefined, "html"), {});
+    assert.deepEqual(await DonationMergeHelper.extras("c1", { type: "person.created" }, "text"), {});
+    assert.equal(loadDonationSummaryMock.mock.callCount(), 0);
   });
 
   it("formats the amount, date and funds, and renders an HTML receipt table", async () => {
-    loadDonationSummaryMock.mockResolvedValue(summary);
+    loadDonationSummaryMock.mock.mockImplementation(async () => summary);
     const extras = await DonationMergeHelper.extras("c1", event, "html");
-    expect(loadDonationSummaryMock).toHaveBeenCalledWith("c1", "d1");
-    expect(extras.amount).toBe("$\u00a075.00");
-    expect(extras.giftDate).toBe("Nov 8, 2026");
-    expect(extras.fund).toBe("General Fund, Missions <Intl>");
-    expect(extras.receipt).toContain("<table");
-    expect(extras.receipt).toContain("Missions &lt;Intl&gt;");
-    expect(extras.receipt).toContain("$\u00a050.00");
-    expect(extras.receipt).toContain("Check");
+    assertCalledWith(loadDonationSummaryMock, "c1", "d1");
+    assert.equal(extras.amount, "$\u00a075.00");
+    assert.equal(extras.giftDate, "Nov 8, 2026");
+    assert.equal(extras.fund, "General Fund, Missions <Intl>");
+    assert.ok(extras.receipt.includes("<table"));
+    assert.ok(extras.receipt.includes("Missions &lt;Intl&gt;"));
+    assert.ok(extras.receipt.includes("$\u00a050.00"));
+    assert.ok(extras.receipt.includes("Check"));
   });
 
   it("uses a one-line receipt in a text", async () => {
-    loadDonationSummaryMock.mockResolvedValue({ ...summary, amount: 50, funds: [{ name: "General Fund", amount: 50 }] });
+    loadDonationSummaryMock.mock.mockImplementation(async () => ({ ...summary, amount: 50, funds: [{ name: "General Fund", amount: 50 }] }));
     const extras = await DonationMergeHelper.extras("c1", event, "text");
-    expect(extras.receipt).toBe("$ 50.00 to General Fund on Nov 8, 2026");
+    assert.equal(extras.receipt, "$ 50.00 to General Fund on Nov 8, 2026");
   });
 
   it("keeps a text's gift fields inside the SMS alphabet", async () => {
-    loadDonationSummaryMock.mockResolvedValue({ ...summary, amount: 50, currency: "ghs", funds: [{ name: "General Fund", amount: 50 }] });
+    loadDonationSummaryMock.mock.mockImplementation(async () => ({ ...summary, amount: 50, currency: "ghs", funds: [{ name: "General Fund", amount: 50 }] }));
     const text = await DonationMergeHelper.extras("c1", event, "text");
-    expect(text.amount).toBe("GHS 50.00");
-    expect(text.receipt).toBe("GHS 50.00 to General Fund on Nov 8, 2026");
+    assert.equal(text.amount, "GHS 50.00");
+    assert.equal(text.receipt, "GHS 50.00 to General Fund on Nov 8, 2026");
     const html = await DonationMergeHelper.extras("c1", event, "html");
-    expect(html.amount).toBe("GH\u20b5\u00a050.00");
+    assert.equal(html.amount, "GH\u20b5\u00a050.00");
   });
 
   it("never throws, so the message still sends", async () => {
-    loadDonationSummaryMock.mockRejectedValue(new Error("db down"));
-    jest.spyOn(console, "error").mockImplementation(() => undefined);
-    expect(await DonationMergeHelper.extras("c1", event, "html")).toEqual({});
+    loadDonationSummaryMock.mock.mockImplementation(async () => { throw new Error("db down"); });
+    mock.method(console, "error", () => undefined);
+    assert.deepEqual(await DonationMergeHelper.extras("c1", event, "html"), {});
   });
 });
