@@ -1,7 +1,10 @@
+import assert from "node:assert/strict";
 import fs from "fs";
+import { after, before, describe, it } from "node:test";
 import path from "path";
 import { Kysely, MysqlDialect, sql } from "kysely";
 import { createPool } from "mysql2";
+import { objectContains } from "../../../__tests__/assertHelpers.js";
 
 // Prod 2026-10-18: ER_CANT_AGGREGATE_2COLLATIONS on /commons/assets/mine, /commons/submissions/mine, /commons/songs/mine
 // and the nightly commonsWriterStats job. assetPublishers was created without DEFAULT CHARSET, so it took the
@@ -14,7 +17,7 @@ const REF = "fpColl_assets";
 const TBL = "fpColl_publishers";
 
 describe("commons/2026-10-18_asset_publishers_collation", () => {
-  beforeAll(async () => {
+  before(async () => {
     await cleanup();
     await sql.raw(`CREATE TABLE \`${REF}\` (id char(11) NOT NULL PRIMARY KEY) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`).execute(db);
     await sql.raw(`CREATE TABLE \`${TBL}\` (assetId char(11) NOT NULL, userId char(11) NOT NULL, PRIMARY KEY (assetId, userId))`).execute(db);
@@ -22,7 +25,7 @@ describe("commons/2026-10-18_asset_publishers_collation", () => {
     await sql.raw(`INSERT INTO \`${TBL}\` VALUES ('A1', 'U1')`).execute(db);
   });
 
-  afterAll(async () => {
+  after(async () => {
     await cleanup();
     await db.destroy();
   });
@@ -30,18 +33,18 @@ describe("commons/2026-10-18_asset_publishers_collation", () => {
   it("reproduces prod: the two tables cannot be compared before the migration", async () => {
     const before = await collations();
     if (before[REF] === before[TBL]) return; // a server whose database default already matches cannot show the bug
-    await expect(mineQuery()).rejects.toMatchObject({ code: "ER_CANT_AGGREGATE_2COLLATIONS" });
+    await assert.rejects(mineQuery(), (e) => objectContains(e, { code: "ER_CANT_AGGREGATE_2COLLATIONS" }));
   });
 
   it("converts the table to the reference collation and the query works", async () => {
     await alignCollation(db, TBL, REF);
     const after = await collations();
-    expect(after[TBL]).toBe(after[REF]);
-    expect(await mineQuery()).toEqual([{ id: "A1" }]);
+    assert.equal(after[TBL], after[REF]);
+    assert.deepEqual(await mineQuery(), [{ id: "A1" }]);
   });
 
   it("is a no-op the second time", async () => {
-    expect(await alignCollation(db, TBL, REF)).toBe(false);
+    assert.equal(await alignCollation(db, TBL, REF), false);
   });
 });
 
@@ -78,7 +81,7 @@ function buildDb(): Kysely<Record<string, Record<string, unknown>>> {
 
 function connectionString() {
   if (process.env.COMMONS_CONNECTION_STRING) return process.env.COMMONS_CONNECTION_STRING;
-  const envFile = path.resolve(__dirname, "../../../../.env");
+  const envFile = path.resolve(import.meta.dirname, "../../../../.env");
   const match = fs.readFileSync(envFile, "utf8").match(/^COMMONS_CONNECTION_STRING=(.*)$/m);
   if (!match) throw new Error("COMMONS_CONNECTION_STRING not found in Api/.env");
   return match[1].trim();

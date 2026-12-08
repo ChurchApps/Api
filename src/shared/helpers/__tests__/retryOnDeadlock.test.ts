@@ -1,8 +1,10 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
 import { retryOnDeadlock } from "../retryOnDeadlock";
 
 describe("retryOnDeadlock", () => {
   it("returns on the first success", async () => {
-    await expect(retryOnDeadlock(async () => "ok")).resolves.toBe("ok");
+    assert.equal(await retryOnDeadlock(async () => "ok"), "ok");
   });
 
   it("retries ER_LOCK_DEADLOCK then succeeds", async () => {
@@ -16,13 +18,13 @@ describe("retryOnDeadlock", () => {
       }
       return "saved";
     });
-    expect(result).toBe("saved");
-    expect(n).toBe(3);
+    assert.equal(result, "saved");
+    assert.equal(n, 3);
   });
 
   it("does not retry other errors", async () => {
     const e: Error & { code?: string } = new Error("Unknown column");
     e.code = "ER_BAD_FIELD_ERROR";
-    await expect(retryOnDeadlock(async () => { throw e; })).rejects.toBe(e);
+    await assert.rejects(retryOnDeadlock(async () => { throw e; }), (err) => err === e);
   });
 });

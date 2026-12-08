@@ -1,50 +1,58 @@
-// Stub Environment (ESM-only import.meta.url) for ts-jest's commonjs transform.
-jest.mock("../../Environment", () => ({ Environment: { membershipApi: "http://test" } }));
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, describe, it, mock } from "node:test";
+import type { GatewayConfig } from "../IGatewayProvider.js";
+import type { Donation } from "../../../../modules/giving/models/index.js";
+import { assertCalledWith, assertObjectContains, objectContains } from "../../../../__tests__/assertHelpers.js";
 
-import { KingdomFundingGatewayProvider } from "../KingdomFundingGatewayProvider";
-import { GatewayConfig } from "../IGatewayProvider";
-import type { Donation } from "../../../../modules/giving/models";
+// Stub Environment for unit isolation.
+mock.module("../../Environment.js", { exports: { Environment: { membershipApi: "http://test" } } });
+
+const { KingdomFundingGatewayProvider } = await import("../KingdomFundingGatewayProvider.js");
+
+// jest.restoreAllMocks() for the spies only: mock.restoreAll() would also undo this file's mock.module registrations.
+const spies: { mock: { restore(): void } }[] = [];
+const spy = <T extends { mock: { restore(): void } }>(m: T) => { spies.push(m); return m; };
+const restoreSpies = () => { for (const s of spies.splice(0)) s.mock.restore(); };
 
 // Webhooks arrive without fund data; recovery prevents unallocated money.
 describe("KingdomFundingGatewayProvider.logDonation fund recovery", () => {
   const provider = new KingdomFundingGatewayProvider();
 
   const makeRepos = (overrides: Record<string, unknown> = {}) => ({
-    customer: { load: jest.fn().mockResolvedValue(null) },
+    customer: { load: mock.fn(async () => null) },
     donation: {
-      loadByTransactionId: jest.fn().mockResolvedValue(null),
-      save: jest.fn().mockImplementation(async (d: Donation) => ({ ...d, id: "don1" }))
+      loadByTransactionId: mock.fn(async () => null),
+      save: mock.fn(async (d: Donation, _funds?: unknown) => ({ ...d, id: "don1" }))
     },
-    donationBatch: { getOrCreateCurrent: jest.fn().mockResolvedValue({ id: "batch1" }) },
-    fundDonation: { save: jest.fn().mockResolvedValue({}) },
-    subscription: { loadByCustomerId: jest.fn().mockResolvedValue([]) },
-    subscriptionFunds: { loadBySubscriptionId: jest.fn().mockResolvedValue([]) },
-    fund: { getOrCreateGeneral: jest.fn().mockResolvedValue({ id: "general" }) },
+    donationBatch: { getOrCreateCurrent: mock.fn(async () => ({ id: "batch1" })) },
+    fundDonation: { save: mock.fn(async () => ({})) },
+    subscription: { loadByCustomerId: mock.fn(async (): Promise<unknown[]> => []) },
+    subscriptionFunds: { loadBySubscriptionId: mock.fn(async (): Promise<unknown[]> => []) },
+    fund: { getOrCreateGeneral: mock.fn(async () => ({ id: "general" })) },
     ...overrides
   });
 
-  beforeEach(() => jest.spyOn(console, "error").mockImplementation(() => {}));
-  afterEach(() => jest.restoreAllMocks());
+  beforeEach(() => { spy(mock.method(console, "error", () => {})); });
+  afterEach(() => restoreSpies());
 
   it("recovers fund splits from the donor's subscription when the webhook carries none", async () => {
     const repos = makeRepos({
-      subscription: { loadByCustomerId: jest.fn().mockResolvedValue([{ id: "sub1" }]) },
-      subscriptionFunds: { loadBySubscriptionId: jest.fn().mockResolvedValue([{ fundId: "f1", amount: 60 }, { fundId: "f2", amount: 40 }]) }
-    });
+      subscription: { loadByCustomerId: mock.fn(async () => [{ id: "sub1" }]) },
+      subscriptionFunds: { loadBySubscriptionId: mock.fn(async () => [{ fundId: "f1", amount: 60 }, { fundId: "f2", amount: 40 }]) }
+    }) as ReturnType<typeof makeRepos>;
     // auth_amount 103 (donor covered ~$3 fee) vs designated total 100 — still the right subscription.
     const eventData = { auth_amount: 103, customer: { customer_id: "cust1" }, reference_number: 555 };
 
     await provider.logDonation({} as GatewayConfig, "ch1", eventData, repos, "complete");
 
-    expect(repos.subscription.loadByCustomerId).toHaveBeenCalledWith("ch1", "cust1");
-    expect(repos.fund.getOrCreateGeneral).not.toHaveBeenCalled();
+    assertCalledWith(repos.subscription.loadByCustomerId, "ch1", "cust1");
+    assert.equal(repos.fund.getOrCreateGeneral.mock.callCount(), 0);
     // Fund rows ride in with the donation so they exist before donation.created fires.
-    const saved = repos.donation.save.mock.calls[0][1];
-    expect(saved).toEqual(expect.arrayContaining([
-      expect.objectContaining({ churchId: "ch1", fundId: "f1", amount: 60 }),
-      expect.objectContaining({ fundId: "f2", amount: 40 })
-    ]));
-    expect(saved).toHaveLength(2);
+    const saved = repos.donation.save.mock.calls[0].arguments[1] as unknown[];
+    assert.ok(Array.isArray(saved));
+    assert.ok(saved.some((f) => objectContains(f, { churchId: "ch1", fundId: "f1", amount: 60 })));
+    assert.ok(saved.some((f) => objectContains(f, { fundId: "f2", amount: 40 })));
+    assert.equal(saved.length, 2);
   });
 
   it("falls back to the General Fund when no subscription is found (never leaves money unallocated)", async () => {
@@ -53,8 +61,10 @@ describe("KingdomFundingGatewayProvider.logDonation fund recovery", () => {
 
     await provider.logDonation({} as GatewayConfig, "ch1", eventData, repos, "complete");
 
-    expect(repos.fund.getOrCreateGeneral).toHaveBeenCalledWith("ch1");
-    expect(repos.donation.save.mock.calls[0][1]).toEqual([expect.objectContaining({ fundId: "general", amount: 50 })]);
+    assertCalledWith(repos.fund.getOrCreateGeneral, "ch1");
+    const funds = repos.donation.save.mock.calls[0].arguments[1] as unknown[];
+    assert.equal(funds.length, 1);
+    assertObjectContains(funds[0], { fundId: "general", amount: 50 });
   });
 
   it("uses the funds supplied by the synchronous /charge path and skips recovery", async () => {
@@ -63,9 +73,11 @@ describe("KingdomFundingGatewayProvider.logDonation fund recovery", () => {
 
     await provider.logDonation({} as GatewayConfig, "ch1", eventData, repos, "complete");
 
-    expect(repos.subscription.loadByCustomerId).not.toHaveBeenCalled();
-    expect(repos.fund.getOrCreateGeneral).not.toHaveBeenCalled();
-    expect(repos.donation.save.mock.calls[0][1]).toEqual([expect.objectContaining({ fundId: "fa", amount: 75 })]);
+    assert.equal(repos.subscription.loadByCustomerId.mock.callCount(), 0);
+    assert.equal(repos.fund.getOrCreateGeneral.mock.callCount(), 0);
+    const funds = repos.donation.save.mock.calls[0].arguments[1] as unknown[];
+    assert.equal(funds.length, 1);
+    assertObjectContains(funds[0], { fundId: "fa", amount: 75 });
   });
 
   it("stores the donor's note from the /charge path as the memo and keeps the reference internal", async () => {
@@ -74,6 +86,6 @@ describe("KingdomFundingGatewayProvider.logDonation fund recovery", () => {
 
     await provider.logDonation({} as GatewayConfig, "ch1", eventData, repos, "complete");
 
-    expect(repos.donation.save.mock.calls[0][0]).toMatchObject({ memo: "Youth trip", notes: "KingdomFunding ref: 558" });
+    assertObjectContains(repos.donation.save.mock.calls[0].arguments[0], { memo: "Youth trip", notes: "KingdomFunding ref: 558" });
   });
 });

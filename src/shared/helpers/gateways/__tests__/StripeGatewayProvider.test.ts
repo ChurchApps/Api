@@ -1,11 +1,24 @@
-// Stub the Environment helper because it uses ESM-only `import.meta.url`,
-// which can't be loaded under ts-jest's commonjs transform.
-jest.mock("../../Environment", () => ({ Environment: { membershipApi: "http://test" } }));
-
-import { StripeGatewayProvider } from "../StripeGatewayProvider";
-import { StripeHelper } from "../../StripeHelper";
+import assert from "node:assert/strict";
+import { afterEach, describe, it, mock } from "node:test";
 import type Stripe from "stripe";
-import { GatewayConfig } from "../IGatewayProvider";
+import type { GatewayConfig } from "../IGatewayProvider.js";
+import { assertCalledWithMatching } from "../../../../__tests__/assertHelpers.js";
+
+// Stub the Environment helper for unit isolation.
+mock.module("../../Environment.js", { exports: { Environment: { membershipApi: "http://test" } } });
+// Jest auto-mocked stripe globally (src/test-setup.ts); node:test has no global mock, so stub the constructor here.
+mock.module("stripe", { exports: { default: mock.fn(function () { return {}; }) } });
+
+const { StripeGatewayProvider } = await import("../StripeGatewayProvider.js");
+const { StripeHelper } = await import("../../StripeHelper.js");
+
+// jest.restoreAllMocks() for the spies only: mock.restoreAll() would also undo this file's mock.module registrations.
+const spies: { mock: { restore(): void } }[] = [];
+const spy = <T extends { mock: { restore(): void } }>(m: T) => { spies.push(m); return m; };
+const restoreSpies = () => { for (const s of spies.splice(0)) s.mock.restore(); };
+
+// toBeCloseTo(expected, 2)
+const assertCloseTo = (actual: number, expected: number) => assert.ok(Math.abs(actual - expected) < 0.005, `expected ${actual} to be close to ${expected}`);
 
 describe("StripeGatewayProvider.calculateFees", () => {
   const provider = new StripeGatewayProvider();
@@ -15,33 +28,36 @@ describe("StripeGatewayProvider.calculateFees", () => {
   describe("card fees by currency (no church overrides)", () => {
     // Stripe rates: 2.9% + fixed
     // Formula: round(((amount + fixed) / (1 - 0.029) - amount) * 100) / 100
-    it.each([
+    const cases: [string, number, number][] = [
       ["USD", 100, 3.30],   // (100.30 / 0.971) - 100 = 3.2956 -> 3.30
       ["GBP", 100, 3.19],   // (100.20 / 0.971) - 100 = 3.1926 -> 3.19
       ["EUR", 100, 3.24],   // (100.25 / 0.971) - 100 = 3.2441 -> 3.24
       ["JPY", 10000, 329.56],  // (10030 / 0.971) - 10000 = 329.557 -> 329.56
       ["INR", 100, 6.08]    // (103 / 0.971) - 100 = 6.0762 -> 6.08
-    ])("%s on amount %p returns %p", async (currency, amount, expected) => {
-      const fee = await provider.calculateFees(amount, "", currency);
-      expect(fee).toBeCloseTo(expected, 2);
-    });
+    ];
+    for (const [currency, amount, expected] of cases) {
+      it(`${currency} on amount ${amount} returns ${expected}`, async () => {
+        const fee = await provider.calculateFees(amount, "", currency);
+        assertCloseTo(fee, expected);
+      });
+    }
 
     it("treats currency case-insensitively", async () => {
       const upper = await provider.calculateFees(100, "", "GBP");
       const lower = await provider.calculateFees(100, "", "gbp");
-      expect(upper).toEqual(lower);
+      assert.deepEqual(upper, lower);
     });
 
     it("falls back to USD for unknown currencies", async () => {
       const usd = await provider.calculateFees(100, "", "USD");
       const xyz = await provider.calculateFees(100, "", "XYZ");
-      expect(xyz).toEqual(usd);
+      assert.deepEqual(xyz, usd);
     });
 
     it("defaults to USD when currency is omitted", async () => {
       const explicit = await provider.calculateFees(100, "", "USD");
       const defaulted = await provider.calculateFees(100, "");
-      expect(defaulted).toEqual(explicit);
+      assert.deepEqual(defaulted, explicit);
     });
   });
 
@@ -49,35 +65,35 @@ describe("StripeGatewayProvider.calculateFees", () => {
     it("uses 0.8% capped at $5 regardless of currency (USD)", async () => {
       const fee = await provider.calculateFees(100, "", "USD", "bank");
       // 100 / 0.992 - 100 = 0.806... rounded to 0.81
-      expect(fee).toBeCloseTo(0.81, 2);
+      assertCloseTo(fee, 0.81);
     });
 
     it("caps the bank fee at $5 for large amounts", async () => {
       const fee = await provider.calculateFees(100000, "", "USD", "bank");
-      expect(fee).toEqual(5);
+      assert.deepEqual(fee, 5);
     });
 
     it("uses PAD pricing (1% + C$0.40, cap C$5) for CAD", async () => {
       // (100.40 / 0.99) - 100 = 1.4141 -> 1.41
-      expect(await provider.calculateFees(100, "", "CAD", "bank")).toBeCloseTo(1.41, 2);
-      expect(await provider.calculateFees(100000, "", "CAD", "bank")).toEqual(5);
+      assertCloseTo(await provider.calculateFees(100, "", "CAD", "bank"), 1.41);
+      assert.deepEqual(await provider.calculateFees(100000, "", "CAD", "bank"), 5);
     });
   });
 });
 
 describe("StripeGatewayProvider.logEvent", () => {
   it("records the event id and type when the webhook passes the raw body", async () => {
-    const save = jest.fn();
+    const save = mock.fn();
     const raw = Buffer.from(JSON.stringify({ id: "evt_1", type: "invoice.paid" }));
     await new StripeGatewayProvider().logEvent("C1", raw, { billing_reason: "subscription_cycle", status: "paid", created: 1, customer: "cus_1" }, { eventLog: { save } });
-    expect(save).toHaveBeenCalledWith(expect.objectContaining({ providerId: "evt_1", eventType: "invoice.paid" }));
+    assertCalledWithMatching(save, { providerId: "evt_1", eventType: "invoice.paid" });
   });
 });
 
 describe("StripeGatewayProvider.verifyWebhookSignature", () => {
   it("rejects every event when the church has no webhook secret", async () => {
     const result = await new StripeGatewayProvider().verifyWebhookSignature({ privateKey: "sk_test", webhookKey: "" } as GatewayConfig, { "stripe-signature": "t=1,v1=abc" }, "{}");
-    expect(result.success).toBe(false);
+    assert.equal(result.success, false);
   });
 });
 
@@ -85,26 +101,26 @@ describe("StripeGatewayProvider.listReplayEvents", () => {
   it("skips subscription payment intents that carry no invoice field", async () => {
     const pi = { id: "evt_pi", type: "payment_intent.succeeded", created: 1, data: { object: { id: "pi_1", amount: 20000, customer: "cus_1", description: "Subscription update" } } };
     const oneTime = { id: "evt_pi2", type: "payment_intent.succeeded", created: 1, data: { object: { id: "pi_2", amount: 5000, customer: "cus_1" } } };
-    jest.spyOn(StripeHelper, "listEvents").mockResolvedValue([pi, oneTime] as Stripe.Event[]);
+    spy(mock.method(StripeHelper, "listEvents", async () => [pi, oneTime] as Stripe.Event[]));
     const [sub, gift] = await new StripeGatewayProvider().listReplayEvents({ privateKey: "sk_test" } as GatewayConfig, 0, 1);
-    expect(sub.skipReason).toBeTruthy();
-    expect(gift.skipReason).toBeUndefined();
+    assert.ok(sub.skipReason);
+    assert.equal(gift.skipReason, undefined);
   });
 });
 
 describe("StripeGatewayProvider donor memo", () => {
   const provider = new StripeGatewayProvider();
-  afterEach(() => jest.restoreAllMocks());
+  afterEach(() => restoreSpies());
 
   it("sends the online form's memo as metadata.memo on a one-time charge", async () => {
-    const donate = jest.spyOn(StripeHelper, "donate").mockResolvedValue({ id: "pi_1", status: "succeeded" } as Stripe.Response<Stripe.PaymentIntent>);
+    const donate = spy(mock.method(StripeHelper, "donate", async () => ({ id: "pi_1", status: "succeeded" } as Stripe.Response<Stripe.PaymentIntent>)));
     await provider.processCharge({ privateKey: "sk" } as GatewayConfig, { amount: 10, customerId: "cus_1", funds: [], notes: "Youth trip", type: "card", id: "pm_1" });
-    expect(donate.mock.calls[0][1].metadata).toEqual({ funds: "[]", memo: "Youth trip" });
+    assert.deepEqual(donate.mock.calls[0].arguments[1].metadata, { funds: "[]", memo: "Youth trip" });
   });
 
   it("sends the memo as metadata.memo on a new subscription", async () => {
-    const create = jest.spyOn(StripeHelper, "createSubscription").mockResolvedValue({ id: "sub_1" } as Stripe.Response<Stripe.Subscription>);
+    const create = spy(mock.method(StripeHelper, "createSubscription", async () => ({ id: "sub_1" } as Stripe.Response<Stripe.Subscription>)));
     await provider.createSubscription({ privateKey: "sk", productId: "prod" } as GatewayConfig, { id: "pm_1", amount: 10, customerId: "cus_1", notes: "Benevolence" });
-    expect(create.mock.calls[0][1].metadata).toEqual({ memo: "Benevolence" });
+    assert.deepEqual(create.mock.calls[0].arguments[1].metadata, { memo: "Benevolence" });
   });
 });

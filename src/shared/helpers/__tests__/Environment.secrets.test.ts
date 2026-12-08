@@ -1,13 +1,19 @@
-jest.mock("@churchapps/apihelper", () => ({
-  EnvironmentBase: class {
-    static async initBase() { return { appName: "API" }; }
-  },
-  AwsHelper: { readParameter: jest.fn().mockResolvedValue("") }
-}));
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, describe, it, mock, type Mock } from "node:test";
+import { callArgs } from "../../../__tests__/assertHelpers.js";
 
-jest.mock("../SsmParameters.js", () => ({ readSsmParameters: jest.fn().mockResolvedValue({}) }));
+mock.module("@churchapps/apihelper", {
+  exports: {
+    EnvironmentBase: class {
+      static async initBase() { return { appName: "API" }; }
+    },
+    AwsHelper: { readParameter: mock.fn(async () => "") }
+  }
+});
 
-import { Environment } from "../Environment.js";
+mock.module("../SsmParameters.js", { exports: { readSsmParameters: mock.fn(async () => ({})) } });
+
+const { Environment } = await import("../Environment.js");
 
 const SAMPLE_JWT = "jwt-secret-dev";
 const SAMPLE_ENCRYPTION = "aSecretKeyOfExactly192BitsLength";
@@ -16,15 +22,19 @@ const VALID_ENCRYPTION = "a-production-encryption-key";
 
 describe("Environment.init secret checks", () => {
   const saved: Record<string, string | undefined> = {};
+  // jest.restoreAllMocks() in afterEach restored every spy made in a test.
+  let spies: Mock<(...args: never[]) => unknown>[] = [];
 
   beforeEach(() => {
     ["JWT_SECRET", "ENCRYPTION_KEY", "GOCURRICULUM_CLIENT_SECRET", "GOOGLE_DRIVE_CLIENT_SECRET", "ONEDRIVE_CLIENT_SECRET"].forEach((key) => { saved[key] = process.env[key]; });
     process.env.GOCURRICULUM_CLIENT_SECRET = "x";
     process.env.GOOGLE_DRIVE_CLIENT_SECRET = "x";
     process.env.ONEDRIVE_CLIENT_SECRET = "x";
-    jest.spyOn(Environment, "initBase").mockResolvedValue({ appName: "API" });
-    jest.spyOn(Environment, "initializeDatabaseConnections").mockResolvedValue(undefined);
-    jest.spyOn(Environment, "initializeAppConfigs").mockResolvedValue(undefined);
+    spies = [
+      mock.method(Environment, "initBase", async () => ({ appName: "API" })),
+      mock.method(Environment, "initializeDatabaseConnections", async () => undefined),
+      mock.method(Environment, "initializeAppConfigs", async () => undefined)
+    ];
   });
 
   afterEach(() => {
@@ -32,87 +42,91 @@ describe("Environment.init secret checks", () => {
       if (saved[key] === undefined) delete process.env[key];
       else process.env[key] = saved[key];
     });
-    jest.restoreAllMocks();
+    spies.forEach((s) => s.mock.restore());
+    spies = [];
   });
 
   it("throws in prod on the sample JWT_SECRET", async () => {
     process.env.JWT_SECRET = SAMPLE_JWT;
     process.env.ENCRYPTION_KEY = VALID_ENCRYPTION;
-    await expect(Environment.init("prod")).rejects.toThrow(/JWT_SECRET/);
+    await assert.rejects(Environment.init("prod"), /JWT_SECRET/);
   });
 
   it("throws in staging on the sample JWT_SECRET", async () => {
     process.env.JWT_SECRET = SAMPLE_JWT;
     process.env.ENCRYPTION_KEY = VALID_ENCRYPTION;
-    await expect(Environment.init("staging")).rejects.toThrow(/JWT_SECRET/);
+    await assert.rejects(Environment.init("staging"), /JWT_SECRET/);
   });
 
   it("throws in prod on empty JWT_SECRET", async () => {
     delete process.env.JWT_SECRET;
     process.env.ENCRYPTION_KEY = VALID_ENCRYPTION;
-    await expect(Environment.init("prod")).rejects.toThrow(/JWT_SECRET/);
+    await assert.rejects(Environment.init("prod"), /JWT_SECRET/);
   });
 
   it("throws in staging on empty JWT_SECRET", async () => {
     process.env.JWT_SECRET = "";
     process.env.ENCRYPTION_KEY = VALID_ENCRYPTION;
-    await expect(Environment.init("staging")).rejects.toThrow(/JWT_SECRET/);
+    await assert.rejects(Environment.init("staging"), /JWT_SECRET/);
   });
 
   it("throws in prod when JWT_SECRET is shorter than 32 characters", async () => {
     process.env.JWT_SECRET = "too-short-to-be-safe";
     process.env.ENCRYPTION_KEY = VALID_ENCRYPTION;
-    await expect(Environment.init("prod")).rejects.toThrow(/JWT_SECRET/);
+    await assert.rejects(Environment.init("prod"), /JWT_SECRET/);
   });
 
   it("throws in prod on the sample ENCRYPTION_KEY", async () => {
     process.env.JWT_SECRET = VALID_JWT;
     process.env.ENCRYPTION_KEY = SAMPLE_ENCRYPTION;
-    await expect(Environment.init("prod")).rejects.toThrow(/ENCRYPTION_KEY/);
+    await assert.rejects(Environment.init("prod"), /ENCRYPTION_KEY/);
   });
 
   it("throws in staging on empty ENCRYPTION_KEY", async () => {
     process.env.JWT_SECRET = VALID_JWT;
     delete process.env.ENCRYPTION_KEY;
-    await expect(Environment.init("staging")).rejects.toThrow(/ENCRYPTION_KEY/);
+    await assert.rejects(Environment.init("staging"), /ENCRYPTION_KEY/);
   });
 
   it("accepts the sample ENCRYPTION_KEY in staging", async () => {
     process.env.JWT_SECRET = VALID_JWT;
     process.env.ENCRYPTION_KEY = SAMPLE_ENCRYPTION;
-    await expect(Environment.init("staging")).resolves.toBeUndefined();
-    expect(Environment.encryptionKey).toBe(SAMPLE_ENCRYPTION);
+    assert.equal(await Environment.init("staging"), undefined);
+    assert.equal(Environment.encryptionKey, SAMPLE_ENCRYPTION);
   });
 
   it("accepts the sample secrets in dev", async () => {
     process.env.JWT_SECRET = SAMPLE_JWT;
     process.env.ENCRYPTION_KEY = SAMPLE_ENCRYPTION;
-    await expect(Environment.init("dev")).resolves.toBeUndefined();
-    expect(Environment.jwtSecret).toBe(SAMPLE_JWT);
-    expect(Environment.encryptionKey).toBe(SAMPLE_ENCRYPTION);
+    assert.equal(await Environment.init("dev"), undefined);
+    assert.equal(Environment.jwtSecret, SAMPLE_JWT);
+    assert.equal(Environment.encryptionKey, SAMPLE_ENCRYPTION);
   });
 
   it("accepts the sample secrets in docker", async () => {
     process.env.JWT_SECRET = SAMPLE_JWT;
     process.env.ENCRYPTION_KEY = SAMPLE_ENCRYPTION;
-    await expect(Environment.init("docker")).resolves.toBeUndefined();
+    assert.equal(await Environment.init("docker"), undefined);
   });
 
   it("warns but boots on the docker-compose defaults in docker", async () => {
-    const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined);
+    const warn = mock.method(console, "warn", () => undefined);
+    spies.push(warn);
     process.env.JWT_SECRET = "please-change-this-jwt-secret";
     process.env.ENCRYPTION_KEY = "PleaseChangeThisDockerDefaultKey";
-    await expect(Environment.init("docker")).resolves.toBeUndefined();
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining("JWT_SECRET"));
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining("ENCRYPTION_KEY"));
+    assert.equal(await Environment.init("docker"), undefined);
+    // toHaveBeenCalledWith(expect.stringContaining(...))
+    const warnedWith = (s: string) => callArgs(warn).some((args) => args.length === 1 && typeof args[0] === "string" && args[0].includes(s));
+    assert.ok(warnedWith("JWT_SECRET"));
+    assert.ok(warnedWith("ENCRYPTION_KEY"));
   });
 
   it("refuses the docker-compose defaults outside docker", async () => {
     process.env.JWT_SECRET = "please-change-this-jwt-secret";
     process.env.ENCRYPTION_KEY = VALID_ENCRYPTION;
-    await expect(Environment.init("railway")).rejects.toThrow(/docker-compose default/);
+    await assert.rejects(Environment.init("railway"), /docker-compose default/);
     process.env.JWT_SECRET = VALID_JWT;
     process.env.ENCRYPTION_KEY = "PleaseChangeThisDockerDefaultKey";
-    await expect(Environment.init("staging")).rejects.toThrow(/docker-compose default/);
+    await assert.rejects(Environment.init("staging"), /docker-compose default/);
   });
 });

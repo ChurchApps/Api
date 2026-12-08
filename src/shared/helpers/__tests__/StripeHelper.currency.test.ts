@@ -1,27 +1,27 @@
-// Override the global automock from test-setup.ts so we can
-// inspect the exact arguments StripeHelper passes to Stripe.
-jest.mock("stripe", () => {
-  return {
-    __esModule: true,
-    default: jest.fn()
-  };
-});
+import assert from "node:assert/strict";
+import { beforeEach, describe, it, mock } from "node:test";
+import type { Donation, PaymentDetails } from "../../../modules/giving/models/index.js";
+import type { StripeEventObject } from "../gateways/IGatewayProvider.js";
 
-import Stripe from "stripe";
-import { StripeHelper } from "../StripeHelper";
-import type { Donation, PaymentDetails } from "../../../modules/giving/models";
-import type { StripeEventObject } from "../gateways/IGatewayProvider";
+type AnyFn = (...args: any[]) => any; // eslint-disable-line @typescript-eslint/no-explicit-any
+type Mock = ReturnType<typeof mock.fn<AnyFn>>;
+
+// Mock the stripe constructor so we can inspect the exact arguments StripeHelper passes to Stripe.
+const Stripe = mock.fn<AnyFn>();
+mock.module("stripe", { exports: { default: Stripe } });
+
+const { StripeHelper } = await import("../StripeHelper.js");
 
 type MockStripe = {
-  subscriptions: { create: jest.Mock };
-  paymentIntents: { create: jest.Mock };
-  charges: { create: jest.Mock };
+  subscriptions: { create: Mock };
+  paymentIntents: { create: Mock };
+  charges: { create: Mock };
 };
 
 const buildMockStripe = (): MockStripe => ({
-  subscriptions: { create: jest.fn().mockResolvedValue({ id: "sub_test" }) },
-  paymentIntents: { create: jest.fn().mockResolvedValue({ id: "pi_test", status: "succeeded" }) },
-  charges: { create: jest.fn().mockResolvedValue({ id: "ch_test" }) }
+  subscriptions: { create: mock.fn<AnyFn>(async () => ({ id: "sub_test" })) },
+  paymentIntents: { create: mock.fn<AnyFn>(async () => ({ id: "pi_test", status: "succeeded" })) },
+  charges: { create: mock.fn<AnyFn>(async () => ({ id: "ch_test" })) }
 });
 
 describe("StripeHelper currency handling", () => {
@@ -29,7 +29,7 @@ describe("StripeHelper currency handling", () => {
 
   beforeEach(() => {
     mockStripe = buildMockStripe();
-    (Stripe as unknown as jest.Mock).mockImplementation(() => mockStripe);
+    Stripe.mock.mockImplementation(function () { return mockStripe; });
   });
 
   describe("createSubscription", () => {
@@ -46,34 +46,34 @@ describe("StripeHelper currency handling", () => {
     it("uses USD by default and converts amount to cents", async () => {
       await StripeHelper.createSubscription("sk_test", baseDonation);
 
-      const args = mockStripe.subscriptions.create.mock.calls[0][0];
-      expect(args.items[0].price_data.currency).toBe("usd");
-      expect(args.items[0].price_data.unit_amount).toBe(10000);
+      const args = mockStripe.subscriptions.create.mock.calls[0].arguments[0];
+      assert.equal(args.items[0].price_data.currency, "usd");
+      assert.equal(args.items[0].price_data.unit_amount, 10000);
     });
 
     it("passes through GBP currency lowercased and converts amount to pence", async () => {
       await StripeHelper.createSubscription("sk_test", { ...baseDonation, currency: "GBP" });
 
-      const args = mockStripe.subscriptions.create.mock.calls[0][0];
-      expect(args.items[0].price_data.currency).toBe("gbp");
-      expect(args.items[0].price_data.unit_amount).toBe(10000);
+      const args = mockStripe.subscriptions.create.mock.calls[0].arguments[0];
+      assert.equal(args.items[0].price_data.currency, "gbp");
+      assert.equal(args.items[0].price_data.unit_amount, 10000);
     });
 
     it("does not multiply by 100 for zero-decimal currencies (JPY)", async () => {
       await StripeHelper.createSubscription("sk_test", { ...baseDonation, amount: 1500, currency: "JPY" });
 
-      const args = mockStripe.subscriptions.create.mock.calls[0][0];
-      expect(args.items[0].price_data.currency).toBe("jpy");
-      expect(args.items[0].price_data.unit_amount).toBe(1500);
+      const args = mockStripe.subscriptions.create.mock.calls[0].arguments[0];
+      assert.equal(args.items[0].price_data.currency, "jpy");
+      assert.equal(args.items[0].price_data.unit_amount, 1500);
     });
 
     it("attaches the supplied product id and customer", async () => {
       await StripeHelper.createSubscription("sk_test", { ...baseDonation, currency: "GBP" });
 
-      const args = mockStripe.subscriptions.create.mock.calls[0][0];
-      expect(args.customer).toBe("cus_test");
-      expect(args.items[0].price_data.product).toBe("prod_test");
-      expect(args.default_payment_method).toBe("pm_test");
+      const args = mockStripe.subscriptions.create.mock.calls[0].arguments[0];
+      assert.equal(args.customer, "cus_test");
+      assert.equal(args.items[0].price_data.product, "prod_test");
+      assert.equal(args.default_payment_method, "pm_test");
     });
   });
 
@@ -87,29 +87,29 @@ describe("StripeHelper currency handling", () => {
 
     it("converts USD amounts to cents", async () => {
       await StripeHelper.donate("sk_test", { ...basePayment });
-      const args = mockStripe.paymentIntents.create.mock.calls[0][0];
-      expect(args.currency).toBe("usd");
-      expect(args.amount).toBe(2500);
+      const args = mockStripe.paymentIntents.create.mock.calls[0].arguments[0];
+      assert.equal(args.currency, "usd");
+      assert.equal(args.amount, 2500);
     });
 
     it("converts GBP amounts to pence", async () => {
       await StripeHelper.donate("sk_test", { ...basePayment, currency: "gbp" });
-      const args = mockStripe.paymentIntents.create.mock.calls[0][0];
-      expect(args.currency).toBe("gbp");
-      expect(args.amount).toBe(2500);
+      const args = mockStripe.paymentIntents.create.mock.calls[0].arguments[0];
+      assert.equal(args.currency, "gbp");
+      assert.equal(args.amount, 2500);
     });
 
     it("leaves JPY amounts as whole units", async () => {
       await StripeHelper.donate("sk_test", { ...basePayment, amount: 2500, currency: "jpy" });
-      const args = mockStripe.paymentIntents.create.mock.calls[0][0];
-      expect(args.currency).toBe("jpy");
-      expect(args.amount).toBe(2500);
+      const args = mockStripe.paymentIntents.create.mock.calls[0].arguments[0];
+      assert.equal(args.currency, "jpy");
+      assert.equal(args.amount, 2500);
     });
 
     it("leaves other zero-decimal currencies (KRW) as whole units", async () => {
       await StripeHelper.donate("sk_test", { ...basePayment, amount: 50000, currency: "krw" });
-      const args = mockStripe.paymentIntents.create.mock.calls[0][0];
-      expect(args.amount).toBe(50000);
+      const args = mockStripe.paymentIntents.create.mock.calls[0].arguments[0];
+      assert.equal(args.amount, 50000);
     });
   });
 
@@ -119,17 +119,17 @@ describe("StripeHelper currency handling", () => {
       return {
         savedDonations,
         repos: {
-          customer: { load: jest.fn().mockResolvedValue({ personId: "PER1" }) },
-          donationBatch: { getOrCreateCurrent: jest.fn().mockResolvedValue({ id: "BAT1" }) },
-          fund: { getOrCreateGeneral: jest.fn().mockResolvedValue({ id: "FUN1" }) },
+          customer: { load: mock.fn(async () => ({ personId: "PER1" })) },
+          donationBatch: { getOrCreateCurrent: mock.fn(async () => ({ id: "BAT1" })) },
+          fund: { getOrCreateGeneral: mock.fn(async () => ({ id: "FUN1" })) },
           donation: {
-            save: jest.fn().mockImplementation((d: Donation) => {
+            save: mock.fn((d: Donation) => {
               const saved = { ...d, id: "DON1" };
               savedDonations.push(saved);
               return Promise.resolve(saved);
             })
           },
-          fundDonation: { save: jest.fn().mockResolvedValue({}) }
+          fundDonation: { save: mock.fn(async () => ({})) }
         }
       };
     };
@@ -148,25 +148,25 @@ describe("StripeHelper currency handling", () => {
       const { savedDonations, repos } = buildRepos();
       await StripeHelper.logDonation("sk_test", "CHU1", stripeChargeEvent("usd", 2500), repos);
 
-      expect(savedDonations).toHaveLength(1);
-      expect(savedDonations[0].currency).toBe("usd");
-      expect(savedDonations[0].amount).toBe(25);
+      assert.equal(savedDonations.length, 1);
+      assert.equal(savedDonations[0].currency, "usd");
+      assert.equal(savedDonations[0].amount, 25);
     });
 
     it("saves the currency from a GBP charge event", async () => {
       const { savedDonations, repos } = buildRepos();
       await StripeHelper.logDonation("sk_test", "CHU1", stripeChargeEvent("gbp", 5000), repos);
 
-      expect(savedDonations[0].currency).toBe("gbp");
-      expect(savedDonations[0].amount).toBe(50);
+      assert.equal(savedDonations[0].currency, "gbp");
+      assert.equal(savedDonations[0].amount, 50);
     });
 
     it("does not divide by 100 for zero-decimal currencies (JPY)", async () => {
       const { savedDonations, repos } = buildRepos();
       await StripeHelper.logDonation("sk_test", "CHU1", stripeChargeEvent("jpy", 2500), repos);
 
-      expect(savedDonations[0].currency).toBe("jpy");
-      expect(savedDonations[0].amount).toBe(2500);
+      assert.equal(savedDonations[0].currency, "jpy");
+      assert.equal(savedDonations[0].amount, 2500);
     });
 
     it("stores the donor memo from charge metadata in memo, not notes", async () => {
@@ -175,8 +175,8 @@ describe("StripeHelper currency handling", () => {
       event.metadata.memo = "Youth trip";
       await StripeHelper.logDonation("sk_test", "CHU1", event, repos);
 
-      expect(savedDonations[0].memo).toBe("Youth trip");
-      expect(savedDonations[0].notes).toBeUndefined();
+      assert.equal(savedDonations[0].memo, "Youth trip");
+      assert.equal(savedDonations[0].notes, undefined);
     });
 
     it("treats legacy metadata.notes from older subscriptions as the donor memo", async () => {
@@ -185,8 +185,8 @@ describe("StripeHelper currency handling", () => {
       event.metadata.notes = "Benevolence";
       await StripeHelper.logDonation("sk_test", "CHU1", event, repos);
 
-      expect(savedDonations[0].memo).toBe("Benevolence");
-      expect(savedDonations[0].notes).toBeUndefined();
+      assert.equal(savedDonations[0].memo, "Benevolence");
+      assert.equal(savedDonations[0].notes, undefined);
     });
   });
 });

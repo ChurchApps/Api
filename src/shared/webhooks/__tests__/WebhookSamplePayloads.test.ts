@@ -1,3 +1,5 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
 import { ALL_WEBHOOK_EVENTS, isValidWebhookEvent } from "../WebhookEvents.js";
 import { samplePayloadFor, hasSamplePayload } from "../WebhookSamplePayloads.js";
 
@@ -15,30 +17,30 @@ describe("WebhookEvents catalog", () => {
 
   it("includes every Phase 2 event", () => {
     phase2Events.forEach((e) => {
-      expect(ALL_WEBHOOK_EVENTS).toContain(e);
-      expect(isValidWebhookEvent(e)).toBe(true);
+      assert.ok(ALL_WEBHOOK_EVENTS.includes(e));
+      assert.equal(isValidWebhookEvent(e), true);
     });
   });
 
   it("includes registration.created and registration.cancelled", () => {
-    expect(isValidWebhookEvent("registration.created")).toBe(true);
-    expect(isValidWebhookEvent("registration.cancelled")).toBe(true);
+    assert.equal(isValidWebhookEvent("registration.created"), true);
+    assert.equal(isValidWebhookEvent("registration.cancelled"), true);
   });
 
   it("rejects unknown events", () => {
-    expect(isValidWebhookEvent("donation.refunded")).toBe(false);
+    assert.equal(isValidWebhookEvent("donation.refunded"), false);
   });
 });
 
 describe("WebhookSamplePayloads", () => {
   it("has an explicit sample for every catalog event", () => {
-    ALL_WEBHOOK_EVENTS.forEach((e) => expect(hasSamplePayload(e)).toBe(true));
+    ALL_WEBHOOK_EVENTS.forEach((e) => assert.equal(hasSamplePayload(e), true));
   });
 
   it("stamps the given churchId onto the sample data", () => {
     ALL_WEBHOOK_EVENTS.forEach((e) => {
       const data = samplePayloadFor(e, "church123");
-      expect(data.churchId).toBe("church123");
+      assert.equal(data.churchId, "church123");
     });
   });
 });

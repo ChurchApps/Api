@@ -1,4 +1,6 @@
+import assert from "node:assert/strict";
 import fs from "fs";
+import { after, describe, it } from "node:test";
 import path from "path";
 import { Kysely, MysqlDialect, sql } from "kysely";
 import { createPool } from "mysql2";
@@ -11,22 +13,22 @@ import { up } from "../../../../tools/migrations/content/2026-10-17_event_notes_
 const db = buildDb();
 
 describe("content/2026-10-17_event_notes_roles", () => {
-  afterAll(async () => {
+  after(async () => {
     await db.destroy();
   });
 
   it("is a no-op when the columns already exist", async () => {
-    await expect(up(db)).resolves.toBeUndefined();
+    assert.equal(await up(db), undefined);
     const result = await sql<{ COLUMN_NAME: string }>`
       SELECT COLUMN_NAME FROM information_schema.COLUMNS
       WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'events' AND COLUMN_NAME IN ('notesViewRole', 'notesPostRole')
     `.execute(db);
-    expect(result.rows.map((r) => r.COLUMN_NAME).sort()).toEqual(["notesPostRole", "notesViewRole"]);
+    assert.deepEqual(result.rows.map((r) => r.COLUMN_NAME).sort(), ["notesPostRole", "notesViewRole"]);
   });
 
   it("can run twice in a row", async () => {
     await up(db);
-    await expect(up(db)).resolves.toBeUndefined();
+    assert.equal(await up(db), undefined);
   });
 });
 
@@ -48,7 +50,7 @@ function buildDb(): Kysely<Record<string, Record<string, unknown>>> {
 
 function contentConnectionString() {
   if (process.env.CONTENT_CONNECTION_STRING) return process.env.CONTENT_CONNECTION_STRING;
-  const envFile = path.resolve(__dirname, "../../../../.env");
+  const envFile = path.resolve(import.meta.dirname, "../../../../.env");
   const match = fs.readFileSync(envFile, "utf8").match(/^CONTENT_CONNECTION_STRING=(.*)$/m);
   if (!match) throw new Error("CONTENT_CONNECTION_STRING not found in Api/.env");
   return match[1].trim();

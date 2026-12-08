@@ -1,8 +1,10 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
 import { UrlValidator } from "../UrlValidator.js";
 import { SafeHttp } from "../SafeHttp.js";
 
 describe("UrlValidator.isPrivateIp", () => {
-  it.each([
+  for (const ip of [
     "127.0.0.1",
     "10.1.2.3",
     "169.254.169.254",
@@ -21,29 +23,33 @@ describe("UrlValidator.isPrivateIp", () => {
     "0:0:0:0:0:ffff:a9fe:a9fe",
     "64:ff9b::a9fe:a9fe",
     "2002:a9fe:a9fe::1"
-  ])("blocks %s", (ip) => {
-    expect(UrlValidator.isPrivateIp(ip)).toBe(true);
-  });
+  ]) {
+    it(`blocks ${ip}`, () => {
+      assert.equal(UrlValidator.isPrivateIp(ip), true);
+    });
+  }
 
-  it.each(["8.8.8.8", "1.1.1.1", "2606:4700:4700::1111", "::ffff:8.8.8.8", "2002:0808:0808::1"])("allows %s", (ip) => {
-    expect(UrlValidator.isPrivateIp(ip)).toBe(false);
-  });
+  for (const ip of ["8.8.8.8", "1.1.1.1", "2606:4700:4700::1111", "::ffff:8.8.8.8", "2002:0808:0808::1"]) {
+    it(`allows ${ip}`, () => {
+      assert.equal(UrlValidator.isPrivateIp(ip), false);
+    });
+  }
 
   it("blocks the normalized bracketed mapped hostname", () => {
-    expect(UrlValidator.isBlockedHostname(new URL("https://[::ffff:169.254.169.254]/").hostname)).toBe(true);
+    assert.equal(UrlValidator.isBlockedHostname(new URL("https://[::ffff:169.254.169.254]/").hostname), true);
   });
 });
 
 describe("SafeHttp", () => {
   it("connect-time lookup rejects hosts that resolve to a private address", async () => {
     const err = await new Promise<Error | null>((resolve) => SafeHttp.guardedLookup("localhost", { all: true }, (e) => resolve(e)));
-    expect(err?.message).toMatch(/private address/);
+    assert.match(err?.message, /private address/);
     const err2 = await new Promise<Error | null>((resolve) => SafeHttp.guardedLookup("localhost", {}, (e) => resolve(e)));
-    expect(err2?.message).toMatch(/private address/);
+    assert.match(err2?.message, /private address/);
   });
 
   it("refuses private IP literals and non-https", async () => {
-    await expect(SafeHttp.post("https://[::ffff:a9fe:a9fe]/", {}, "{}", 2000, 100)).rejects.toThrow(/not allowed/);
-    await expect(SafeHttp.post("http://example.com/", {}, "{}", 2000, 100)).rejects.toThrow(/https/);
+    await assert.rejects(SafeHttp.post("https://[::ffff:a9fe:a9fe]/", {}, "{}", 2000, 100), /not allowed/);
+    await assert.rejects(SafeHttp.post("http://example.com/", {}, "{}", 2000, 100), /https/);
   });
 });

@@ -1,3 +1,5 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
 import { filterPermissionsByScopes, parseScopes, listAllScopes } from "../Scopes.js";
 
 // A representative full permission set, in the on-token string format
@@ -23,83 +25,84 @@ const fullSet = [
 
 describe("filterPermissionsByScopes", () => {
   it("returns the set unchanged when no scopes are given (full access)", () => {
-    expect(filterPermissionsByScopes(fullSet, [])).toEqual(fullSet);
+    assert.deepEqual(filterPermissionsByScopes(fullSet, []), fullSet);
   });
 
   it("keeps only people-read permissions for people:read", () => {
     const result = filterPermissionsByScopes(fullSet, ["people:read"]);
-    expect(result).toContain("People__View");
-    expect(result).toContain("People__View Members");
-    expect(result).toContain("Group Members__View");
-    expect(result).toContain("MembershipApi_People__View"); // apiName ignored when matching
-    expect(result).not.toContain("People__Edit");
-    expect(result).not.toContain("Donations__View");
-    expect(result).not.toContain("Server__Admin");
+    assert.ok(result.includes("People__View"));
+    assert.ok(result.includes("People__View Members"));
+    assert.ok(result.includes("Group Members__View"));
+    assert.ok(result.includes("MembershipApi_People__View")); // apiName ignored when matching
+    assert.ok(!result.includes("People__Edit"));
+    assert.ok(!result.includes("Donations__View"));
+    assert.ok(!result.includes("Server__Admin"));
   });
 
   it("write implies read — donations:write includes donation reads", () => {
     const result = filterPermissionsByScopes(fullSet, ["donations:write"]);
-    expect(result).toContain("Donations__Edit");
-    expect(result).toContain("Donations__View");
-    expect(result).toContain("Donations__View Summary");
-    expect(result).not.toContain("People__Edit");
+    assert.ok(result.includes("Donations__Edit"));
+    assert.ok(result.includes("Donations__View"));
+    assert.ok(result.includes("Donations__View Summary"));
+    assert.ok(!result.includes("People__Edit"));
   });
 
   it("matches content-id-scoped permissions, ignoring the id segment", () => {
     const result = filterPermissionsByScopes(fullSet, ["groups:write"]);
-    expect(result).toContain("Groups__Edit");
-    expect(result).toContain("Groups_abc12345678_Edit");
+    assert.ok(result.includes("Groups__Edit"));
+    assert.ok(result.includes("Groups_abc12345678_Edit"));
   });
 
   it("returns nothing for an unknown scope", () => {
-    expect(filterPermissionsByScopes(fullSet, ["banana"])).toEqual([]);
+    assert.deepEqual(filterPermissionsByScopes(fullSet, ["banana"]), []);
   });
 
   it("plans scope (FreeShow) grants content edit without escalating", () => {
     const result = filterPermissionsByScopes(fullSet, ["plans"]);
-    expect(result).not.toEqual([]); // regression: unknown scope used to strip every permission
-    expect(result).toContain("Content__Edit"); // cloud-backup upload + song import
-    expect(result).toContain("Group Members__View");
-    expect(result).not.toContain("Donations__Edit");
-    expect(result).not.toContain("Server__Admin");
+    assert.notDeepEqual(result, []); // regression: unknown scope used to strip every permission
+    assert.ok(result.includes("Content__Edit")); // cloud-backup upload + song import
+    assert.ok(result.includes("Group Members__View"));
+    assert.ok(!result.includes("Donations__Edit"));
+    assert.ok(!result.includes("Server__Admin"));
   });
 
   it("workflows:read keeps Tasks view only", () => {
     const result = filterPermissionsByScopes(fullSet, ["workflows:read"]);
-    expect(result).toEqual(["Tasks__View"]);
+    assert.deepEqual(result, ["Tasks__View"]);
   });
 
   it("workflows:write keeps all Tasks permissions without escalating", () => {
     const result = filterPermissionsByScopes(fullSet, ["workflows:write"]);
-    expect(result).toEqual(["Tasks__View", "Tasks__Edit", "Tasks__Admin"]);
-    expect(result).not.toContain("Server__Admin");
+    assert.deepEqual(result, ["Tasks__View", "Tasks__Edit", "Tasks__Admin"]);
+    assert.ok(!result.includes("Server__Admin"));
   });
 
   it("lists the workflows scopes", () => {
-    expect(listAllScopes()).toEqual(expect.arrayContaining(["workflows:read", "workflows:write"]));
+    const all = listAllScopes();
+    for (const s of ["workflows:read", "workflows:write"]) assert.ok(all.includes(s), `missing ${s}`);
   });
 
   it("existing scopes do not grant Tasks permissions", () => {
     listAllScopes().filter((s) => !s.startsWith("workflows:")).forEach((scope) => {
-      expect(filterPermissionsByScopes(fullSet, [scope]).some((p) => p.startsWith("Tasks_"))).toBe(false);
+      assert.equal(filterPermissionsByScopes(fullSet, [scope]).some((p) => p.startsWith("Tasks_")), false);
     });
   });
 
   it("never includes server admin via any scope", () => {
     listAllScopes().forEach((scope) => {
-      expect(filterPermissionsByScopes(fullSet, [scope])).not.toContain("Server__Admin");
+      assert.ok(!filterPermissionsByScopes(fullSet, [scope]).includes("Server__Admin"));
     });
   });
 });
 
 describe("parseScopes", () => {
   it("splits on whitespace and commas, trims, and dedupes", () => {
-    expect(parseScopes("people:read  donations:read,people:read")).toEqual(["people:read", "donations:read"]);
+    assert.deepEqual(parseScopes("people:read  donations:read,people:read"), ["people:read", "donations:read"]);
   });
 
   it("returns an empty array for empty/absent input", () => {
-    expect(parseScopes("")).toEqual([]);
-    expect(parseScopes(undefined)).toEqual([]);
-    expect(parseScopes(null)).toEqual([]);
+    assert.deepEqual(parseScopes(""), []);
+    assert.deepEqual(parseScopes(undefined), []);
+    assert.deepEqual(parseScopes(null), []);
   });
 });

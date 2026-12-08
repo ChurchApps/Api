@@ -1,23 +1,28 @@
 // Verifies BaseController.actionWrapperAuth rejects callers with no valid JWT.
+import assert from "node:assert/strict";
+import { describe, it, mock } from "node:test";
+import { assertCalledWith } from "../../../__tests__/assertHelpers.js";
 
-jest.mock("@churchapps/apihelper", () => ({
+mock.module("@churchapps/apihelper", {
+  exports: {
   // Minimal stand-in: actionWrapper invokes the handler with a preset auth user, mirroring
   // what the real one does when the request carries no (or an invalid) token.
-  CustomBaseController: class {
-    protected _au: unknown;
-    async actionWrapper(_req: unknown, _res: unknown, fn: (au: unknown) => Promise<unknown>) { return fn(this._au); }
-    async actionWrapperAnon(_req: unknown, _res: unknown, fn: () => Promise<unknown>) { return fn(); }
-    json(obj: unknown, statusCode: number) { return { json: obj, statusCode }; }
-  },
-  AuthenticatedUser: class {}
-}));
+    CustomBaseController: class {
+      protected _au: unknown;
+      async actionWrapper(_req: unknown, _res: unknown, fn: (au: unknown) => Promise<unknown>) { return fn(this._au); }
+      async actionWrapperAnon(_req: unknown, _res: unknown, fn: () => Promise<unknown>) { return fn(); }
+      json(obj: unknown, statusCode: number) { return { json: obj, statusCode }; }
+    },
+    AuthenticatedUser: class {}
+  }
+});
 
-jest.mock("../KyselyPool.js", () => ({ KyselyPool: { getDb: jest.fn() } }));
-jest.mock("../RepoManager.js", () => ({ RepoManager: { getRepos: async () => ({}) } }));
+mock.module("../KyselyPool.js", { exports: { KyselyPool: { getDb: mock.fn() } } });
+mock.module("../RepoManager.js", { exports: { RepoManager: { getRepos: async () => ({}) } } });
 
 import type { Request, Response } from "express";
 import type { AuthenticatedUser } from "@churchapps/apihelper";
-import { BaseController } from "../BaseController.js";
+const { BaseController } = await import("../BaseController.js");
 
 function makeController(au: Partial<AuthenticatedUser>) {
   class TestController extends BaseController {
@@ -31,18 +36,18 @@ const res = {} as Response;
 
 describe("BaseController.actionWrapperAuth", () => {
   it("401s without running the handler when the principal has no id", async () => {
-    const handler = jest.fn(async () => ({ secret: true }));
+    const handler = mock.fn(async () => ({ secret: true }));
     const ctrl = makeController({ id: "", checkAccess: () => false });
     const result = await ctrl.actionWrapperAuth(req, res, handler);
-    expect(result).toEqual({ json: { errors: ["Sign in required"] }, statusCode: 401 });
-    expect(handler).not.toHaveBeenCalled();
+    assert.deepEqual(result, { json: { errors: ["Sign in required"] }, statusCode: 401 });
+    assert.equal(handler.mock.callCount(), 0);
   });
 
   it("runs the handler with the authenticated user when a principal is present", async () => {
     const au = { id: "u1", churchId: "ch1", checkAccess: () => false };
-    const handler = jest.fn(async (a: AuthenticatedUser) => ({ id: a.id }));
+    const handler = mock.fn(async (a: AuthenticatedUser) => ({ id: a.id }));
     const ctrl = makeController(au);
-    expect(await ctrl.actionWrapperAuth(req, res, handler)).toEqual({ id: "u1" });
-    expect(handler).toHaveBeenCalledWith(au);
+    assert.deepEqual(await ctrl.actionWrapperAuth(req, res, handler), { id: "u1" });
+    assertCalledWith(handler, au);
   });
 });
