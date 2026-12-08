@@ -1,7 +1,11 @@
-jest.mock("../../../shared/helpers/Environment", () => ({ Environment: { openAiApiKey: "" } }));
-
-import { QualityHelper } from "../helpers/QualityHelper.js";
+import assert from "node:assert/strict";
+import { afterEach, describe, it, mock } from "node:test";
+import { arrayContaining, assertMatches } from "./matchers.js";
 import type { SongView } from "../models/index.js";
+
+mock.module("../../../shared/helpers/Environment.js", { exports: { Environment: { openAiApiKey: "" } } });
+
+const { QualityHelper } = await import("../helpers/QualityHelper.js");
 
 describe("QualityHelper", () => {
   const origKey = process.env.OPENAI_API_KEY;
@@ -21,7 +25,7 @@ describe("QualityHelper", () => {
       songKey: "G",
       fileRoles: ["demoAudio"]
     });
-    expect(result.qualityScore).toBe(QualityHelper.heuristicScore({
+    assert.equal(result.qualityScore, QualityHelper.heuristicScore({
       chordPro: "Verse 1\n[G]Sing",
       scripture: "Isaiah 40:4",
       themes: "Hope, Mercy",
@@ -30,10 +34,10 @@ describe("QualityHelper", () => {
       fileRoles: ["demoAudio"]
     }));
     const detail = JSON.parse(result.qualityDetail as string);
-    expect(detail.llm).toBe(0);
-    expect(detail.parts).toEqual(expect.arrayContaining(["demo", "scripture", "themes", "bpm", "key"]));
-    expect(detail.notes).toMatch(/completeness heuristic only/i);
-    expect(detail.notes).toMatch(/not an AI judgment/i);
+    assert.equal(detail.llm, 0);
+    assertMatches(detail.parts, arrayContaining(["demo", "scripture", "themes", "bpm", "key"]));
+    assert.match(detail.notes, /completeness heuristic only/i);
+    assert.match(detail.notes, /not an AI judgment/i);
   });
 });
 
@@ -44,7 +48,7 @@ describe("demoted gate", () => {
     const row: SongView = { id: "x", title: "T", qualityScore: 20 };
     Object.assign(row, { demoted: 1 });
     const out = SongPackageHelper.summary(row, {});
-    expect(out.demoted).toBe(true);
-    expect(out).not.toHaveProperty("qualityScore");
+    assert.equal(out.demoted, true);
+    assert.ok(!("qualityScore" in out));
   });
 });

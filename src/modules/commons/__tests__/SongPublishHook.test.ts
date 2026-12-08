@@ -1,14 +1,19 @@
 import "reflect-metadata";
-jest.mock("@churchapps/helpers", () => require("../__mocks__/churchappsHelpers"), { virtual: true });
-jest.mock("../helpers/ContentLibraryHelper", () => ({ ContentLibraryHelper: { songJson: jest.fn((view: SongView) => ({ id: view.id, status: view.status })), renderChordpro: () => "{title: x}\n" } }));
-
-import { licenseUrlFor, packageFields, songPublishHook } from "../helpers/publishHooks/song.js";
-import { ContentLibraryHelper } from "../helpers/ContentLibraryHelper.js";
+import assert from "node:assert/strict";
+import { describe, it, mock } from "node:test";
+import { assertCalledWith, assertObjectContains } from "../../../__tests__/assertHelpers.js";
+import { anything, assertCalledWithArgs, objectContaining } from "./matchers.js";
 import type { PublishContext } from "../helpers/publishHooks/index.js";
 import type { SongView } from "../models/index.js";
 import type { Repos } from "../repositories/Repos.js";
 import type { AuthorRepo } from "../repositories/AuthorRepo.js";
 import type { SongRepo } from "../repositories/SongRepo.js";
+
+mock.module("@churchapps/helpers", { exports: { ...(await import("../__mocks__/churchappsHelpers.js")) } });
+mock.module("../helpers/ContentLibraryHelper.js", { exports: { ContentLibraryHelper: { songJson: mock.fn((view: SongView) => ({ id: view.id, status: view.status })), renderChordpro: () => "{title: x}\n" } } });
+
+const { licenseUrlFor, packageFields, songPublishHook } = await import("../helpers/publishHooks/song.js");
+const { ContentLibraryHelper } = await import("../helpers/ContentLibraryHelper.js");
 
 const CHART = "Verse 1\n[G]Amazing grace! how [C]sweet the sound\n\nChorus\nPraise God";
 const LYRICS = "Verse 1\nAmazing grace! how sweet the sound";
@@ -24,8 +29,8 @@ const hookCtx = (ctx: Omit<PublishContext, "readFile">) => ctx as PublishContext
 describe("packageFields", () => {
   it("derives the chart-only tier, first line, rights, form and keys for a first publish", () => {
     const f = packageFields({ chordPro: CHART, songKey: "G" }, undefined, "WC", "Ada Writer", ["demoAudio.mp3", "lyrics.chordpro"], ["demoAudio.mp3"]);
-    expect(f).toMatchObject({ confidence: "chart-only", firstLine: "Amazing grace! how sweet the sound", hasChords: true, scoreSource: null });
-    expect(parse(f.rights)).toEqual({
+    assertObjectContains(f, { confidence: "chart-only", firstLine: "Amazing grace! how sweet the sound", hasChords: true, scoreSource: null });
+    assert.deepEqual(parse(f.rights), {
       text: { license: "WC", holder: "Ada Writer" },
       translation: null,
       tune: { license: "WC", holder: "Ada Writer" },
@@ -33,65 +38,65 @@ describe("packageFields", () => {
       recording: { license: "WC", holder: "Ada Writer" },
       artwork: null
     });
-    expect(parse(f.form)).toEqual({ status: "draft", sections: [{ label: "Verse 1", lyric: 1 }, { label: "Chorus", lyric: 2 }], defaultOrder: ["Verse 1", "Chorus"] });
-    expect(parse(f.publishedKeys)).toEqual(["G"]);
-    expect(f).not.toHaveProperty("listenedKeys");
+    assert.deepEqual(parse(f.form), { status: "draft", sections: [{ label: "Verse 1", lyric: 1 }, { label: "Chorus", lyric: 2 }], defaultOrder: ["Verse 1", "Chorus"] });
+    assert.deepEqual(parse(f.publishedKeys), ["G"]);
+    assert.ok(!("listenedKeys" in f));
   });
 
   it("is lyrics-only without chords, and artwork appears only with an art file", () => {
     const f = packageFields({ chordPro: LYRICS }, undefined, "PD", "", ["art.png"], []);
-    expect(f).toMatchObject({ confidence: "lyrics-only", hasChords: false });
-    expect(parse(f.rights)).toMatchObject({ artwork: { license: "PD" }, recording: null });
-    expect(parse(f.rights).text).toEqual({ license: "PD" });
-    expect(parse(f.publishedKeys)).toEqual([]);
+    assertObjectContains(f, { confidence: "lyrics-only", hasChords: false });
+    assertObjectContains(parse(f.rights), { artwork: { license: "PD" }, recording: null });
+    assert.deepEqual(parse(f.rights).text, { license: "PD" });
+    assert.deepEqual(parse(f.publishedKeys), []);
   });
 
   it("an uploaded score is a master; a seeded abc conversion keeps its source and the same score tier", () => {
     const uploaded = packageFields({ chordPro: CHART }, undefined, "WC", "W", ["score.musicxml", "tune.abc"], ["score.musicxml"]);
-    expect(uploaded).toMatchObject({ confidence: "score", scoreSource: "master" });
+    assertObjectContains(uploaded, { confidence: "score", scoreSource: "master" });
     const seeded = packageFields({ chordPro: CHART }, { chordPro: CHART, scoreSource: "abc", confidence: "score" }, "PD", "W", ["score.musicxml", "tune.abc"], []);
-    expect(seeded).toMatchObject({ confidence: "score", scoreSource: "abc" });
+    assertObjectContains(seeded, { confidence: "score", scoreSource: "abc" });
   });
 
   it("reads file names by basename, whatever package folder they sit in", () => {
     const f = packageFields({ chordPro: CHART, songKey: "G" }, undefined, "WC", "Ada", ["derivatives/score.musicxml", "sources/demoAudio.mp3", "masters/art.png", "masters/lyrics.chordpro"], ["sources/score.musicxml"]);
-    expect(f).toMatchObject({ confidence: "score", scoreSource: "master" });
-    expect(parse(f.rights)).toMatchObject({ recording: { license: "WC", holder: "Ada" }, artwork: { license: "WC", holder: "Ada" } });
+    assertObjectContains(f, { confidence: "score", scoreSource: "master" });
+    assertObjectContains(parse(f.rights), { recording: { license: "WC", holder: "Ada" }, artwork: { license: "WC", holder: "Ada" } });
     const gate = packageFields({ chordPro: CHART }, { chordPro: CHART, confidence: "sunday-ready", scoreSource: "abc" }, "PD", "W", ["derivatives/score.musicxml", "sources/tune.abc"], ["sources/tune.abc"]);
-    expect(gate).toMatchObject({ confidence: "score", listenedKeys: null });
+    assertObjectContains(gate, { confidence: "score", listenedKeys: null });
   });
 
   it("keeps sunday-ready, the listen record, an approved form and a key pin when neither lyrics nor score files changed", () => {
     const existing = { chordPro: CHART, confidence: "sunday-ready", scoreSource: "abc", listenedKeys: '["G","F"]', publishedKeys: '["G","F"]', form: '{"status":"approved","sections":[{"label":"Verse 1","lyric":1}],"defaultOrder":["Verse 1"]}', rights: '{"text":{"license":"PD","basis":"published 1779","holder":"John Newton"},"tune":null}' };
     const f = packageFields({ chordPro: CHART, songKey: "G", bpm: 90 }, existing, "PD", "John Newton", ["score.musicxml", "demoAudio.mp3"], ["demoAudio.mp3"]);
-    expect(f.confidence).toBe("sunday-ready");
-    expect(f).not.toHaveProperty("listenedKeys");
-    expect(parse(f.form).status).toBe("approved");
-    expect(parse(f.publishedKeys)).toEqual(["G", "F"]);
-    expect(parse(f.rights).text).toEqual({ license: "PD", basis: "published 1779", holder: "John Newton" });
+    assert.equal(f.confidence, "sunday-ready");
+    assert.ok(!("listenedKeys" in f));
+    assert.equal(parse(f.form).status, "approved");
+    assert.deepEqual(parse(f.publishedKeys), ["G", "F"]);
+    assert.deepEqual(parse(f.rights).text, { license: "PD", basis: "published 1779", holder: "John Newton" });
   });
 
   it("drops sunday-ready and clears the listen record when the lyrics change or a score file changes", () => {
     const existing = { chordPro: CHART, confidence: "sunday-ready", scoreSource: "abc", form: '{"status":"approved","sections":[],"defaultOrder":[]}' };
     const lyrics = packageFields({ chordPro: CHART + "\nmore" }, existing, "PD", "W", ["score.musicxml"], []);
-    expect(lyrics).toMatchObject({ confidence: "score", listenedKeys: null, sundayReadyBy: null, sundayReadyAt: null });
-    expect(parse(lyrics.form).status).toBe("draft");
+    assertObjectContains(lyrics, { confidence: "score", listenedKeys: null, sundayReadyBy: null, sundayReadyAt: null });
+    assert.equal(parse(lyrics.form).status, "draft");
     const score = packageFields({}, existing, "PD", "W", ["score.musicxml", "tune.abc"], ["tune.abc"]);
-    expect(score).toMatchObject({ confidence: "score", listenedKeys: null });
-    expect(parse(score.form).status).toBe("approved");
+    assertObjectContains(score, { confidence: "score", listenedKeys: null });
+    assert.equal(parse(score.form).status, "approved");
   });
 
   it("a layer whose license changed is rewritten from the asset license", () => {
     const f = packageFields({ chordPro: CHART }, { chordPro: CHART, rights: '{"text":{"license":"PD","basis":"old"}}' }, "CC-BY", "W", [], []);
-    expect(parse(f.rights).text).toEqual({ license: "CC-BY", holder: "W" });
+    assert.deepEqual(parse(f.rights).text, { license: "CC-BY", holder: "W" });
   });
 });
 
 describe("songPublishHook.onPublish", () => {
   it("upserts the package columns and writes song.json from the asset status, never a literal", async () => {
     const repos = mockRepos(
-      { loadSatellite: jest.fn(async (): Promise<undefined> => undefined), upsert: jest.fn(async () => {}), loadById: jest.fn(async () => ({ id: "asset000001", status: "unpublished", title: "T" })) },
-      { loadIdByName: jest.fn(async (): Promise<undefined> => undefined), findOrCreate: jest.fn(async () => "author00001"), loadById: jest.fn(async () => ({ id: "author00001" })), update: jest.fn(async () => {}) }
+      { loadSatellite: mock.fn(async (): Promise<undefined> => undefined), upsert: mock.fn(async () => {}), loadById: mock.fn(async () => ({ id: "asset000001", status: "unpublished", title: "T" })) },
+      { loadIdByName: mock.fn(async (): Promise<undefined> => undefined), findOrCreate: mock.fn(async () => "author00001"), loadById: mock.fn(async () => ({ id: "author00001" })), update: mock.fn(async () => {}) }
     );
     const written: Record<string, string> = {};
     await songPublishHook.onPublish(hookCtx({
@@ -104,17 +109,17 @@ describe("songPublishHook.onPublish", () => {
       repos,
       writeFile: async (name, _ct, body) => { written[name] = body.toString(); }
     }));
-    expect(repos.song.upsert).toHaveBeenCalledWith(expect.objectContaining({ assetId: "asset000001", confidence: "chart-only", firstLine: "Amazing grace! how sweet the sound", hasChords: true, publishedKeys: '["G"]' }));
-    expect(parse(jest.mocked(repos.song.upsert).mock.calls[0][0].rights).recording).toEqual({ license: "WC", holder: "Ada" });
-    expect(ContentLibraryHelper.songJson).toHaveBeenCalledWith(expect.objectContaining({ status: "unpublished" }), expect.anything());
-    expect(Object.keys(written).sort()).toEqual(["lyrics.chordpro", "song.json"]);
-    expect(JSON.parse(written["song.json"])).toEqual({ id: "asset000001", status: "unpublished" });
+    assertCalledWithArgs(repos.song.upsert, objectContaining({ assetId: "asset000001", confidence: "chart-only", firstLine: "Amazing grace! how sweet the sound", hasChords: true, publishedKeys: '["G"]' }));
+    assert.deepEqual(parse(repos.song.upsert.mock.calls[0].arguments[0].rights).recording, { license: "WC", holder: "Ada" });
+    assertCalledWithArgs(ContentLibraryHelper.songJson, objectContaining({ status: "unpublished" }), anything());
+    assert.deepEqual(Object.keys(written).sort(), ["lyrics.chordpro", "song.json"]);
+    assert.deepEqual(JSON.parse(written["song.json"]), { id: "asset000001", status: "unpublished" });
   });
 
   it("copies an optional CCLI number from the payload onto the song row", async () => {
     const repos = mockRepos(
-      { loadSatellite: jest.fn(async (): Promise<undefined> => undefined), upsert: jest.fn(async () => {}), loadById: jest.fn(async () => ({ id: "asset000001", status: "unpublished", title: "T" })) },
-      { loadIdByName: jest.fn(async (): Promise<undefined> => undefined), findOrCreate: jest.fn(async () => "author00001"), loadById: jest.fn(async () => ({ id: "author00001" })), update: jest.fn(async () => {}) }
+      { loadSatellite: mock.fn(async (): Promise<undefined> => undefined), upsert: mock.fn(async () => {}), loadById: mock.fn(async () => ({ id: "asset000001", status: "unpublished", title: "T" })) },
+      { loadIdByName: mock.fn(async (): Promise<undefined> => undefined), findOrCreate: mock.fn(async () => "author00001"), loadById: mock.fn(async () => ({ id: "author00001" })), update: mock.fn(async () => {}) }
     );
     await songPublishHook.onPublish(hookCtx({
       asset: { id: "asset000001", assetType: "song", license: "WC", status: "unpublished" },
@@ -126,27 +131,27 @@ describe("songPublishHook.onPublish", () => {
       repos,
       writeFile: async () => {}
     }));
-    expect(repos.song.upsert).toHaveBeenCalledWith(expect.objectContaining({ ccli: "22025" }));
+    assertCalledWithArgs(repos.song.upsert, objectContaining({ ccli: "22025" }));
   });
 
   it("keeps a credit naming several writers for display; a single writer shows the author's name", async () => {
     const publish = async (writer: string) => {
       const repos = mockRepos(
-        { loadSatellite: jest.fn(async (): Promise<undefined> => undefined), upsert: jest.fn(async () => {}), loadById: jest.fn(async () => ({ id: "asset000001", title: "T" })) },
-        { loadIdByName: jest.fn(async (): Promise<undefined> => undefined), findOrCreate: jest.fn(async (n: string) => "id-" + n), loadById: jest.fn(async (): Promise<undefined> => undefined), update: jest.fn(async () => {}) }
+        { loadSatellite: mock.fn(async (): Promise<undefined> => undefined), upsert: mock.fn(async () => {}), loadById: mock.fn(async () => ({ id: "asset000001", title: "T" })) },
+        { loadIdByName: mock.fn(async (): Promise<undefined> => undefined), findOrCreate: mock.fn(async (n: string) => "id-" + n), loadById: mock.fn(async (): Promise<undefined> => undefined), update: mock.fn(async () => {}) }
       );
       await songPublishHook.onPublish(hookCtx({ asset: { id: "asset000001", assetType: "song", license: "WC" }, submission: { id: "sub00000001", payload: {} }, detail: { writer, chordPro: CHART }, files: [], filesChanged: [], version: 1, repos, writeFile: async () => {} }));
-      return jest.mocked(repos.song.upsert).mock.calls[0][0];
+      return repos.song.upsert.mock.calls[0].arguments[0];
     };
-    expect(await publish("Words by Joy Marquéz • Music by Doug Gregan")).toMatchObject({ authorId: "id-Joy Marquéz", writerCredit: "Words by Joy Marquéz • Music by Doug Gregan" });
-    expect(await publish("Isaac Watts")).toMatchObject({ authorId: "id-Isaac Watts", writerCredit: null });
+    assertObjectContains(await publish("Words by Joy Marquéz • Music by Doug Gregan"), { authorId: "id-Joy Marquéz", writerCredit: "Words by Joy Marquéz • Music by Doug Gregan" });
+    assertObjectContains(await publish("Isaac Watts"), { authorId: "id-Isaac Watts", writerCredit: null });
   });
 
   describe("author claim", () => {
     const run = async (opts: { submittedBy: string; existingAuthor?: string }) => {
       const repos = mockRepos(
-        { loadSatellite: jest.fn(async (): Promise<undefined> => undefined), upsert: jest.fn(async () => {}), loadById: jest.fn(async () => ({ id: "asset000001", status: "published", title: "T" })) },
-        { loadIdByName: jest.fn(async () => opts.existingAuthor), findOrCreate: jest.fn(async () => "author00001"), loadById: jest.fn(async () => ({ id: "author00001" })), update: jest.fn(async () => {}) }
+        { loadSatellite: mock.fn(async (): Promise<undefined> => undefined), upsert: mock.fn(async () => {}), loadById: mock.fn(async () => ({ id: "asset000001", status: "published", title: "T" })) },
+        { loadIdByName: mock.fn(async () => opts.existingAuthor), findOrCreate: mock.fn(async () => "author00001"), loadById: mock.fn(async () => ({ id: "author00001" })), update: mock.fn(async () => {}) }
       );
       await songPublishHook.onPublish(hookCtx({
         asset: { id: "asset000001", assetType: "song", license: "WC", status: "published", publisherUserId: "publisher01" },
@@ -162,29 +167,29 @@ describe("songPublishHook.onPublish", () => {
     };
 
     it("claims a newly created single-writer row for the publisher", async () => {
-      expect(await run({ submittedBy: "publisher01" })).toHaveBeenCalledWith("author00001", { userId: "publisher01" });
+      assertCalledWith(await run({ submittedBy: "publisher01" }), "author00001", { userId: "publisher01" });
     });
 
     it("never claims for a third-party submitter", async () => {
-      expect(await run({ submittedBy: "someoneelse" })).not.toHaveBeenCalled();
+      assert.equal((await run({ submittedBy: "someoneelse" })).mock.callCount(), 0);
     });
 
     it("never claims a writer already in the library", async () => {
-      expect(await run({ submittedBy: "publisher01", existingAuthor: "author00001" })).not.toHaveBeenCalled();
+      assert.equal((await run({ submittedBy: "publisher01", existingAuthor: "author00001" })).mock.callCount(), 0);
     });
   });
 });
 
 describe("licenseUrlFor", () => {
   it("names the license URL for every attribution-required license, so validate does not block the publish", () => {
-    expect(licenseUrlFor("larry-holder")).toBe("https://larryholdermusic.org/copyright.html");
-    expect(licenseUrlFor("CC-BY")).toBe("https://creativecommons.org/licenses/by/4.0/");
-    expect(licenseUrlFor("CC-BY-NC-SA")).toBe("https://creativecommons.org/licenses/by-nc-sa/4.0/");
+    assert.equal(licenseUrlFor("larry-holder"), "https://larryholdermusic.org/copyright.html");
+    assert.equal(licenseUrlFor("CC-BY"), "https://creativecommons.org/licenses/by/4.0/");
+    assert.equal(licenseUrlFor("CC-BY-NC-SA"), "https://creativecommons.org/licenses/by-nc-sa/4.0/");
   });
 
   it("needs no URL for WC or PD, and keeps an existing URL for anything else", () => {
-    expect(licenseUrlFor("WC")).toBeUndefined();
-    expect(licenseUrlFor("PD")).toBeUndefined();
-    expect(licenseUrlFor("WC", "https://example.com/l")).toBe("https://example.com/l");
+    assert.equal(licenseUrlFor("WC"), undefined);
+    assert.equal(licenseUrlFor("PD"), undefined);
+    assert.equal(licenseUrlFor("WC", "https://example.com/l"), "https://example.com/l");
   });
 });

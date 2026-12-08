@@ -1,4 +1,6 @@
 import "reflect-metadata";
+import assert from "node:assert/strict";
+import { describe, it, mock } from "node:test";
 
 // A chainable stand-in for the Kysely builder that records the order clauses loadQueue applies.
 type Builder = Record<string | symbol, (...args: unknown[]) => unknown>;
@@ -12,18 +14,18 @@ const builder: Builder = new Proxy({}, {
     return () => builder;
   }
 });
-jest.mock("../db/index", () => ({ getDb: () => builder }));
-jest.mock("kysely", () => ({ sql: Object.assign(() => ({ as: () => "expr", execute: async () => ({}) }), { ref: () => "ref" }) }));
-jest.mock("@churchapps/apihelper", () => ({ UniqueIdHelper: { shortId: () => "id000000001" } }), { virtual: true });
-jest.mock("@churchapps/helpers", () => require("../__mocks__/churchappsHelpers"), { virtual: true });
+mock.module("../db/index.js", { exports: { getDb: () => builder } });
+mock.module("kysely", { exports: { sql: Object.assign(() => ({ as: () => "expr", execute: async () => ({}) }), { ref: () => "ref" }) } });
+mock.module("@churchapps/apihelper", { exports: { UniqueIdHelper: { shortId: () => "id000000001" } } });
+mock.module("@churchapps/helpers", { exports: { ...(await import("../__mocks__/churchappsHelpers.js")) } });
 
-import { SubmissionRepo } from "../repositories/SubmissionRepo.js";
+const { SubmissionRepo } = await import("../repositories/SubmissionRepo.js");
 
 describe("SubmissionRepo.loadQueue", () => {
   it("orders by triage score first, then oldest submitted", async () => {
     calls.orderBy.length = 0;
     await new SubmissionRepo().loadQueue({ status: "pending" });
-    expect(calls.orderBy).toEqual([
+    assert.deepEqual(calls.orderBy, [
       ["submissions.triageScore", "desc"],
       ["submissions.submittedAt", "asc"],
       ["submissions.createdAt", "asc"]

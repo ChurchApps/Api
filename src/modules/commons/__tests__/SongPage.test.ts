@@ -1,31 +1,43 @@
 import "reflect-metadata";
-jest.mock("@churchapps/helpers", () => require("../__mocks__/churchappsHelpers"), { virtual: true });
-jest.mock("../controllers/CommonsBaseController", () => ({
-  CommonsBaseController: class {
-    json(obj: unknown, status: number) { return { obj, status }; }
-    actionWrapperAnon(_req: unknown, _res: unknown, fn: () => Promise<unknown>) { return fn(); }
-  }
-}));
-const ROLES: Record<string, string> = { "score.musicxml": "score", "slides.json": "slides", "timing.json": "timing", "attribution.txt": "attribution", "lyrics.chordpro": "chart" };
-jest.mock("../helpers/index", () => ({
-  ChordProHelper: { slug: (t: string) => t },
-  ContentLibraryHelper: {
-    fileUrls: (asset: { id?: string }, files: AssetFile[]) => Object.fromEntries(files.map((f) => [ROLES[f.name] || f.name, `http://c/${asset.id}/${f.name}`])),
-    liveKey: (asset: { id?: string }, name: string) => `commons/assets/song/${asset.id}/${name}`,
-    fileKey: (asset: { id?: string }, _files: AssetFile[], name: string) => `commons/assets/song/${asset.id}/${name}`,
-    readKey: jest.fn(async (key: string) => (key.endsWith("attribution.txt") ? { buffer: Buffer.from("Amazing Grace\nJohn Newton, 1779\nPublic domain.\n"), contentType: "text/plain" } : null))
-  },
-  DuplicateHelper: {},
-  PublishHelper: { history: jest.fn(async () => [{ submissionId: "sub00000001", note: "Imported", filesChanged: [] as string[], fieldsChanged: [] as string[] }]) },
-  recordAssetDownload: jest.fn(async () => 0),
-  SubmissionHelper: {}
-}));
-
+import assert from "node:assert/strict";
+import { describe, it, mock } from "node:test";
+import { assertCalledWith, assertObjectContains } from "../../../__tests__/assertHelpers.js";
+import { assertLastCalledWith } from "./matchers.js";
 import type express from "express";
-import { CommonsSongController } from "../controllers/CommonsSongController.js";
 import type { Reviewer } from "../helpers/ReviewerHelper.js";
 import type { AssetFile, SongView } from "../models/index.js";
 import type { SongFilters } from "../repositories/SongRepo.js";
+
+mock.module("@churchapps/helpers", { exports: { ...(await import("../__mocks__/churchappsHelpers.js")) } });
+mock.module("../controllers/CommonsBaseController.js", {
+  exports: {
+    CommonsBaseController: class {
+      json(obj: unknown, status: number) { return { obj, status }; }
+      actionWrapperAnon(_req: unknown, _res: unknown, fn: () => Promise<unknown>) { return fn(); }
+    }
+  }
+});
+const ROLES: Record<string, string> = { "score.musicxml": "score", "slides.json": "slides", "timing.json": "timing", "attribution.txt": "attribution", "lyrics.chordpro": "chart" };
+mock.module("../helpers/index.js", {
+  exports: {
+    ChordProHelper: { slug: (t: string) => t },
+    ContentLibraryHelper: {
+      fileUrls: (asset: { id?: string }, files: AssetFile[]) => Object.fromEntries(files.map((f) => [ROLES[f.name] || f.name, `http://c/${asset.id}/${f.name}`])),
+      liveKey: (asset: { id?: string }, name: string) => `commons/assets/song/${asset.id}/${name}`,
+      fileKey: (asset: { id?: string }, _files: AssetFile[], name: string) => `commons/assets/song/${asset.id}/${name}`,
+      readKey: mock.fn(async (key: string) => (key.endsWith("attribution.txt") ? { buffer: Buffer.from("Amazing Grace\nJohn Newton, 1779\nPublic domain.\n"), contentType: "text/plain" } : null))
+    },
+    DuplicateHelper: {},
+    PublishHelper: { history: mock.fn(async () => [{ submissionId: "sub00000001", note: "Imported", filesChanged: [] as string[], fieldsChanged: [] as string[] }]) },
+    recordAssetDownload: mock.fn(async () => 0),
+    SubmissionHelper: {},
+    // imported by the code under test but unused here (Jest gave undefined)
+    isServerAdmin: undefined,
+    ReviewerHelper: undefined
+  }
+});
+
+const { CommonsSongController } = await import("../controllers/CommonsSongController.js");
 
 // MySQL hands tinyint flags back as 0/1, so the fixtures carry numbers where SongView says boolean.
 type SongRow = Omit<SongView, "hasChords" | "featured"> & { hasChords?: number; featured?: number };
@@ -50,11 +62,11 @@ const FILES: Record<string, AssetFile[]> = {
 
 function songController(au: Reviewer) {
   const repos = {
-    assetFile: { loadLiveMany: jest.fn(async (ids: string[]) => Object.fromEntries(ids.map((id) => [id, FILES[id] || []]))), loadLive: jest.fn(async (id: string) => FILES[id] || []) },
+    assetFile: { loadLiveMany: mock.fn(async (ids: string[]) => Object.fromEntries(ids.map((id) => [id, FILES[id] || []]))), loadLive: mock.fn(async (id: string) => FILES[id] || []) },
     song: {
-      loadById: jest.fn(async (id: string) => (id === "song0000001" ? SONG : undefined)),
-      loadFamily: jest.fn(async (root: string) => LIBRARY.filter((s) => s.id === root || s.parentSongId === root)),
-      loadPublishedSummaries: jest.fn(async (filters: SongFilters) => LIBRARY.filter((s) => !filters?.language || s.language === filters.language))
+      loadById: mock.fn(async (id: string) => (id === "song0000001" ? SONG : undefined)),
+      loadFamily: mock.fn(async (root: string) => LIBRARY.filter((s) => s.id === root || s.parentSongId === root)),
+      loadPublishedSummaries: mock.fn(async (filters: SongFilters) => LIBRARY.filter((s) => !filters?.language || s.language === filters.language))
     }
   };
   const controller = new CommonsSongController();
@@ -72,21 +84,21 @@ describe("GET /commons/songs/:id/page", () => {
   it("returns song, history, family and explained similar songs — no ratings", async () => {
     const { controller, repos } = songController(signedIn);
     const page = (await controller.page(req({ params: { id: "song0000001" }, query: {} }), res)) as SongPageOut;
-    expect(Object.keys(page)).toEqual(["song", "history", "family", "similar"]);
-    expect(page).not.toHaveProperty("rating");
-    expect(page.history).toEqual([{ submissionId: "sub00000001", note: "Imported", filesChanged: [], fieldsChanged: [] }]);
-    expect(page.family.map((f) => f.id)).toEqual(["song0000002", "song0000003"]);
-    expect(page.family[0]).toMatchObject({ sundayReady: false, hasScore: false, fileUrls: {} });
-    expect(page.similar.map((s) => [s.id, s.reason])).toEqual([["song0000004", "Same meter (CM), scripture from Eph and theme Grace."]]);
-    expect(page.similar[0]).toMatchObject({ hasTiming: true, fileUrls: { timing: "http://c/song0000004/timing.json" } });
-    expect(repos.song.loadPublishedSummaries).toHaveBeenCalledWith({ language: "English" });
-    expect(repos.assetFile.loadLiveMany).toHaveBeenCalledTimes(2); // family + similar: one files query per list, never per song
+    assert.deepEqual(Object.keys(page), ["song", "history", "family", "similar"]);
+    assert.ok(!("rating" in page));
+    assert.deepEqual(page.history, [{ submissionId: "sub00000001", note: "Imported", filesChanged: [], fieldsChanged: [] }]);
+    assert.deepEqual(page.family.map((f) => f.id), ["song0000002", "song0000003"]);
+    assertObjectContains(page.family[0], { sundayReady: false, hasScore: false, fileUrls: {} });
+    assert.deepEqual(page.similar.map((s) => [s.id, s.reason]), [["song0000004", "Same meter (CM), scripture from Eph and theme Grace."]]);
+    assertObjectContains(page.similar[0], { hasTiming: true, fileUrls: { timing: "http://c/song0000004/timing.json" } });
+    assertCalledWith(repos.song.loadPublishedSummaries, { language: "English" });
+    assert.equal(repos.assetFile.loadLiveMany.mock.callCount(), 2); // family + similar: one files query per list, never per song
   });
 
   it("carries the full detail: has* from the files, rights matrix, served attribution, contributors, no reviewer fields", async () => {
     const { controller } = songController(signedIn);
     const { song } = (await controller.page(req({ params: { id: "song0000001" }, query: {} }), res)) as SongPageOut;
-    expect(song).toMatchObject({
+    assertObjectContains(song, {
       id: "song0000001",
       rank: 50,
       confidence: "score",
@@ -109,14 +121,14 @@ describe("GET /commons/songs/:id/page", () => {
       contributors: [{ name: "Ada", what: "correction", submissionId: "sub00000009" }],
       fileUrls: { score: "http://c/song0000001/score.musicxml", slides: "http://c/song0000001/slides.json", attribution: "http://c/song0000001/attribution.txt", chart: "http://c/song0000001/lyrics.chordpro" }
     });
-    expect(song.rights).toEqual({ text: { license: "PD" }, translation: null, tune: null, arrangement: null, recording: null, artwork: null });
-    expect(song.rightsMatrix.project).toEqual({ allowed: true, conditions: [] });
-    for (const k of ["qualityScore", "qualityDetail", "proAnswer", "submittedBy", "portraitKey"]) expect(song).not.toHaveProperty(k);
+    assert.deepEqual(song.rights, { text: { license: "PD" }, translation: null, tune: null, arrangement: null, recording: null, artwork: null });
+    assert.deepEqual(song.rightsMatrix.project, { allowed: true, conditions: [] });
+    for (const k of ["qualityScore", "qualityDetail", "proAnswer", "submittedBy", "portraitKey"]) assert.ok(!(k in song));
   });
 
   it("404s an unknown song", async () => {
     const { controller } = songController(anon);
-    expect(await controller.page(req({ params: { id: "nope" }, query: {} }), res)).toEqual({ obj: {}, status: 404 });
+    assert.deepEqual(await controller.page(req({ params: { id: "nope" }, query: {} }), res), { obj: {}, status: 404 });
   });
 });
 
@@ -124,11 +136,11 @@ describe("GET /commons/songs query params", () => {
   it("forwards sundayReady, confidence, language and q to the repo, trimmed and bounded", async () => {
     const { controller, repos } = songController(anon);
     await controller.getAll(req({ query: { sundayReady: "true", confidence: "chart-only", language: "Spanish", q: "  grace  " } }), res);
-    expect(repos.song.loadPublishedSummaries).toHaveBeenCalledWith({ sundayReady: true, confidence: "chart-only", language: "Spanish", q: "grace" });
+    assertCalledWith(repos.song.loadPublishedSummaries, { sundayReady: true, confidence: "chart-only", language: "Spanish", q: "grace" });
     await controller.getAll(req({ query: { q: "x".repeat(300) } }), res);
-    expect(repos.song.loadPublishedSummaries).toHaveBeenLastCalledWith({ sundayReady: false, confidence: undefined, language: undefined, q: "x".repeat(100) });
+    assertLastCalledWith(repos.song.loadPublishedSummaries, { sundayReady: false, confidence: undefined, language: undefined, q: "x".repeat(100) });
     await controller.getAll(req({}), res);
-    expect(repos.song.loadPublishedSummaries).toHaveBeenLastCalledWith({ sundayReady: false, confidence: undefined, language: undefined, q: undefined });
+    assertLastCalledWith(repos.song.loadPublishedSummaries, { sundayReady: false, confidence: undefined, language: undefined, q: undefined });
   });
 
   it("every list row carries the library fields and not the package files", async () => {
@@ -137,14 +149,14 @@ describe("GET /commons/songs query params", () => {
     const keys = [
       "confidence", "sundayReady", "hymnalCount", "hasChords", "hasScore", "hasSlides", "hasAccompaniment", "rank", "saveCount", "downloadCount"
     ];
-    for (const r of rows) for (const k of keys) expect(r).toHaveProperty(k);
-    expect(rows[0].hasScore).toBe(true);
-    expect(rows[0]).not.toHaveProperty("fileUrls");
-    expect(rows[0]).not.toHaveProperty("hasCover");
-    expect(rows[0]).not.toHaveProperty("writerBio");
-    expect(rows[0]).not.toHaveProperty("recommendedKey");
-    expect(rows[0]).not.toHaveProperty("singTimeSeconds");
-    expect(rows[0]).not.toHaveProperty("rights");
-    expect(rows[0]).not.toHaveProperty("rightsMatrix");
+    for (const r of rows) for (const k of keys) assert.ok(k in r);
+    assert.equal(rows[0].hasScore, true);
+    assert.ok(!("fileUrls" in rows[0]));
+    assert.ok(!("hasCover" in rows[0]));
+    assert.ok(!("writerBio" in rows[0]));
+    assert.ok(!("recommendedKey" in rows[0]));
+    assert.ok(!("singTimeSeconds" in rows[0]));
+    assert.ok(!("rights" in rows[0]));
+    assert.ok(!("rightsMatrix" in rows[0]));
   });
 });

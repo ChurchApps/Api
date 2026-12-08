@@ -1,10 +1,14 @@
 import "reflect-metadata";
-jest.mock("../controllers/CommonsBaseController", () => ({ CommonsBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } }));
-jest.mock("../helpers/index", () => ({ ContentLibraryHelper: { publicUrl: (key: string) => `http://cdn/${key}` } }));
-
+import assert from "node:assert/strict";
+import { describe, it, mock } from "node:test";
+import { assertCalledWith, assertObjectContains } from "../../../__tests__/assertHelpers.js";
 import type express from "express";
-import { CommonsAuthorController } from "../controllers/CommonsAuthorController.js";
 import type { Author, AuthorLink } from "../models/index.js";
+
+mock.module("../controllers/CommonsBaseController.js", { exports: { CommonsBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } } });
+mock.module("../helpers/index.js", { exports: { ContentLibraryHelper: { publicUrl: (key: string) => `http://cdn/${key}` } } });
+
+const { CommonsAuthorController } = await import("../controllers/CommonsAuthorController.js");
 
 type JsonOut = { obj: { errors: string[] }; status: number };
 type Profile = { links: AuthorLink[]; supportLinks: AuthorLink[] };
@@ -16,11 +20,11 @@ const ADA: Author = { id: "author00001", name: "Ada Crosby", bio: "Hymn writer",
 function authorController(author: Author | null = ADA) {
   const repos = {
     author: {
-      loadById: jest.fn(async () => author),
-      loadByUserId: jest.fn(async () => author),
-      update: jest.fn(async () => {})
+      loadById: mock.fn(async () => author),
+      loadByUserId: mock.fn(async () => author),
+      update: mock.fn(async () => {})
     },
-    song: { loadPublishedByAuthor: jest.fn(async () => [{ id: "asset000001", title: "Blessed Assurance", year: 1873, language: "English", license: "PD" }]) }
+    song: { loadPublishedByAuthor: mock.fn(async () => [{ id: "asset000001", title: "Blessed Assurance", year: 1873, language: "English", license: "PD" }]) }
   };
   const controller = new CommonsAuthorController();
   Object.assign(controller, {
@@ -35,7 +39,7 @@ function authorController(author: Author | null = ADA) {
 describe("CommonsAuthorController", () => {
   it("returns published songs for an author, a public portrait URL and parsed links", async () => {
     const { controller } = authorController();
-    expect(await controller.get(req({ params: { id: "author00001" } }), res)).toEqual({
+    assert.deepEqual(await controller.get(req({ params: { id: "author00001" } }), res), {
       id: "author00001",
       name: "Ada Crosby",
       bio: "Hymn writer",
@@ -48,14 +52,14 @@ describe("CommonsAuthorController", () => {
 
   it("404s when the author is missing", async () => {
     const { controller } = authorController(null);
-    expect(await controller.get(req({ params: { id: "missing0001" } }), res)).toEqual({ obj: {}, status: 404 });
+    assert.deepEqual(await controller.get(req({ params: { id: "missing0001" } }), res), { obj: {}, status: 404 });
   });
 
   it("returns an empty links list when the stored JSON is unusable", async () => {
     const { controller } = authorController({ ...ADA, links: "not json" });
     const profile = (await controller.get(req({ params: { id: "author00001" } }), res)) as Profile;
-    expect(profile.links).toEqual([]);
-    expect(profile.supportLinks).toEqual([]);
+    assert.deepEqual(profile.links, []);
+    assert.deepEqual(profile.supportLinks, []);
   });
 
   it("splits support links out of the stored JSON", async () => {
@@ -66,7 +70,7 @@ describe("CommonsAuthorController", () => {
         { label: "Bandcamp", url: "https://ada.bandcamp.com", support: true }
       ])
     });
-    expect(await controller.get(req({ params: { id: "author00001" } }), res)).toMatchObject({
+    assertObjectContains(await controller.get(req({ params: { id: "author00001" } }), res), {
       links: [{ label: "Site", url: "https://ada.example" }],
       supportLinks: [{ label: "Bandcamp", url: "https://ada.bandcamp.com" }]
     });
@@ -74,7 +78,7 @@ describe("CommonsAuthorController", () => {
 
   it("mine returns the caller's own profile", async () => {
     const { controller, repos } = authorController();
-    expect(await controller.mine(req({}), res)).toEqual({
+    assert.deepEqual(await controller.mine(req({}), res), {
       id: "author00001",
       name: "Ada Crosby",
       bio: "Hymn writer",
@@ -82,53 +86,53 @@ describe("CommonsAuthorController", () => {
       links: [{ label: "Site", url: "https://ada.example" }],
       supportLinks: []
     });
-    expect(repos.author.loadByUserId).toHaveBeenCalledWith("user0000001");
+    assertCalledWith(repos.author.loadByUserId, "user0000001");
   });
 
   it("mine is empty when the caller owns no author row", async () => {
     const { controller } = authorController(null);
-    expect(await controller.mine(req({}), res)).toEqual({});
+    assert.deepEqual(await controller.mine(req({}), res), {});
   });
 
   it("saves the bio and cleaned links", async () => {
     const { controller, repos } = authorController();
     const body = { bio: "  Writes hymns.  ", links: [{ label: "Site", url: "https://ada.example" }, { label: "", url: "  " }] };
     const result = await controller.saveMine(req({ body }), res);
-    expect(repos.author.update).toHaveBeenCalledWith("author00001", { bio: "Writes hymns.", links: JSON.stringify([{ label: "Site", url: "https://ada.example" }]) });
-    expect(result).toMatchObject({ bio: "Writes hymns.", links: [{ label: "Site", url: "https://ada.example" }] });
+    assertCalledWith(repos.author.update, "author00001", { bio: "Writes hymns.", links: JSON.stringify([{ label: "Site", url: "https://ada.example" }]) });
+    assertObjectContains(result, { bio: "Writes hymns.", links: [{ label: "Site", url: "https://ada.example" }] });
   });
 
   it("clears the bio and links when both are empty", async () => {
     const { controller, repos } = authorController();
     await controller.saveMine(req({ body: { bio: "", links: [] } }), res);
-    expect(repos.author.update).toHaveBeenCalledWith("author00001", { bio: null, links: null });
+    assertCalledWith(repos.author.update, "author00001", { bio: null, links: null });
   });
 
   it("rejects a caller who owns no author row", async () => {
     const { controller, repos } = authorController(null);
-    expect(await controller.saveMine(req({ body: { bio: "hi" } }), res)).toMatchObject({ status: 404 });
-    expect(repos.author.update).not.toHaveBeenCalled();
+    assertObjectContains(await controller.saveMine(req({ body: { bio: "hi" } }), res), { status: 404 });
+    assert.equal(repos.author.update.mock.callCount(), 0);
   });
 
   it("rejects a bio over 2000 characters", async () => {
     const { controller, repos } = authorController();
-    expect(await controller.saveMine(req({ body: { bio: "x".repeat(2001) } }), res)).toMatchObject({ status: 400 });
-    expect(repos.author.update).not.toHaveBeenCalled();
+    assertObjectContains(await controller.saveMine(req({ body: { bio: "x".repeat(2001) } }), res), { status: 400 });
+    assert.equal(repos.author.update.mock.callCount(), 0);
   });
 
   it("rejects more than five links", async () => {
     const { controller, repos } = authorController();
     const links = Array.from({ length: 6 }, (_, i) => ({ label: `L${i}`, url: `https://a${i}.example` }));
-    expect(await controller.saveMine(req({ body: { links } }), res)).toMatchObject({ status: 400 });
-    expect(repos.author.update).not.toHaveBeenCalled();
+    assertObjectContains(await controller.saveMine(req({ body: { links } }), res), { status: 400 });
+    assert.equal(repos.author.update.mock.callCount(), 0);
   });
 
   it("rejects a link that is not http or https", async () => {
     const { controller, repos } = authorController();
     const result = (await controller.saveMine(req({ body: { links: [{ label: "x", url: "javascript:alert(1)" }] } }), res)) as JsonOut;
-    expect(result.status).toBe(400);
-    expect(result.obj.errors[0]).toContain("javascript:alert(1)");
-    expect(repos.author.update).not.toHaveBeenCalled();
+    assert.equal(result.status, 400);
+    assert.ok(result.obj.errors[0].includes("javascript:alert(1)"));
+    assert.equal(repos.author.update.mock.callCount(), 0);
   });
 
   it("saves support links beside site links", async () => {
@@ -139,14 +143,14 @@ describe("CommonsAuthorController", () => {
       supportLinks: [{ label: "Bandcamp", url: "https://ada.bandcamp.com" }]
     };
     const result = await controller.saveMine(req({ body }), res);
-    expect(repos.author.update).toHaveBeenCalledWith("author00001", {
+    assertCalledWith(repos.author.update, "author00001", {
       bio: "Writes hymns.",
       links: JSON.stringify([
         { label: "Site", url: "https://ada.example" },
         { label: "Bandcamp", url: "https://ada.bandcamp.com", support: true }
       ])
     });
-    expect(result).toMatchObject({
+    assertObjectContains(result, {
       links: [{ label: "Site", url: "https://ada.example" }],
       supportLinks: [{ label: "Bandcamp", url: "https://ada.bandcamp.com" }]
     });
@@ -161,7 +165,7 @@ describe("CommonsAuthorController", () => {
       ])
     });
     await controller.saveMine(req({ body: { bio: "Hi", links: [{ label: "Site", url: "https://ada.example" }] } }), res);
-    expect(repos.author.update).toHaveBeenCalledWith("author00001", {
+    assertCalledWith(repos.author.update, "author00001", {
       bio: "Hi",
       links: JSON.stringify([
         { label: "Site", url: "https://ada.example" },
@@ -176,21 +180,21 @@ describe("CommonsAuthorController", () => {
       links: JSON.stringify([{ label: "Bandcamp", url: "https://ada.bandcamp.com", support: true }])
     });
     await controller.saveMine(req({ body: { bio: "Hi", links: [], supportLinks: [] } }), res);
-    expect(repos.author.update).toHaveBeenCalledWith("author00001", { bio: "Hi", links: null });
+    assertCalledWith(repos.author.update, "author00001", { bio: "Hi", links: null });
   });
 
   it("rejects more than five support links", async () => {
     const { controller, repos } = authorController();
     const supportLinks = Array.from({ length: 6 }, (_, i) => ({ label: `S${i}`, url: `https://s${i}.example` }));
-    expect(await controller.saveMine(req({ body: { supportLinks } }), res)).toMatchObject({ status: 400 });
-    expect(repos.author.update).not.toHaveBeenCalled();
+    assertObjectContains(await controller.saveMine(req({ body: { supportLinks } }), res), { status: 400 });
+    assert.equal(repos.author.update.mock.callCount(), 0);
   });
 
   it("rejects a support link that is not http or https", async () => {
     const { controller, repos } = authorController();
     const result = (await controller.saveMine(req({ body: { supportLinks: [{ label: "x", url: "javascript:alert(1)" }] } }), res)) as JsonOut;
-    expect(result.status).toBe(400);
-    expect(result.obj.errors[0]).toContain("javascript:alert(1)");
-    expect(repos.author.update).not.toHaveBeenCalled();
+    assert.equal(result.status, 400);
+    assert.ok(result.obj.errors[0].includes("javascript:alert(1)"));
+    assert.equal(repos.author.update.mock.callCount(), 0);
   });
 });
