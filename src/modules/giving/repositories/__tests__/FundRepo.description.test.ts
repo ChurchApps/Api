@@ -1,40 +1,43 @@
 import "reflect-metadata";
-jest.mock("../../db/index", () => ({ getDb: jest.fn() }));
-jest.mock("@churchapps/apihelper", () => ({ __esModule: true, UniqueIdHelper: { shortId: () => "fund_generated" } }));
+import assert from "node:assert/strict";
+import { afterEach, describe, it, mock } from "node:test";
+import { assertCalledWithMatching } from "../../../../__tests__/assertHelpers.js";
 
-import { getDb } from "../../db/index";
-import { FundRepo, FUND_DESCRIPTION_MAX, cleanFundDescription } from "../FundRepo";
+const mockedGetDb = mock.fn<() => unknown>();
+mock.module("../../db/index.js", { exports: { getDb: mockedGetDb } });
+mock.module("@churchapps/apihelper", { exports: { UniqueIdHelper: { shortId: () => "fund_generated" } } });
 
-const mockedGetDb = getDb as jest.Mock;
+const { FundRepo, FUND_DESCRIPTION_MAX, cleanFundDescription } = await import("../FundRepo.js");
+
 type WhereChain = { where: () => WhereChain; execute: () => Promise<void> };
 
 describe("FundRepo description", () => {
-  afterEach(() => jest.restoreAllMocks());
+  afterEach(() => mock.restoreAll());
 
   it("saves a trimmed description on create", async () => {
-    const values = jest.fn().mockReturnValue({ execute: () => Promise.resolve() });
-    mockedGetDb.mockReturnValue({ insertInto: () => ({ values }) });
+    const values = mock.fn((_v: Record<string, unknown>) => ({ execute: () => Promise.resolve() }));
+    mockedGetDb.mock.mockImplementation(() => ({ insertInto: () => ({ values }) }));
 
     const result = await new FundRepo().save({ churchId: "C1", name: "Missions", description: "  Supports our partners overseas.  " });
 
-    expect(values).toHaveBeenCalledWith(expect.objectContaining({ description: "Supports our partners overseas." }));
-    expect(result.description).toBe("Supports our partners overseas.");
+    assertCalledWithMatching(values, { description: "Supports our partners overseas." });
+    assert.equal(result.description, "Supports our partners overseas.");
   });
 
   it("caps the description at the column size on update", async () => {
     const whereChain: WhereChain = { where: () => whereChain, execute: () => Promise.resolve() };
-    const set = jest.fn().mockReturnValue(whereChain);
-    mockedGetDb.mockReturnValue({ updateTable: () => ({ set }) });
+    const set = mock.fn((_v: { description: string }) => whereChain);
+    mockedGetDb.mock.mockImplementation(() => ({ updateTable: () => ({ set }) }));
 
     await new FundRepo().save({ id: "fund_1", churchId: "C1", name: "Missions", description: "x".repeat(FUND_DESCRIPTION_MAX + 50) });
 
-    expect(set.mock.calls[0][0].description).toHaveLength(FUND_DESCRIPTION_MAX);
+    assert.equal(set.mock.calls[0].arguments[0].description.length, FUND_DESCRIPTION_MAX);
   });
 
   it("stores null when the description is blank or not text", () => {
-    expect(cleanFundDescription("   ")).toBeNull();
-    expect(cleanFundDescription(undefined)).toBeNull();
-    expect(cleanFundDescription(42)).toBeNull();
+    assert.equal(cleanFundDescription("   "), null);
+    assert.equal(cleanFundDescription(undefined), null);
+    assert.equal(cleanFundDescription(42), null);
   });
 
   it("returns the description from the public fund list", () => {
@@ -42,7 +45,7 @@ describe("FundRepo description", () => {
       { id: "f1", churchId: "C1", name: "Building", description: "New roof", visible: true },
       { id: "f2", churchId: "C1", name: "General", visible: true }
     ]);
-    expect(funds[0].description).toBe("New roof");
-    expect(funds[1].description).toBeNull();
+    assert.equal(funds[0].description, "New roof");
+    assert.equal(funds[1].description, null);
   });
 });

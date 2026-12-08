@@ -1,21 +1,26 @@
 import "reflect-metadata";
-import express from "express";
-const loadMulipleChurches = jest.fn();
-jest.mock("../../../../shared/infrastructure/index.js", () => ({ BaseController: class {} }));
-jest.mock("../../../../shared/infrastructure/RepoManager.js", () => ({ RepoManager: { getRepos: jest.fn(async () => ({ setting: { loadMulipleChurches } })) } }));
-jest.mock("../../../../shared/helpers/ExchangeRateHelper.js", () => ({ ExchangeRateHelper: { getRateTable: jest.fn() } }));
-jest.mock("../../../../shared/helpers/GatewayService.js", () => ({ GatewayService: { createProduct: jest.fn(async (): Promise<null> => null), deleteWebhooks: jest.fn(), createWebhook: jest.fn() } }));
-jest.mock("@churchapps/apihelper", () => ({ EncryptionHelper: { encrypt: (v: string) => "enc:" + v } }));
-jest.mock("../../../../shared/helpers/Permissions.js", () => ({ Permissions: { settings: { edit: "settingsEdit" } } }));
-jest.mock("../../repositories/index.js", () => ({}));
-jest.mock("../../models/index.js", () => ({}));
+import assert from "node:assert/strict";
+import { beforeEach, describe, it, mock } from "node:test";
+import type express from "express";
+import type { Gateway } from "../../models/index.js";
+import { assertCalledWith } from "../../../../__tests__/assertHelpers.js";
 
-import { GatewayController } from "../GatewayController.js";
-import { Gateway } from "../../models/index.js";
+let loadMulipleChurches = mock.fn<(...args: unknown[]) => Promise<unknown>>();
+mock.module("../../../../shared/infrastructure/index.js", { exports: { BaseController: class {} } });
+// The getter reads the current mock, which beforeEach recreates (jest's mockReset).
+mock.module("../../../../shared/infrastructure/RepoManager.js", { exports: { RepoManager: { getRepos: mock.fn(async () => ({ setting: { loadMulipleChurches: (...args: unknown[]) => loadMulipleChurches(...args) } })) } } });
+mock.module("../../../../shared/helpers/ExchangeRateHelper.js", { exports: { ExchangeRateHelper: { getRateTable: mock.fn() } } });
+mock.module("../../../../shared/helpers/GatewayService.js", { exports: { GatewayService: { createProduct: mock.fn(async (): Promise<null> => null), deleteWebhooks: mock.fn(), createWebhook: mock.fn() } } });
+mock.module("@churchapps/apihelper", { exports: { EncryptionHelper: { encrypt: (v: string) => "enc:" + v } } });
+mock.module("../../../../shared/helpers/Permissions.js", { exports: { Permissions: { settings: { edit: "settingsEdit" } } } });
+mock.module("../../repositories/index.js", { exports: {} });
+mock.module("../../models/index.js", { exports: {} });
+
+const { GatewayController } = await import("../GatewayController.js");
 
 const makeController = () => {
   const controller = new GatewayController();
-  const save = jest.fn(async (g: Gateway) => g);
+  const save = mock.fn(async (g: Gateway) => g);
   const au = { churchId: "CHU1", checkAccess: () => true };
   Object.assign(controller, {
     repos: { gateway: { save, convertAllToModel: (_c: string, rows: Gateway[]) => rows } },
@@ -29,34 +34,34 @@ const makeController = () => {
 const saveGateway = async (gateway: Gateway) => {
   const { controller, save } = makeController();
   await controller.save({ body: [gateway], hostname: "localhost" } as express.Request, {} as express.Response);
-  return save.mock.calls[0][0];
+  return save.mock.calls[0].arguments[0];
 };
 
 describe("GatewayController.save currency", () => {
-  beforeEach(() => loadMulipleChurches.mockReset());
+  beforeEach(() => { loadMulipleChurches = mock.fn(); });
 
   it("inherits the church currency setting when the gateway has none", async () => {
-    loadMulipleChurches.mockResolvedValue([{ keyName: "currency", value: "kes" }]);
+    loadMulipleChurches.mock.mockImplementation(async () => [{ keyName: "currency", value: "kes" }]);
     const saved = await saveGateway({ provider: "stripe" });
-    expect(saved.currency).toBe("kes");
-    expect(loadMulipleChurches).toHaveBeenCalledWith(["currency"], ["CHU1"]);
+    assert.equal(saved.currency, "kes");
+    assertCalledWith(loadMulipleChurches, ["currency"], ["CHU1"]);
   });
 
   it("keeps an explicit gateway currency", async () => {
-    loadMulipleChurches.mockResolvedValue([{ keyName: "currency", value: "kes" }]);
+    loadMulipleChurches.mock.mockImplementation(async () => [{ keyName: "currency", value: "kes" }]);
     const saved = await saveGateway({ provider: "stripe", currency: "eur" });
-    expect(saved.currency).toBe("eur");
+    assert.equal(saved.currency, "eur");
   });
 
   it("falls back to USD with no church setting", async () => {
-    loadMulipleChurches.mockResolvedValue([]);
+    loadMulipleChurches.mock.mockImplementation(async () => []);
     const saved = await saveGateway({ provider: "stripe" });
-    expect(saved.currency).toBe("USD");
+    assert.equal(saved.currency, "USD");
   });
 
   it("falls back to USD when the settings lookup fails", async () => {
-    loadMulipleChurches.mockRejectedValue(new Error("db down"));
+    loadMulipleChurches.mock.mockImplementation(async () => { throw new Error("db down"); });
     const saved = await saveGateway({ provider: "stripe", currency: "" });
-    expect(saved.currency).toBe("USD");
+    assert.equal(saved.currency, "USD");
   });
 });

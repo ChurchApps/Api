@@ -1,76 +1,82 @@
 import "reflect-metadata";
-jest.mock("../../db/index", () => ({ getDb: jest.fn() }));
-
-import { CustomerRepo } from "../CustomerRepo";
+import assert from "node:assert/strict";
+import { afterEach, describe, it, mock } from "node:test";
 import type { Customer } from "../../models/index.js";
+import { assertCalledWith, assertCalledWithMatching } from "../../../../__tests__/assertHelpers.js";
+
+mock.module("../../db/index.js", { exports: { getDb: mock.fn() } });
+
+const { CustomerRepo } = await import("../CustomerRepo.js");
 
 // Regression: save() must scope customer lookup by provider to prevent data loss.
 describe("CustomerRepo.save (provider-scoped customer keying)", () => {
   const makeRepo = () => {
     const repo = new CustomerRepo();
     // create and update are private, so they are swapped through bracket access.
-    repo["create"] = jest.fn(async (m: Customer) => m);
-    repo["update"] = jest.fn(async (m: Customer) => m);
-    jest.spyOn(repo, "delete").mockResolvedValue(undefined);
-    jest.spyOn(repo, "loadByPersonId").mockResolvedValue(null);
-    return repo;
+    const create = mock.fn(async (m: Customer) => m);
+    const update = mock.fn(async (m: Customer) => m);
+    repo["create"] = create;
+    repo["update"] = update;
+    const del = mock.method(repo, "delete", async () => undefined);
+    const byPerson = mock.method(repo, "loadByPersonId", async () => null);
+    return { repo, create, update, del, byPerson };
   };
 
-  afterEach(() => jest.restoreAllMocks());
+  afterEach(() => mock.restoreAll());
 
   it("looks up the existing customer by person AND provider, never by person alone", async () => {
-    const repo = makeRepo();
-    const scoped = jest.spyOn(repo, "loadByPersonAndProvider").mockResolvedValue(null);
+    const { repo, byPerson } = makeRepo();
+    const scoped = mock.method(repo, "loadByPersonAndProvider", async () => null);
     await repo.save({ id: "ab_123", churchId: "C1", personId: "P1", provider: "kingdomfunding" });
-    expect(scoped).toHaveBeenCalledWith("C1", "P1", "kingdomfunding");
-    expect(repo.loadByPersonId).not.toHaveBeenCalled();
+    assertCalledWith(scoped, "C1", "P1", "kingdomfunding");
+    assert.equal(byPerson.mock.callCount(), 0);
   });
 
   it("creates a new row for a second provider instead of clobbering the first provider's customer", async () => {
-    const repo = makeRepo();
+    const { repo, create, del } = makeRepo();
     // KingdomFunding customer doesn't exist (Stripe customer is a different provider).
-    jest.spyOn(repo, "loadByPersonAndProvider").mockResolvedValue(null);
+    mock.method(repo, "loadByPersonAndProvider", async () => null);
     await repo.save({ id: "ab_123", churchId: "C1", personId: "P1", provider: "kingdomfunding" });
-    expect(repo["create"]).toHaveBeenCalledTimes(1);
-    expect(repo.delete).not.toHaveBeenCalled();
+    assert.equal(create.mock.callCount(), 1);
+    assert.equal(del.mock.callCount(), 0);
   });
 
   it("updates in place when the same provider's customer id already exists", async () => {
-    const repo = makeRepo();
-    jest.spyOn(repo, "loadByPersonAndProvider").mockResolvedValue({ id: "cus_s", churchId: "C1", personId: "P1", provider: "stripe" });
+    const { repo, update, del } = makeRepo();
+    mock.method(repo, "loadByPersonAndProvider", async () => ({ id: "cus_s", churchId: "C1", personId: "P1", provider: "stripe" }));
     await repo.save({ id: "cus_s", churchId: "C1", personId: "P1", provider: "stripe" });
-    expect(repo["update"]).toHaveBeenCalledTimes(1);
-    expect(repo.delete).not.toHaveBeenCalled();
+    assert.equal(update.mock.callCount(), 1);
+    assert.equal(del.mock.callCount(), 0);
   });
 
   it("replaces (delete + create) only when the provider matches but the external id changed", async () => {
-    const repo = makeRepo();
-    jest.spyOn(repo, "loadByPersonAndProvider").mockResolvedValue({ id: "old", churchId: "C1", personId: "P1", provider: "stripe" });
+    const { repo, create, del } = makeRepo();
+    mock.method(repo, "loadByPersonAndProvider", async () => ({ id: "old", churchId: "C1", personId: "P1", provider: "stripe" }));
     await repo.save({ id: "new", churchId: "C1", personId: "P1", provider: "stripe" });
-    expect(repo.delete).toHaveBeenCalledWith("C1", "old");
-    expect(repo["create"]).toHaveBeenCalledTimes(1);
+    assertCalledWith(del, "C1", "old");
+    assert.equal(create.mock.callCount(), 1);
   });
 
   it("defaults the provider to stripe when unset (legacy callers)", async () => {
-    const repo = makeRepo();
-    const scoped = jest.spyOn(repo, "loadByPersonAndProvider").mockResolvedValue(null);
+    const { repo } = makeRepo();
+    const scoped = mock.method(repo, "loadByPersonAndProvider", async () => null);
     await repo.save({ id: "cus_s", churchId: "C1", personId: "P1" });
-    expect(scoped).toHaveBeenCalledWith("C1", "P1", "stripe");
+    assertCalledWith(scoped, "C1", "P1", "stripe");
   });
 });
 
 describe("CustomerRepo guest customers", () => {
-  afterEach(() => jest.restoreAllMocks());
+  afterEach(() => mock.restoreAll());
 
   it("adds a guest customer beside the person's existing one instead of replacing it", async () => {
     const repo = new CustomerRepo();
-    const create = jest.fn(async (m: Customer) => m);
+    const create = mock.fn(async (m: Customer) => m);
     repo["create"] = create;
-    const del = jest.spyOn(repo, "delete").mockResolvedValue(undefined);
-    jest.spyOn(repo, "load").mockResolvedValue(null);
+    const del = mock.method(repo, "delete", async () => undefined);
+    mock.method(repo, "load", async () => null);
     await repo.addGuest({ id: "cus_new", churchId: "C1", personId: "P1", provider: "stripe" });
-    expect(del).not.toHaveBeenCalled();
-    expect(create).toHaveBeenCalledWith(expect.objectContaining({ id: "cus_new", personId: "P1", metadata: { guest: true } }));
+    assert.equal(del.mock.callCount(), 0);
+    assertCalledWithMatching(create, { id: "cus_new", personId: "P1", metadata: { guest: true } });
   });
 
   it("prefers the person's own customer over guest-added ones", () => {
@@ -79,6 +85,6 @@ describe("CustomerRepo guest customers", () => {
       { id: "cus_guest", churchId: "C1", personId: "P1", provider: "stripe", metadata: "{\"guest\":true}" },
       { id: "cus_own", churchId: "C1", personId: "P1", provider: "stripe", metadata: null }
     ]);
-    expect(picked.id).toBe("cus_own");
+    assert.equal(picked.id, "cus_own");
   });
 });

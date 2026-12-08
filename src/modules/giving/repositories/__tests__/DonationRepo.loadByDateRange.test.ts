@@ -1,4 +1,6 @@
 import "reflect-metadata";
+import assert from "node:assert/strict";
+import { after, before, describe, it, mock } from "node:test";
 import fs from "fs";
 import path from "path";
 import { Kysely, MysqlDialect, sql } from "kysely";
@@ -8,23 +10,24 @@ import { createPool } from "mysql2";
 
 const db = buildDb();
 
-jest.mock("../../db/index", () => ({ getDb: () => db }));
-jest.mock("@churchapps/apihelper", () => ({
-  __esModule: true,
-  UniqueIdHelper: { shortId: () => "tst" },
-  DateHelper: { toMysqlDate: (d: Date) => d.toISOString() },
-  ArrayHelper: { getOne: () => null }
-}));
-jest.mock("../../../../shared/webhooks/index", () => ({ __esModule: true, WebhookDispatcher: { emit: jest.fn() } }));
+mock.module("../../db/index.js", { exports: { getDb: () => db } });
+mock.module("@churchapps/apihelper", {
+  exports: {
+    UniqueIdHelper: { shortId: () => "tst" },
+    DateHelper: { toMysqlDate: (d: Date) => d.toISOString() },
+    ArrayHelper: { getOne: () => null }
+  }
+});
+mock.module("../../../../shared/webhooks/index.js", { exports: { WebhookDispatcher: { emit: mock.fn() } } });
 
-import { DonationRepo } from "../DonationRepo";
+const { DonationRepo } = await import("../DonationRepo.js");
 
 const CHURCH_ID = "tstrange";
 const donation = (id: string, donationDate: string, status: string | null = "complete") =>
   ({ id, churchId: CHURCH_ID, donationDate, amount: 10, method: "Check", entryTime: donationDate + " 10:00:00", status }) as never;
 
 describe("DonationRepo.loadByDateRange", () => {
-  beforeAll(async () => {
+  before(async () => {
     await cleanup();
     await db.insertInto("donations" as never).values([
       donation("tstrgBefor", "2025-12-31"),
@@ -35,18 +38,18 @@ describe("DonationRepo.loadByDateRange", () => {
     ]).execute();
   });
 
-  afterAll(async () => {
+  after(async () => {
     await cleanup();
     await db.destroy();
   });
 
   it("returns complete gifts inside the range, both ends included, newest first", async () => {
     const rows = await new DonationRepo().loadByDateRange(CHURCH_ID, "2026-01-01", "2026-12-31");
-    expect(rows.map((r) => r.id)).toEqual(["tstrgLast", "tstrgFirst"]);
+    assert.deepEqual(rows.map((r) => r.id), ["tstrgLast", "tstrgFirst"]);
   });
 
   it("stays scoped to the church", async () => {
-    expect(await new DonationRepo().loadByDateRange("tstrangeother", "2026-01-01", "2026-12-31")).toHaveLength(0);
+    assert.equal((await new DonationRepo().loadByDateRange("tstrangeother", "2026-01-01", "2026-12-31")).length, 0);
   });
 });
 
@@ -72,7 +75,7 @@ function buildDb(): Kysely<never> {
 
 function givingConnectionString() {
   if (process.env.GIVING_CONNECTION_STRING) return process.env.GIVING_CONNECTION_STRING;
-  const envFile = path.resolve(__dirname, "../../../../../.env");
+  const envFile = path.resolve(import.meta.dirname, "../../../../../.env");
   const match = fs.readFileSync(envFile, "utf8").match(/^GIVING_CONNECTION_STRING=(.*)$/m);
   if (!match) throw new Error("GIVING_CONNECTION_STRING not found in Api/.env");
   return match[1].trim();
