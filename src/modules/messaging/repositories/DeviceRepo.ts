@@ -96,6 +96,21 @@ export class DeviceRepo {
       .where("id", "=", id).where("churchId", "=", churchId).execute();
   }
 
+  // Merge syncRequestedAt into each device's status JSON without touching lastActiveDate (so offline screens stay offline).
+  public async requestSync(churchId: string, ids: string[], requestedAt: string): Promise<number> {
+    if (!ids.length) return 0;
+    const rows = await this.loadByIds(churchId, ids);
+    await Promise.all(rows.map((row) => {
+      const prev = DeviceRepo.parseJson(row.status);
+      const next = prev && typeof prev === "object" && !Array.isArray(prev)
+        ? { ...(prev as Record<string, unknown>), syncRequestedAt: requestedAt }
+        : { syncRequestedAt: requestedAt };
+      return getDb().updateTable("devices").set({ status: JSON.stringify(next) })
+        .where("id", "=", row.id).where("churchId", "=", churchId).execute();
+    }));
+    return rows.length;
+  }
+
   public async loadByDeviceId(deviceId: string): Promise<Device | undefined> {
     return (await getDb().selectFrom("devices").selectAll()
       .where("deviceId", "=", deviceId).executeTakeFirst()) ?? null;

@@ -48,6 +48,19 @@ export class ScreenController extends DoingBaseController {
     });
   }
 
+  private static parseStatus(value: unknown): Record<string, unknown> {
+    if (!value) return {};
+    if (typeof value === "string") {
+      try {
+        const parsed = JSON.parse(value);
+        return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
+      } catch {
+        return {};
+      }
+    }
+    return typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+  }
+
   @httpPost("/status/:deviceId")
   public async status(@requestParam("deviceId") deviceId: string, req: express.Request<{}, {}, unknown>, res: express.Response): Promise<unknown> {
     return this.actionWrapperAnon(req, res, async () => {
@@ -55,8 +68,46 @@ export class ScreenController extends DoingBaseController {
       if (!device) return this.json({}, 401);
       const forwarded = (req.header("x-forwarded-for") || "").split(",")[0].trim();
       const ipAddress = forwarded || req.ip || undefined;
-      await getMessagingModuleGateway().saveDeviceStatus(device.churchId, device.id, req.body ?? null, ipAddress);
-      return {};
+      const prevStatus = ScreenController.parseStatus(device.status);
+      const syncRequestedAt = typeof prevStatus.syncRequestedAt === "string" ? prevStatus.syncRequestedAt : null;
+      const incoming = req.body && typeof req.body === "object" && !Array.isArray(req.body) ? (req.body as Record<string, unknown>) : null;
+      const statusToSave = incoming && syncRequestedAt ? { ...incoming, syncRequestedAt } : (req.body ?? null);
+      await getMessagingModuleGateway().saveDeviceStatus(device.churchId, device.id, statusToSave, ipAddress);
+      let configHash: string | null = null;
+      let hasProviderFolder = false;
+      if (device.contentType === SCREEN_CONTENT_TYPE && device.contentId) {
+        try {
+          const state = await ScreenManifestHelper.configState(this.repos, device.churchId, device.contentId, syncRequestedAt);
+          configHash = state.configHash;
+          hasProviderFolder = state.hasProviderFolder;
+        } catch (e) {
+          console.error("Screen status: configState failed", e);
+        }
+      }
+      return {
+        contentType: device.contentType || null,
+        contentId: device.contentId || null,
+        configHash,
+        hasProviderFolder
+      };
+    });
+  }
+
+  @httpPost("/sync")
+  public async sync(req: express.Request<{}, {}, { screenId?: string; screenGroupId?: string }>, res: express.Response): Promise<unknown> {
+    return this.actionWrapper(req, res, async (au) => {
+      if (!au.checkAccess(Permissions.plans.edit)) return this.json({}, 401);
+      const { screenId, screenGroupId } = req.body || {};
+      const devices: ScreenDevice[] = await getMessagingModuleGateway().loadDevicesByApp(au.churchId, "FreePlay");
+      const targets = devices.filter((d) => {
+        if (d.contentType !== SCREEN_CONTENT_TYPE) return false;
+        if (screenId) return d.id === screenId;
+        if (screenGroupId) return d.contentId === screenGroupId;
+        return true;
+      });
+      const requestedAt = new Date().toISOString();
+      const requested = await getMessagingModuleGateway().requestDeviceSync(au.churchId, targets.map((d) => d.id), requestedAt);
+      return { requested, syncRequestedAt: requestedAt };
     });
   }
 
