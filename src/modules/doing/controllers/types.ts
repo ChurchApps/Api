@@ -5,6 +5,7 @@ export interface ScreenDevice {
   churchId?: string;
   label?: string;
   deviceInfo?: string;
+  ipAddress?: string;
   registrationDate?: Date;
   lastActiveDate?: Date;
   contentType?: string;

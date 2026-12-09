@@ -6,6 +6,7 @@ import { Permissions } from "../../../shared/helpers/index.js";
 import { getMessagingModuleGateway } from "../../../shared/modules/index.js";
 import { ScreenGroup } from "../models/index.js";
 import { ScreenManifestHelper } from "../helpers/ScreenManifestHelper.js";
+import { ScreenScheduleHelper } from "../helpers/ScreenScheduleHelper.js";
 import { ScreenDevice } from "./types.js";
 
 const SCREEN_CONTENT_TYPE = "freeplayScreen";
@@ -29,7 +30,20 @@ export class ScreenController extends DoingBaseController {
       if (!device) return this.json({}, 401);
       if (device.contentType !== SCREEN_CONTENT_TYPE || !device.contentId) return this.json({ error: "Device is not a scheduled screen" }, 404);
       const manifest = await ScreenManifestHelper.buildCached(this.repos, device.id, device.churchId, device.contentId, true);
-      if (!manifest) return this.json({ error: "Screen group not found" }, 404);
+      if (!manifest) {
+        const now = new Date();
+        const timeZone = await ScreenManifestHelper.churchTimeZone(device.churchId);
+        return {
+          timeZone,
+          screenGroupName: "",
+          generatedAt: now.toISOString(),
+          rev: "empty",
+          validUntil: new Date(now.getTime() + ScreenScheduleHelper.WINDOW_DAYS * 24 * 60 * 60 * 1000).toISOString(),
+          fallbackTitle: null,
+          fallback: [],
+          occurrences: []
+        };
+      }
       return manifest;
     });
   }
@@ -39,7 +53,9 @@ export class ScreenController extends DoingBaseController {
     return this.actionWrapperAnon(req, res, async () => {
       const device = await this.loadDevice(deviceId, req);
       if (!device) return this.json({}, 401);
-      await getMessagingModuleGateway().saveDeviceStatus(device.churchId, device.id, req.body ?? null);
+      const forwarded = (req.header("x-forwarded-for") || "").split(",")[0].trim();
+      const ipAddress = forwarded || req.ip || undefined;
+      await getMessagingModuleGateway().saveDeviceStatus(device.churchId, device.id, req.body ?? null, ipAddress);
       return {};
     });
   }
@@ -66,6 +82,7 @@ export class ScreenController extends DoingBaseController {
           deviceId: d.deviceId,
           label: d.label,
           deviceInfo: d.deviceInfo,
+          ipAddress: d.ipAddress || null,
           registrationDate: d.registrationDate,
           lastActiveDate: d.lastActiveDate,
           contentType: d.contentType,

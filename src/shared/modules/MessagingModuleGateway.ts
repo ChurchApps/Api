@@ -24,7 +24,7 @@ export interface MessagingModuleGateway {
   loadDevicesByApp(churchId: string, appName: string): Promise<Device[]>;
   // Raw row including the device secret; callers must never return it to clients.
   loadDeviceByDeviceId(deviceId: string): Promise<Device | null>;
-  saveDeviceStatus(churchId: string, id: string, status: unknown): Promise<void>;
+  saveDeviceStatus(churchId: string, id: string, status: unknown, ipAddress?: string): Promise<void>;
   loadNotificationsByPerson(churchId: string, personId: string): Promise<Notification[]>;
   loadNotificationPreferencesByPerson(churchId: string, personId: string): Promise<NotificationPreference | undefined>;
   loadPrivateMessagesByPerson(churchId: string, personId: string): Promise<PrivateMessage[]>;
@@ -84,8 +84,8 @@ class MessagingModuleGatewayDb implements MessagingModuleGateway {
     return (await this.repos()).device.loadByDeviceId(deviceId);
   }
 
-  public async saveDeviceStatus(churchId: string, id: string, status: unknown) {
-    await (await this.repos()).device.saveStatus(churchId, id, status);
+  public async saveDeviceStatus(churchId: string, id: string, status: unknown, ipAddress?: string) {
+    await (await this.repos()).device.saveStatus(churchId, id, status, ipAddress);
   }
 
   public async loadNotificationsByPerson(churchId: string, personId: string) {
