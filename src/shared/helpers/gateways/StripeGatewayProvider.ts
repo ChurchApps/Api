@@ -488,6 +488,7 @@ export class StripeGatewayProvider implements IGatewayProvider {
   }
 
   async importReplayEvent(config: GatewayConfig, churchId: string, event: ReplayEvent, repos: GivingRepos): Promise<void> {
+    if (!event.raw) throw new Error("Stripe replay event has no event body");
     const eventData = event.raw.data.object;
     await StripeHelper.logEvent(churchId, event.raw, eventData, repos);
     await StripeHelper.logDonation(config.privateKey, churchId, eventData, repos);

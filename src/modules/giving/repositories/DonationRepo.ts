@@ -307,6 +307,11 @@ export class DonationRepo {
     await getDb().updateTable("donations").set({ status: status as DonationStatus }).where("churchId", "=", churchId).where("transactionId", "=", transactionId).execute();
   }
 
+  // A retried failed gift was paid by a new gateway transaction: the row moves to that id and turns complete.
+  public async completeRetry(churchId: string, id: string, transactionId: string): Promise<void> {
+    await getDb().updateTable("donations").set({ status: "complete", transactionId }).where("churchId", "=", churchId).where("id", "=", id).where("status", "=", "failed").execute();
+  }
+
   public convertToModel(_churchId: string, data: DonationRow) {
     return this.rowToModel(data);
   }

@@ -4,7 +4,7 @@ import { AbstractExperimentalGatewayProvider } from "./AbstractExperimentalGatew
 import {
   GatewayConfig, WebhookResult, ChargeResult, SubscriptionResult, ProviderCapabilities, WebhookEventClassification, GatewayPaymentRequest,
   GatewaySubscriptionUpdate, GatewayPerson, GatewayInterval, GivingRepos, GatewayObject, GatewayWebhookData, GatewayAttachOptions, GatewayAttachBody,
-  LocalMethodRecord, NormalizedPaymentMethod, NormalizedSubscription, FundAllocation
+  LocalMethodRecord, NormalizedPaymentMethod, NormalizedSubscription, FundAllocation, ReplayEvent, RetryDonation, GatewayDonationLogResult
 } from "./IGatewayProvider.js";
 import Axios from "axios";
 import { Environment } from "../Environment.js";
@@ -25,10 +25,26 @@ interface NmiTransaction {
   cc_type?: string;
   card_type?: string;
   created_at?: string;
+  // "cc" or "ck" (ACH).
+  transaction_type?: string;
+}
+
+// The latest action on a transaction (sale, settle, ...) as NMI's webhooks and Query API report it.
+interface NmiAction {
+  amount?: string;
+  action_type?: string;
+  date?: string;
+  success?: string;
+  // "recurring" for a scheduled subscription charge; "api", "virtual_terminal", ... otherwise.
+  source?: string;
+  response_text?: string;
 }
 
 interface NmiEventBody extends NmiTransaction {
   transaction?: NmiTransaction;
+  action?: NmiAction;
+  requested_amount?: string;
+  card?: { cc_number?: string; cc_type?: string };
 }
 
 interface NmiWebhookPayload {
@@ -66,6 +82,8 @@ interface KingdomFundingEventData extends GatewayWebhookData {
   funds?: FundAllocation[];
   subscriptionFunds?: FundAllocation[];
   fundId?: string;
+  // Decline text of a failed recurring charge; logEvent stores it as the message Failed Gifts shows.
+  failure_message?: string;
 }
 
 interface KingdomFundingSubscriptionData extends GatewayObject {
@@ -159,6 +177,8 @@ export class KingdomFundingGatewayProvider extends AbstractExperimentalGatewayPr
   classifyWebhookEvent(eventType: string): WebhookEventClassification {
     // "succeeded.charge" covers card + initial ACH; "status.settled" confirms ACH settlement.
     if (eventType === "succeeded.charge" || eventType === "status.settled") return { action: "donation", status: "complete" };
+    // A declined recurring charge (one-time checkout declines are dropped in verifyWebhookSignature).
+    if (eventType === "failed.charge") return { action: "donation", status: "failed" };
     return { action: "ignore" };
   }
 
@@ -613,38 +633,50 @@ export class KingdomFundingGatewayProvider extends AbstractExperimentalGatewayPr
     //   succeeded.charge  -> card/ACH token sale accepted (treated complete)
     //   status.settled    -> ACH settled (complete)
     //   status.originated -> ACH still in flight (pending; not yet processed)
+    //   failed.charge     -> a scheduled recurring sale was declined (one-time declines were shown to the donor at checkout)
     let canonicalType = nmiType;
     if (category === "transaction" && (action === "sale" || action === "auth") && result === "success") {
       canonicalType = "succeeded.charge";
+    } else if (category === "transaction" && action === "sale" && result === "failure" && eventBody.action?.source === "recurring") {
+      canonicalType = "failed.charge";
     } else if (category === "check") {
       if (result === "settled") canonicalType = "status.settled";
       else if (result === "pending" || result === "processing" || result === "originated") canonicalType = "status.originated";
       else canonicalType = `status.${result || action || "update"}`;
     }
 
-    const shouldProcess = canonicalType === "succeeded.charge" || canonicalType === "status.settled";
+    const shouldProcess = canonicalType === "succeeded.charge" || canonicalType === "status.settled" || canonicalType === "failed.charge";
 
     const txn = eventBody.transaction || eventBody;
     const transactionId = txn.transaction_id || txn.transactionid || eventBody.transaction_id || eventId;
-    const isCheck = category === "check" || !!txn.check_account;
-    const last4 = txn.cc_last_4 || txn.cc_number_masked?.slice(-4) || (txn.check_account ? String(txn.check_account).slice(-4) : "");
+    const isCheck = category === "check" || !!txn.check_account || eventBody.transaction_type === "ck";
+    const ccMasked = txn.cc_number_masked || eventBody.card?.cc_number;
+    const last4 = txn.cc_last_4 || ccMasked?.slice(-4) || (txn.check_account ? String(txn.check_account).slice(-4) : "");
+    const amount = txn.amount || eventBody.amount || eventBody.action?.amount || eventBody.requested_amount;
+
+    let customerVaultId = txn.customer_vault_id || eventBody.customer_vault_id;
+    // The documented failure webhook carries no vault id; without the donor a failed gift cannot be emailed or retried.
+    if (canonicalType === "failed.charge" && !customerVaultId && transactionId) {
+      customerVaultId = await this.lookupTransactionVaultId(config, String(transactionId));
+    }
 
     const eventData: KingdomFundingEventData = {
       ...eventBody,
       id: transactionId,
       reference_number: transactionId,
-      customer_vault_id: txn.customer_vault_id || eventBody.customer_vault_id,
-      auth_amount: txn.amount || eventBody.amount,
-      amount: txn.amount || eventBody.amount,
+      customer_vault_id: customerVaultId,
+      auth_amount: amount,
+      amount,
       last_4: last4,
-      card_type: txn.cc_type || txn.card_type,
+      card_type: txn.cc_type || txn.card_type || eventBody.card?.cc_type,
       paymentType: isCheck ? "bank" : "card",
       check_account: txn.check_account,
-      created_at: txn.created_at || payload.event_time,
+      created_at: txn.created_at || nmiTimestamp(eventBody.action?.date) || payload.event_time,
       eventType: canonicalType,
       eventCategory: category,
       providerEventId: eventId
     };
+    if (canonicalType === "failed.charge") eventData.failure_message = eventBody.action?.response_text || "Recurring payment declined";
     return {
       success: true,
       shouldProcess,
@@ -1253,6 +1285,12 @@ export class KingdomFundingGatewayProvider extends AbstractExperimentalGatewayPr
       eventLog.providerId = eventData?.providerEventId?.toString() || eventData?.id?.toString() || payload?.event_id?.toString()
         || eventData?.reference_number?.toString() || undefined;
       eventLog.message = JSON.stringify(event);
+      if (eventLog.eventType === "failed.charge") {
+        // Failed Gifts reads the newest failed event joined through customerId to the donor; show the decline text, not the payload.
+        eventLog.customerId = eventData.customer_vault_id || undefined;
+        eventLog.status = "failed";
+        eventLog.message = eventData.failure_message || "Recurring payment declined";
+      }
       await repos.eventLog.save(eventLog);
     } catch (err) {
       const dbErr = err as { errno?: number; code?: string };
@@ -1314,8 +1352,8 @@ export class KingdomFundingGatewayProvider extends AbstractExperimentalGatewayPr
     churchId: string,
     eventData: KingdomFundingEventData,
     repos: GivingRepos,
-    status: "pending" | "complete" = "complete"
-  ) {
+    status: "pending" | "complete" | "failed" = "complete"
+  ): Promise<GatewayDonationLogResult> {
     try {
       const amount = Number(eventData.auth_amount || eventData.amount || eventData.transaction?.amount || 0);
 
@@ -1338,6 +1376,12 @@ export class KingdomFundingGatewayProvider extends AbstractExperimentalGatewayPr
             if (existing?.personId) personId = existing.personId;
           }
         }
+      }
+
+      // A failed gift with no donor could not be emailed or retried; the event log keeps the record.
+      if (status === "failed" && !personId) {
+        console.warn(`KingdomFunding(NMI): declined recurring charge ${eventData.reference_number || eventData.id || ""} has no known donor; not recorded as a failed gift.`);
+        return [];
       }
 
       // Payment method type. Prefer the explicit paymentType ("bank") set by the charge
@@ -1395,6 +1439,83 @@ export class KingdomFundingGatewayProvider extends AbstractExperimentalGatewayPr
     } catch (err) {
       console.error("KingdomFunding(NMI) logDonation error:", err);
       throw err;
+    }
+  }
+
+  /**
+   * Sales the gateway took in a date range, for the Import Missing Gifts page. The Query API filters on
+   * last-modified, so a sale settled inside the range but made before it is dropped here by its own date.
+   */
+  async listReplayEvents(config: GatewayConfig, startDate: number, endDate: number): Promise<ReplayEvent[]> {
+    const pageSize = 100;
+    const events: ReplayEvent[] = [];
+    // Hard page cap so a misbehaving gateway can never spin this loop forever.
+    for (let page = 1; page <= 50; page++) {
+      const resp = await this.nmiQuery(config, {
+        action_type: "sale",
+        condition: "pendingsettlement,complete",
+        start_date: nmiQueryDate(startDate),
+        end_date: nmiQueryDate(endDate),
+        result_limit: String(pageSize),
+        page_number: String(page)
+      });
+      const txns = parseNmiTransactions(typeof resp.data === "string" ? resp.data : "");
+      for (const t of txns) {
+        const created = t.created_at ? new Date(t.created_at) : null;
+        if (!created || isNaN(created.getTime())) continue;
+        const seconds = created.getTime() / 1000;
+        if (seconds < startDate || seconds > endDate) continue;
+        events.push({
+          id: String(t.id),
+          type: "transaction.sale",
+          created,
+          amount: Number(t.amount) || 0,
+          customerId: t.customer_vault_id || "",
+          eventData: t
+        });
+      }
+      if (txns.length < pageSize) break;
+    }
+    return events;
+  }
+
+  // Record a listed sale: event log under the transaction id, then the gift (donor from the vault, funds from its subscription).
+  async importReplayEvent(config: GatewayConfig, churchId: string, event: ReplayEvent, repos: GivingRepos): Promise<void> {
+    const eventData: KingdomFundingEventData = { ...(event.eventData as KingdomFundingEventData), id: event.id, reference_number: event.id, eventType: "imported.charge" };
+    await this.logEvent(churchId, eventData, eventData, repos);
+    await this.logDonation(config, churchId, eventData, repos, "complete");
+  }
+
+  /**
+   * Charge the donor's saved vault once for a failed recurring gift. NMI does not retry a declined
+   * schedule itself (it waits for the next date), so this never races a gateway retry.
+   */
+  async retryFailedPayment(config: GatewayConfig, donation: RetryDonation, repos?: GivingRepos): Promise<{ success: boolean; error?: string; transactionId?: string }> {
+    const amount = Number(donation.amount) || 0;
+    if (!donation.personId) return { success: false, error: "This gift has no donor, so there is no saved payment method to charge" };
+    if (amount <= 0) return { success: false, error: "This gift has no amount to charge" };
+    if (!repos) return { success: false, error: "Retry needs the donor's saved payment method" };
+    const customer = await repos.customer.loadByPersonAndProvider(donation.churchId || config.churchId, donation.personId, this.name);
+    if (!customer?.id) return { success: false, error: "The donor has no saved Kingdom Funding payment method" };
+    try {
+      const resp = await this.nmiPost(config, { type: "sale", amount: this.formatAmount(amount), customer_vault_id: customer.id });
+      if (this.isApproved(resp)) return { success: true, transactionId: resp.transactionid };
+      return { success: false, error: this.errorText(resp) };
+    } catch (err) {
+      console.error("KingdomFunding(NMI) retryFailedPayment error:", (err as Error).message);
+      return { success: false, error: "Retry failed. Please try again." };
+    }
+  }
+
+  // The vault a transaction was charged to, from the Query API; undefined when it cannot be found.
+  private async lookupTransactionVaultId(config: GatewayConfig, transactionId: string): Promise<string | undefined> {
+    try {
+      const resp = await this.nmiQuery(config, { transaction_id: transactionId });
+      const txn = parseNmiTransactions(typeof resp.data === "string" ? resp.data : "")[0];
+      return txn?.customer_vault_id || undefined;
+    } catch (err) {
+      console.error("KingdomFunding(NMI) transaction lookup error:", (err as Error).message);
+      return undefined;
     }
   }
 
@@ -1472,4 +1593,40 @@ function parseNmiVaultMethods(xml: string, vaultId: string): NmiVaultMethod[] {
       expiry: tag(block, "cc_exp")
     }
   ];
+}
+
+// NMI dates are YYYYMMDDhhmmss in UTC; returns ISO or "" when not in that form.
+function nmiTimestamp(value?: string): string {
+  const m = (value || "").match(/^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})$/);
+  return m ? `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}.000Z` : "";
+}
+
+// Unix seconds as the Query API's UTC YYYYMMDDhhmmss.
+function nmiQueryDate(seconds: number): string {
+  return new Date(seconds * 1000).toISOString().replace(/\D/g, "").slice(0, 14);
+}
+
+// Transaction records from a Query API report, shaped for logDonation.
+function parseNmiTransactions(xml: string): KingdomFundingEventData[] {
+  return extractAll(xml, "transaction").map((block) => {
+    // A transaction lists one <action> per step (sale, settle, ...); the sale carries the amount and date.
+    const actions = extractAll(block, "action");
+    const sale = actions.find((a) => tag(a, "action_type") === "sale") || actions[0] || "";
+    const id = tag(block, "transaction_id");
+    const isCheck = tag(block, "transaction_type") === "ck" || !!tag(block, "check_account");
+    const masked = isCheck ? tag(block, "check_account") : tag(block, "cc_number");
+    return {
+      id,
+      reference_number: id,
+      amount: tag(sale, "amount"),
+      auth_amount: tag(sale, "amount"),
+      created_at: nmiTimestamp(tag(sale, "date")),
+      // Docs name the vault field on a transaction customerid; customer_vault_id is read first in case the account returns it.
+      customer_vault_id: tag(block, "customer_vault_id") || tag(block, "customerid") || undefined,
+      last_4: masked.slice(-4),
+      card_type: tag(block, "cc_type") || undefined,
+      paymentType: isCheck ? "bank" : "card",
+      check_account: isCheck ? masked : undefined
+    };
+  });
 }

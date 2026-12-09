@@ -266,11 +266,16 @@ export class DonateController extends GivingBaseController {
       const gateway = gateways.find((g) => GatewayService.supportsRetry(g));
       if (!gateway) return this.json({ error: "This gateway does not support retrying failed payments" }, 400);
 
-      const result = await GatewayService.retryFailedPayment(gateway, donation);
+      const result = await GatewayService.retryFailedPayment(gateway, donation, this.repos);
       if (!result.success) return this.json({ error: result.error || "Retry failed" }, 400);
 
-      // The gateway's invoice.paid webhook also promotes this row; updating here keeps the UI honest.
-      await this.repos.donation.updateStatus(au.churchId, donation.transactionId, "complete");
+      if (result.transactionId) {
+        // A new charge (Kingdom Funding): the row takes its id so the sale's webhook finds this gift instead of adding one.
+        await this.repos.donation.completeRetry(au.churchId, donation.id!, result.transactionId);
+      } else {
+        // The gateway's invoice.paid webhook also promotes this row; updating here keeps the UI honest.
+        await this.repos.donation.updateStatus(au.churchId, donation.transactionId, "complete");
+      }
       return { success: true };
     });
   }
@@ -319,10 +324,11 @@ export class DonateController extends GivingBaseController {
         return this.json({ error: "Invalid date format" }, 400);
       }
 
-      // The import page is a Stripe-history tool; the provider name is the feature's target, not a branch.
-      const gateway = await this.getGateway(au.churchId, "stripe", undefined);
+      // Whichever gateway can list its past transactions (Stripe, Kingdom Funding). Route name kept for B1Admin.
+      const gateways: Gateway[] = await this.repos.gateway.loadAll(au.churchId);
+      const gateway = gateways.find((g) => GatewayService.supportsReplayEvents(g));
       if (!gateway) {
-        return this.json({ error: "No Stripe gateway configured" }, 404);
+        return this.json({ error: "No gateway that supports importing missing gifts is configured" }, 404);
       }
 
       try {
@@ -356,7 +362,7 @@ export class DonateController extends GivingBaseController {
 
           // ACH settles days after the donation date, so the amount/date match below misses it; the transaction ids don't.
           const obj = event.raw?.data?.object || {};
-          const txnIds = [obj.id, obj.payment_intent, obj.invoice, obj.latest_charge].filter((v) => typeof v === "string" && v);
+          const txnIds = [event.id, obj.id, obj.payment_intent, obj.invoice, obj.latest_charge].filter((v) => typeof v === "string" && v);
           let txnMatch = null;
           for (const txnId of txnIds) {
             txnMatch = await this.repos.donation.loadByTransactionId(au.churchId, txnId);
@@ -399,8 +405,8 @@ export class DonateController extends GivingBaseController {
 
         return { dryRun, summary, results };
       } catch (err) {
-        console.error("Error replaying Stripe events:", err);
-        return this.json({ error: (err as GatewayError).message || "Failed to fetch Stripe events" }, 500);
+        console.error("Error replaying gateway events:", err);
+        return this.json({ error: (err as GatewayError).message || "Failed to fetch gateway transactions" }, 500);
       }
     });
   }
