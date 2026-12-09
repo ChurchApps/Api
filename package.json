@@ -57,7 +57,7 @@
     "@aws-sdk/client-ssm": "^3.862.0",
     "@aws-sdk/s3-request-presigner": "3.1057.0",
     "@churchapps/apihelper": "^1.2.0",
-    "@churchapps/content-providers": "^0.18.3",
+    "@churchapps/content-providers": "^0.18.4",
     "@churchapps/customizations": "^0.1.0",
     "@churchapps/helpers": "^2.18.2",
     "@churchapps/texting": "^0.6.0",
