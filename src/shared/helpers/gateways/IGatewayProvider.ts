@@ -34,6 +34,8 @@ export interface GatewayWebhookData extends GatewayObject {
   charge?: string;
   reference_number?: string;
   transaction?: { id?: string };
+  // The merchant order id a gateway echoes back; a Kingdom Funding retry sale sets it to the retried gift's id.
+  order_id?: string;
   cancellation_details?: { reason?: string | null };
 }
 

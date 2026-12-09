@@ -188,6 +188,15 @@ describe("KingdomFundingGatewayProvider failed recurring gifts", () => {
     assert.equal(result.shouldProcess, false);
   });
 
+  it("copies the order id of a successful sale onto eventData.order_id", async () => {
+    const raw = JSON.stringify({ event_id: "evt_ok_1", event_type: "transaction.sale.success", event_body: { transaction_id: "8001", order_id: "DON1", customer_vault_id: "vault-1", action: { amount: "25.00", action_type: "sale", source: "api" } } });
+    const result = await provider.verifyWebhookSignature(config, { "webhook-signature": sigHeader(raw) }, raw);
+    assert.equal(result.shouldProcess, true);
+    assert.equal(result.eventType, "succeeded.charge");
+    assert.equal(result.eventData.id, "8001");
+    assert.equal(result.eventData.order_id, "DON1");
+  });
+
   it("classifies failed.charge as a failed donation", () => {
     assert.deepEqual(provider.classifyWebhookEvent("failed.charge"), { action: "donation", status: "failed" });
   });
@@ -255,6 +264,7 @@ describe("KingdomFundingGatewayProvider.retryFailedPayment", () => {
     assert.equal(p.get("type"), "sale");
     assert.equal(p.get("customer_vault_id"), "vault-1");
     assert.equal(p.get("amount"), "25.00");
+    assert.equal(p.get("orderid"), "DON1");
   });
 
   it("returns the decline text when the card is declined again", async () => {

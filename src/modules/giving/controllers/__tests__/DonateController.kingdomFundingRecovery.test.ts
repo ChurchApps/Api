@@ -49,7 +49,17 @@ function makeController(donation: Donation | null, gateways: Gateway[] = [KF]) {
       load: mock.fn(async (_c: string, id: string) => rows.find((r) => r.id === id) || null),
       loadByTransactionId: mock.fn(async (_c: string, txn: string) => rows.find((r) => r.transactionId === txn) || null),
       updateStatus: mock.fn(async (_c: string, txn: string, status: Donation["status"]) => { rows.filter((r) => r.transactionId === txn).forEach((r) => { r.status = status; }); }),
-      completeRetry: mock.fn(async (_c: string, id: string, txn: string) => { rows.filter((r) => r.id === id).forEach((r) => { r.status = "complete"; r.transactionId = txn; }); }),
+      claimRetry: mock.fn(async (_c: string, id: string) => {
+        const row = rows.find((r) => r.id === id && r.status === "failed");
+        if (row) row.status = "pending";
+        return !!row;
+      }),
+      releaseRetry: mock.fn(async (_c: string, id: string) => { rows.filter((r) => r.id === id && r.status === "pending").forEach((r) => { r.status = "failed"; }); }),
+      completeRetry: mock.fn(async (_c: string, id: string, txn: string) => {
+        const hit = rows.filter((r) => r.id === id && (r.status === "failed" || r.status === "pending"));
+        hit.forEach((r) => { r.status = "complete"; r.transactionId = txn; });
+        return hit.length > 0;
+      }),
       findMatchingDonation: mock.fn(async (): Promise<null> => null)
     },
     gateway: { loadAll: mock.fn(async () => gateways) },
@@ -87,10 +97,75 @@ describe("DonateController retry for a Kingdom Funding failed gift", () => {
 
   it("keeps the old status update when the gateway returns no new transaction id (Stripe)", async () => {
     GatewayService.retryFailedPayment.mock.mockImplementation(async () => ({ success: true }));
-    const { controller, repos } = makeController(FAILED);
-    await retry(controller);
+    const { controller, repos, rows } = makeController(FAILED);
+    assert.deepEqual(await retry(controller), { success: true });
     assertCalledWith(repos.donation.updateStatus, "CHU1", "7001", "complete");
     assert.equal(repos.donation.completeRetry.mock.callCount(), 0);
+    assert.equal(rows[0].transactionId, "7001");
+    assert.equal(rows[0].status, "complete");
+  });
+
+  it("two overlapping retries charge once: the second claim changes no row", async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => { release = r; });
+    GatewayService.retryFailedPayment.mock.mockImplementation(async () => { await gate; return { success: true, transactionId: "8001" }; });
+    const { controller, repos, rows } = makeController(FAILED);
+    const first = retry(controller);
+    const second = retry(controller);
+    const secondResult = await second;
+    release();
+    const firstResult = await first;
+    assert.equal(GatewayService.retryFailedPayment.mock.callCount(), 1);
+    assert.equal(repos.donation.claimRetry.mock.callCount(), 2);
+    assert.equal(secondResult.status, 400);
+    assert.deepEqual(firstResult, { success: true });
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].status, "complete");
+    assert.equal(rows[0].transactionId, "8001");
+  });
+
+  it("a declined charge sets the gift back to failed under its original transaction id", async () => {
+    GatewayService.retryFailedPayment.mock.mockImplementation(async () => ({ success: false, error: "DECLINE" }));
+    const { controller, rows } = makeController(FAILED);
+    const result = await retry(controller);
+    assert.deepEqual(result, { obj: { error: "DECLINE" }, status: 400 });
+    assert.equal(rows[0].status, "failed");
+    assert.equal(rows[0].transactionId, "7001");
+  });
+
+  it("a gateway error sets the gift back to failed", async () => {
+    GatewayService.retryFailedPayment.mock.mockImplementation(async () => { throw new Error("timeout"); });
+    const { controller, rows } = makeController(FAILED);
+    const result = await retry(controller);
+    assert.equal(result.status, 400);
+    assert.equal(rows[0].status, "failed");
+  });
+
+  it("returns success when the sale's webhook already completed the row", async () => {
+    const { controller, repos, rows } = makeController(FAILED);
+    GatewayService.retryFailedPayment.mock.mockImplementation(async () => { rows[0].status = "complete"; rows[0].transactionId = "8001"; return { success: true, transactionId: "8001" }; });
+    assert.deepEqual(await retry(controller), { success: true });
+    assert.equal(repos.donation.completeRetry.mock.callCount(), 1);
+    assert.equal(GatewayService.retryFailedPayment.mock.callCount(), 1);
+  });
+
+  it("returns 500 and does not charge again when the row stays pending", async () => {
+    const { controller, repos } = makeController(FAILED);
+    repos.donation.completeRetry.mock.mockImplementation(async () => false);
+    assert.equal((await retry(controller)).status, 500);
+    assert.equal(GatewayService.retryFailedPayment.mock.callCount(), 1);
+  });
+
+  it("a webhook that beats the retry's update completes the pending row by order id instead of adding a gift", async () => {
+    GatewayService.verifyWebhook.mock.mockImplementation(async () => ({ success: true, shouldProcess: true, eventType: "succeeded.charge", eventId: "evt_early", eventData: { id: "8001", reference_number: "8001", amount: "25.00", order_id: "DON1" } }));
+    const { controller, repos, rows } = makeController({ ...FAILED, status: "pending" });
+    const req = { params: { provider: "kingdomfunding" }, query: { churchId: "CHU1" }, headers: {}, body: "{}", protocol: "https", hostname: "api", get: (): undefined => undefined };
+    await controller.webhook(req as unknown as express.Request<{ provider: string }>, {} as express.Response);
+    assert.equal(GatewayService.logDonation.mock.callCount(), 0);
+    assertCalledWith(repos.donation.completeRetry, "CHU1", "DON1", "8001");
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].status, "complete");
+    assert.equal(rows[0].transactionId, "8001");
   });
 
   it("does not charge again once the gift is no longer failed", async () => {

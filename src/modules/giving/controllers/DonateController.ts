@@ -224,8 +224,15 @@ export class DonateController extends GivingBaseController {
               // Move the existing pending/failed donation to the status this event reports.
               await GatewayService.updateDonationStatus(gateway, churchId, transactionId, donationStatus, this.repos);
             } else if (donationStatus !== "refunded") {
-              // A refund for a transaction we never recorded has nothing to update; never create a row for it.
-              await GatewayService.logDonation(gateway, churchId, webhookResult.eventData, this.repos, donationStatus);
+              // A retry sale carries the retried gift's id as its order id; its webhook can beat the retry's own update.
+              const orderId = donationStatus === "complete" ? webhookResult.eventData?.order_id : undefined;
+              const retried = orderId ? await this.repos.donation.load(churchId, String(orderId)) : null;
+              if (retried && transactionId && (retried.status === "failed" || retried.status === "pending")) {
+                await this.repos.donation.completeRetry(churchId, retried.id!, transactionId);
+              } else {
+                // A refund for a transaction we never recorded has nothing to update; never create a row for it.
+                await GatewayService.logDonation(gateway, churchId, webhookResult.eventData, this.repos, donationStatus);
+              }
             }
 
             if (donationStatus === "failed" && transactionId) {
@@ -266,12 +273,30 @@ export class DonateController extends GivingBaseController {
       const gateway = gateways.find((g) => GatewayService.supportsRetry(g));
       if (!gateway) return this.json({ error: "This gateway does not support retrying failed payments" }, 400);
 
-      const result = await GatewayService.retryFailedPayment(gateway, donation, this.repos);
-      if (!result.success) return this.json({ error: result.error || "Retry failed" }, 400);
+      // The lock: only the request that moves the row failed -> pending may charge. A second click finds it pending.
+      const claimed = await this.repos.donation.claimRetry(au.churchId, donation.id!);
+      if (!claimed) return this.json({ error: "This gift is already being retried" }, 400);
+
+      let result: { success: boolean; error?: string; transactionId?: string };
+      try {
+        result = await GatewayService.retryFailedPayment(gateway, donation, this.repos);
+      } catch (err) {
+        console.error("Retry failed:", err);
+        result = { success: false, error: (err as Error)?.message || "Retry failed" };
+      }
+      if (!result.success) {
+        await this.repos.donation.releaseRetry(au.churchId, donation.id!);
+        return this.json({ error: result.error || "Retry failed" }, 400);
+      }
 
       if (result.transactionId) {
         // A new charge (Kingdom Funding): the row takes its id so the sale's webhook finds this gift instead of adding one.
-        await this.repos.donation.completeRetry(au.churchId, donation.id!, result.transactionId);
+        const completed = await this.repos.donation.completeRetry(au.churchId, donation.id!, result.transactionId);
+        if (!completed) {
+          // The sale's webhook may have completed the row first; never charge again from here.
+          const current = await this.repos.donation.load(au.churchId, donation.id!);
+          if (current?.status !== "complete") return this.json({ error: "The retry charged but the gift could not be updated" }, 500);
+        }
       } else {
         // The gateway's invoice.paid webhook also promotes this row; updating here keeps the UI honest.
         await this.repos.donation.updateStatus(au.churchId, donation.transactionId, "complete");

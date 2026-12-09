@@ -25,6 +25,8 @@ interface NmiTransaction {
   cc_type?: string;
   card_type?: string;
   created_at?: string;
+  order_id?: string;
+  orderid?: string;
   // "cc" or "ck" (ACH).
   transaction_type?: string;
 }
@@ -676,6 +678,8 @@ export class KingdomFundingGatewayProvider extends AbstractExperimentalGatewayPr
       eventCategory: category,
       providerEventId: eventId
     };
+    const orderId = txn.order_id || txn.orderid || eventBody.order_id || eventBody.orderid;
+    if (orderId) eventData.order_id = String(orderId);
     if (canonicalType === "failed.charge") eventData.failure_message = eventBody.action?.response_text || "Recurring payment declined";
     return {
       success: true,
@@ -1498,7 +1502,7 @@ export class KingdomFundingGatewayProvider extends AbstractExperimentalGatewayPr
     const customer = await repos.customer.loadByPersonAndProvider(donation.churchId || config.churchId, donation.personId, this.name);
     if (!customer?.id) return { success: false, error: "The donor has no saved Kingdom Funding payment method" };
     try {
-      const resp = await this.nmiPost(config, { type: "sale", amount: this.formatAmount(amount), customer_vault_id: customer.id });
+      const resp = await this.nmiPost(config, { type: "sale", amount: this.formatAmount(amount), customer_vault_id: customer.id, orderid: donation.id });
       if (this.isApproved(resp)) return { success: true, transactionId: resp.transactionid };
       return { success: false, error: this.errorText(resp) };
     } catch (err) {
