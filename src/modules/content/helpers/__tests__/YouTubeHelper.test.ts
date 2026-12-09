@@ -32,3 +32,27 @@ describe("YouTubeHelper.getVideoPage", () => {
     assert.equal(result.sermons[0].description, "Pastor's \"Q&A\" <live> — &amp;");
   });
 });
+
+describe("YouTubeHelper.getSermon", () => {
+  beforeEach(() => { axiosMock.get = mock.fn(); });
+
+  it("falls back to the high thumbnail when the video has no maxres one", async () => {
+    axiosMock.get.mock.mockImplementationOnce(async () => ({
+      data: {
+        items: [
+          {
+            snippet: {
+              title: "Sunday Livestream",
+              description: "",
+              publishedAt: "2025-12-07T15:00:00Z",
+              thumbnails: { high: { url: "https://i.ytimg.com/vi/jxDp_dDYlHg/hqdefault.jpg" } }
+            },
+            contentDetails: { duration: "PT45M30S" }
+          }
+        ]
+      }
+    }));
+    const result = await YouTubeHelper.getSermon("jxDp_dDYlHg");
+    assert.equal(result.thumbnail, "https://i.ytimg.com/vi/jxDp_dDYlHg/hqdefault.jpg");
+  });
+});
