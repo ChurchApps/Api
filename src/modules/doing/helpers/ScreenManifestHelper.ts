@@ -190,6 +190,102 @@ export class ScreenManifestHelper {
     return ScreenScheduleHelper.validTimeZone(church?.timeZone || (await gateway.loadCampusTimeZone(churchId)));
   }
 
+  // DB-only hash of everything in FreePlayAdmin / B1 Admin that affects this group's manifest, plus
+  // whether the group schedules any live provider folders (which refresh more often while active).
+  // Used by the TV's lightweight heartbeat to detect admin edits without calling any 3rd-party providers.
+  static async configState(repos: Repos, churchId: string, screenGroupId: string, syncRequestedAt?: string | null): Promise<{ configHash: string; hasProviderFolder: boolean }> {
+    const group: ScreenGroup = repos.screenGroup.convertToModel(churchId, await repos.screenGroup.load(churchId, screenGroupId));
+    if (!group) {
+      const configHash = syncRequestedAt
+        ? crypto.createHash("sha1").update(JSON.stringify({ empty: true, syncRequestedAt })).digest("hex")
+        : "empty";
+      return { configHash, hasProviderFolder: false };
+    }
+    const [timeZone, entries] = await Promise.all([
+      this.churchTimeZone(churchId),
+      repos.scheduleEntry.loadByScreenGroupId(churchId, screenGroupId).then((rows) => repos.scheduleEntry.convertAllToModel(churchId, rows) as ScheduleEntry[])
+    ]);
+    const sortedEntries = [...entries].sort((a, b) => (a.id || "").localeCompare(b.id || ""));
+    const hasProviderFolder = sortedEntries.some((e) => e.enabled !== false && e.targetType === "providerFolder");
+    const playlistIds = [
+      ...new Set([
+        ...(group.defaultPlaylistId ? [group.defaultPlaylistId] : []),
+        ...sortedEntries.filter((e) => e.targetType === "playlist" && e.targetId).map((e) => e.targetId)
+      ])
+    ].sort();
+    const planTypeIds = [
+      ...new Set(
+        sortedEntries.filter((e) => e.targetType === "planType" && e.targetId).map((e) => e.targetId)
+      )
+    ].sort();
+
+    const [playlists, planTypes] = await Promise.all([
+      Promise.all(playlistIds.map(async (id) => {
+        const pl = repos.playlist.convertToModel(churchId, await repos.playlist.load(churchId, id));
+        return pl ? { id: pl.id, name: pl.name, updatedAt: pl.updatedAt, items: pl.items } : { id, missing: true };
+      })),
+      Promise.all(planTypeIds.map(async (id) => {
+        const planType: PlanType = await repos.planType.load(churchId, id);
+        const plan = (await repos.plan.loadCurrentByPlanTypeId(id)) as Plan;
+        const owned = plan && plan.churchId === churchId;
+        const planItems = owned ? ((await repos.planItem.loadForPlan(churchId, plan.id)) as PlanItem[]) : [];
+        return {
+          id,
+          name: planType?.name || "",
+          ministryId: planType?.ministryId || null,
+          plan: owned ? {
+            id: plan.id,
+            serviceDate: plan.serviceDate,
+            contentType: plan.contentType,
+            contentId: plan.contentId,
+            providerId: plan.providerId,
+            providerPlanId: plan.providerPlanId,
+            items: planItems.map((pi) => ({
+              id: pi.id,
+              parentId: pi.parentId,
+              sort: pi.sort,
+              itemType: pi.itemType,
+              relatedId: pi.relatedId,
+              label: pi.label,
+              seconds: pi.seconds,
+              link: pi.link,
+              providerId: pi.providerId,
+              providerPath: pi.providerPath,
+              providerContentPath: pi.providerContentPath
+            }))
+          } : null
+        };
+      }))
+    ]);
+
+    const configHash = crypto.createHash("sha1").update(JSON.stringify({
+      timeZone,
+      group: { id: group.id, name: group.name, defaultPlaylistId: group.defaultPlaylistId || null },
+      entries: sortedEntries.map((e) => ({
+        id: e.id,
+        targetType: e.targetType,
+        targetId: e.targetId || null,
+        providerId: e.providerId || null,
+        providerPath: e.providerPath || null,
+        start: e.start,
+        end: e.end,
+        recurrenceRule: e.recurrenceRule || null,
+        exceptionDates: e.exceptionDates || [],
+        endBehavior: e.endBehavior || "loop",
+        enabled: e.enabled !== false
+      })),
+      playlists,
+      planTypes,
+      ...(syncRequestedAt ? { syncRequestedAt } : {})
+    })).digest("hex");
+
+    return { configHash, hasProviderFolder };
+  }
+
+  static async configHash(repos: Repos, churchId: string, screenGroupId: string, syncRequestedAt?: string | null): Promise<string> {
+    return (await this.configState(repos, churchId, screenGroupId, syncRequestedAt)).configHash;
+  }
+
   // Warm-instance cache so the media route can find an item without re-querying providers per file.
   static async buildCached(repos: Repos, deviceKey: string, churchId: string, screenGroupId: string, forceFresh = false): Promise<ScreenManifest | null> {
     const now = Date.now();
