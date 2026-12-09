@@ -78,6 +78,7 @@ export class DeviceController extends MessagingBaseController {
       if (device) {
         device.pairingCode = pairingCode;
         device.secret = secret;
+        if (req.body.deviceInfo) device.deviceInfo = req.body.deviceInfo;
         // Re-enrolling starts a fresh pairing: the device leaves the church it was paired to.
         device.churchId = null;
         device.personId = null;
@@ -88,6 +89,7 @@ export class DeviceController extends MessagingBaseController {
         device = {
           deviceId: req.body.deviceId,
           appName: req.body.appName || "LessonsApp",
+          deviceInfo: req.body.deviceInfo || undefined,
           pairingCode,
           secret,
           registrationDate: new Date(),

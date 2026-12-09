@@ -89,8 +89,10 @@ export class DeviceRepo {
       .execute();
   }
 
-  public async saveStatus(churchId: string, id: string, status: unknown) {
-    await getDb().updateTable("devices").set({ status: JSON.stringify(status ?? null), lastActiveDate: new Date() })
+  public async saveStatus(churchId: string, id: string, status: unknown, ipAddress?: string) {
+    const update: Record<string, unknown> = { status: JSON.stringify(status ?? null), lastActiveDate: new Date() };
+    if (ipAddress) update.ipAddress = ipAddress;
+    await getDb().updateTable("devices").set(update)
       .where("id", "=", id).where("churchId", "=", churchId).execute();
   }
 

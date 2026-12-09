@@ -15,6 +15,7 @@ export interface ManifestItem {
   mediaType: "video" | "image" | "audio";
   seconds: number;
   loopVideo: boolean;
+  thumbnail?: string;
   url?: string;
   headers?: Record<string, string>;
   expiresAt?: string;
@@ -53,6 +54,7 @@ interface ProviderFile {
   id?: string;
   title?: string;
   mediaType?: "video" | "image" | "audio";
+  thumbnail?: string;
   url?: string;
   seconds?: number;
   loopVideo?: boolean;
@@ -319,6 +321,7 @@ export class ScreenManifestHelper {
       mediaType,
       seconds: file.seconds || (mediaType === "image" ? 10 : 0),
       loopVideo: !!file.loopVideo,
+      thumbnail: file.thumbnail || undefined,
       url: direct?.url || file.url,
       headers: direct?.headers,
       resolve,
