@@ -1,6 +1,6 @@
 import { GatewayFactory, IGatewayProvider, GatewayConfig } from "./gateways/index.js";
 import type {
-  ProviderCapabilities, WebhookEventClassification, ReplayEvent, SubscriptionResult, GatewayObject, GatewayPaymentRequest, GatewayPerson,
+  ProviderCapabilities, WebhookEventClassification, ReplayEvent, RetryDonation, SubscriptionResult, GatewayObject, GatewayPaymentRequest, GatewayPerson,
   GatewaySubscriptionUpdate, GatewayAttachBody, GatewayAttachOptions, LocalMethodRecord, NormalizedPaymentMethod, NormalizedSubscription,
   GatewayPaymentMethodList, GatewaySubscriptionList, GatewayBankAccountOptions, GatewayErrorMapping, GatewayDonationLogResult, GatewayOrderRequest, GatewayPlanRequest, RefundOptions
 } from "./gateways/index.js";
@@ -189,10 +189,10 @@ export class GatewayService {
     return !!this.getProviderFromGateway(gateway).retryFailedPayment;
   }
 
-  static async retryFailedPayment(gateway: Gateway, donation: { transactionId?: string }): Promise<{ success: boolean; error?: string }> {
+  static async retryFailedPayment(gateway: Gateway, donation: RetryDonation, repos?: Repos): Promise<{ success: boolean; error?: string; transactionId?: string }> {
     const provider = this.getProviderFromGateway(gateway);
     if (!provider.retryFailedPayment) return { success: false, error: `${provider.name} does not support retrying failed payments` };
-    return await provider.retryFailedPayment(this.getGatewayConfig(gateway), donation);
+    return await provider.retryFailedPayment(this.getGatewayConfig(gateway), donation, repos);
   }
 
   static supportsRefund(gateway: Gateway): boolean {

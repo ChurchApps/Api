@@ -34,6 +34,8 @@ export interface GatewayWebhookData extends GatewayObject {
   charge?: string;
   reference_number?: string;
   transaction?: { id?: string };
+  // The merchant order id a gateway echoes back; a Kingdom Funding retry sale sets it to the retried gift's id.
+  order_id?: string;
   cancellation_details?: { reason?: string | null };
 }
 
@@ -308,8 +310,19 @@ export interface ReplayEvent {
   created: Date;
   amount: number;
   customerId: string;
-  raw: StripeEventRecord;
+  // Stripe keeps the whole event; other gateways put the transaction they import in eventData.
+  raw?: StripeEventRecord;
+  eventData?: GatewayObject;
   skipReason?: string;
+}
+
+// The failed gift as the retry route passes it; Stripe reads only transactionId.
+export interface RetryDonation {
+  id?: string;
+  churchId?: string;
+  transactionId?: string;
+  personId?: string;
+  amount?: number;
 }
 
 export interface ChargeResult {
@@ -449,7 +462,8 @@ export interface IGatewayProvider {
   logDonation(config: GatewayConfig, churchId: string, eventData: GatewayObject, repos: Repos, status?: "pending" | "complete" | "failed"): Promise<GatewayDonationLogResult>;
   updateDonationStatus?(churchId: string, transactionId: string, status: "pending" | "complete" | "failed" | "refunded", repos: Repos): Promise<void>;
   // Re-charges a failed recurring payment; absent = the provider has no retry and the UI hides Retry.
-  retryFailedPayment?(config: GatewayConfig, donation: { transactionId?: string }): Promise<{ success: boolean; error?: string }>;
+  // transactionId in the result = the gateway charged a new transaction, which replaces the failed one on the row.
+  retryFailedPayment?(config: GatewayConfig, donation: RetryDonation, repos?: Repos): Promise<{ success: boolean; error?: string; transactionId?: string }>;
   // Refund of a settled charge (full unless options.amount is set); absent = the provider has no refunds and the UI hides Refund.
   refundCharge?(config: GatewayConfig, transactionId: string, options?: RefundOptions): Promise<{ success: boolean; refundId?: string; error?: string }>;
 }

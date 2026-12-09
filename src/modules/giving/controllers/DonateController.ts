@@ -224,8 +224,15 @@ export class DonateController extends GivingBaseController {
               // Move the existing pending/failed donation to the status this event reports.
               await GatewayService.updateDonationStatus(gateway, churchId, transactionId, donationStatus, this.repos);
             } else if (donationStatus !== "refunded") {
-              // A refund for a transaction we never recorded has nothing to update; never create a row for it.
-              await GatewayService.logDonation(gateway, churchId, webhookResult.eventData, this.repos, donationStatus);
+              // A retry sale carries the retried gift's id as its order id; its webhook can beat the retry's own update.
+              const orderId = donationStatus === "complete" ? webhookResult.eventData?.order_id : undefined;
+              const retried = orderId ? await this.repos.donation.load(churchId, String(orderId)) : null;
+              if (retried && transactionId && (retried.status === "failed" || retried.status === "pending")) {
+                await this.repos.donation.completeRetry(churchId, retried.id!, transactionId);
+              } else {
+                // A refund for a transaction we never recorded has nothing to update; never create a row for it.
+                await GatewayService.logDonation(gateway, churchId, webhookResult.eventData, this.repos, donationStatus);
+              }
             }
 
             if (donationStatus === "failed" && transactionId) {
@@ -266,11 +273,34 @@ export class DonateController extends GivingBaseController {
       const gateway = gateways.find((g) => GatewayService.supportsRetry(g));
       if (!gateway) return this.json({ error: "This gateway does not support retrying failed payments" }, 400);
 
-      const result = await GatewayService.retryFailedPayment(gateway, donation);
-      if (!result.success) return this.json({ error: result.error || "Retry failed" }, 400);
+      // The lock: only the request that moves the row failed -> pending may charge. A second click finds it pending.
+      const claimed = await this.repos.donation.claimRetry(au.churchId, donation.id!);
+      if (!claimed) return this.json({ error: "This gift is already being retried" }, 400);
 
-      // The gateway's invoice.paid webhook also promotes this row; updating here keeps the UI honest.
-      await this.repos.donation.updateStatus(au.churchId, donation.transactionId, "complete");
+      let result: { success: boolean; error?: string; transactionId?: string };
+      try {
+        result = await GatewayService.retryFailedPayment(gateway, donation, this.repos);
+      } catch (err) {
+        console.error("Retry failed:", err);
+        result = { success: false, error: (err as Error)?.message || "Retry failed" };
+      }
+      if (!result.success) {
+        await this.repos.donation.releaseRetry(au.churchId, donation.id!);
+        return this.json({ error: result.error || "Retry failed" }, 400);
+      }
+
+      if (result.transactionId) {
+        // A new charge (Kingdom Funding): the row takes its id so the sale's webhook finds this gift instead of adding one.
+        const completed = await this.repos.donation.completeRetry(au.churchId, donation.id!, result.transactionId);
+        if (!completed) {
+          // The sale's webhook may have completed the row first; never charge again from here.
+          const current = await this.repos.donation.load(au.churchId, donation.id!);
+          if (current?.status !== "complete") return this.json({ error: "The retry charged but the gift could not be updated" }, 500);
+        }
+      } else {
+        // The gateway's invoice.paid webhook also promotes this row; updating here keeps the UI honest.
+        await this.repos.donation.updateStatus(au.churchId, donation.transactionId, "complete");
+      }
       return { success: true };
     });
   }
@@ -319,10 +349,11 @@ export class DonateController extends GivingBaseController {
         return this.json({ error: "Invalid date format" }, 400);
       }
 
-      // The import page is a Stripe-history tool; the provider name is the feature's target, not a branch.
-      const gateway = await this.getGateway(au.churchId, "stripe", undefined);
+      // Whichever gateway can list its past transactions (Stripe, Kingdom Funding). Route name kept for B1Admin.
+      const gateways: Gateway[] = await this.repos.gateway.loadAll(au.churchId);
+      const gateway = gateways.find((g) => GatewayService.supportsReplayEvents(g));
       if (!gateway) {
-        return this.json({ error: "No Stripe gateway configured" }, 404);
+        return this.json({ error: "No gateway that supports importing missing gifts is configured" }, 404);
       }
 
       try {
@@ -356,7 +387,7 @@ export class DonateController extends GivingBaseController {
 
           // ACH settles days after the donation date, so the amount/date match below misses it; the transaction ids don't.
           const obj = event.raw?.data?.object || {};
-          const txnIds = [obj.id, obj.payment_intent, obj.invoice, obj.latest_charge].filter((v) => typeof v === "string" && v);
+          const txnIds = [event.id, obj.id, obj.payment_intent, obj.invoice, obj.latest_charge].filter((v) => typeof v === "string" && v);
           let txnMatch = null;
           for (const txnId of txnIds) {
             txnMatch = await this.repos.donation.loadByTransactionId(au.churchId, txnId);
@@ -399,8 +430,8 @@ export class DonateController extends GivingBaseController {
 
         return { dryRun, summary, results };
       } catch (err) {
-        console.error("Error replaying Stripe events:", err);
-        return this.json({ error: (err as GatewayError).message || "Failed to fetch Stripe events" }, 500);
+        console.error("Error replaying gateway events:", err);
+        return this.json({ error: (err as GatewayError).message || "Failed to fetch gateway transactions" }, 500);
       }
     });
   }

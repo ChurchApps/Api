@@ -307,6 +307,23 @@ export class DonationRepo {
     await getDb().updateTable("donations").set({ status: status as DonationStatus }).where("churchId", "=", churchId).where("transactionId", "=", transactionId).execute();
   }
 
+  // Claims a failed gift for one retry: failed -> pending. Only one of two overlapping retries changes the row.
+  public async claimRetry(churchId: string, id: string): Promise<boolean> {
+    const result = await getDb().updateTable("donations").set({ status: "pending" }).where("churchId", "=", churchId).where("id", "=", id).where("status", "=", "failed").executeTakeFirst();
+    return Number(result?.numUpdatedRows ?? 0) > 0;
+  }
+
+  // A retry that did not charge hands the gift back: pending -> failed, original transaction id kept.
+  public async releaseRetry(churchId: string, id: string): Promise<void> {
+    await getDb().updateTable("donations").set({ status: "failed" }).where("churchId", "=", churchId).where("id", "=", id).where("status", "=", "pending").execute();
+  }
+
+  // A retried failed gift was paid by a new gateway transaction: the row moves to that id and turns complete.
+  public async completeRetry(churchId: string, id: string, transactionId: string): Promise<boolean> {
+    const result = await getDb().updateTable("donations").set({ status: "complete", transactionId }).where("churchId", "=", churchId).where("id", "=", id).where("status", "in", ["failed", "pending"]).executeTakeFirst();
+    return Number(result?.numUpdatedRows ?? 0) > 0;
+  }
+
   public convertToModel(_churchId: string, data: DonationRow) {
     return this.rowToModel(data);
   }
