@@ -3,6 +3,7 @@ import { controller, httpDelete, httpGet, httpPost, requestParam } from "inversi
 import { UniqueIdHelper } from "@churchapps/apihelper";
 import { AssignmentWorkflowHelper } from "../helpers/AssignmentWorkflowHelper.js";
 import { AutofillContext, PlanHelper } from "../helpers/PlanHelper.js";
+import { PlanCopyDateHelper } from "../helpers/PlanCopyDateHelper.js";
 import { MatrixEmailHelper, OverviewEmailRow } from "../helpers/MatrixEmailHelper.js";
 import { MatrixTextHelper } from "../helpers/MatrixTextHelper.js";
 import { SignupDeadlineHelper } from "../helpers/SignupDeadlineHelper.js";
@@ -165,15 +166,6 @@ export class PlanController extends DoingBaseController {
     });
   }
 
-  private adjustTime(time: Date, serviceDate: Date, oldServiceDate: Date) {
-    // Use absolute day diff — getDate() alone is day-of-month, which silently flips negative
-    // across month boundaries (e.g. Mar 30 → Apr 6 would yield 6 - 30 = -24).
-    const dayDiff = Math.round((serviceDate.getTime() - oldServiceDate.getTime()) / 86400000);
-    const result = new Date(time);
-    result.setDate(result.getDate() + dayDiff);
-    return result;
-  }
-
   private async copyTimesAndPositions(churchId: string, sourcePlanId: string, targetPlan: Plan, oldPlan: Plan, copyAssignments: boolean): Promise<{ timeIdMap: Map<string, string>; positionIdMap: Map<string, string> }> {
     const times: Time[] = await this.repos.time.loadByPlanId(churchId, sourcePlanId) as Time[];
     const positions: Position[] = await this.repos.position.loadByPlanId(churchId, sourcePlanId) as Position[];
@@ -186,8 +178,8 @@ export class PlanController extends DoingBaseController {
       const oldTimeId = time.id;
       time.id = null;
       time.planId = targetPlan.id;
-      time.startTime = this.adjustTime(time.startTime || new Date(), targetPlan.serviceDate || new Date(), oldPlan.serviceDate || new Date());
-      time.endTime = this.adjustTime(time.endTime || new Date(), targetPlan.serviceDate || new Date(), oldPlan.serviceDate || new Date());
+      time.startTime = PlanCopyDateHelper.shiftTime(time.startTime || new Date(), targetPlan.serviceDate || new Date(), oldPlan.serviceDate || new Date());
+      time.endTime = PlanCopyDateHelper.shiftTime(time.endTime || new Date(), targetPlan.serviceDate || new Date(), oldPlan.serviceDate || new Date());
       const savedTime = await this.repos.time.save(time);
       if (oldTimeId) timeIdMap.set(oldTimeId, savedTime.id || "");
     }
