@@ -183,6 +183,11 @@ const EXAMPLES: Record<string, EndpointExample> = {
     responseSample: [{ id: "f1", name: "General Fund" }]
   },
 
+  "GET /content/sermons": {
+    summary: "List the church's sermons, newest first. Supports ?limit= (max 500) and ?offset= for paging.",
+    responseSample: [{ id: "ser123", playlistId: "pl1", title: "Week 1", publishDate: "2026-01-04T00:00:00.000Z", videoType: "youtube", videoData: "abc123", duration: 2400 }],
+    notes: "A large library exceeds the 64 KB response cap and comes back truncated. Page it: ?limit=50&offset=0, then offset=50, and so on, until fewer than limit rows come back. Without limit the whole list is returned."
+  },
   "GET /content/pages/:churchId/tree": {
     summary: "Load a fully populated page tree (sections + nested elements) for display. Pass ?url=/about or ?id=<pageId>. Returns parsed answers/styles/animations objects (not JSON strings).",
     notes: "Use this to verify a page after creating it, or to read the current structure before editing."

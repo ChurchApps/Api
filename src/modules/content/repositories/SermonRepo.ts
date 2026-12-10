@@ -61,8 +61,11 @@ export class SermonRepo {
     return this.load(churchId, id);
   }
 
-  public async loadAll(churchId: string): Promise<Sermon[]> {
-    return getDb().selectFrom("sermons").selectAll().where("churchId", "=", churchId).orderBy("publishDate", "desc").execute();
+  // limit/offset page the list (GET /content/sermons?limit=&offset=); without a limit the whole list is returned.
+  public async loadAll(churchId: string, limit?: number, offset?: number): Promise<Sermon[]> {
+    let query = getDb().selectFrom("sermons").selectAll().where("churchId", "=", churchId).orderBy("publishDate", "desc").orderBy("id");
+    if (limit && limit > 0) query = query.limit(limit).offset(offset || 0);
+    return query.execute();
   }
 
   public async loadPublicAll(churchId: string): Promise<Sermon[]> {
