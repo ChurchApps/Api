@@ -14,6 +14,14 @@ export function isPrivateFile(file: { contentType?: string } | null | undefined)
   return PRIVATE_CONTENT_TYPES.includes(contentType);
 }
 
+// Files attached to form answers. Only the form's own routes may list, open or change them (see FormFileStorage).
+const FORM_CONTENT_TYPES = ["formsubmission"];
+
+export function isFormFile(file: { contentType?: string } | null | undefined): boolean {
+  const contentType = (file?.contentType || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toLowerCase();
+  return FORM_CONTENT_TYPES.includes(contentType);
+}
+
 export function isPublicFile(file: { contentType?: string } | null | undefined): boolean {
   return PUBLIC_CONTENT_TYPES.includes(file?.contentType || "");
 }

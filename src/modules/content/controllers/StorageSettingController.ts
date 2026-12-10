@@ -5,6 +5,7 @@ import { ContentBaseController } from "./ContentBaseController.js";
 import { StorageProvider } from "../models/index.js";
 import { Permissions } from "../../../shared/helpers/index.js";
 import { StorageResolver } from "../helpers/StorageResolver.js";
+import { FormFileStorage } from "../helpers/FormFileStorage.js";
 import { ByosAuth } from "../helpers/ByosAuth.js";
 import { UrlValidator } from "../../../shared/webhooks/UrlValidator.js";
 
@@ -18,6 +19,16 @@ export class StorageSettingController extends ContentBaseController {
       const rows = await this.repos.storageProvider.loadByChurchId(au.churchId);
       const result = this.repos.storageProvider.convertAllToModel(rows);
       return result.map((p: StorageProvider) => this.mask(p));
+    });
+  }
+
+  // Whether "File Upload" form questions can be used: only with a connected Google Drive, Dropbox or OneDrive.
+  @httpGet("/formUploads")
+  public async getFormUploads(req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
+    return this.actionWrapper(req, res, async (au) => {
+      if (!au.churchId) return this.json({}, 401);
+      const storage = await FormFileStorage.resolve(this.repos.storageProvider, au.churchId);
+      return { available: !!storage, provider: storage?.name || null };
     });
   }
 
