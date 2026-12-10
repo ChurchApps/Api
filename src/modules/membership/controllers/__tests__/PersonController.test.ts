@@ -1098,6 +1098,24 @@ describe("PersonController opted-out people in staff lists", () => {
     assert.deepEqual(result.map((p) => p.id), ["p2", "p3"]);
   });
 
+  it("GET /list passes activeOnly to the repo when the caller asks for active people only (#1742)", async () => {
+    const { controller, repos } = listController(["peopleView"]);
+    await controller.getList(makeReq({ query: { activeOnly: "1" } }), res);
+    assert.equal(repos.person.loadAlphabetical.mock.calls[0].arguments[3], true);
+  });
+
+  it("GET /list accepts activeOnly=true (#1742)", async () => {
+    const { controller, repos } = listController(["peopleView"]);
+    await controller.getList(makeReq({ query: { activeOnly: "true" } }), res);
+    assert.equal(repos.person.loadAlphabetical.mock.calls[0].arguments[3], true);
+  });
+
+  it("GET /list leaves activeOnly off by default (#1742)", async () => {
+    const { controller, repos } = listController(["peopleView"]);
+    await controller.getList(makeReq({ query: {} }), res);
+    assert.ok(!repos.person.loadAlphabetical.mock.calls[0].arguments[3]);
+  });
+
   it("GET /recent includes an opted-out person for a View People caller who is not a server admin", async () => {
     const { controller } = listController(["peopleView"]);
     const result = (await controller.getRecent(makeReq({ query: {} }), res)) as Person[];

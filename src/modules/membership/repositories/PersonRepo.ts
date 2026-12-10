@@ -265,11 +265,13 @@ export class PersonRepo {
     return q.orderBy(sql`dateAdded IS NULL`).orderBy("dateAdded", "desc").orderBy("id", "desc").limit(25).execute();
   }
 
-  public async loadAlphabetical(churchId: string, pageSize: number, filterOptedOut?: boolean) {
+  public async loadAlphabetical(churchId: string, pageSize: number, filterOptedOut?: boolean, activeOnly?: boolean) {
     let q = getDb().selectFrom("people").selectAll()
       .where("churchId", "=", churchId)
       .where("removed", "=", false);
     if (filterOptedOut) q = q.where((eb) => eb.or([eb("optedOut", "=", false), eb("optedOut", "is", null)]));
+    // People with no status count as active, so keep the null branch.
+    if (activeOnly) q = q.where((eb) => eb.or([eb("membershipStatus", "is", null), eb("membershipStatus", "not in", ["Inactive", "Deceased"])]));
     q = q.orderBy("lastName", "asc").orderBy("firstName", "asc");
     if (pageSize > 0) q = q.limit(pageSize);
     return q.execute();
