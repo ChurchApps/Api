@@ -246,7 +246,12 @@ export class SermonController extends ContentBaseController {
   @httpGet("/")
   public async loadAll(req: express.Request, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
-      return await this.repos.sermon.loadAll(au.churchId);
+      // Optional paging so API clients (e.g. the MCP connector, capped at 64 KB) can read a large library in pieces.
+      const limitParam = req.query.limit ? parseInt(req.query.limit.toString(), 10) : NaN;
+      const offsetParam = req.query.offset ? parseInt(req.query.offset.toString(), 10) : NaN;
+      const limit = Number.isInteger(limitParam) && limitParam > 0 ? Math.min(limitParam, 500) : undefined;
+      const offset = Number.isInteger(offsetParam) && offsetParam >= 0 ? offsetParam : 0;
+      return await this.repos.sermon.loadAll(au.churchId, limit, offset);
     });
   }
 

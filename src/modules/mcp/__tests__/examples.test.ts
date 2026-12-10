@@ -55,3 +55,11 @@ describe("MCP serving confirmation guidance", () => {
     assertIncludes(lookupExample("POST", "/doing/workflowStepActions")?.notes, "explicit SMS opt-in");
   });
 });
+
+describe("MCP sermon list paging hint", () => {
+  it("tells the connector to page GET /content/sermons with limit and offset", () => {
+    const example = lookupExample("GET", "/content/sermons");
+    assertIncludes(example?.summary, "?limit=");
+    assertIncludes(example?.notes, "offset=50");
+  });
+});
