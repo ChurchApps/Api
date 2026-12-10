@@ -148,7 +148,8 @@ export class PersonController extends MembershipBaseController {
       else {
         const pageSize = req.query.pageSize ? Math.max(parseInt(req.query.pageSize as string, 10) || 0, 0) : 0;
         const filterOptedOut = !au.checkAccess(Permissions.people.view);
-        const data = await this.repos.person.loadAlphabetical(au.churchId, pageSize, filterOptedOut);
+        const activeOnly = req.query.activeOnly === "1" || req.query.activeOnly === "true";
+        const data = await this.repos.person.loadAlphabetical(au.churchId, pageSize, filterOptedOut, activeOnly);
         const result = this.repos.person.convertAllToModelWithPermissions(au.churchId, data, au.checkAccess(Permissions.people.edit));
         return await this.filterPeople(result, au);
       }
