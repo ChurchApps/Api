@@ -37,6 +37,35 @@ export class DropboxStorageProvider implements IStorageProvider {
     return { url: resp.data.link, fields: {}, key, method: "POST", rawBody: true, headers: { "Content-Type": "application/octet-stream" } };
   }
 
+  // Form answer files: the app folder is private and nothing here shares them.
+  public async getPrivateUploadUrl(key: string, contentType: string, size: number): Promise<PresignedPostData | null> {
+    return this.getUploadUrl(key, contentType, size);
+  }
+
+  public async getPrivateFileInfo(key: string): Promise<{ externalId: string; size: number } | null> {
+    const token = await this.token();
+    try {
+      const resp = await axios.post(API + "/files/get_metadata", { path: key }, { headers: { Authorization: "Bearer " + token } });
+      if (resp.data?.[".tag"] !== "file") return null;
+      return { externalId: key, size: Number(resp.data.size) || 0 };
+    } catch (e) {
+      const summary = (e as AxiosError<{ error_summary?: string }>)?.response?.data?.error_summary || "";
+      if (summary.startsWith("path/not_found")) return null;
+      throw e;
+    }
+  }
+
+  public async readStart(externalId: string, bytes: number): Promise<Buffer> {
+    const token = await this.token();
+    const headers = { Authorization: "Bearer " + token, "Dropbox-API-Arg": JSON.stringify({ path: externalId }), Range: "bytes=0-" + (bytes - 1) };
+    const resp = await axios.post(CONTENT_API + "/files/download", null, { headers, responseType: "arraybuffer" });
+    return Buffer.from(resp.data);
+  }
+
+  public async getPrivateOpenUrl(externalId: string): Promise<string | null> {
+    return this.getDownloadUrl(externalId);
+  }
+
   public async remove(key: string): Promise<void> {
     const token = await this.token();
     try {

@@ -1,7 +1,10 @@
 import { RepoManager } from "../infrastructure/RepoManager.js";
 import { civilDate, civilISO, CivilOccurrence } from "../helpers/CivilDate.js";
+import { FormFileRules, FORM_FILE_CONTENT_TYPE, FORM_FILE_MAX_BYTES } from "../helpers/FormFileRules.js";
 import type { Repos as ContentRepos } from "../../modules/content/repositories/index.js";
 import type { ContentDatabase } from "../../modules/content/db/DatabaseTypes.js";
+import type express from "express";
+import type { PresignedPostData } from "@churchapps/apihelper";
 import type { Event, EventBooking, EventRsvp, File, Link, Registration, RegistrationMember } from "../../modules/content/models/index.js";
 
 // The fields the recurrence engine reads from an event.
@@ -28,7 +31,20 @@ export interface ContentModuleGateway {
   expandEventOccurrences(event: RecurringEventSource, from: Date, to: Date): Promise<CivilOccurrence[]>;
   // Cascade-delete all content owned by a non-primary site (membership calls this on site delete).
   deleteSiteContent(churchId: string, siteId: string): Promise<void>;
+  // "File Upload" form answers, kept privately in the church's connected Google Drive, Dropbox or OneDrive (FormFileStorage).
+  // null when the church has no eligible storage connected.
+  getFormUploadUrl(churchId: string, key: string, mimeType: string, size: number): Promise<PresignedPostData | null>;
+  // Finds the uploaded object by key and checks its size and first bytes; a bad file is removed.
+  verifyFormUpload(churchId: string, key: string, fileName: string): Promise<FormUploadCheck>;
+  saveFormFile(churchId: string, submissionId: string, key: string, fileName: string, verified: VerifiedFormUpload): Promise<void>;
+  getFormFileUrl(churchId: string, submissionId: string, questionId: string): Promise<string | null>;
+  deleteFormFiles(churchId: string, submissionId: string, questionId?: string): Promise<void>;
+  // Rate limit for signed-out uploads: per IP and per form. false when either bucket is full.
+  consumeFormUploadRate(req: express.Request, formId: string): Promise<boolean>;
 }
+
+export interface VerifiedFormUpload { provider: string; externalId: string; size: number }
+export type FormUploadCheck = VerifiedFormUpload | { error: "storage_not_connected" | "file_not_found" | "invalid_file" };
 
 class ContentModuleGatewayDb implements ContentModuleGateway {
   private async repos() {
@@ -144,6 +160,79 @@ class ContentModuleGatewayDb implements ContentModuleGateway {
       await db.deleteFrom("links").where("churchId", "=", churchId).where("siteId", "=", siteId).execute();
       await db.deleteFrom("globalStyles").where("churchId", "=", churchId).where("siteId", "=", siteId).execute();
     });
+  }
+
+  private async formFiles() {
+    const [{ FormFileStorage }, { StorageResolver }] = await Promise.all([
+      import("../../modules/content/helpers/FormFileStorage.js"),
+      import("../../modules/content/helpers/StorageResolver.js")
+    ]);
+    return { FormFileStorage, StorageResolver, repos: await this.repos() };
+  }
+
+  public async getFormUploadUrl(churchId: string, key: string, mimeType: string, size: number) {
+    const { FormFileStorage, repos } = await this.formFiles();
+    const storage = await FormFileStorage.resolve(repos.storageProvider, churchId);
+    if (!storage) return null;
+    return storage.provider.getPrivateUploadUrl(key, mimeType, size);
+  }
+
+  public async verifyFormUpload(churchId: string, key: string, fileName: string): Promise<FormUploadCheck> {
+    const { FormFileStorage, repos } = await this.formFiles();
+    const storage = await FormFileStorage.resolve(repos.storageProvider, churchId);
+    if (!storage) return { error: "storage_not_connected" };
+    const info = await storage.provider.getPrivateFileInfo(key);
+    if (!info) return { error: "file_not_found" };
+    const valid = info.size > 0 && info.size <= FORM_FILE_MAX_BYTES && FormFileRules.checkMagic(await storage.provider.readStart(info.externalId, 8), fileName);
+    if (!valid) {
+      await storage.provider.remove(info.externalId);
+      return { error: "invalid_file" };
+    }
+    return { provider: storage.name, externalId: info.externalId, size: info.size };
+  }
+
+  public async saveFormFile(churchId: string, submissionId: string, key: string, fileName: string, verified: VerifiedFormUpload) {
+    const { repos } = await this.formFiles();
+    await repos.file.save({
+      churchId,
+      contentType: FORM_FILE_CONTENT_TYPE,
+      contentId: submissionId,
+      fileName,
+      contentPath: key,
+      fileType: FormFileRules.mimeTypeFor(fileName),
+      size: verified.size,
+      provider: verified.provider,
+      externalId: verified.externalId
+    });
+  }
+
+  public async getFormFileUrl(churchId: string, submissionId: string, questionId: string) {
+    const { StorageResolver, repos } = await this.formFiles();
+    const files = await repos.file.loadForContent(churchId, FORM_FILE_CONTENT_TYPE, submissionId);
+    const file = files.find((f) => FormFileRules.questionIdOf(f.contentPath) === questionId);
+    if (!file?.externalId) return null;
+    const storage = await StorageResolver.forFile(repos.storageProvider, file);
+    const provider = storage?.provider as { getPrivateOpenUrl?: (id: string) => Promise<string | null> } | undefined;
+    return provider?.getPrivateOpenUrl ? provider.getPrivateOpenUrl(file.externalId) : null;
+  }
+
+  public async deleteFormFiles(churchId: string, submissionId: string, questionId?: string) {
+    const { StorageResolver, repos } = await this.formFiles();
+    const files = await repos.file.loadForContent(churchId, FORM_FILE_CONTENT_TYPE, submissionId);
+    for (const file of files.filter((f) => !questionId || FormFileRules.questionIdOf(f.contentPath) === questionId)) {
+      try {
+        const storage = await StorageResolver.forFile(repos.storageProvider, file);
+        if (storage && file.externalId) await storage.provider.remove(file.externalId);
+      } catch (e) {
+        console.error("Form file removal failed (row deleted anyway):", e);
+      }
+      await repos.file.delete(churchId, file.id);
+    }
+  }
+
+  public async consumeFormUploadRate(req: express.Request, formId: string) {
+    const { AnonymousRateLimiter } = await import("../../modules/content/helpers/AnonymousRateLimiter.js");
+    return AnonymousRateLimiter.consume([AnonymousRateLimiter.ipBucket(req, "formUpload", 20), AnonymousRateLimiter.keyBucket("formUpload", formId, 200)]);
   }
 }
 

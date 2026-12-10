@@ -96,6 +96,35 @@ export class GoogleDriveStorageProvider implements IStorageProvider {
     };
   }
 
+  // Form answer files: always a new file in the B1 Files folder, tagged with its key so the Api can find it after the
+  // browser uploads it. Never shared: only the Google account that connected storage can open it.
+  public async getPrivateUploadUrl(key: string, contentType: string, size: number): Promise<PresignedPostData | null> {
+    const token = await this.token();
+    const headers = { ...this.headers(token), "X-Upload-Content-Type": contentType, "X-Upload-Content-Length": String(size) };
+    const resp = await axios.post(UPLOAD_API + "/files?uploadType=resumable", { name: path.basename(key), parents: [await this.ensureFolder(token)], appProperties: { [KEY_PROPERTY]: key } }, { headers });
+    const url = resp.headers.location || resp.headers.Location;
+    if (!url) return null;
+    return { url, fields: {}, key, method: "PUT", rawBody: true, externalIdField: "id" };
+  }
+
+  public async getPrivateFileInfo(key: string): Promise<{ externalId: string; size: number } | null> {
+    const token = await this.token();
+    const file = await this.findByKey(token, key);
+    if (!file) return null;
+    return { externalId: file.id, size: file.size ? parseInt(file.size, 10) : 0 };
+  }
+
+  public async readStart(externalId: string, bytes: number): Promise<Buffer> {
+    const token = await this.token();
+    const headers = { ...this.headers(token), Range: "bytes=0-" + (bytes - 1) };
+    const resp = await axios.get(API + "/files/" + encodeURIComponent(externalId) + "?alt=media", { headers, responseType: "arraybuffer" });
+    return Buffer.from(resp.data);
+  }
+
+  public async getPrivateOpenUrl(externalId: string): Promise<string | null> {
+    return "https://drive.google.com/file/d/" + encodeURIComponent(externalId) + "/view";
+  }
+
   // Newest first, so if two first-time uploads ever raced into two files, both callers settle on the same one.
   private async findByKey(token: string, key: string): Promise<{ id: string; md5Checksum?: string; modifiedTime?: string; size?: string; shared?: boolean } | null> {
     const escaped = key.replace(/\\/g, "\\\\").replace(/'/g, "\\'");

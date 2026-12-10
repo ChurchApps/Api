@@ -9,9 +9,15 @@ import { WebhookDispatcher } from "../../../shared/webhooks/index.js";
 import { TransactionalEmailHelper } from "../../../shared/helpers/TransactionalEmailHelper.js";
 import { ChurchEmailLimiter } from "../../../shared/helpers/ChurchEmailLimiter.js";
 import { CaptchaPass } from "../../../shared/helpers/CaptchaPass.js";
+import { FormFileRules, FORM_FILE_QUESTION_TYPE } from "../../../shared/helpers/FormFileRules.js";
 import { NotificationService } from "../../../shared/helpers/NotificationService.js";
 import { getContentModuleGateway } from "../../../shared/modules/index.js";
+import type { VerifiedFormUpload } from "../../../shared/modules/index.js";
 import type { AuthenticatedUser } from "@churchapps/apihelper";
+
+type FileAnswer = Answer & { uploadToken?: string };
+interface UploadUrlBody { formId: string; questionId: string; fileName: string; mimeType: string; size: number; captchaPass?: string }
+interface FileUpload { questionId: string; key: string; fileName: string; verified: VerifiedFormUpload }
 
 @controller("/membership/formsubmissions")
 export class FormSubmissionController extends MembershipBaseController {
@@ -120,6 +126,59 @@ export class FormSubmissionController extends MembershipBaseController {
     });
   }
 
+  // authz-exempt: open form upload — same gates as save (captcha for signed-out callers, restricted forms, access window), churchId derived from the loaded form not the request
+  @httpPost("/uploadUrl")
+  public async uploadUrl(req: express.Request<{}, {}, UploadUrlBody>, res: express.Response): Promise<unknown> {
+    return this.actionWrapper(req, res, async (au) => {
+      const body = req.body || ({} as UploadUrlBody);
+      const formAccess = body.formId ? await this.repos.form.access(body.formId) : null;
+      const form = formAccess && this.repos.form.convertToModel(formAccess.churchId, formAccess);
+      const churchId = form?.churchId;
+      if (!form || !churchId) return this.json({ error: "Form not found" }, 404);
+      const signedIn = !!au?.id;
+      if (!signedIn && !CaptchaPass.verify({ body }, churchId)) return this.json({ error: "Captcha verification required" }, 403);
+      if (form.restricted && !((signedIn && au?.churchId === churchId) || (await this.formAccess(au, form.id)))) return this.json({ error: `You're not allowed to submit ${form.name}` }, 401);
+      const canManage = au?.churchId === churchId && (await this.formAccess(au, form.id));
+      if (!canManage && !this.isWithinAccessWindow(form)) return this.json({ error: `${form.name} is not accepting submissions` }, 400);
+      const questions = this.repos.question.convertAllToModel(churchId, await this.repos.question.loadForForm(churchId, form.id));
+      const question = questions.find((q) => q.id === body.questionId);
+      if (!question || question.fieldType !== FORM_FILE_QUESTION_TYPE) return this.json({ error: "invalid_question" }, 400);
+      const fileName = FormFileRules.safeFileName(body.fileName);
+      const typeError = FormFileRules.checkType(fileName, body.mimeType, Number(body.size));
+      if (typeError) return this.json({ error: typeError }, 400);
+      if (!signedIn && !(await getContentModuleGateway().consumeFormUploadRate(req, form.id))) return this.json({ error: "Too many uploads. Please try again later." }, 429);
+      const uploadToken = FormFileRules.newToken();
+      const key = FormFileRules.buildKey(churchId, form.id, question.id, uploadToken, fileName);
+      if (!key) return this.json({ error: "invalid_file" }, 400);
+      try {
+        const upload = await getContentModuleGateway().getFormUploadUrl(churchId, key, body.mimeType.toLowerCase(), Number(body.size));
+        if (!upload) return this.json({ error: "storage_not_connected" }, 400);
+        return { upload, uploadToken, fileName };
+      } catch (e) {
+        console.error("Form upload link failed:", e);
+        return this.json({ error: "storage_provider_error" }, 400);
+      }
+    });
+  }
+
+  // Staff who manage the form open an uploaded file through a link minted on demand (never a public url).
+  @httpGet("/:id/files/:questionId/link")
+  public async fileLink(@requestParam("id") id: string, @requestParam("questionId") questionId: string, req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
+    return this.actionWrapper(req, res, async (au) => {
+      if (!au?.churchId) return this.json({}, 401);
+      const submission = this.repos.formSubmission.convertToModel(au.churchId, await this.repos.formSubmission.load(au.churchId, id));
+      if (!submission) return this.json({}, 404);
+      if (!au.checkAccess(Permissions.forms.admin) && !(await this.formAccess(au, submission.formId))) return this.json({}, 401);
+      try {
+        const url = await getContentModuleGateway().getFormFileUrl(au.churchId, id, questionId);
+        return url ? { url } : this.json({}, 404);
+      } catch (e) {
+        console.error("Form file link failed:", e);
+        return this.json({ error: "storage_provider_error" }, 400);
+      }
+    });
+  }
+
   // authz-exempt: open form submission — public forms accept any submitter; restricted forms need a signed-in user of the form's church (or form access), churchId derived from the loaded form not the request
   @httpPost("/")
   public async save(req: express.Request<{}, {}, FormSubmission[]>, res: express.Response): Promise<unknown> {
@@ -155,14 +214,14 @@ export class FormSubmissionController extends MembershipBaseController {
               results.push({ error: `${form.name} is not accepting submissions` });
               continue;
             }
-            let existingAnswerIds: string[] = [];
+            let existingAnswers: Answer[] = [];
             if (formSubmission.id) {
               const existing = canManage ? await this.repos.formSubmission.load(churchId, formSubmission.id) : null;
               if (!existing || existing.formId !== formId) {
                 results.push({ error: `You're not allowed to edit this submission` });
                 continue;
               }
-              existingAnswerIds = (await this.repos.answer.loadForFormSubmission(churchId, formSubmission.id)).map((a) => a.id);
+              existingAnswers = await this.repos.answer.loadForFormSubmission(churchId, formSubmission.id);
             }
             if (!canManage && formSubmission.contentType === "person" && formSubmission.contentId !== au?.personId) {
               formSubmission.contentType = null;
@@ -174,7 +233,13 @@ export class FormSubmissionController extends MembershipBaseController {
             const questions = this.repos.question.convertAllToModel(churchId, await this.repos.question.loadForForm(churchId, formId));
             const questionIds = new Set(questions.map((q) => q.id));
             formSubmission.answers = (formSubmission.answers || []).filter((a) => questionIds.has(a.questionId));
+            const existingAnswerIds = existingAnswers.map((a) => a.id);
             formSubmission.answers.forEach((a) => { if (a.id && !existingAnswerIds.includes(a.id)) delete a.id; });
+            const fileCheck = await this.checkFileAnswers(churchId, formId, formSubmission, questions, existingAnswers);
+            if ("error" in fileCheck) {
+              results.push({ error: fileCheck.error });
+              continue;
+            }
             const contact: FormContact = ConversationalFormHelper.extractContact(questions, formSubmission.answers || []);
             let followUpFirstName: string = contact?.firstName;
             // A signed-in submitter is the person, even when someone else shares their email.
@@ -212,6 +277,7 @@ export class FormSubmissionController extends MembershipBaseController {
             if (answerPromises.length > 0) {
               await Promise.all(answerPromises);
             }
+            await this.saveFileAnswers(churchId, savedSubmissions.id, !!formSubmission.id, fileCheck.uploads);
 
             results.push(savedSubmissions);
             // Submitters land in workflows via the unified trigger engine, which
@@ -268,6 +334,46 @@ export class FormSubmissionController extends MembershipBaseController {
     if (submission.contentType !== "event" || !submission.contentId) return false;
     const event = await getContentModuleGateway().loadEvent(au.churchId, submission.contentId);
     return !!event && event.formId === submission.formId && this.leadsGroup(au, event.groupId);
+  }
+
+  // Runs before anything is saved. An answer with an upload token must point at a verified object in the church's storage;
+  // its value becomes the file name. Without a token, a new submission drops the answer (a file name alone proves nothing)
+  // and a manager's edit keeps the stored value.
+  private async checkFileAnswers(churchId: string, formId: string, formSubmission: FormSubmission, questions: Question[], existingAnswers: Answer[]): Promise<{ uploads: FileUpload[] } | { error: string }> {
+    const fileQuestionIds = new Set(questions.filter((q) => q.fieldType === FORM_FILE_QUESTION_TYPE).map((q) => q.id));
+    const uploads: FileUpload[] = [];
+    if (fileQuestionIds.size === 0) return { uploads };
+    const kept: Answer[] = [];
+    for (const answer of (formSubmission.answers || []) as FileAnswer[]) {
+      if (!fileQuestionIds.has(answer.questionId)) {
+        kept.push(answer);
+        continue;
+      }
+      const token = answer.uploadToken;
+      delete answer.uploadToken;
+      if (!token) {
+        const stored = formSubmission.id ? existingAnswers.find((a) => a.questionId === answer.questionId) : null;
+        if (stored) kept.push({ ...answer, id: stored.id, value: stored.value });
+        continue;
+      }
+      const fileName = FormFileRules.safeFileName(answer.value);
+      const key = FormFileRules.buildKey(churchId, formId, answer.questionId, token, fileName);
+      if (!key) return { error: "invalid_file" };
+      const verified = await getContentModuleGateway().verifyFormUpload(churchId, key, fileName);
+      if ("error" in verified) return { error: verified.error };
+      answer.value = fileName;
+      kept.push(answer);
+      uploads.push({ questionId: answer.questionId, key, fileName, verified });
+    }
+    formSubmission.answers = kept;
+    return { uploads };
+  }
+
+  private async saveFileAnswers(churchId: string, submissionId: string, isEdit: boolean, uploads: FileUpload[]) {
+    for (const upload of uploads) {
+      if (isEdit) await getContentModuleGateway().deleteFormFiles(churchId, submissionId, upload.questionId);
+      await getContentModuleGateway().saveFormFile(churchId, submissionId, upload.key, upload.fileName, upload.verified);
+    }
   }
 
   private isWithinAccessWindow(form: Form) {
@@ -345,6 +451,7 @@ export class FormSubmissionController extends MembershipBaseController {
     return this.actionWrapper(req, res, async (au) => {
       if (!au.checkAccess(Permissions.forms.admin) && !au.checkAccess(Permissions.forms.edit)) return this.json({}, 401);
       else {
+        await getContentModuleGateway().deleteFormFiles(au.churchId, id);
         await this.repos.answer.deleteForSubmission(au.churchId, id);
         await new Promise((resolve) => setTimeout(resolve, 500)); // I think it takes a split second for the FK restraints to see the answers were deleted sometimes and the delete below fails.
         await this.repos.formSubmission.delete(au.churchId, id);

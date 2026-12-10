@@ -12,7 +12,7 @@ import { StorageResolver } from "../helpers/StorageResolver.js";
 import { GoogleDriveStorageProvider } from "../helpers/GoogleDriveStorageProvider.js";
 import { BYOS_PROVIDERS } from "../helpers/ByosAuth.js";
 import { QuotaExceededError } from "../helpers/MinistryStuffStorageProvider.js";
-import { isPublicFile, isPrivateFile } from "../helpers/PublicFileAccess.js";
+import { isPublicFile, isPrivateFile, isFormFile } from "../helpers/PublicFileAccess.js";
 import { PersonFileStorage, PERSON_CONTENT_TYPE, PERSON_MAX_TOTAL_BYTES } from "../helpers/PersonFileStorage.js";
 
 // Providers whose public URLs are short-lived; contentPath points at the stable /download route instead.
@@ -69,7 +69,7 @@ export class FileController extends ContentBaseController {
   public async download(@requestParam("id") id: string, req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapperAnon(req, res, async () => {
       const file = await this.repos.file.loadById(id);
-      if (!file) return this.json({}, 404);
+      if (!file || isFormFile(file)) return this.json({}, 404);
       if (isPrivateFile(file)) return this.downloadPrivate(file, req, res);
       if (!isPublicFile(file)) {
         const au = this.authUser();
@@ -99,7 +99,7 @@ export class FileController extends ContentBaseController {
   public async downloadLink(@requestParam("id") id: string, req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
       const file = await this.repos.file.load(au.churchId, id);
-      if (!file) return this.json({}, 404);
+      if (!file || isFormFile(file)) return this.json({}, 404);
       if (!isPrivateFile(file)) return { url: file.contentPath };
       if (!au.checkAccess(Permissions.people.view)) return this.json({}, 401);
       return { url: PersonFileStorage.signLink(file.id) };
@@ -110,6 +110,7 @@ export class FileController extends ContentBaseController {
   public async get(@requestParam("id") id: string, req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
       const file = await this.repos.file.load(au.churchId, id);
+      if (isFormFile(file)) return this.json({}, 404);
       if (isPrivateFile(file) && !au.checkAccess(Permissions.people.view)) return this.json({}, 401);
       return file;
     });
@@ -118,10 +119,12 @@ export class FileController extends ContentBaseController {
   @httpGet("/:contentType/:contentId")
   public async getByContent(@requestParam("contentType") contentType: string, @requestParam("contentId") contentId: string, req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
+      if (isFormFile({ contentType })) return this.json({}, 401);
       const canViewPeople = au.checkAccess(Permissions.people.view);
       if (isPrivateFile({ contentType }) && !canViewPeople) return this.json({}, 401);
       const files = await this.repos.file.loadForContent(au.churchId, contentType, contentId);
-      return canViewPeople ? files : files.filter((f) => !isPrivateFile(f));
+      const visible = files.filter((f) => !isFormFile(f));
+      return canViewPeople ? visible : visible.filter((f) => !isPrivateFile(f));
     });
   }
 
@@ -137,6 +140,7 @@ export class FileController extends ContentBaseController {
   public async save(req: express.Request<{}, {}, File[]>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
       if (!Array.isArray(req.body) || req.body.length === 0) return this.json({ error: "Expected an array of files" }, 400);
+      if (req.body.some((f) => isFormFile(f))) return this.json({}, 401);
       if (req.body.some((f) => isPrivateFile(f))) return this.savePersonFiles(au, req.body);
       if (await this.targetsPrivateFile(au.churchId, req.body)) return this.json({}, 401);
       const isEditor = au.checkAccess(Permissions.content.edit);
@@ -189,6 +193,7 @@ export class FileController extends ContentBaseController {
   @httpPost("/postUrl")
   public async getUploadUrl(req: express.Request<{}, {}, { resourceId: string; fileName: string; contentType: string; contentId: string; size?: number; mimeType?: string }>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
+      if (isFormFile(req.body)) return this.json({}, 401);
       if (isPrivateFile(req.body)) return this.personUploadUrl(au, req.body);
       const isEditor = au.checkAccess(Permissions.content.edit);
       if (!isEditor && (au.groupIds.indexOf(req.body.contentId) === -1 || req.body.contentType !== "group")) return this.json({}, 401);
@@ -254,6 +259,7 @@ export class FileController extends ContentBaseController {
     return this.actionWrapper(req, res, async (au) => {
       const existingFile = await this.repos.file.load(au.churchId, id);
       if (!existingFile) return this.json({}, 404);
+      if (isFormFile(existingFile)) return this.json({}, 401);
       if (isPrivateFile(existingFile)) {
         if (!au.checkAccess(Permissions.people.edit)) return this.json({}, 401);
         const key = existingFile.externalId || this.buildKey(au.churchId, existingFile.contentType, existingFile.contentId, existingFile.fileName);
@@ -273,11 +279,13 @@ export class FileController extends ContentBaseController {
     });
   }
 
-  // Person documents are only ever created (savePersonFiles), so no other save may rewrite one of their rows by id.
+  // Person documents are only ever created (savePersonFiles) and form answer files only by the form routes, so no other save may rewrite one of their rows by id.
   private async targetsPrivateFile(churchId: string, files: File[]): Promise<boolean> {
     if (!Array.isArray(files)) return false;
     for (const f of files) {
-      if (f?.id && isPrivateFile(await this.repos.file.load(churchId, f.id))) return true;
+      if (!f?.id) continue;
+      const existing = await this.repos.file.load(churchId, f.id);
+      if (isPrivateFile(existing) || isFormFile(existing)) return true;
     }
     return false;
   }
