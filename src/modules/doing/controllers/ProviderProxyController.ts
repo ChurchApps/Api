@@ -5,6 +5,7 @@ import { Permissions } from "../../../shared/helpers/index.js";
 import { ContentProviderAuthData } from "@churchapps/content-providers";
 import { CustomProviderResolver } from "../helpers/CustomProviderResolver.js";
 import { ProviderAuthHelper } from "../helpers/ProviderAuthHelper.js";
+import { ProviderDirectLink } from "../helpers/ProviderDirectLink.js";
 
 interface ProxyRequestBody {
   ministryId?: string;
@@ -22,6 +23,14 @@ interface Provider {
   getInstructions?(path: string, auth?: ContentProviderAuthData | null): Promise<unknown | null>;
   getExpandedInstructions?(path: string, auth?: ContentProviderAuthData | null): Promise<unknown | null>;
 }
+
+interface PlayableUrlBody {
+  ministryId?: string;
+  providerId: string;
+  fileId: string;
+}
+
+const LINK_TIMEOUT_MS = 8000;
 
 function providerRequiresAuth(provider: Provider): boolean {
   return typeof provider.requiresAuth === "function" ? provider.requiresAuth() : provider.requiresAuth;
@@ -167,6 +176,22 @@ export class ProviderProxyController extends DoingBaseController {
       }
 
       return null;
+    });
+  }
+
+  // A browser <img>/<video> cannot send the drive's bearer, so the presenter asks for the same link the TV manifest carries.
+  // authz-exempt: self-service — read-only provider proxy, auth scoped by au.churchId (connecting providers gated by plans.edit in ContentProviderAuthController)
+  @httpPost("/getPlayableUrl")
+  public async getPlayableUrl(req: express.Request<{}, {}, PlayableUrlBody>, res: express.Response): Promise<unknown> {
+    return this.actionWrapper(req, res, async (au) => {
+      if (!au.checkAccess(Permissions.plans.edit)) return this.json({}, 401);
+      const { ministryId, providerId, fileId } = req.body;
+      if (!fileId || typeof fileId !== "string" || !ProviderDirectLink.supports(providerId)) {
+        return this.json({ error: "Missing or unsupported parameters: providerId, fileId" }, 400);
+      }
+      const auth = await this.getAuthForProvider(au.churchId, ministryId, providerId);
+      if (!auth?.access_token) return this.json({ error: "Provider not connected" }, 400);
+      return await ProviderDirectLink.resolve(providerId, fileId, auth.access_token, LINK_TIMEOUT_MS);
     });
   }
 }
