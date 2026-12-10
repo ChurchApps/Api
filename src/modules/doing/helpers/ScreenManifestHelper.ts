@@ -6,6 +6,7 @@ import { Plan, PlanItem, PlanType, PlaylistItem, ScheduleEntry, ScreenGroup } fr
 import { Repos } from "../repositories/index.js";
 import { CustomProviderResolver } from "./CustomProviderResolver.js";
 import { ProviderAuthHelper } from "./ProviderAuthHelper.js";
+import { ProviderDirectLink } from "./ProviderDirectLink.js";
 import { ScreenScheduleHelper } from "./ScreenScheduleHelper.js";
 import { SignageFeedHelper, SignageFile } from "./SignageFeedHelper.js";
 
@@ -86,11 +87,6 @@ interface StepTiming {
   done: number;
   maxMs: number;
 }
-
-const TOKEN_URLS: Record<string, (fileId: string) => string> = {
-  googledrive: (fileId) => `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`,
-  onedrive: (fileId) => `https://graph.microsoft.com/v1.0/me/drive/items/${encodeURIComponent(fileId)}/content`
-};
 
 const CACHE_MS = 5 * 60 * 1000;
 
@@ -297,24 +293,12 @@ export class ScreenManifestHelper {
     return manifest;
   }
 
-  // Drive has no pre-signed links, so the item carries the alt=media url plus a short-lived bearer the TV sends on that request
-  // (refreshed on every manifest). OneDrive's /content answers with a 302 to a pre-signed link, which goes out as a plain url.
+  // Drive and OneDrive links need the church's login; ProviderDirectLink turns them into links the TV can play (refreshed on every manifest).
   private static async directDownload(ctx: BuildContext, providerId: string, fileId: string, ministryId: string | null): Promise<{ url: string; headers?: Record<string, string> } | null> {
-    const build = TOKEN_URLS[providerId];
-    if (!build) return null;
+    if (!ProviderDirectLink.supports(providerId)) return null;
     const auth = await this.providerAuth(ctx, providerId, ministryId);
     if (!auth) return null;
-    const url = build(fileId);
-    const headers = { Authorization: `Bearer ${auth.access_token}` };
-    if (providerId !== "onedrive") return { url, headers };
-    try {
-      const res = await this.timed(ctx, "link", providerId, () => fetch(url, { headers, redirect: "manual", signal: AbortSignal.timeout(this.linkTimeoutMs) }));
-      const location = res.headers.get("location");
-      if (location) return { url: location };
-    } catch (e) {
-      console.error("Screen manifest: onedrive link lookup failed", e);
-    }
-    return { url, headers };
+    return ProviderDirectLink.resolve(providerId, fileId, auth.access_token, this.linkTimeoutMs, (url, init) => this.timed(ctx, "link", providerId, () => fetch(url, init)));
   }
 
   // One lookup per provider and ministry per build; every file in a Drive playlist used to re-read the auth row.
@@ -410,7 +394,7 @@ export class ScreenManifestHelper {
     const resolve = ScreenScheduleHelper.resolveType(providerId);
     const mediaType = file.mediaType || ScreenScheduleHelper.mediaTypeFromUrl(file.url);
     const ephemeralUrl = resolve === "url" && !!providerId && !!fileId && await this.providerNeedsAuth(ctx, providerId);
-    const direct = providerId && fileId && TOKEN_URLS[providerId] ? await this.directDownload(ctx, providerId, fileId, ministryId) : null;
+    const direct = providerId && fileId && ProviderDirectLink.supports(providerId) ? await this.directDownload(ctx, providerId, fileId, ministryId) : null;
     return {
       cacheKey: ScreenScheduleHelper.cacheKey(providerId, fileId, ephemeralUrl ? undefined : keyUrl),
       title: file.title || "",
