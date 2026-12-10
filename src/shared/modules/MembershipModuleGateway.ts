@@ -4,6 +4,7 @@ import { RepoManager } from "../infrastructure/RepoManager.js";
 import { DynamicDatabase, KyselyPool } from "../infrastructure/KyselyPool.js";
 import { WebhookDispatcher } from "../webhooks/WebhookDispatcher.js";
 import { GdprErasureHelper } from "../../modules/membership/helpers/GdprErasureHelper.js";
+import { MembershipStatusHelper } from "../../modules/membership/helpers/MembershipStatusHelper.js";
 import type { Repos as MembershipRepos } from "../../modules/membership/repositories/index.js";
 
 // Gateway contract; Db impl is swappable for HTTP if ever separate service.
@@ -54,6 +55,8 @@ export interface MembershipModuleGateway {
   loadList(churchId: string, listId: string): Promise<{ id: string; name: string } | null>;
   loadListMemberPersonIds(churchId: string, listId: string): Promise<string[]>;
   loadSetting(churchId: string, keyName: string): Promise<string | null>;
+  // The built-in membership statuses followed by the church's own.
+  loadMembershipStatusOptions(churchId: string): Promise<{ value: string; label: string }[]>;
   // Saves a church setting that is not public (public stays NULL).
   saveSetting(churchId: string, keyName: string, value: string): Promise<void>;
   loadGroupsForCheckin(churchId: string, groupIds: string[]): Promise<CheckinGroup[]>;
@@ -387,6 +390,10 @@ class MembershipModuleGatewayDb implements MembershipModuleGateway {
       .where("listId", "=", listId)
       .execute()) as { personId: string }[];
     return rows.map((r) => r.personId).filter((id) => !!id);
+  }
+
+  public async loadMembershipStatusOptions(churchId: string): Promise<{ value: string; label: string }[]> {
+    return MembershipStatusHelper.options(MembershipStatusHelper.parse(await this.loadSetting(churchId, MembershipStatusHelper.SETTING_KEY)));
   }
 
   public async loadSetting(churchId: string, keyName: string): Promise<string | null> {

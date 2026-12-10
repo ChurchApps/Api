@@ -5,6 +5,7 @@ import { DoingBaseController } from "./DoingBaseController.js";
 import { AutomationExecution, Condition, Conjunction, WorkflowTrigger } from "../models/index.js";
 import { EventTriggerHelper, ExecutionHelper, RuleEngine } from "../helpers/index.js";
 import { Permissions } from "../../../shared/helpers/index.js";
+import { getMembershipModuleGateway } from "../../../shared/modules/index.js";
 
 @controller("/doing/workflowTriggers")
 export class WorkflowTriggerController extends DoingBaseController {
@@ -29,7 +30,8 @@ export class WorkflowTriggerController extends DoingBaseController {
   public async getFields(req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
       if (!au.checkAccess(Permissions.tasks.view)) return this.json({}, 401);
-      return EventTriggerHelper.fieldDefs();
+      const statusOptions = await getMembershipModuleGateway().loadMembershipStatusOptions(au.churchId).catch((): undefined => undefined);
+      return EventTriggerHelper.fieldDefs(statusOptions);
     });
   }
 

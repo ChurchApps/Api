@@ -75,6 +75,18 @@ describe("EventTriggerHelper.fieldDefs membership status", () => {
     const field = def.fields.find(f => f.key === "person.membershipStatus");
     assert.deepEqual(field.options.map(o => o.value).slice(0, 2), ["Visitor", "Guest"]);
   });
+
+  it("offers the church's own statuses on every membership status field when given (#1745)", () => {
+    const options = [
+      "Visitor", "Guest", "Regular Attendee", "Member", "Staff", "Inactive", "Deceased", "Op Shop Volunteer"
+    ].map(v => ({ value: v, label: v }));
+    const defs = EventTriggerHelper.fieldDefs(options);
+    const statusFields = defs.flatMap(d => d.fields.filter(f => f.key === "person.membershipStatus"));
+    assert.ok(statusFields.length >= 6);
+    statusFields.forEach(f => assert.equal(f.options.at(-1).value, "Op Shop Volunteer"));
+    const builtIn = EventTriggerHelper.fieldDefs().find(d => d.eventType === "person.created").fields.find(f => f.key === "person.membershipStatus");
+    assert.equal(builtIn.options.length, 7);
+  });
 });
 
 describe("EventTriggerHelper donation.created context", () => {

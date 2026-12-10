@@ -15,7 +15,7 @@ const rateLimitAllow = mock.fn((..._args: unknown[]) => true);
 const bindChurch = mock.fn((..._args: unknown[]) => ({ churchId: null as string, mismatch: false }));
 mock.module("../../helpers/index.js", {
   exports: {
-    Permissions: { people: { edit: "peopleEdit", editSelf: "peopleEditSelf", view: "peopleView", viewNames: "peopleViewNames" }, attendance: { checkin: "attendanceCheckin" }, server: { admin: "serverAdmin" } },
+    Permissions: { people: { edit: "peopleEdit", editSelf: "peopleEditSelf", view: "peopleView", viewNames: "peopleViewNames" }, settings: { edit: "settingsEdit" }, attendance: { checkin: "attendanceCheckin" }, server: { admin: "serverAdmin" } },
     UserChurchHelper: { createForPersonEmailUpdate: mock.fn() },
     PersonHelper: { getPerson, registerGuestHousehold, savePhoto: mock.fn(), applyPendingPhoto: mock.fn() },
     Environment: { supportEmail: "support@test" },
@@ -798,7 +798,7 @@ describe("PersonController directory visibility gate", () => {
     const { controller, repos } = dirController({ membershipStatus: "Regular Attendee", directoryVisibility: "Regular Attendees" });
     const result = (await controller.getDirectoryPeople("all", makeReq({ query: {} }), res)) as JsonOut;
     assert.notEqual(result.status, 401);
-    assertCalledWith(repos.person.loadMembersByVisibility, "c1", "Regular Attendees");
+    assertCalledWith(repos.person.loadMembersByVisibility, "c1", "Regular Attendees", { custom: [], hidden: [] });
   });
 
   it("still blocks a Regular Attendee when the church is set to Members", async () => {
@@ -827,6 +827,42 @@ describe("PersonController directory visibility gate", () => {
     const result = (await controller.getList(makeReq({ query: {} }), res)) as JsonOut;
     assert.equal(result.status, 401);
     assert.equal(repos.person.loadAlphabetical.mock.callCount(), 0);
+  });
+});
+
+// Church-defined membership statuses behave like the built-in they are based on (#1745).
+describe("PersonController church membership statuses", () => {
+  const statuses = { keyName: "membershipStatuses", value: JSON.stringify({ custom: [{ name: "Deacon", base: "Member" }, { name: "Op Shop Volunteer", base: "Guest" }] }) };
+
+  it("lists a status based on Member in the directory and leaves out one based on Guest", async () => {
+    const { controller, repos } = personController({ personId: "p1", access: [], membershipStatus: "Member", settings: [{ keyName: "directoryVisibility", value: "Members" }, statuses] });
+    repos.person.loadMembersByVisibility = mock.fn(async () => [
+      { id: "p2", name: { display: "Donald Clark" }, membershipStatus: "Deacon" },
+      { id: "p3", name: { display: "Op Shop Helper" }, membershipStatus: "Op Shop Volunteer" }
+    ]);
+    const result = (await controller.getAll(makeReq({ query: {} }), res)) as Person[];
+    assert.deepEqual(result.map((p) => p.id), ["p2"]);
+    const config = repos.person.loadMembersByVisibility.mock.calls[0].arguments[2] as { custom: { name: string }[] };
+    assert.deepEqual(config.custom.map((c) => c.name), ["Deacon", "Op Shop Volunteer"]);
+  });
+
+  it("renames a church status on every person who has it", async () => {
+    const { controller, repos } = personController({ access: ["settingsEdit", "peopleEdit"] });
+    repos.person.renameMembershipStatus = mock.fn(async () => 4);
+    const result = (await controller.renameMembershipStatus(makeReq({ body: { from: "Op Shop", to: " Op Shop Volunteer " } }), res)) as JsonOut;
+    assertCalledWith(repos.person.renameMembershipStatus, "c1", "Op Shop", "Op Shop Volunteer");
+    assert.deepEqual(result, { obj: { success: true, count: 4 }, status: undefined });
+  });
+
+  it("refuses to rename a built-in, to a built-in, or without both permissions", async () => {
+    const both = personController({ access: ["settingsEdit", "peopleEdit"] });
+    both.repos.person.renameMembershipStatus = mock.fn(async () => 0);
+    assert.equal(((await both.controller.renameMembershipStatus(makeReq({ body: { from: "Member", to: "Partner" } }), res)) as JsonOut).status, 400);
+    assert.equal(((await both.controller.renameMembershipStatus(makeReq({ body: { from: "Partner", to: "staff" } }), res)) as JsonOut).status, 400);
+    assert.equal(((await both.controller.renameMembershipStatus(makeReq({ body: { from: "Partner", to: "x".repeat(31) } }), res)) as JsonOut).status, 400);
+    assert.equal(both.repos.person.renameMembershipStatus.mock.callCount(), 0);
+    const settingsOnly = personController({ access: ["settingsEdit"] });
+    assert.equal(((await settingsOnly.controller.renameMembershipStatus(makeReq({ body: { from: "A", to: "B" } }), res)) as JsonOut).status, 401);
   });
 });
 

@@ -11,6 +11,7 @@ import { WebhookDispatcher } from "../../../shared/webhooks/index.js";
 import { AuthenticatedUser } from "@churchapps/apihelper";
 import { TransactionalEmailHelper } from "../../../shared/helpers/TransactionalEmailHelper.js";
 import { ContactVisibilityHelper } from "../helpers/ContactVisibilityHelper.js";
+import { MembershipStatusHelper, type MembershipStatusConfig } from "../helpers/MembershipStatusHelper.js";
 import { GuestRegistrationHelper, type GuestAddress, type GuestFieldModes, type GuestMember } from "../helpers/GuestRegistrationHelper.js";
 import { MessagingSafetyHelper, type MessagingSafetyPerson } from "../../../shared/helpers/MessagingSafetyHelper.js";
 import { PhotoDataUrl } from "../../../shared/helpers/PhotoDataUrl.js";
@@ -373,7 +374,7 @@ export class PersonController extends MembershipBaseController {
         if (!(await this.canViewDirectory(au))) return this.json({}, 401);
         if (id === "all") {
           const directoryVisibility = await this.getDirectoryVisibilitySetting(au.churchId);
-          const data = await this.repos.person.loadMembersByVisibility(au.churchId, directoryVisibility);
+          const data = await this.repos.person.loadMembersByVisibility(au.churchId, directoryVisibility, await MembershipStatusHelper.load(au.churchId, this.repos));
           return this.repos.person.convertAllToBasicModel(au.churchId, data);
         } else {
           const data = await this.repos.person.load(au.churchId, id);
@@ -461,7 +462,7 @@ export class PersonController extends MembershipBaseController {
           data = await this.repos.person.loadAll(au.churchId);
         } else {
           const directoryVisibility = await this.getDirectoryVisibilitySetting(au.churchId);
-          data = await this.repos.person.loadMembersByVisibility(au.churchId, directoryVisibility);
+          data = await this.repos.person.loadMembersByVisibility(au.churchId, directoryVisibility, await MembershipStatusHelper.load(au.churchId, this.repos));
         }
         const result = this.repos.person.convertAllToModelWithPermissions(au.churchId, data, au.checkAccess(Permissions.people.edit));
         await this.appendAllowDirectMessages(result, result, au);
@@ -646,6 +647,22 @@ export class PersonController extends MembershipBaseController {
     });
   }
 
+  // Renames one of the church's own membership statuses on every person who has it.
+  // B1Admin saves the membershipStatuses setting alongside this call.
+  @httpPost("/membershipStatus/rename")
+  public async renameMembershipStatus(req: express.Request<{}, {}, { from?: string; to?: string }>, res: express.Response): Promise<unknown> {
+    return this.actionWrapper(req, res, async (au) => {
+      if (!au.checkAccess(Permissions.settings.edit) || !au.checkAccess(Permissions.people.edit)) return this.json({}, 401);
+      const from = typeof req.body?.from === "string" ? req.body.from.trim() : "";
+      const to = typeof req.body?.to === "string" ? req.body.to.trim() : "";
+      if (!from || !to) return this.json({ error: "from and to are required" }, 400);
+      if (to.length > MembershipStatusHelper.MAX_NAME_LENGTH) return this.json({ error: "Name is too long" }, 400);
+      if (MembershipStatusHelper.isBuiltIn(from) || MembershipStatusHelper.isBuiltIn(to)) return this.json({ error: "Built-in statuses cannot be renamed" }, 400);
+      const count = await this.repos.person.renameMembershipStatus(au.churchId, from, to);
+      return this.json({ success: true, count });
+    });
+  }
+
   @httpPost("/bulk-update")
   public async bulkUpdate(req: express.Request<{}, {}, BulkPersonUpdateRequest>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
@@ -743,24 +760,20 @@ export class PersonController extends MembershipBaseController {
     if (au.checkAccess(Permissions.people.view)) return people;
     else {
       const directoryVisibility = await this.getDirectoryVisibilitySetting(au.churchId);
+      const statusConfig: MembershipStatusConfig = await MembershipStatusHelper.load(au.churchId, this.repos);
       const result: Person[] = [];
       people.forEach((p) => {
         if (p.optedOut) return;
-        if (this.shouldShowInDirectory(p.membershipStatus, directoryVisibility)) result.push(p);
+        if (this.shouldShowInDirectory(MembershipStatusHelper.resolve(p.membershipStatus, statusConfig), directoryVisibility)) result.push(p);
       });
       // List payloads carry full contactInfo; apply the same per-field visibility rules as GET /people/:id.
       return ContactVisibilityHelper.redactAll(au, result, this.repos);
     }
   }
 
+  // membershipStatus is a base status (callers resolve a church's own status first).
   private shouldShowInDirectory(membershipStatus: string, directoryVisibility: string): boolean {
-    switch (directoryVisibility) {
-      case "Staff": return membershipStatus === "Staff";
-      case "Members": return membershipStatus === "Member" || membershipStatus === "Staff";
-      case "Regular Attendees": return membershipStatus === "Regular Attendee" || membershipStatus === "Member" || membershipStatus === "Staff";
-      case "Everyone": return membershipStatus === "Visitor" || membershipStatus === "Regular Attendee" || membershipStatus === "Member" || membershipStatus === "Staff";
-      default: return membershipStatus === "Member" || membershipStatus === "Staff";
-    }
+    return MembershipStatusHelper.directoryStatuses(directoryVisibility).includes(membershipStatus);
   }
 
   private async getDirectoryVisibilitySetting(churchId: string): Promise<string> {

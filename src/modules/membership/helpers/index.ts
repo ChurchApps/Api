@@ -33,3 +33,4 @@ export { AuthGuidHelper } from "./AuthGuidHelper.js";
 export { LoginRateLimiter } from "./LoginRateLimiter.js";
 export { GdprExportHelper } from "./GdprExportHelper.js";
 export { GdprErasureHelper } from "./GdprErasureHelper.js";
+export { MembershipStatusHelper } from "./MembershipStatusHelper.js";
