@@ -193,8 +193,13 @@ export class EventTriggerHelper {
     EventTriggerHelper.cache.delete(churchId);
   }
 
-  public static fieldDefs(): TriggerEventDef[] {
-    return EVENT_DEFS;
+  // statusOptions (the church's full membership status list) replaces the built-in pick-list when given.
+  public static fieldDefs(statusOptions?: { value: string; label: string }[]): TriggerEventDef[] {
+    if (!statusOptions || statusOptions.length <= MEMBERSHIP_STATUS_OPTIONS.length) return EVENT_DEFS;
+    return EVENT_DEFS.map((d) => ({
+      ...d,
+      fields: d.fields.map((f) => (f.key === "person.membershipStatus" ? { ...f, options: statusOptions } : f))
+    }));
   }
 
   // Subscribed to InternalEventBus. Wrapped in try/catch — the doing module may

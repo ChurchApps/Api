@@ -2,7 +2,7 @@ import { controller, httpPost, httpGet, requestParam, httpDelete } from "inversi
 import express from "express";
 import { MembershipBaseController } from "./MembershipBaseController.js";
 import { LoginUserChurch, OAuthClient, OAuthCode, OAuthToken, OAuthDeviceCode, OAuthRelaySession } from "../models/index.js";
-import { LoginRateLimiter, Permissions, PublicPersonRateLimiter, UniqueIdHelper, UserHelper } from "../helpers/index.js";
+import { LoginRateLimiter, MembershipStatusHelper, Permissions, PublicPersonRateLimiter, UniqueIdHelper, UserHelper } from "../helpers/index.js";
 import { AuthenticatedUser } from "../auth/index.js";
 import { OAuthDeviceCodeRepo, OAuthRelaySessionRepo } from "../repositories/index.js";
 import { Environment } from "../../../shared/helpers/Environment.js";
@@ -145,6 +145,7 @@ export class OAuthController extends MembershipBaseController {
         };
 
         loginUserChurch.apis = await UserHelper.loadExpandedPermissions(user.id, church.id, this.repos);
+        await MembershipStatusHelper.applyBases([loginUserChurch], this.repos);
 
         const ttl = accessTokenTtl();
         const token: OAuthToken = {
@@ -200,6 +201,7 @@ export class OAuthController extends MembershipBaseController {
         };
 
         loginUserChurch.apis = await UserHelper.loadExpandedPermissions(user.id, church.id, this.repos);
+        await MembershipStatusHelper.applyBases([loginUserChurch], this.repos);
 
         const ttl = accessTokenTtl();
         const token: OAuthToken = {
@@ -366,6 +368,7 @@ export class OAuthController extends MembershipBaseController {
         };
 
         loginUserChurch.apis = await UserHelper.loadExpandedPermissions(user.id, church.id, this.repos);
+        await MembershipStatusHelper.applyBases([loginUserChurch], this.repos);
 
         const ttl = accessTokenTtl();
         const accessToken = AuthenticatedUser.getCombinedApiJwt(user, loginUserChurch, ttl.jwtExpiresIn, parseScopes(dc.scopes));

@@ -4,7 +4,9 @@ import jwt from "jsonwebtoken";
 
 mock.module("@churchapps/apihelper", { exports: { Principal: class {}, AuthenticatedUser: class {} } });
 mock.module("../../models/index.js", { exports: {} });
-mock.module("../../repositories/index.js", { exports: { Repos: class {} } });
+let settingRows: { churchId: string; keyName: string; value: string }[] = [];
+const fakeRepos = { setting: { loadMulipleChurches: async () => settingRows } };
+mock.module("../../repositories/index.js", { exports: { Repos: class { static getCurrent() { return fakeRepos; } } } });
 mock.module("../../helpers/index.js", { exports: { Environment: { jwtSecret: "test-secret", jwtExpiration: "2 days" } } });
 mock.module("../../../../shared/auth/buildPermStrings.js", { exports: { buildPermStrings: () => [] } });
 mock.module("../../../../shared/auth/Scopes.js", { exports: { filterPermissionsByScopes: (p: unknown) => p } });
@@ -77,5 +79,22 @@ describe("AuthenticatedUser.verifyRefreshableJwt", () => {
   it("rejects a token signed with another secret", () => {
     const token = jwt.sign({ ...userClaims, iat: now() - 3 * DAY, exp: now() - DAY }, "other-secret");
     assert.throws(() => AuthenticatedUser.verifyRefreshableJwt(token));
+  });
+});
+
+describe("AuthenticatedUser.login with a church's own membership status (#1745)", () => {
+  it("signs the base status into the token but keeps the person's own status in the response", async () => {
+    settingRows = [{ churchId: "c1", keyName: "membershipStatuses", value: JSON.stringify({ custom: [{ name: "Deacon", base: "Member" }] }) }];
+    const ucs = [{ church: { id: "c1", name: "Grace" }, person: { id: "p1", membershipStatus: "Deacon" }, groups: [], apis: [] }] as LoginUserChurch[];
+    const result = await AuthenticatedUser.login(ucs, user);
+    assert.equal(result.userChurches[0].person.membershipStatus, "Deacon");
+    assert.equal((jwt.decode(result.userChurches[0].jwt) as jwt.JwtPayload).membershipStatus, "Member");
+  });
+
+  it("signs an unknown status as itself, so it passes no member check", async () => {
+    settingRows = [];
+    const ucs = [{ church: { id: "c1", name: "Grace" }, person: { id: "p1", membershipStatus: "Deacon" }, groups: [], apis: [] }] as LoginUserChurch[];
+    const result = await AuthenticatedUser.login(ucs, user);
+    assert.equal((jwt.decode(result.userChurches[0].jwt) as jwt.JwtPayload).membershipStatus, "Deacon");
   });
 });

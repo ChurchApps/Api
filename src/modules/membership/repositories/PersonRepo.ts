@@ -6,6 +6,7 @@ import { UniqueIdHelper } from "@churchapps/apihelper";
 import { DateHelper, PersonHelper } from "../helpers/index.js";
 import { Person } from "../models/index.js";
 import { CollectionHelper } from "../../../shared/helpers/index.js";
+import { MembershipStatusHelper, type MembershipStatusConfig } from "../helpers/MembershipStatusHelper.js";
 
 type PeopleRow = MembershipDatabase["people"];
 
@@ -186,6 +187,11 @@ export class PersonRepo {
     await getDb().updateTable("people").set({ removed: true }).where("id", "in", ids).where("churchId", "=", churchId).execute();
   }
 
+  public async renameMembershipStatus(churchId: string, from: string, to: string): Promise<number> {
+    const result = await getDb().updateTable("people").set({ membershipStatus: to }).where("churchId", "=", churchId).where("membershipStatus", "=", from).executeTakeFirst();
+    return Number(result?.numUpdatedRows ?? 0);
+  }
+
   public async updateFieldsByIds(churchId: string, ids: string[], fields: Updateable<MembershipDatabase["people"]>) {
     if (!ids.length || !Object.keys(fields).length) return;
     await getDb().updateTable("people").set(fields).where("id", "in", ids).where("churchId", "=", churchId).execute();
@@ -229,24 +235,18 @@ export class PersonRepo {
     return getDb().selectFrom("people").selectAll().where("id", "in", ids).orderBy("lastName", "asc").orderBy("firstName", "asc").execute();
   }
 
-  public async loadMembers(churchId: string) {
+  public async loadMembers(churchId: string, config?: MembershipStatusConfig) {
     return getDb().selectFrom("people").selectAll()
       .where("churchId", "=", churchId)
       .where("removed", "=", false)
-      .where("membershipStatus", "in", ["Member", "Staff"])
+      .where("membershipStatus", "in", MembershipStatusHelper.expand(["Member", "Staff"], config))
       .orderBy("lastName", "asc").orderBy("firstName", "asc")
       .execute();
   }
 
-  public async loadMembersByVisibility(churchId: string, directoryVisibility: string) {
-    let statuses: string[];
-    switch (directoryVisibility) {
-      case "Staff": statuses = ["Staff"]; break;
-      case "Members": statuses = ["Member", "Staff"]; break;
-      case "Regular Attendees": statuses = ["Regular Attendee", "Member", "Staff"]; break;
-      case "Everyone": statuses = ["Visitor", "Regular Attendee", "Member", "Staff"]; break;
-      default: statuses = ["Member", "Staff"]; break;
-    }
+  // config adds the church's own statuses whose base is in the tier.
+  public async loadMembersByVisibility(churchId: string, directoryVisibility: string, config?: MembershipStatusConfig) {
+    const statuses = MembershipStatusHelper.expand(MembershipStatusHelper.directoryStatuses(directoryVisibility), config);
     return getDb().selectFrom("people").selectAll()
       .where("churchId", "=", churchId)
       .where("removed", "=", false)

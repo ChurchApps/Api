@@ -1,6 +1,7 @@
 import { CustomAuthProvider as BaseAuthProvider, Principal } from "@churchapps/apihelper";
 import { Environment } from "../helpers/Environment.js";
 import { Repos } from "../../modules/membership/repositories/index.js";
+import { MembershipStatusHelper } from "../../modules/membership/helpers/MembershipStatusHelper.js";
 import { UserHelper } from "../../modules/membership/helpers/index.js";
 import { buildPermStrings } from "../auth/buildPermStrings.js";
 import { filterPermissionsByScopes, parseScopes } from "../auth/Scopes.js";
@@ -96,7 +97,11 @@ export class CustomAuthProvider extends BaseAuthProvider {
         groupIds.push(g.groupId);
         if (g.leader) leaderGroupIds.push(g.groupId);
       });
-      const membershipStatus = people.length > 0 ? (people[0].membershipStatus || "") : "";
+      const ownStatus = people.length > 0 ? (people[0].membershipStatus || "") : "";
+      // Access checks compare built-in names, so a church's own status is signed in as its base.
+      const membershipStatus = MembershipStatusHelper.isBuiltIn(ownStatus) || !ownStatus
+        ? ownStatus
+        : MembershipStatusHelper.resolve(ownStatus, await MembershipStatusHelper.load(key.churchId, repos)) || "";
 
       // Throttled, fire-and-forget — never blocks or fails the request.
       repos.apiKey.touchLastUsed(key.id).catch(() => {});

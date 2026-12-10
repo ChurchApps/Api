@@ -3,6 +3,7 @@ import { Api, LoginResponse, LoginUserChurch, User } from "../models/index.js";
 import jwt, { SignOptions, JwtPayload } from "jsonwebtoken";
 import { Repos } from "../repositories/index.js";
 import { Environment } from "../helpers/index.js";
+import { MembershipStatusHelper } from "../helpers/MembershipStatusHelper.js";
 import { buildPermStrings } from "../../../shared/auth/buildPermStrings.js";
 import { filterPermissionsByScopes } from "../../../shared/auth/Scopes.js";
 
@@ -11,6 +12,7 @@ export class AuthenticatedUser extends BaseAuthenticatedUser {
     const userChurches = [...allUserChurches];
     if (userChurches.length > 1 && userChurches[0].church.id === "") userChurches.splice(0, 1);
 
+    await MembershipStatusHelper.applyBases(userChurches, Repos.getCurrent());
     AuthenticatedUser.setJwt(userChurches, user);
     const result: LoginResponse = {
       user: {
@@ -46,7 +48,7 @@ export class AuthenticatedUser extends BaseAuthenticatedUser {
         permissions: permList,
         groupIds,
         leaderGroupIds,
-        membershipStatus: userChurch.person?.membershipStatus
+        membershipStatus: userChurch.person?.membershipStatusBase ?? userChurch.person?.membershipStatus
       },
       Environment.jwtSecret,
       options
@@ -72,7 +74,7 @@ export class AuthenticatedUser extends BaseAuthenticatedUser {
         permissions: permList,
         groupIds,
         leaderGroupIds,
-        membershipStatus: userChurch.person?.membershipStatus
+        membershipStatus: userChurch.person?.membershipStatusBase ?? userChurch.person?.membershipStatus
       },
       Environment.jwtSecret,
       options
@@ -106,7 +108,7 @@ export class AuthenticatedUser extends BaseAuthenticatedUser {
         permissions: permList,
         groupIds,
         leaderGroupIds,
-        membershipStatus: userChurch.person?.membershipStatus
+        membershipStatus: userChurch.person?.membershipStatusBase ?? userChurch.person?.membershipStatus
       },
       Environment.jwtSecret,
       options

@@ -38,6 +38,8 @@ export interface LoginUserChurch {
   person?: {
     id: string;
     membershipStatus?: string;
+    // The built-in status a church's own status behaves like; set at sign-in and signed into tokens.
+    membershipStatusBase?: string;
     name?: {
       first: string;
       last: string;
