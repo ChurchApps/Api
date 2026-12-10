@@ -24,7 +24,7 @@ export class YouTubeHelper {
       result.duration = this.parseDuration(details.duration);
       result.title = snippet.title;
       result.description = snippet.description;
-      result.thumbnail = snippet.thumbnails?.maxres?.url || "";
+      result.thumbnail = snippet.thumbnails?.maxres?.url || snippet.thumbnails?.high?.url || "";
       result.publishDate = new Date(snippet.publishedAt);
     }
     return result;
