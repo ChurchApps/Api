@@ -115,7 +115,7 @@ export class ChurchRepo {
       .innerJoin("churches as c", (join) =>
         join.onRef("c.id", "=", "uc.churchId").on("c.archivedDate", "is", null))
       .leftJoin("people as p", (join) =>
-        join.onRef("p.id", "=", "uc.personId").on((eb) =>
+        join.onRef("p.id", "=", "uc.personId").onRef("p.churchId", "=", "uc.churchId").on((eb) =>
           eb.or([eb("p.removed", "=", false), eb("p.removed", "is", null)])))
       .select([
         "c.id",

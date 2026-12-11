@@ -46,6 +46,8 @@ type RequestParts<B> = Omit<Partial<express.Request<{}, {}, B>>, "body"> & { bod
 
 interface ChurchControllerOpts {
   membershipPerms?: TestPermission[];
+  everyoneApis?: Record<string, { keyName: string; permissions: TestPermission[] }[]>;
+  personRecord?: { id: string; membershipStatus?: string; name?: { first?: string; last?: string } } | null;
   churchId?: string;
   fullChurch?: Church;
   churchesById?: Record<string, Church>;
@@ -60,7 +62,7 @@ interface ChurchControllerOpts {
 
 interface ChurchTestRepos {
   user: { load: Fn };
-  rolePermission: { loadForUser: Fn; loadForChurch: Fn; loadUserPermissionInChurch: Fn };
+  rolePermission: { loadForUser: Fn; loadForChurch: Fn; loadUserPermissionInChurch: Fn; loadEveryoneApis: Fn };
   church: {
     loadBySubDomain: Fn;
     loadById: Fn;
@@ -95,7 +97,8 @@ function churchController(opts: ChurchControllerOpts = {}) {
     rolePermission: {
       loadForUser: mock.fn(async () => opts.userChurches ?? []),
       loadForChurch: mock.fn(async () => churchResult),
-      loadUserPermissionInChurch: mock.fn(async () => opts.userPermission ?? null)
+      loadUserPermissionInChurch: mock.fn(async () => opts.userPermission ?? null),
+      loadEveryoneApis: mock.fn(async () => opts.everyoneApis ?? {})
     },
     church: {
       loadBySubDomain: mock.fn(async () => opts.subDomainChurch ?? null),
@@ -105,7 +108,7 @@ function churchController(opts: ChurchControllerOpts = {}) {
       convertAllToModel: mock.fn((data: Church[]) => (data || []).map((d: Church) => ({ ...d })))
     },
     site: { loadBySubDomain: mock.fn(async () => opts.site ?? null) },
-    person: { load: mock.fn(async () => ({ id: "p1", membershipStatus: "Member", name: { first: "A", last: "B" } })) },
+    person: { load: mock.fn(async () => ("personRecord" in opts ? opts.personRecord : { id: "p1", membershipStatus: "Member", name: { first: "A", last: "B" } })) },
     group: { loadAllForPerson: mock.fn(async (): Promise<unknown[]> => []) }
   };
   const au: TestUser | null = "au" in opts ? opts.au : { id: "u1", email: "a@b.c", churchId: opts.auChurchId ?? "c1", checkAccess: (perm: string) => (opts.access ?? []).includes(perm) };
@@ -235,6 +238,28 @@ describe("ChurchController.select authorization", () => {
     const result = (await controller.select(asRequest<SelectBody>({ body: {} }), res)) as JsonResult<LoginUserChurch>;
     assert.equal(result.status, 400);
     assert.equal(AuthenticatedUser.login.mock.callCount(), 0);
+  });
+
+  it("grants Everyone permissions on select only to active non-Guest people and caps Guests at Edit Self", async () => {
+    const everyoneApis = {
+      c1: [
+        {
+          keyName: "MembershipApi",
+          permissions: [{ contentType: "People", action: "Edit Self" }, { contentType: "People", action: "View" }]
+        }
+      ]
+    };
+    const memberSelect = churchController({ userPermission: null, everyoneApis, personRecord: { id: "p1", membershipStatus: "Member", name: { first: "A", last: "B" } } });
+    const memberRes = (await memberSelect.controller.select(asRequest<SelectBody>({ body: { churchId: "c1" } }), res)) as JsonResult<LoginUserChurch>;
+    assert.equal(memberRes.obj.apis[0].permissions.length, 2);
+
+    const guestSelect = churchController({ userPermission: null, everyoneApis, personRecord: { id: "p1", membershipStatus: "Guest", name: { first: "A", last: "B" } } });
+    const guestRes = (await guestSelect.controller.select(asRequest<SelectBody>({ body: { churchId: "c1" } }), res)) as JsonResult<LoginUserChurch>;
+    assert.deepEqual(guestRes.obj.apis, [{ keyName: "MembershipApi", permissions: [{ contentType: "People", action: "Edit Self" }] }]);
+
+    const removedSelect = churchController({ userPermission: null, everyoneApis, personRecord: null });
+    const removedRes = (await removedSelect.controller.select(asRequest<SelectBody>({ body: { churchId: "c1" } }), res)) as JsonResult<LoginUserChurch>;
+    assert.deepEqual(removedRes.obj.apis, []);
   });
 });
 

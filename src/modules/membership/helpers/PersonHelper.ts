@@ -5,6 +5,7 @@ import { AuthenticatedUser } from "../auth/index.js";
 import { Permissions } from "../../../shared/helpers/index.js";
 import { FileStorageHelper, PersonHelper as BasePersonHelper } from "@churchapps/apihelper";
 import { SsoHelper } from "./SsoHelper.js";
+import { MembershipStatusHelper } from "./MembershipStatusHelper.js";
 import type { GuestMember, GuestRegistration } from "./GuestRegistrationHelper.js";
 import { WebhookDispatcher } from "../../../shared/webhooks/WebhookDispatcher.js";
 import { getAttendanceModuleGateway, getMessagingModuleGateway } from "../../../shared/modules/index.js";
@@ -75,6 +76,8 @@ export class PersonHelper extends BasePersonHelper {
     return true;
   }
 
+  private static readonly GUEST_REUSABLE_HOUSEHOLD_BASES = ["Visitor", "Guest"];
+
   public static async registerGuestHousehold(churchId: string, registration: GuestRegistration, groupId?: string, recordAttendance?: boolean) {
     const members = registration?.members;
     if (!members || members.length === 0) throw new Error("At least one member is required");
@@ -82,13 +85,25 @@ export class PersonHelper extends BasePersonHelper {
 
     // Someone signing up again reuses their profile: the same first name plus the same email or phone.
     // Reused people are never edited, so an anonymous form cannot overwrite stored details.
-    const matches: Person[] = [];
+    const rawMatches: Person[] = [];
     for (const m of members) {
       const row = (m.email || m.phone) ? await repos.person.findGuestMatch(churchId, { firstName: m.firstName, email: m.email, phone: m.phone }) : null;
-      matches.push(row ? repos.person.convertToModel(churchId, row) : null);
+      rawMatches.push(row ? repos.person.convertToModel(churchId, row) : null);
     }
-    const matchedHouseholdId = matches.find((p) => p)?.householdId;
-    let householdId = matchedHouseholdId;
+    const needsCustomStatuses = rawMatches.some((p) => p?.membershipStatus && !MembershipStatusHelper.isBuiltIn(p.membershipStatus));
+    const statusConfig = needsCustomStatuses && repos.setting ? await MembershipStatusHelper.load(churchId, repos) : MembershipStatusHelper.empty();
+    // Never reuse a Deceased record on an anonymous QR sign-up.
+    const matches = rawMatches.map((p) => {
+      if (!p) return null;
+      return MembershipStatusHelper.resolve(p.membershipStatus, statusConfig) === "Deceased" ? null : p;
+    });
+    const primaryMatch = matches.find((p) => p);
+    const matchedHouseholdId = primaryMatch?.householdId;
+    const primaryBase = primaryMatch ? MembershipStatusHelper.resolve(primaryMatch.membershipStatus, statusConfig) : undefined;
+    // Open QR sign-ups may attach new unmatched family members only to a Visitor or Guest household,
+    // never to an established Member, Regular Attendee, Staff, or Inactive household.
+    const canAttachNewToMatchedHousehold = !!matchedHouseholdId && this.GUEST_REUSABLE_HOUSEHOLD_BASES.includes(primaryBase);
+    let newMemberHouseholdId: string = canAttachNewToMatchedHousehold ? matchedHouseholdId : undefined;
     let householdPeople: Person[] = null;
 
     const people: Person[] = [];
@@ -99,7 +114,11 @@ export class PersonHelper extends BasePersonHelper {
       let existing = matches[i];
       // A child without contact details is matched by first name inside the household found above.
       if (!existing && !m.email && !m.phone && matchedHouseholdId) {
-        if (!householdPeople) householdPeople = repos.person.convertAllToModel(churchId, await repos.person.loadByHousehold(churchId, matchedHouseholdId));
+        if (!householdPeople) {
+          householdPeople = repos.person
+            .convertAllToModel(churchId, await repos.person.loadByHousehold(churchId, matchedHouseholdId))
+            .filter((p) => MembershipStatusHelper.resolve(p.membershipStatus, statusConfig) !== "Deceased");
+        }
         const first = (m.firstName || "").trim().toLowerCase();
         const sameName = householdPeople.filter((p) => (p.name?.first || "").trim().toLowerCase() === first);
         if (sameName.length === 1) existing = sameName[0];
@@ -109,16 +128,16 @@ export class PersonHelper extends BasePersonHelper {
         continue;
       }
 
-      const joiningExisting = !!householdId;
-      if (!householdId) {
+      const joiningExisting = !!newMemberHouseholdId;
+      if (!newMemberHouseholdId) {
         const household: Household = { churchId, name: m.lastName };
         await repos.household.save(household);
-        householdId = household.id;
+        newMemberHouseholdId = household.id;
       }
       const person: Person = {
         churchId,
-        householdId,
-        householdRole: i === 0 && !joiningExisting ? "Head" : (i > 0 && m.householdRole) || "Other",
+        householdId: newMemberHouseholdId,
+        householdRole: !joiningExisting ? "Head" : (i > 0 && m.householdRole) || "Other",
         name: { first: m.firstName, last: m.lastName },
         membershipStatus: "Visitor",
         contactInfo: { ...(registration.address || {}) }
@@ -185,7 +204,8 @@ export class PersonHelper extends BasePersonHelper {
     }
 
     // Echo the submitted names, never the stored ones, so the public form reveals nothing about a matched person.
-    return { householdId, people: people.map((p, i) => ({ id: p.id, name: { first: submitted[i].firstName, last: submitted[i].lastName } })) };
+    const resultHouseholdId = newMemberHouseholdId || matchedHouseholdId;
+    return { householdId: resultHouseholdId, people: people.map((p, i) => ({ id: p.id, name: { first: submitted[i].firstName, last: submitted[i].lastName } })) };
   }
 
   public static async claim(au: AuthenticatedUser, churchId: string) {

@@ -59,7 +59,9 @@ export class PersonController extends MembershipBaseController {
       if (error) return this.json({ error }, 400);
       if (!(await PublicPersonRateLimiter.allow(this.repos, LoginRateLimiter.getClientIp(req), churchId, "guest-register"))) return this.json({ error: "Too many requests" }, 429);
       const { groupId, recordAttendance } = await this.loadGuestRegistrationGroup(churchId);
-      return PersonHelper.registerGuestHousehold(churchId, registration, groupId, recordAttendance);
+      await PersonHelper.registerGuestHousehold(churchId, registration, groupId, recordAttendance);
+      // Never return matched or created person/household IDs to an anonymous open-QR caller.
+      return { ok: true };
     });
   }
 

@@ -7,6 +7,7 @@ import { LoginRequest, User, ResetPasswordRequest, LoadCreateUserRequest, Regist
 import { AuthenticatedUser } from "../auth/index.js";
 import { MembershipBaseController } from "./MembershipBaseController.js";
 import { AuthGuidHelper, UserHelper, UserChurchHelper, UniqueIdHelper, Environment, Permissions, AuditLogHelper, LoginRateLimiter, MauticHelper, ChurchHelper, PublicPersonRateLimiter } from "../helpers/index.js";
+import { EveryonePermissionHelper } from "../helpers/EveryonePermissionHelper.js";
 import { ArrayHelper } from "@churchapps/apihelper";
 import { TransactionalEmailHelper } from "../../../shared/helpers/TransactionalEmailHelper.js";
 import { MfaHelper } from "../helpers/MfaHelper.js";
@@ -248,37 +249,37 @@ export class UserController extends MembershipBaseController {
     // Load user churches via Roles
     const roleUserChurches = await this.repos.rolePermission.loadForUser(id, true); // Set to true so churches[0] is always a real church.  Not sre why it was false before.  If we need to change this make it a param on the login request
 
-    UserHelper.replaceDomainAdminPermissions(roleUserChurches);
-    UserHelper.addAllReportingPermissions(roleUserChurches);
-
     // Load churches via userChurches relationships
     const userChurches: LoginUserChurch[] = await this.repos.church.loadForUser(id);
-    const memberOnly = userChurches.filter((uc) => !ArrayHelper.getOne(roleUserChurches, "church.id", uc.church.id));
-
-    // Members in no role still get the church's Everyone permissions (e.g. People / Edit Self)
-    if (memberOnly.length > 0) {
-      const everyone = await this.repos.rolePermission.loadEveryoneApis(memberOnly.map((uc) => uc.church.id));
-      memberOnly.forEach((uc) => {
-        uc.apis = everyone[uc.church.id] ?? [];
-        roleUserChurches.push(uc);
-      });
-    }
+    userChurches.forEach((uc) => {
+      const existing = ArrayHelper.getOne(roleUserChurches, "church.id", uc.church.id);
+      if (!existing) roleUserChurches.push(uc);
+      else if (!existing.person?.id && uc.person?.id) existing.person = uc.person;
+    });
 
     const peopleIds: string[] = [];
     roleUserChurches.forEach((uc) => {
-      if (uc.person.id) peopleIds.push(uc.person.id);
+      if (uc.person?.id) peopleIds.push(uc.person.id);
     });
 
     const allPeople = peopleIds.length > 0 ? await this.repos.person.loadByIdsOnly(peopleIds) : [];
     const allGroups = peopleIds.length > 0 ? await this.repos.groupMember.loadForPeople(peopleIds) : [];
     roleUserChurches.forEach((uc) => {
-      const person = ArrayHelper.getOne(allPeople, "id", uc.person.id);
-      if (person) uc.person.membershipStatus = person.membershipStatus;
-      const groups = ArrayHelper.getAll(allGroups, "personId", uc.person.id);
+      const person = uc.person?.id ? ArrayHelper.getOne(allPeople, "id", uc.person.id) : null;
+      if (person?.removed) {
+        uc.person = { id: "", membershipStatus: "" };
+      } else if (person) {
+        uc.person.membershipStatus = person.membershipStatus;
+      }
+      const groups = uc.person?.id ? ArrayHelper.getAll(allGroups, "personId", uc.person.id) : [];
       uc.groups = [];
       // PASS groupId TO ID FIELD. OR CREATE NEW groupId FIELD.
       groups.forEach((g) => uc.groups.push({ id: g.groupId, tags: g.tags, name: g.name, leader: g.leader }));
     });
+
+    UserHelper.replaceDomainAdminPermissions(roleUserChurches);
+    await EveryonePermissionHelper.apply(roleUserChurches, this.repos);
+    UserHelper.addAllReportingPermissions(roleUserChurches);
 
     return roleUserChurches;
   }

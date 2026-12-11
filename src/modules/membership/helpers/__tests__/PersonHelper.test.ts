@@ -33,6 +33,7 @@ interface MockOpts {
   householdPeople?: Person[];
   groups?: { id: string }[];
   groupMembers?: GroupMember[];
+  publicSettings?: { keyName: string; value: string }[];
 }
 type MockPersonRepo = ReturnType<typeof mockRepos>["person"];
 
@@ -60,8 +61,9 @@ function mockRepos(rows: Person[] = [], opts: MockOpts = {}) {
     loadForGroup: mock.fn(async (_c: string, gId: string) => (opts.groupMembers ?? []).filter((gm) => gm.groupId === gId))
   };
   const groupMemberHistory = { log: mock.fn() };
-  getRepos.mock.mockImplementation(async () => ({ person, household, group, groupMember, groupMemberHistory }));
-  return { person, household, group, groupMember, groupMemberHistory };
+  const setting = { loadPublicSettings: mock.fn(async () => opts.publicSettings ?? []) };
+  getRepos.mock.mockImplementation(async () => ({ person, household, group, groupMember, groupMemberHistory, setting }));
+  return { person, household, group, groupMember, groupMemberHistory, setting };
 }
 
 const removedPerson = { id: "p1", churchId: "c1", email: "a@b.com", removed: true, name: {} };
@@ -275,8 +277,8 @@ describe("PersonHelper.registerGuestHousehold attendance", () => {
 
 // Issue #1408: a guest who signs up again by QR reuses their profile instead of becoming a duplicate.
 describe("PersonHelper.registerGuestHousehold reuses existing people", () => {
-  const donald = { id: "pDonald", churchId: "c1", householdId: "hClark", householdRole: "Head", name: { first: "Donald", last: "Clark" }, conversationId: null as string };
-  const carol = { id: "pCarol", churchId: "c1", householdId: "hClark", householdRole: "Spouse", name: { first: "Carol", last: "Clark" } };
+  const donald = { id: "pDonald", churchId: "c1", householdId: "hClark", householdRole: "Head", membershipStatus: "Visitor", name: { first: "Donald", last: "Clark" }, conversationId: null as string };
+  const carol = { id: "pCarol", churchId: "c1", householdId: "hClark", householdRole: "Spouse", membershipStatus: "Visitor", name: { first: "Carol", last: "Clark" } };
   const savePeople = (person: MockPersonRepo) => {
     let n = 0;
     person.save.mock.mockImplementation(async (p: Person) => { if (!p.id) p.id = "new" + (++n); return p; });
@@ -354,6 +356,49 @@ describe("PersonHelper.registerGuestHousehold reuses existing people", () => {
     const linked = mockRepos([], { guestMatch: () => ({ ...donald, conversationId: "convOld" }) });
     await PersonHelper.registerGuestHousehold("c1", { members: [{ firstName: "Donald", lastName: "Clark", email: "donald@example.com" }], comments: "Again" });
     assert.equal(linked.person.updateFieldsByIds.mock.callCount(), 0);
+  });
+
+  it("never injects new unmatched people into a Member, Regular Attendee, Staff, or Inactive household", async () => {
+    for (const status of ["Member", "Regular Attendee", "Staff", "Inactive", undefined]) {
+      const memberHead = { id: "pMember", churchId: "c1", householdId: "hMember", householdRole: "Head", membershipStatus: status, name: { first: "Donald", last: "Clark" } };
+      const { person, household } = mockRepos([], {
+        guestMatch: (q: GuestMatchQuery) => (q.email === "donald@example.com" ? { ...memberHead } : null),
+        householdPeople: [memberHead]
+      });
+      household.save.mock.mockImplementation(async (h: Household) => { h.id = "hFreshVisitor"; return h; });
+      savePeople(person);
+
+      const result = await PersonHelper.registerGuestHousehold("c1", {
+        members: [
+          { firstName: "Donald", lastName: "Clark", email: "donald@example.com" },
+          { firstName: "Stranger", lastName: "Intruder" }
+        ]
+      });
+      assert.equal(household.save.mock.callCount(), 1, `status=${status} should create a separate household for unmatched extras`);
+      assert.equal(person.save.mock.callCount(), 1);
+      assertCalledWithMatching(person.save, { householdId: "hFreshVisitor", householdRole: "Head", membershipStatus: "Visitor", name: { first: "Stranger", last: "Intruder" } });
+      assert.deepEqual(result.people.map((p) => p.id), ["pMember", "new1"]);
+    }
+  });
+
+  it("resolves custom membership statuses (#1745) before deciding household reuse and ignores Deceased matches", async () => {
+    const elder = { id: "pElder", churchId: "c1", householdId: "hElder", householdRole: "Head", membershipStatus: "Elder", name: { first: "Donald", last: "Clark" } };
+    const { person, household } = mockRepos([], {
+      guestMatch: (q: GuestMatchQuery) => (q.email === "donald@example.com" ? { ...elder } : null),
+      publicSettings: [{ keyName: "membershipStatuses", value: JSON.stringify({ custom: [{ name: "Elder", base: "Staff" }] }) }]
+    });
+    household.save.mock.mockImplementation(async (h: Household) => { h.id = "hNew"; return h; });
+    savePeople(person);
+    await PersonHelper.registerGuestHousehold("c1", { members: [{ firstName: "Donald", lastName: "Clark", email: "donald@example.com" }, { firstName: "Extra", lastName: "Person" }] });
+    assert.equal(household.save.mock.callCount(), 1);
+    assertCalledWithMatching(person.save, { householdId: "hNew" });
+
+    // Deceased match is never reused at all.
+    const deceased = { id: "pDead", churchId: "c1", householdId: "hOld", membershipStatus: "Deceased", name: { first: "Donald", last: "Clark" } };
+    const deadRepos = mockRepos([], { guestMatch: () => ({ ...deceased }) });
+    savePeople(deadRepos.person);
+    const deadResult = await PersonHelper.registerGuestHousehold("c1", { members: [{ firstName: "Donald", lastName: "Clark", email: "donald@example.com" }] });
+    assert.deepEqual(deadResult.people.map((p) => p.id), ["new1"]);
   });
 });
 
