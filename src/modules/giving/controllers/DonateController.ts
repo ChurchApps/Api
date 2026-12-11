@@ -430,6 +430,11 @@ export class DonateController extends GivingBaseController {
 
         return { dryRun, summary, results };
       } catch (err) {
+        // The gateway refused the lookup (bad key, missing permission): show its words, not a server error.
+        if ((err as { statusCode?: number }).statusCode === 400) {
+          console.warn("Gateway refused the import missing gifts lookup:", (err as Error).message);
+          return this.json({ error: (err as Error).message }, 400);
+        }
         console.error("Error replaying gateway events:", err);
         return this.json({ error: (err as GatewayError).message || "Failed to fetch gateway transactions" }, 500);
       }

@@ -211,6 +211,16 @@ describe("DonateController import missing gifts", () => {
     assert.equal(result.summary.imported, 1);
   });
 
+  it("returns the gateway's own error as a 400 instead of an empty summary", async () => {
+    GatewayService.listReplayEvents.mock.mockImplementation(async () => { throw Object.assign(new Error("Kingdom Funding said: \"Invalid security key\""), { statusCode: 400 }); });
+    const warn = mock.method(console, "warn", () => {});
+    const { controller } = makeController(null);
+    const result = (await replay(controller, true)) as unknown as JsonResult;
+    warn.mock.restore();
+    assert.equal(result.status, 400);
+    assert.match((result.obj as { error: string }).error, /Invalid security key/);
+  });
+
   it("404s when no gateway can list past transactions", async () => {
     const { controller } = makeController(null, [{ id: "GATP", provider: "paypal" }]);
     const result = (await replay(controller, true)) as unknown as JsonResult;
