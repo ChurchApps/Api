@@ -323,11 +323,15 @@ describe("PersonController.guestRegister", () => {
     assert.equal(registerGuestHousehold.mock.callCount(), 0);
   });
 
-  it("registers when the church enabled QR guest registration", async () => {
+  it("registers when the church enabled QR guest registration and never leaks person or household IDs", async () => {
+    registerGuestHousehold.mock.mockImplementation(async () => ({
+      householdId: "hSecret",
+      people: [{ id: "pSecret", name: { first: "Pat", last: "Visitor" } }]
+    }));
     const { controller } = personController({ settings: [{ keyName: "enableQRGuestRegistration", value: "true" }] });
     const result = await controller.guestRegister(makeReq({ body: guestBody, headers: {} }), res);
     assertCalledWith(registerGuestHousehold, "c1", { members: guestBody.members }, undefined, false);
-    assert.deepEqual(result, { householdId: "h1", people: [] });
+    assert.deepEqual(result, { ok: true });
   });
 
   it("uses a signed site/JWT church and ignores the opt-in setting", async () => {

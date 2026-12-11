@@ -5,6 +5,7 @@ import { body, validationResult } from "express-validator";
 import { AuthenticatedUser } from "../auth/index.js";
 import { MembershipBaseController } from "./MembershipBaseController.js";
 import { Utils, Permissions, ChurchHelper, RoleHelper, Environment, HubspotHelper, MauticHelper, GeoHelper, PersonHelper, UserHelper } from "../helpers/index.js";
+import { EveryonePermissionHelper } from "../helpers/EveryonePermissionHelper.js";
 import { Repos } from "../repositories/index.js";
 import { ArrayHelper } from "@churchapps/apihelper";
 import { TransactionalEmailHelper } from "../../../shared/helpers/TransactionalEmailHelper.js";
@@ -408,6 +409,7 @@ export class ChurchController extends MembershipBaseController {
       if (!churchId) return this.json({ message: "No church specified" }, 400);
       const userChurch = (await this.fetchChurchPermissions(au, churchId)) ?? (await this.joinAsMember(au, churchId));
       if (!userChurch) return this.json({ message: "Church not found" }, 404);
+      await EveryonePermissionHelper.apply([userChurch], this.repos);
       const user = await this.repos.user.load(au.id);
 
       const data = await AuthenticatedUser.login([userChurch], user);
