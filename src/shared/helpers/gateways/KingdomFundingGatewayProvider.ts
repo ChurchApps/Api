@@ -1453,8 +1453,8 @@ export class KingdomFundingGatewayProvider extends AbstractExperimentalGatewayPr
   async listReplayEvents(config: GatewayConfig, startDate: number, endDate: number): Promise<ReplayEvent[]> {
     const pageSize = 100;
     const events: ReplayEvent[] = [];
-    // Hard page cap so a misbehaving gateway can never spin this loop forever.
-    for (let page = 1; page <= 50; page++) {
+    // NMI pages start at 0. Hard page cap so a misbehaving gateway can never spin this loop forever.
+    for (let page = 0; page < 50; page++) {
       const resp = await this.nmiQuery(config, {
         action_type: "sale",
         condition: "pendingsettlement,complete",
@@ -1463,7 +1463,14 @@ export class KingdomFundingGatewayProvider extends AbstractExperimentalGatewayPr
         result_limit: String(pageSize),
         page_number: String(page)
       });
-      const txns = parseNmiTransactions(typeof resp.data === "string" ? resp.data : "");
+      const xml = typeof resp.data === "string" ? resp.data : "";
+      // An error report has no <transaction> blocks; reading it as zero gifts hides a bad key.
+      const nmiError = tag(xml, "error_response");
+      if (nmiError) {
+        const message = `Kingdom Funding did not return any transactions. It said: "${nmiError}". Check the key saved in Giving Settings and that it has Query API permission.`;
+        throw Object.assign(new Error(message), { statusCode: 400 });
+      }
+      const txns = parseNmiTransactions(xml);
       for (const t of txns) {
         const created = t.created_at ? new Date(t.created_at) : null;
         if (!created || isNaN(created.getTime())) continue;

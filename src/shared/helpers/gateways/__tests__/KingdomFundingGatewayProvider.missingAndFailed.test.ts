@@ -77,14 +77,34 @@ describe("KingdomFundingGatewayProvider import missing gifts (NMI Query API)", (
     assert.equal(events[0].skipReason, undefined);
   });
 
-  it("pages through results until a short page", async () => {
+  it("pages through results from page 0 (NMI's first page) until a short page", async () => {
     const full = Array.from({ length: 100 }, (_, i) => txnXml(String(1000 + i), "5.00", "20261202100000"));
-    let page = 0;
-    axiosMock.post.mock.mockImplementation(async () => ({ data: page++ === 0 ? report(...full) : report(txnXml("2000", "7.00", "20261203100000")) }));
+    // Answer only the page asked for, like NMI: page 0 is the first 100, page 1 the rest, later pages are empty.
+    axiosMock.post.mock.mockImplementation(async (_url: string, body: string) => {
+      const page = new URLSearchParams(body).get("page_number");
+      return { data: page === "0" ? report(...full) : page === "1" ? report(txnXml("2000", "7.00", "20261203100000")) : report() };
+    });
     const events = await provider.listReplayEvents(config, start, end);
     assert.equal(axiosMock.post.mock.callCount(), 2);
-    assert.equal(bodyParams(axiosMock.post.mock.calls[1]).get("page_number"), "2");
+    assert.equal(bodyParams(axiosMock.post.mock.calls[0]).get("page_number"), "0");
+    assert.equal(bodyParams(axiosMock.post.mock.calls[1]).get("page_number"), "1");
     assert.equal(events.length, 101);
+  });
+
+  it("finds a church's gifts when it has fewer than one page of them", async () => {
+    const gifts = report(txnXml("9010", "22.91", "20261205100000"), txnXml("9011", "546.00", "20261207100000"));
+    axiosMock.post.mock.mockImplementation(async (_url: string, body: string) => ({ data: new URLSearchParams(body).get("page_number") === "0" ? gifts : report() }));
+    const events = await provider.listReplayEvents(config, start, end);
+    assert.deepEqual(events.map((e) => e.amount), [22.91, 546]);
+  });
+
+  it("rejects with Kingdom Funding's error text instead of reporting zero gifts", async () => {
+    axiosMock.post.mock.mockImplementation(async () => ({ data: "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<nm_response>\n<error_response>Invalid security key</error_response>\n</nm_response>" }));
+    await assert.rejects(provider.listReplayEvents(config, start, end), (err: Error & { statusCode?: number }) => {
+      assert.match(err.message, /Invalid security key/);
+      assert.equal(err.statusCode, 400);
+      return true;
+    });
   });
 
   it("skips a sale made outside the range (the Query API filters on last-modified)", async () => {
