@@ -1,6 +1,7 @@
 import { sql } from "kysely";
 import { UniqueIdHelper } from "@churchapps/apihelper";
 import { DateHelper } from "../../../shared/helpers/DateHelper.js";
+import { isSqlite } from "../db/context.js";
 import { getDb } from "../db/index.js";
 import { Visit } from "../models/index.js";
 
@@ -131,7 +132,8 @@ export class VisitRepo {
 
   public async loadConsecutiveWeekStreaks(churchId: string, personIds: string[]): Promise<Record<string, number>> {
     if (personIds.length === 0) return {};
-    const rows = await sql<{ personId: string; yw: number }>`SELECT personId, YEARWEEK(visitDate, 3) AS yw FROM visits WHERE churchId = ${churchId} AND personId IN (${sql.join(personIds)}) GROUP BY personId, yw ORDER BY personId, yw DESC`.execute(getDb());
+    const yearWeek = isSqlite() ? sql`CAST(strftime('%G%V', visitDate) AS INTEGER)` : sql`YEARWEEK(visitDate, 3)`;
+    const rows = await sql<{ personId: string; yw: number }>`SELECT personId, ${yearWeek} AS yw FROM visits WHERE churchId = ${churchId} AND personId IN (${sql.join(personIds)}) GROUP BY personId, yw ORDER BY personId, yw DESC`.execute(getDb());
     const data = rows.rows;
 
     const byPerson: Record<string, number[]> = {};
