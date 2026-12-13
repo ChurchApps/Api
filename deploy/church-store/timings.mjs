@@ -35,6 +35,43 @@ export function summarize(events) {
   return output;
 }
 
+// The web role may have no runtime REPORT records. CloudWatch service
+// metrics are independent of application logging and contain no request data.
+export function serviceStats(aws, group, end) {
+  assert(["api-demo-web", "api-demo-church-store"].includes(group));
+  const { Datapoints } = JSON.parse(
+    aws(
+      "cloudwatch",
+      "get-metric-statistics",
+      "--namespace",
+      "AWS/Lambda",
+      "--metric-name",
+      "Duration",
+      "--dimensions",
+      "Name=FunctionName,Value=" + group,
+      "--period",
+      "60",
+      "--statistics",
+      "SampleCount",
+      "Average",
+      "Maximum",
+      "--start-time",
+      new Date(end - 45 * 60000).toISOString(),
+      "--end-time",
+      new Date(end).toISOString(),
+      "--output",
+      "json",
+    ),
+  );
+  assert(Datapoints.length);
+  return Datapoints.map(({ Timestamp, SampleCount, Average, Maximum }) => ({
+    utc: new Date(Timestamp).toISOString().slice(0, 16),
+    n: Number(SampleCount),
+    mean: Math.round(Average),
+    max: Math.round(Maximum),
+  })).sort((a, b) => a.utc.localeCompare(b.utc));
+}
+
 async function main() {
   assert(
     process.env.GITHUB_ACTIONS === "true" &&
@@ -72,8 +109,28 @@ async function main() {
       console.log(group, "per minute, milliseconds");
       for (const row of rows) console.log(JSON.stringify(row));
     } catch {
-      console.error("Runtime report metrics unavailable for", group);
-      ok = false;
+      console.log(group, "runtime REPORT unavailable. Checking Lambda Duration without initialization time.");
+      try {
+        const rows = serviceStats(aws, group, end);
+        for (const row of rows) console.log(JSON.stringify(row));
+      } catch {
+        console.warn("::warning::No historical Lambda durations available for " + group);
+        if (group !== "api-demo-web") {
+          ok = false;
+          continue;
+        }
+        // Report current public round trips separately if historical
+        // telemetry is unavailable to this demo role.
+        for (let i = 0; i < 3; i++) {
+          const start = performance.now();
+          const response = await fetch("https://api.demo.churchapps.org/health", {
+            redirect: "error",
+            signal: AbortSignal.timeout(12000),
+          });
+          assert(response.ok && (await response.json()).environment === "demo");
+          console.log("Live web health check in ms", Math.round(performance.now() - start));
+        }
+      }
     }
   }
   try {
