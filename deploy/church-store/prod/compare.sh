@@ -47,6 +47,10 @@ aws lambda wait function-active-v2 --function-name "$fn"
 aws lambda invoke --function-name "$fn" --qualifier 1 --payload "fileb://$dir/request" "$dir/result" |jq -e '.StatusCode==200 and .FunctionError==null' >/dev/null
 web |jq -e --slurpfile before "$dir/web" '.==$before[0]' >/dev/null
 jq -r 'if .phase then [.phase,.code]|join(" ") else .differences[:150][] end' "$dir/result" |grep -E '^[A-Za-z0-9_. ]{1,110}$' || true
+if [[ ${PRIVATE_CANARY:-false} == true ]]; then
+  node deploy/church-store/prod/preview.cjs "$dir/result" --new-canary "$RUNNER_TEMP/synthetic-layout.json" "$RUNNER_TEMP/live-layout.json"
+  exit 0
+fi
 node deploy/church-store/prod/preview.cjs "$dir/result"
 jq -e '.checked>=134 and .differences==[]' "$dir/result" >/dev/null
 echo "Verified production tenant table definitions and indexes in six modules with read-only TLS connections"

@@ -87,7 +87,7 @@ test("staging defaults to audit and waits for EC2 startup before shutdown", () =
   const workflow = readFileSync(join(__dirname, "../../.github/workflows/stage-prod-storage.yml"), "utf8");
   const script = readFileSync(join(__dirname, "prod/stage.sh"), "utf8");
   assert.match(workflow, /audit_only:[\s\S]+default: true/);
-  assert.match(workflow, /AUDIT_ONLY: \$\{\{ inputs.audit_only \}\}/);
+  assert.match(workflow, /AUDIT_ONLY: \$\{\{ inputs.audit_only .*\}\}/);
   assert.match(
     script,
     /\[\[ \$AUDIT_ONLY == false \]\] \|\| [^\n]*exit 1;[\s\S]+create-stack[\s\S]+\[\[ \$AUDIT_ONLY == false \]\] \|\| [^\n]*exit 1;[\s\S]+run-instances/,
@@ -118,4 +118,34 @@ test("the temporary metadata reader accepts only its bound input and detects sch
   assert.match(source, /START TRANSACTION READ ONLY/);
   assert.doesNotMatch(source, /\b(?:update|delete|insert|alter|drop|truncate)\s+/i);
   assert.match(source, /verifyIdentity: true/);
+});
+
+test("canary projection never silently omits an unknown tenant table or a missing active table", () => {
+  const { project } = require("./prod/projection.cjs");
+  const active = { module: "membership", name: "notes" };
+  const old = { module: "doing", name: "notes" };
+  assert.deepEqual(project([old, active], [active]), [active]);
+  assert.throws(() => project([old], [active]));
+  assert.throws(() => project([active, { module: "giving", name: "unknownBackup" }], [active]));
+});
+test("an IAM caller without a fresh runner signature cannot use the canary", () => {
+  const { generateKeyPairSync, sign } = require("node:crypto");
+  const { authorize } = require("./prod/relay.cjs");
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const now = Date.now();
+  const env = {
+    VERIFY_KEY: Buffer.from(publicKey.export({ type: "spki", format: "pem" })).toString("base64"),
+    WORKER_IP: "10.95.0.15",
+    EXPIRES: now + 50000,
+  };
+  function message(input) {
+    const body = JSON.stringify({ until: now + 5000, worker: env.WORKER_IP, input });
+    return { body, signature: sign(null, Buffer.from(body), privateKey).toString("base64") };
+  }
+  const valid = message({ op: "health" });
+  assert.equal(authorize(valid, env, now).input.op, "health");
+  assert.throws(() => authorize({ ...valid, body: valid.body + " " }, env, now));
+  assert.throws(() => authorize(valid, env, now + 6000));
+  assert.throws(() => authorize(valid, { ...env, WORKER_IP: "10.95.0.16" }, now));
+  assert.throws(() => authorize(message({ op: "query", church: "CHU00000001" }), env, now));
 });

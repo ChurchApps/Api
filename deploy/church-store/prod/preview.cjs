@@ -2,8 +2,13 @@
 const { DatabaseSync } = require("node:sqlite");
 const { readFileSync } = require("node:fs");
 const { validateLayout, createTables, physical } = require("../lifecycle.cjs");
-const { definitions } = JSON.parse(readFileSync(process.argv[2]));
+let { definitions } = JSON.parse(readFileSync(process.argv[2]));
 if (!Array.isArray(definitions) || definitions.length < 134) throw Error("Missing metadata");
+if (process.argv[3] === "--new-canary") {
+  const expected = JSON.parse(readFileSync(process.argv[4]));
+  definitions = require("./projection.cjs").project(definitions, expected);
+  require("node:fs").writeFileSync(process.argv[5], JSON.stringify(definitions), { mode: 0o600, flag: "wx" });
+}
 const db = new DatabaseSync(":memory:");
 const names = new Set();
 let rejected = 0;
