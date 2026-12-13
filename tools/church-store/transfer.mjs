@@ -315,7 +315,7 @@ function mysqlValue(value, column) {
 
 const columnsFor = (table) => table.columns.map((column) => ident(column.name)).join(", ");
 
-async function mysqlRows(db, schemas, table, church) {
+async function mysqlRows(db, schemas, table, church, lockId) {
   // MySQL formats fractional TIME values with their leading zeros. mysql2's
   // binary TIME decoder omits them, which can change the represented value.
   const columns = table.columns
@@ -325,8 +325,18 @@ async function mysqlRows(db, schemas, table, church) {
     })
     .join(", ");
   const [rows] = await db.execute(
-    { sql: "SELECT " + columns + " FROM " + mysqlTable(table, schemas) + " WHERE " + churchFilter, rowsAsArray: true },
-    [church, church],
+    {
+      sql:
+        "SELECT " +
+        columns +
+        " FROM " +
+        mysqlTable(table, schemas) +
+        " WHERE " +
+        churchFilter +
+        (lockId === undefined ? "" : " AND id=? FOR UPDATE"),
+      rowsAsArray: true,
+    },
+    lockId === undefined ? [church, church] : [church, church, lockId],
   );
   return rows;
 }

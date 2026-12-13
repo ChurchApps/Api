@@ -424,15 +424,35 @@ async function main(root) {
   const { getLayout } = await tsImport("./layout.ts", import.meta.url);
   const layout = await getLayout();
   const source = join(root, "export.sqlite");
-  const db = await mysql.createConnection({
-    ...endpoint,
-    charset: "utf8mb4",
-    timezone: "Z",
-    dateStrings: true,
-    jsonStrings: true,
-    supportBigNumbers: true,
-    bigNumberStrings: true,
-  });
+  const connect = () =>
+    mysql.createConnection({
+      ...endpoint,
+      charset: "utf8mb4",
+      timezone: "Z",
+      dateStrings: true,
+      jsonStrings: true,
+      supportBigNumbers: true,
+      bigNumberStrings: true,
+    });
+  let db = await connect();
+  // Run the exact switch on a sacrificial connection and disconnect after
+  // its last SQL statement, without issuing COMMIT or ROLLBACK. The normal
+  // connection remains available for independent verification and cleanup.
+  async function interruptBeforeCommit(change) {
+    const primary = db;
+    const interrupted = await connect();
+    try {
+      db = interrupted;
+      await db.query("SET time_zone='+00:00'");
+      await db.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+      await db.query("START TRANSACTION WITH CONSISTENT SNAPSHOT");
+      await change();
+    } finally {
+      db = primary;
+      interrupted.destroy();
+    }
+  }
+
   let seeded = false;
   let cutoverAttempted = false;
   let frozenReceipt;
@@ -518,6 +538,24 @@ async function main(root) {
       original.close();
     }
   }
+  async function verifyRouting(sqlite) {
+    await checkOwner();
+    assert.equal(await assignment(), sqlite ? engine : undefined);
+    const [indexed] = await db.execute("SELECT kind,routeKey,entityId FROM " + ownedRoutes + " WHERE churchId=?", [
+      church,
+    ]);
+    assert.equal(indexed.length, sqlite ? routes.length : 0);
+    for (const row of indexed) {
+      assert(
+        routes.some(([kind, key, id]) => kind === row.kind && key === row.routeKey && id === row.entityId),
+        "Unexpected restored route",
+      );
+    }
+    const [forms] = await db.execute("SELECT kind,resourceId FROM " + publicOwners + " WHERE churchId=?", [church]);
+    assert.equal(forms.length, sqlite ? 1 : 0);
+    if (sqlite) assert(forms[0].kind === "form" && forms[0].resourceId === formId);
+  }
+
   async function restore(edited, allowUncommittedWrite = false) {
     frozenReceipt ??= await invoke(root, "drillFreeze");
     frozen ??= downloadSnapshot(root, "drillFreeze", frozenReceipt);
@@ -529,9 +567,8 @@ async function main(root) {
     }
     const snapshot = readSqlite(frozen);
     try {
-      await transaction(db, async () => {
-        await checkOwner();
-        assert.equal(await assignment(), engine);
+      const reverse = async () => {
+        await verifyRouting(true);
         await verifyEmptyMysql();
         for (const table of layout) await insertMysqlRows(db, schemas, table, sqliteRows(snapshot, table, church));
         await checkFile(frozen, db, schemas, church, layout);
@@ -552,7 +589,16 @@ async function main(root) {
           engine,
         ]);
         assert.equal(result.affectedRows, 1);
-      });
+      };
+      if (!allowUncommittedWrite) {
+        await interruptBeforeCommit(reverse);
+        await transaction(db, async () => {
+          await verifyRouting(true);
+          await verifyEmptyMysql();
+        });
+        console.log("Interrupted reverse transfer preserved SQLite assignment, indexes and empty MySQL target");
+      }
+      await transaction(db, reverse);
     } finally {
       snapshot.close();
     }
@@ -672,18 +718,31 @@ async function main(root) {
 
     stage = "cutover";
     cutoverAttempted = true;
-    await transaction(db, async () => {
-      await checkOwner();
-      assert.equal(await assignment(), undefined);
+    const forward = async (afterComparison) => {
+      await verifyRouting(false);
       await checkFile(imported, db, schemas, church, layout);
-      for (const [module, name, row] of fixture) {
-        const [result] = await db.execute(
-          "DELETE FROM " +
-            mysqlTable({ module, name }, schemas) +
-            " WHERE id=? AND churchId=? AND BINARY churchId=BINARY ?",
-          [row.id, church, church],
-        );
-        assert.equal(result.affectedRows, 1);
+      await afterComparison?.();
+      // The snapshot comparison cannot see edits committed after START
+      // TRANSACTION. Compare each current row under a lock before deleting.
+      const snapshot = readSqlite(imported);
+      try {
+        for (const [module, name, row] of fixture) {
+          const table = layout.find((t) => t.module === module && t.name === name);
+          const id = table.columns.findIndex((c) => c.name === "id" && c.pk);
+          assert(id >= 0 && row.id);
+          const expected = sqliteRows(snapshot, table, church).filter((r) => r[id] === row.id);
+          assert.equal(expected.length, 1);
+          verifyTable(table, expected, await mysqlRows(db, schemas, table, church, row.id));
+          const [result] = await db.execute(
+            "DELETE FROM " +
+              mysqlTable({ module, name }, schemas) +
+              " WHERE id=? AND churchId=? AND BINARY churchId=BINARY ?",
+            [row.id, church, church],
+          );
+          assert.equal(result.affectedRows, 1);
+        }
+      } finally {
+        snapshot.close();
       }
       await verifyEmptyMysql();
       for (const [kind, key, rowId] of routes) {
@@ -699,7 +758,36 @@ async function main(root) {
         church,
       ]);
       await db.execute("INSERT INTO " + registry + " (churchId,engine) VALUES (?,?)", [church, engine]);
+    };
+    // Simulate one late MySQL commit. A stale export must never erase it.
+    const editor = await connect();
+    const late = "Sunday 9 AM (late edit)";
+    const changeTime = async (before, after) => {
+      const [result] = await editor.execute(
+        "UPDATE " +
+          mysqlTable({ module: "attendance", name: "serviceTimes" }, schemas) +
+          " SET name=? WHERE id=? AND BINARY churchId=BINARY ? AND BINARY name=BINARY ?",
+        [after, timeId, church, before],
+      );
+      assert.equal(result.affectedRows, 1);
+    };
+    try {
+      await assert.rejects(
+        transaction(db, () => forward(() => changeTime(seedName, late))),
+        /Row content mismatch in attendance\.serviceTimes/,
+      );
+      await changeTime(late, seedName);
+      console.log("Concurrent MySQL edit survived a rejected stale export");
+    } finally {
+      await editor.end();
+    }
+    await interruptBeforeCommit(forward);
+    await transaction(db, async () => {
+      await verifyRouting(false);
+      await checkFile(imported, db, schemas, church, layout);
     });
+    console.log("Interrupted forward transfer preserved MySQL rows and routing");
+    await transaction(db, forward);
     await verifyApi(false);
     console.log("Verified membership and permissions against SQLite after removing the MySQL fixture rows");
 
@@ -722,6 +810,7 @@ async function main(root) {
 
     stage = "rollback to MySQL";
     await restore(true);
+    await transaction(db, () => verifyRouting(false));
     await verifyApi(true);
     console.log("Verified SQLite service time and permission updates survived rollback to MySQL");
     if (!local) {
@@ -751,7 +840,7 @@ async function main(root) {
         try {
           if (cutoverAttempted && (await transaction(db, assignment))) {
             // An interrupted invocation may have failed before the live write committed.
-            await restore(writeAttempted, writeAttempted);
+            await restore(writeAttempted, true);
             console.log("Restored the synthetic fixture to MySQL during cleanup");
           }
         } finally {

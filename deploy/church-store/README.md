@@ -238,7 +238,11 @@ church with attendance, membership, role grants, a form permission, site,
 domain, expired key and inactive webhook. It verifies real login and access,
 exports every table, imports the fixture and checks the S3 snapshot before
 deleting the original tenant rows and publishing the assignment and indexes
-in one MySQL transaction. It changes service time, revokes edit access and
+in one MySQL transaction. It also tests a late committed MySQL edit against
+the initial snapshot. Each source row is compared again under a current read
+lock immediately before deletion. Both forward and reverse transfers drop a
+second database connection just before commit, verify all original rows
+and routes from an independent connection, and retry. The fixture changes service time, revokes edit access and
 changes a member permission. A new login must see those changes. The worker
 then freezes this fixture. The drill restores the verified second snapshot,
 including audit records, and removes the indexes and assignment in a single

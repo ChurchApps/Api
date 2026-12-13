@@ -70,17 +70,17 @@ export class NotificationHelper {
         errorMessage
       };
       await NotificationHelper.repos.deliveryLog.save(log);
-    } catch (e) {
-      console.error("Failed to log delivery attempt:", e);
+    } catch {
+      console.error("Failed to log delivery attempt");
     }
   };
 
   private static deleteInvalidToken = async (fcmToken: string) => {
     try {
       await NotificationHelper.repos.device.deleteByFcmToken(fcmToken);
-      console.log(`Deleted invalid push token: ${fcmToken}`);
-    } catch (e) {
-      console.error("Failed to delete invalid token:", e);
+      console.log("Deleted invalid push token");
+    } catch {
+      console.error("Failed to delete invalid token");
     }
   };
 
@@ -991,7 +991,6 @@ export class NotificationHelper {
           senderEmail = triggerData?.email;
         }
 
-        console.log("[NotificationHelper.sendEmailNotifications] Person " + pref.personId + ": email=" + (emailData?.email || "NOT FOUND") + ", notifications=" + notifications.length + ", replyTo=" + (senderEmail || "none"));
         if (emailData?.email && notifications.length > 0) {
           promises.push(this.sendEmailNotification(emailData.email, notifications, senderEmail, emailData));
         }
@@ -1139,7 +1138,7 @@ export class NotificationHelper {
         emailSuccess = true;
       } catch (error) {
         emailError = String(error);
-        console.error("[NotificationHelper.sendEmailNotification] Email FAILED to " + address + ":", error);
+        console.error("[NotificationHelper.sendEmailNotification] Delivery failed");
       }
     }
 
