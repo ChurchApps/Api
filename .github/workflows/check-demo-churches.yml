@@ -1,10 +1,15 @@
 name: Verify mixed demo churches
 on:
   workflow_dispatch:
+    inputs:
+      cleanup_installer:
+        description: Release only the unused boot disk clone from the failed first installer
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
-  group: demo-church-check
+  group: demo-church-store
   cancel-in-progress: false
 jobs:
   exercise:
@@ -32,5 +37,9 @@ jobs:
           aws-access-key-id: ${{ secrets.STAGING_AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.STAGING_AWS_SECRET_ACCESS_KEY }}
           aws-region: us-east-2
+      - name: Check worker and retained data volume
+        env:
+          CLEAN_INSTALLER: ${{ inputs.cleanup_installer }}
+        run: bash deploy/church-store/postflight.sh
       - name: Check new and existing churches through the demo API and archive the test church
         run: node deploy/church-store/check.mjs

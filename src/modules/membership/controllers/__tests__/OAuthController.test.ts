@@ -4,6 +4,7 @@ import { afterEach, describe, it, mock } from "node:test";
 import { assertCalledWith, assertCalledWithMatching } from "../../../../__tests__/assertHelpers.js";
 
 const helpersMock = {
+  MembershipStatusHelper: (await import("../../helpers/MembershipStatusHelper.js")).MembershipStatusHelper,
   Permissions: { settings: { edit: "settingsEdit" }, server: { admin: "serverAdmin" } },
   UniqueIdHelper: { shortId: () => "short", secret: () => "a".repeat(64) },
   UserHelper: { loadExpandedPermissions: mock.fn(async () => []) },
