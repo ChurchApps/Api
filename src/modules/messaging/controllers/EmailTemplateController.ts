@@ -112,6 +112,7 @@ export class EmailTemplateController extends MessagingBaseController {
   public async save(req: express.Request<{}, {}, EmailTemplate[]>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
       if (!au.checkAccess(Permissions.groupMembers.edit)) return this.json({}, 401);
+      if (!Array.isArray(req.body)) return this.json({ error: "Expected an array of email templates" }, 400);
       const saved = await Promise.all(
         req.body.map(async (template) => {
           template.churchId = au.churchId;
