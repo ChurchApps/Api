@@ -1,4 +1,4 @@
-// Runs locally or on the private demo instance, with no AWS or MySQL credentials.
+// Runs locally or on the private demo instance, with an optional write-only S3 role.
 const { DatabaseSync, constants: C } = require("node:sqlite");
 const fs = require("node:fs");
 const http = require("node:http");
@@ -17,6 +17,7 @@ const {
   readManifest,
   restoreInBackground,
   scheduleBackups,
+  snapshot,
   validateLayout,
   verify,
 } = require("./lifecycle.cjs");
@@ -116,6 +117,7 @@ const migrations = new Map();
 const writers = new Map();
 const requests = new Map();
 const paused = new Set();
+const drillFixtures = new Set();
 const inProgress = new Set();
 let maintenanceLock;
 
@@ -217,10 +219,33 @@ async function execute(input) {
       ok: true,
       version: 1,
       engine: "sqlite",
+      release: process.env.STORE_RELEASE,
+      offsite: Boolean(process.env.STORE_S3_BUCKET),
       boot: fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(),
     };
   }
   if (typeof church !== "string" || !idPattern.test(church)) throw Error("Invalid church");
+  // Only fixtures explicitly created by this worker process may be fenced.
+  if (op === "drillBackup" || op === "drillFreeze") {
+    if (
+      !drillFixtures.has(church) ||
+      paused.has(church) ||
+      requests.has(church) ||
+      writers.has(church) ||
+      inProgress.has(church)
+    )
+      throw Error("Unknown or busy migration fixture");
+    paused.add(church);
+    let frozen = false;
+    try {
+      const file = await snapshot(path.join(root, church + ".sqlite"), church, backups, "drill");
+      const result = await require("./s3-backup.cjs").upload(file, church);
+      frozen = op === "drillFreeze";
+      return { ok: true, church, ...result };
+    } finally {
+      if (!frozen) paused.delete(church);
+    }
+  }
   if (paused.has(church)) throw Error("Church storage is paused for restore");
   requests.set(church, (requests.get(church) || 0) + 1);
   try {
@@ -235,6 +260,12 @@ async function execute(input) {
 async function executeChurch(input) {
   const { church, module, op } = input;
   const target = path.join(root, church + ".sqlite");
+  if (op === "drillCreate") {
+    if (!/^DRL[A-Za-z0-9_-]{8}$/.test(church) || !process.env.STORE_S3_BUCKET) throw Error("Invalid migration fixture");
+    provision(target, church, input.layout);
+    drillFixtures.add(church);
+    return { ok: true, church };
+  }
   if (op === "create") {
     provision(target, church, input.layout);
     return { ok: true, church };
