@@ -65,12 +65,14 @@ export class GatewayController extends GivingBaseController {
               const environment = this.normalizeEnvironment(gateway.environment);
               const privateKey = typeof gateway.privateKey === "string" ? gateway.privateKey : "";
               const webhookKey = typeof gateway.webhookKey === "string" ? gateway.webhookKey : "";
+              // B1Admin never gets the stored key back, so a resave of the same provider sends none: keep it.
+              const storedWebhookKey = !webhookKey && gateway.id ? await this.loadStoredWebhookKey(au.churchId, gateway.id, gateway.provider) : "";
 
               // Encrypt secrets immediately so downstream helpers receive encrypted values
               const encryptedGateway: Gateway = {
                 ...gateway,
                 privateKey: privateKey ? EncryptionHelper.encrypt(privateKey) : "",
-                webhookKey: webhookKey ? EncryptionHelper.encrypt(webhookKey) : "",
+                webhookKey: webhookKey ? EncryptionHelper.encrypt(webhookKey) : storedWebhookKey,
                 settings: validatedSettings,
                 environment,
                 churchId: au.churchId,
@@ -93,8 +95,10 @@ export class GatewayController extends GivingBaseController {
                   au.churchId;
                 const webhook = await GatewayService.createWebhook(encryptedGateway, webHookUrl);
 
+                // Providers whose webhooks are set up by hand in their own portal (Kingdom Funding/NMI) provision
+                // nothing here; their signing key is the one the admin typed, so only a provisioned secret replaces it.
                 const resolvedWebhookSecret = webhook.secret || webhook.id;
-                encryptedGateway.webhookKey = resolvedWebhookSecret ? EncryptionHelper.encrypt(resolvedWebhookSecret) : "";
+                if (resolvedWebhookSecret) encryptedGateway.webhookKey = EncryptionHelper.encrypt(resolvedWebhookSecret);
               }
 
               // Create provider product if supported
@@ -113,6 +117,12 @@ export class GatewayController extends GivingBaseController {
         }
       }
     });
+  }
+
+  private async loadStoredWebhookKey(churchId: string, id: string, provider?: string): Promise<string> {
+    const existing = await this.repos.gateway.load(churchId, id);
+    if (!existing || (existing.provider || "").toLowerCase() !== (provider || "").toLowerCase()) return "";
+    return existing.webhookKey || "";
   }
 
   @httpPatch("/:id")
