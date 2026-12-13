@@ -289,6 +289,7 @@ export class RegistrationController extends ContentBaseController {
   public async saveType(req: express.Request<{}, {}, RegistrationType[]>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
       if (!au.checkAccess(Permissions.registrations.edit)) return this.json({}, 401);
+      if (!Array.isArray(req.body)) return this.json({ error: "Expected an array of registration types" }, 400);
       if (req.body.some((t) => !RegistrationPricingHelper.isValidDeposit(t))) return this.json({ error: "Deposit must be more than 0 and no more than the price" }, 400);
       const result: RegistrationType[] = [];
       for (const t of req.body) {
