@@ -60,3 +60,13 @@ test("staging worker receives exact, expiring conditional uploads for synthetic 
       assert.match(url.searchParams.get("X-Amz-SignedHeaders"), /if-none-match.*x-amz-server-side-encryption/);
   }
 });
+
+test("synthetic layout is built on loopback before AWS credentials without live parameters", () => {
+  const workflow = readFileSync(join(__dirname, "../../.github/workflows/stage-prod-storage.yml"), "utf8");
+  const source = readFileSync(join(__dirname, "prod/metadata.ts"), "utf8");
+  assert.match(workflow, /127\.0\.0\.1:13306:3306/);
+  assert.match(workflow, /127\.0\.0\.1:13306\/\${module\}_sqvalprodprep/);
+  assert.match(workflow, /initdb\.ts --schema-only[\s\S]+metadata\.ts[\s\S]+configure-aws-credentials/);
+  assert.doesNotMatch(source, /get-parameter|get-function-configuration|execFile/);
+  assert.match(source, /127\.0\.0\.1:13306/);
+});

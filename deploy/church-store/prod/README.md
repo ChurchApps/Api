@@ -1,9 +1,10 @@
 # Production storage staging
 
-Use **Stage private production SQLite storage** manually from main. It checks
-the production Lambda revision and reads table and index definitions from
-the six production MySQL schemas. No church records or production secrets
-are bundled. The production API, admission settings, directory and IAM
+Use **Stage private production SQLite storage** manually from main. It builds
+the six schemas from repository migrations in a disposable local MySQL
+service before loading AWS credentials. It checks the production Lambda
+revision, without opening a production database connection. No church
+records or production secrets are bundled. The production API, admission settings, directory and IAM
 roles remain unchanged. All production churches continue to use MySQL.
 
 The create-only CloudFormation stack `api-prod-church-storage` contains a
@@ -27,7 +28,8 @@ A cancelled job can leave an unverified staging host. Review its StageToken
 and disk attachments before cleanup. Never recycle a populated data disk.
 
 This is a storage rehearsal. The signed URLs cannot support ongoing backups.
-Before accepting customer data, configure a production-only backup writer,
+Before accepting customer data, verify live MySQL schema compatibility from
+inside the production network, configure a production-only backup writer,
 replace the probe identities with production worker and bridge credentials,
 limit callers, enable alarms and test a private production API registration,
 login, rollback and recovery. Keep public admissions disabled until approved.

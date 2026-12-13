@@ -36,7 +36,8 @@ api_hash(){
     jq -er 'select(.stage=="Prod" and .environment=="Prod" and .state=="Active")|.revision'
 }
 before=$(api_hash)
-node --import tsx "$base/metadata.ts" "$dir/layout.json"
+trap 'echo "Staging failed at line $LINENO" >&2' ERR
+mv "$RUNNER_TEMP/synthetic-layout.json" "$dir/layout.json"
 aws cloudformation validate-template --template-body "file://$base/storage.yaml" >/dev/null
 describe(){ aws cloudformation describe-stacks --stack-name "$stack" --query 'Stacks[0]'; }
 if ! describe >"$dir/stack" 2>"$dir/error"; then
@@ -44,7 +45,11 @@ if ! describe >"$dir/stack" 2>"$dir/error"; then
   aws cloudformation create-stack --stack-name "$stack" --template-body "file://$base/storage.yaml" \
     --tags Key=Environment,Value=Prod Key=Purpose,Value=ChurchStoreStaging --timeout-in-minutes 12 \
     --enable-termination-protection >/dev/null
-  aws cloudformation wait stack-create-complete --stack-name "$stack"
+  if ! aws cloudformation wait stack-create-complete --stack-name "$stack"; then
+    aws cloudformation describe-stack-events --stack-name "$stack" \
+      --query 'StackEvents[?ResourceStatus==`CREATE_FAILED`].[LogicalResourceId,ResourceStatusReason]' --output text
+    exit 1
+  fi
   describe >"$dir/stack"
 fi
 outputs=$(jq -ec 'select(.StackStatus=="CREATE_COMPLETE" and .EnableTerminationProtection and
