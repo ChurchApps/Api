@@ -73,6 +73,14 @@ if [[ ${1:-} == cleanup ]]; then
     aws ec2 terminate-instances --instance-ids "$helper" >/dev/null
     aws ec2 wait instance-terminated --instance-ids "$helper"
   fi
+  # Only discard an unattached installer clone that was never booted.
+  if [[ -s $dir/new && ! -f $dir/switch ]]; then
+    new=$(cat "$dir/new")
+    [[ $new =~ ^vol-[0-9a-f]+$ && $new != "$volume" && $new != "$(cat "$dir/old")" ]]
+    aws ec2 wait volume-available --volume-ids "$new"
+    disk "$new" | jq -e --arg run "$prefix" '(.Attachments|length)==0 and (.Tags|any(.Key=="Installer" and .Value==$run))' >/dev/null
+    aws ec2 delete-volume --volume-id "$new"
+  fi
   for object in status bundle.tgz; do aws s3api delete-object --bucket "$bucket" --key "$prefix/$object" >/dev/null; done
   if [[ -s $dir/os-snapshot ]]; then
     aws ec2 wait snapshot-completed --snapshot-ids "$(cat "$dir/os-snapshot")"
@@ -127,7 +135,7 @@ aws ec2 create-snapshot --volume-id "$old" --description "Temporary demo OS clon
 snap=$(cat "$dir/os-snapshot")
 aws ec2 wait snapshot-completed --snapshot-ids "$snap"
 aws ec2 create-volume --snapshot-id "$snap" --volume-type gp3 --availability-zone "$(jq -er .Placement.AvailabilityZone <<<"$original")" \
-  --tag-specifications "ResourceType=volume,Tags=[{Key=Name,Value=api-demo-worker-root},{Key=Release,Value=$GITHUB_SHA}]" --query VolumeId --output text >"$dir/new"
+  --tag-specifications "ResourceType=volume,Tags=[{Key=Name,Value=api-demo-worker-root},{Key=Release,Value=$GITHUB_SHA},{Key=Installer,Value=$prefix}]" --query VolumeId --output text >"$dir/new"
 new=$(cat "$dir/new")
 aws ec2 wait volume-available --volume-ids "$new"
 {

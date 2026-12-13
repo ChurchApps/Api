@@ -14,12 +14,12 @@ for _ in {1..120}; do
 done
 udevadm settle
 test -b "$disk"
-part=$(lsblk -npo NAME,FSTYPE "$disk" | awk '$2=="xfs" { print $1 }')
+part=$(lsblk -lnpo NAME,FSTYPE "$disk" | awk '$2=="xfs" { print $1 }')
 test -b "$part"
 mkdir root
 mount -t xfs -o nouuid,nodev,nosuid,noexec "$part" root
 test -f root/etc/systemd/system/church-store.service
-test -x root/usr/bin/aws
+test -f root/usr/bin/aws
 /usr/bin/aws s3api put-object --generate-cli-skeleton | grep '"IfNoneMatch"'
 dest=root/opt/church-store
 test -f "$dest/store.cjs"
