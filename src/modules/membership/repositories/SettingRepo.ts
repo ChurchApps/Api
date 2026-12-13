@@ -1,3 +1,4 @@
+import { demoStore } from "../../../shared/infrastructure/demo/ChurchStore.js";
 import { injectable } from "inversify";
 import { sql } from "kysely";
 import { getDb } from "../db/index.js";
@@ -101,6 +102,17 @@ export class SettingRepo {
 
   public async loadMulipleChurches(keyNames: string[], churchIds: string[]) {
     if (!keyNames.length || !churchIds.length) return [];
+    const store = demoStore();
+    if (store) {
+      // Login and the church picker may include MySQL and SQLite churches in one response.
+      const results = await Promise.all([...new Set(churchIds)].map(id =>
+        store.run(id, () => this.publicByChurches(keyNames, [id]))));
+      return results.flat();
+    }
+    return this.publicByChurches(keyNames, churchIds);
+  }
+
+  private async publicByChurches(keyNames: string[], churchIds: string[]) {
     return this.keepOnePerKey(await getDb().selectFrom("settings").selectAll()
       .where("keyName", "in", keyNames)
       .where("churchId", "in", churchIds)

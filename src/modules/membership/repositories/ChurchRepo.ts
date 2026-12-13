@@ -1,3 +1,4 @@
+import { demoStore } from "../../../shared/infrastructure/demo/ChurchStore.js";
 import { injectable } from "inversify";
 import { sql } from "kysely";
 import { getDb } from "../db/index.js";
@@ -12,7 +13,7 @@ export class ChurchRepo {
 
   private async create(church: Church): Promise<Church> {
     church.id = UniqueIdHelper.shortId();
-    await getDb().insertInto("churches").values({
+    const values = {
       id: church.id,
       name: church.name,
       subDomain: church.subDomain,
@@ -28,7 +29,17 @@ export class ChurchRepo {
       longitude: church.longitude,
       timeZone: church.timeZone,
       firstDayOfWeek: church.firstDayOfWeek
-    }).execute();
+    };
+    const store = demoStore();
+    if (store) {
+      const churchId = church.id;
+      await store.provision(churchId);
+      // A church must never become visible without its storage assignment.
+      await store.run("", () => getDb().transaction().execute(async trx => {
+        await trx.insertInto("churches").values(values).execute();
+        await sql`insert into demoChurchStorage (churchId, engine) values (${churchId}, 'sqlite')`.execute(trx);
+      }));
+    } else await getDb().insertInto("churches").values(values).execute();
     return church;
   }
 
