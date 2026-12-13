@@ -80,11 +80,7 @@ mock.module("../../helpers/index.js", {
     Permissions: {},
     AuditLogHelper: { logLogin: () => {} },
     MauticHelper: { trackLogin: async () => {}, registerUser: async () => {} },
-    ChurchHelper: {
-      appendLogos: async (churches: { id: string }[]) => {
-        if (failureAt === "logo" && churches.some((church) => church.id === failingChurch)) throw new Error("Worker unavailable");
-      }
-    },
+    ChurchHelper: { appendLogos: async () => {} },
     AuthGuidHelper: { mint: () => ({ raw: "raw-guid", stored: "stored-guid" }) },
     LoginRateLimiter: { getClientIp: () => "127.0.0.1" },
     PublicPersonRateLimiter: { allow: async () => true }
@@ -99,15 +95,28 @@ function controller() {
   Object.assign(instance, {
     repos: {
       rolePermission: { loadForUser: async () => [unavailable, existing, healthy].map((id) => ({ church: { id, name: id }, person: { id: id === existing ? "legacy" : "stale" }, apis: [] })) },
-      church: { loadForUser: async () => [] },
+      church: {
+        loadForUser: async () => links.map(({ churchId, personId }) => ({
+          church: { id: churchId, name: churchId },
+          directoryPersonId: personId,
+          person: { id: null },
+          apis: []
+        }))
+      },
       person: {
         loadByIdsOnly: async () => [],
-        load: async (churchId: string, personId: string) => {
+        loadLoginPerson: async (churchId: string, personId: string) => {
           assert.equal(store.current()?.church, churchId);
           if (failureAt === "person" && churchId === failingChurch) throw new Error("Worker unavailable");
-          return { id: personId, membershipStatus: "Member" };
+          return { person: { id: personId, membershipStatus: "Member" }, groups: [] };
         },
         searchEmail: async () => assert.fail("Selected church already had its lookup attempted")
+      },
+      setting: {
+        loadMulipleChurches: async (_keys: string[], churchIds: string[]) => {
+          if (failureAt === "logo" && churchIds.includes(failingChurch)) throw new Error("Worker unavailable");
+          return [];
+        }
       },
       groupMember: { loadForPeople: async () => [] },
       user: { loadByEmail: async () => null, loadCount: async () => 1, save: async (row: User) => ({ ...row, id: user.id }) },
@@ -134,6 +143,15 @@ test("login leaves MySQL and reachable SQLite churches available through worker 
   };
   assert.equal(result.data.unavailableChurchIds, undefined);
   assert.deepEqual(result.data.userChurches.map((uc) => uc.church.id), [unavailable, existing, healthy]);
+});
+
+test("login does not hydrate a person when shared links disagree for the same SQLite church", async () => {
+  failingChurch = undefined;
+  links.splice(0, links.length, { userId: user.id, churchId: healthy, personId: "local-one" }, { userId: user.id, churchId: healthy, personId: "local-two" });
+  const result = await controller()["completeLogin"](user, "B1", "127.0.0.1", null) as { data: { userChurches: LoginUserChurch[] } };
+  const church = result.data.userChurches.find((uc) => uc.church.id === healthy);
+  assert.equal(church.person.id, "");
+  assert.deepEqual(church.groups, []);
 });
 
 test("signup preserves MySQL and healthy SQLite links and reports an incomplete lookup", async () => {

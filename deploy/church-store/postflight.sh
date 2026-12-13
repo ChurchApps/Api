@@ -1,19 +1,21 @@
 #!/usr/bin/env bash
 # Only the live demo stack. Neither church data nor rollback disks are cleanup targets.
 set -euo pipefail
+umask 077
 [[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_REF:-} == refs/heads/main && ${AWS_REGION:-} == us-east-2 ]]
 stack=api-demo-church-store
 outputs=$(aws cloudformation describe-stacks --stack-name "$stack" --query 'Stacks[0].Outputs')
 worker=$(jq -er '.[]|select(.OutputKey=="Instance").OutputValue' <<<"$outputs")
 volume=$(jq -er '.[]|select(.OutputKey=="DataVolume").OutputValue' <<<"$outputs")
 instance=$(aws ec2 describe-instances --instance-ids "$worker" --query 'Reservations[0].Instances[0]')
-jq -e --arg stack "$stack" '.State.Name=="running" and (.Tags|any(.Key=="aws:cloudformation:stack-name" and .Value==$stack))' <<<"$instance" >/dev/null
+jq -e --arg stack "$stack" '.State.Name=="running" and .MetadataOptions.HttpTokens=="required" and (.PublicIpAddress==null) and
+  all(.NetworkInterfaces[]; .Association.PublicIp==null) and (.Tags|any(.Key=="aws:cloudformation:stack-name" and .Value==$stack))' <<<"$instance" >/dev/null
 root=$(jq -er '.BlockDeviceMappings[]|select(.DeviceName=="/dev/xvda")|.Ebs.VolumeId' <<<"$instance")
 aws ec2 describe-volumes --volume-ids "$volume" "$root" | jq -e --arg worker "$worker" --arg data "$volume" '
   (.Volumes|length==2) and all(.Volumes[]; .Encrypted and .State=="in-use" and .Attachments[0].InstanceId==$worker and
   (.VolumeId!=$data or (.Attachments[0].Device=="/dev/sdf" and .Attachments[0].DeleteOnTermination==false)))' >/dev/null
 aws lambda invoke --function-name "$stack" --cli-binary-format raw-in-base64-out --payload '{"op":"health"}' "$RUNNER_TEMP/postflight.json" >/dev/null
-jq -e '.ok and .engine=="sqlite" and .offsite and (.release|length==40)' "$RUNNER_TEMP/postflight.json"
+jq -e '.ok and .engine=="sqlite" and .offsite and (.release|length==40)' "$RUNNER_TEMP/postflight.json" >/dev/null
 echo "Verified the running demo worker, encrypted boot disk and retained church volume"
 
 if [[ ${CLEAN_INSTALLER:-false} == true ]]; then

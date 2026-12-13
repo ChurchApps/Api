@@ -108,13 +108,15 @@ function open(target, church) {
       return fmt.replace(/%([YmdHis])/g, (_, k) => parts[k]);
     });
     let writes = false;
+    let activeModule;
     const authorize = (op, table, fn) => {
       if (op === C.SQLITE_SELECT || op === C.SQLITE_RECURSIVE) return C.SQLITE_OK;
       if (op === C.SQLITE_FUNCTION && !["load_extension", "writefile", "readfile"].includes(String(fn).toLowerCase()))
         return C.SQLITE_OK;
       if (
         [C.SQLITE_READ, C.SQLITE_INSERT, C.SQLITE_UPDATE, C.SQLITE_DELETE].includes(op) &&
-        tables.has(String(table).toLowerCase())
+        tables.get(String(table).toLowerCase())?.module === activeModule &&
+        activeModule
       ) {
         writes ||= op !== C.SQLITE_READ;
         return C.SQLITE_OK;
@@ -122,7 +124,8 @@ function open(target, church) {
       return C.SQLITE_DENY;
     };
     db.setAuthorizer(authorize);
-    const prepare = (sql) => {
+    const prepare = (sql, module) => {
+      activeModule = module;
       writes = false;
       const stmt = db.prepare(sql);
       return { stmt, writes };
@@ -140,6 +143,26 @@ const migrations = new Map();
 const writers = new Map();
 const requests = new Map();
 const paused = new Set();
+// A completed rollback must survive a process or host restart. Load the
+// markers before accepting traffic or scheduling another snapshot.
+const drillId = /^DRL[A-Za-z0-9_-]{8}$/;
+if (fs.existsSync(root)) {
+  for (const name of fs.readdirSync(root)) {
+    if (name.endsWith(".frozen") && drillId.test(name.slice(0, -7))) paused.add(name.slice(0, -7));
+  }
+}
+function persistFreeze(church, receipt) {
+  const target = path.join(root, church + ".frozen");
+  const temp = target + "." + randomUUID();
+  fs.writeFileSync(temp, JSON.stringify(receipt), { flag: "wx", mode: 0o600, flush: true });
+  fs.renameSync(temp, target);
+  const fd = fs.openSync(root, "r");
+  try {
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
 const drillFixtures = new Set();
 const inProgress = new Set();
 let maintenanceLock;
@@ -244,6 +267,7 @@ async function execute(input) {
       engine: "sqlite",
       release: process.env.STORE_RELEASE,
       offsite: Boolean(process.env.STORE_S3_BUCKET),
+      mtls: Boolean(process.env.STORE_TLS_DIR),
       boot: fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(),
     };
   }
@@ -263,13 +287,17 @@ async function execute(input) {
     try {
       const file = await snapshot(path.join(root, church + ".sqlite"), church, backups, "drill");
       const result = await require("./s3-backup.cjs").upload(file, church);
-      frozen = op === "drillFreeze";
+      if (op === "drillFreeze") {
+        // Even if the directory sync fails, never resume writes to a marked file.
+        frozen = true;
+        persistFreeze(church, result);
+      }
       return { ok: true, church, ...result };
     } finally {
       if (!frozen) paused.delete(church);
     }
   }
-  if (paused.has(church)) throw Error("Church storage is paused for restore");
+  if (paused.has(church)) throw Object.assign(Error("Church storage is paused for restore"), { code: "STORE_PAUSED" });
   requests.set(church, (requests.get(church) || 0) + 1);
   try {
     return await executeChurch(input);
@@ -284,7 +312,7 @@ async function executeChurch(input) {
   const { church, module, op } = input;
   const target = path.join(root, church + ".sqlite");
   if (op === "drillCreate") {
-    if (!/^DRL[A-Za-z0-9_-]{8}$/.test(church) || !process.env.STORE_S3_BUCKET) throw Error("Invalid migration fixture");
+    if (!drillId.test(church) || !process.env.STORE_S3_BUCKET) throw Error("Invalid migration fixture");
     provision(target, church, input.layout);
     drillFixtures.add(church);
     return { ok: true, church };
@@ -339,16 +367,16 @@ async function executeChurch(input) {
     /(\b(?:from|join|into|update)\s+)(`?)(settings|campuses|playlists)\2(?=\s|$|[(),])/gi,
     (_, prefix, tick, table) => prefix + quote(physical(module, table)),
   );
-  if (transaction) return runQuery(church, transaction.prepare(sql).stmt, input.args, transaction.tables);
+  if (transaction) return runQuery(church, transaction.prepare(sql, module).stmt, input.args, transaction.tables);
   await ensureCurrent(target, church);
   const entry = cachedConnection(target, church);
-  let prepared = entry.prepare(sql);
+  let prepared = entry.prepare(sql, module);
   if (!prepared.writes || !writers.has(church)) return runQuery(church, prepared.stmt, input.args, entry.tables);
   prepared = null;
   const release = await claimWrite(church);
   try {
     const writer = cachedConnection(target, church);
-    return runQuery(church, writer.prepare(sql).stmt, input.args, writer.tables);
+    return runQuery(church, writer.prepare(sql, module).stmt, input.args, writer.tables);
   } finally {
     release();
   }
@@ -394,9 +422,18 @@ async function restoreChurch(church, source) {
   }
 }
 
-if (require.main === module) {
-  startMaintenance();
-  const server = http.createServer(async (req, res) => {
+function serverForWorker(tlsDir) {
+  const server = tlsDir
+    ? require("node:https").createServer({
+        cert: fs.readFileSync(path.join(tlsDir, "server.pem")),
+        key: fs.readFileSync(path.join(tlsDir, "server.key")),
+        ca: fs.readFileSync(path.join(tlsDir, "client.pem")),
+        requestCert: true,
+        rejectUnauthorized: true,
+        minVersion: "TLSv1.3",
+      })
+    : http.createServer();
+  server.on("request", async (req, res) => {
     res.setHeader("content-type", "application/json");
     if (req.method !== "POST" || req.url !== "/v1") return res.writeHead(404).end();
     try {
@@ -407,12 +444,24 @@ if (require.main === module) {
         if (size > 5000000) throw Error("Too large");
         chunks.push(chunk);
       }
-      res.end(JSON.stringify(await execute(JSON.parse(Buffer.concat(chunks).toString()))));
+      const input = JSON.parse(Buffer.concat(chunks).toString());
+      if (!tlsDir && process.env.HOST !== "127.0.0.1" && input?.op !== "health") throw Error("TLS required");
+      res.end(JSON.stringify(await execute(input)));
     } catch (e) {
       const duplicate = e.errcode === 1555 || e.errcode === 2067;
-      res.end(JSON.stringify({ ok: false, code: duplicate ? "ER_DUP_ENTRY" : "SQLITE_ERROR" }));
+      res.end(
+        JSON.stringify({
+          ok: false,
+          code: duplicate ? "ER_DUP_ENTRY" : e.code === "STORE_PAUSED" ? "STORE_PAUSED" : "SQLITE_ERROR",
+        }),
+      );
     }
   });
+  return server;
+}
+if (require.main === module) {
+  startMaintenance();
+  const server = serverForWorker(process.env.STORE_TLS_DIR);
   server.listen(Number(process.env.PORT || 8080), process.env.HOST || "0.0.0.0");
 }
-module.exports = { execute, createTables, restoreChurch, startMaintenance };
+module.exports = { serverForWorker, execute, createTables, restoreChurch, startMaintenance };

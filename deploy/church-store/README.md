@@ -245,8 +245,15 @@ including audit records, and removes the indexes and assignment in a single
 transaction. It checks the same permissions through the API after rollback,
 disables the synthetic login and archives the church.
 
-This verifies a single controlled writer. The in-process fence ends on a
-worker restart. Real active churches still need durable write fencing across
+After rollback a write must be rejected. A durable freeze marker keeps the
+retired fixture paused across worker and host restarts. The workflow then
+launches a separate private EC2 instance without an IAM role. It uses a
+short-lived URL for just the verified synthetic S3 object, checks the SHA-256,
+restores to a fresh encrypted disk, compares every row, tests the new
+permissions and service time, and verifies another write after a worker
+restart. The replacement never serves live traffic. It is terminated on exit.
+
+This verifies a single controlled writer. Real active churches need fencing across
 all request handlers and background jobs, draining in-flight work, and
 public route reconciliation. Do not adapt this drill by substituting a live ID.
 
@@ -279,3 +286,26 @@ SQLite assignments with at most three churches at a time. The shared queue
 and administration jobs stay global. The per-church sweep still needs
 realistic timeout and throughput measurements before use at scale. Failed
 account-link lookups are logged and must be retried after service recovery.
+
+## Security boundary and recovery scope
+
+The initial empty-stack bridge can only check health. Run the worker rollout
+before routing any church. It generates new TLS identities on each deployment.
+The worker trusts the client certificate installed on the encrypted boot disk.
+The bridge uses its Lambda environment for the client key and both public
+certificates. Limit Lambda configuration readers, code writers and invokers to
+trusted operators. Treat the ability to invoke this internal SQL function as
+access to all tenant files. The demo API still uses a shared invocation role.
+The bridge code and environment are updated alongside the boot disk outside
+CloudFormation. Restore both as a pair. Never update the live stack in place
+from the bootstrap template. The rollout retains the previous pair on its
+private runner only for automatic rollback during the job.
+
+The hourly audit checks certificate validity, encrypted disks, no public IP,
+S3 privacy settings and readback. Rotate certificates with a new worker
+release before the 30-day warning. The validity period is one year. A repeat
+rollout of the same release skips installation. A failed audit needs immediate
+operator review. Set retention for release EBS snapshots separately from
+the 30-day S3 policy. Neither delete nor rewind a live volume for a test.
+The drill verifies tenant SQL only. Rebuilding the global directory, user
+identities, shared catalog and uploaded media requires separate backups.

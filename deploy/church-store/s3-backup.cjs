@@ -5,11 +5,27 @@ const path = require("node:path");
 
 const receiptPath = (file) => path.join(path.dirname(file), "." + path.basename(file) + ".s3-uploaded");
 const pending = new Map();
+const awsEnvironment = {
+  PATH: "/usr/bin:/bin",
+  LANG: "C.UTF-8",
+  AWS_CONFIG_FILE: "/dev/null",
+  AWS_SHARED_CREDENTIALS_FILE: "/dev/null",
+  AWS_EC2_METADATA_V1_DISABLED: "true",
+  AWS_IGNORE_CONFIGURED_ENDPOINT_URLS: "true",
+};
 
 function receipt(file, bucket, key) {
   try {
     const saved = JSON.parse(fs.readFileSync(receiptPath(file), "utf8"));
-    if (saved?.bucket === bucket && saved.originalKey === key && /^[a-f0-9]{64}$/.test(saved.sha256)) return saved;
+    if (saved?.bucket !== bucket || saved.originalKey !== key || !/^[a-f0-9]{64}$/.test(saved.sha256)) return;
+    if (saved.key === key) return saved;
+    const retryPrefix = key.slice(0, -".sqlite".length) + "-retry-";
+    if (
+      typeof saved.key === "string" &&
+      saved.key.startsWith(retryPrefix) &&
+      /^[a-f0-9-]{36}\.sqlite$/.test(saved.key.slice(retryPrefix.length))
+    )
+      return saved;
   } catch (err) {
     if (err.code !== "ENOENT" && !(err instanceof SyntaxError)) throw err;
   }
@@ -37,12 +53,22 @@ async function request(file, key, bucket, checksum) {
     "--output=json",
   ];
   const stdout = await new Promise((resolve, reject) => {
-    childProcess.execFile("/usr/bin/aws", args, { timeout: 120000 }, (err, output) => {
-      if (err) reject(err);
-      else resolve(output);
+    childProcess.execFile("/usr/bin/aws", args, { timeout: 120000, env: awsEnvironment }, (err, output) => {
+      if (!err) return resolve(output);
+      if (/\(PreconditionFailed\)/.test(err.message)) {
+        return reject(Object.assign(Error("S3 snapshot key already exists"), { code: "S3_PRECONDITION_FAILED" }));
+      }
+      const code = /An error occurred \(([A-Za-z0-9]+)\)/.exec(err.message)?.[1];
+      reject(Error("S3 snapshot upload failed" + (code ? " (" + code + ")" : "")));
     });
   });
-  if (JSON.parse(stdout).ChecksumSHA256 !== checksum) throw Error("S3 did not confirm the snapshot checksum");
+  let result;
+  try {
+    result = JSON.parse(stdout);
+  } catch {
+    throw Error("S3 returned an invalid snapshot receipt");
+  }
+  if (result?.ChecksumSHA256 !== checksum) throw Error("S3 did not confirm the snapshot checksum");
 }
 
 async function put(file, originalKey, bucket) {
@@ -55,7 +81,7 @@ async function put(file, originalKey, bucket) {
   try {
     await request(file, key, bucket, checksum);
   } catch (err) {
-    if (!/\(PreconditionFailed\)/.test(err.message)) throw err;
+    if (err.code !== "S3_PRECONDITION_FAILED") throw err;
     // A previous PutObject may have completed before its receipt could be persisted.
     // A fresh key lets this write-only role confirm an upload without replacing the original.
     key = originalKey.slice(0, -".sqlite".length) + "-retry-" + randomUUID() + ".sqlite";

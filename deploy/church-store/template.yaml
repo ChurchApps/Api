@@ -7,6 +7,7 @@ Parameters:
   ArchiveUrl:
     Type: String
     NoEcho: true
+    AllowedPattern: 'https://([a-z0-9.-]+[.])?s3[.]us-east-2[.]amazonaws[.]com/[A-Za-z0-9._~:/?&=%+,-]+'
   Sha256:
     Type: String
     AllowedPattern: '[a-f0-9]{64}'
@@ -88,6 +89,8 @@ Resources:
       SecurityGroupIds: [!Ref WorkerGroup]
       MetadataOptions:
         HttpTokens: required
+        HttpPutResponseHopLimit: 1
+        InstanceMetadataTags: disabled
       BlockDeviceMappings:
         - DeviceName: /dev/xvda
           Ebs:
@@ -102,6 +105,7 @@ Resources:
         Fn::Base64: !Sub |
           #!/bin/bash
           set -euo pipefail
+          umask 077
           serial=$(echo '${Data}' | tr -d '-')
           disk=""
           for _ in {1..90}; do
@@ -115,16 +119,17 @@ Resources:
           uuid=$(blkid -s UUID -o value "$disk")
           test -n "$uuid"
           mkdir -p /var/lib/church-store
-          echo "UUID=$uuid /var/lib/church-store xfs defaults 0 2" >> /etc/fstab
+          echo "UUID=$uuid /var/lib/church-store xfs defaults,nodev,nosuid,noexec 0 2" >> /etc/fstab
           mount /var/lib/church-store
           mountpoint -q /var/lib/church-store
           useradd --system --no-create-home --shell /sbin/nologin church-store
           install -d -o church-store -g church-store -m 0700 /var/lib/church-store
-          install -d /opt/church-store
+          install -d -m 0755 /opt/church-store
           cd /opt/church-store
-          curl -fsS --retry 5 --retry-all-errors --max-time 90 '${ArchiveUrl}' -o app.tgz
+          curl -fsS --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors --max-time 90 '${ArchiveUrl}' -o app.tgz
           echo '${Sha256}  app.tgz' | sha256sum --check -
-          tar -xzf app.tgz
+          tar --no-same-owner --no-same-permissions -xzf app.tgz
+          rm app.tgz
           chmod 0755 node
           chmod 0644 store.cjs lifecycle.cjs s3-backup.cjs control.cjs layout.json
           cat > /etc/systemd/system/church-store.service <<'UNIT'
@@ -148,6 +153,7 @@ Resources:
           [Install]
           WantedBy=multi-user.target
           UNIT
+          chmod 0644 /etc/systemd/system/church-store.service
           systemctl daemon-reload
           systemctl enable --now church-store
           echo 'ChurchApps demo worker installed' >/dev/console

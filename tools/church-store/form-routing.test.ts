@@ -9,6 +9,7 @@ import { test, mock } from "node:test";
 import { Kysely } from "kysely";
 import { createPool } from "mysql2";
 import { createConnection, type RowDataPacket } from "mysql2/promise";
+import { withDemoOwner } from "../../src/shared/infrastructure/demo/PublicRouting.js";
 import { DemoDialect } from "../../src/shared/infrastructure/demo/DemoDialect.js";
 import { demoStore, registerLocalWorker, withDemoChurch } from "../../src/shared/infrastructure/demo/ChurchStore.js";
 import { KyselyPool } from "../../src/shared/infrastructure/KyselyPool.js";
@@ -271,6 +272,13 @@ test(
       assert.equal((await query(caller, "SELECT id FROM formSubmissions")).rows.length, 0);
       const [mysqlSubmissions] = await db.query<RowDataPacket[]>("SELECT id FROM formSubmissions");
       assert.equal(mysqlSubmissions.length, 0);
+      await db.execute("DELETE FROM demoChurchStorage WHERE churchId=?", [owner]);
+      await KyselyPool.withDatabases(new Map([["membership", scoped]]), async () => {
+        await assert.rejects(
+          withDemoOwner("form", existingForm, async () => "unexpected fallback"),
+          /Invalid demo resource assignment/,
+        );
+      });
     } finally {
       mock.restoreAll();
       await scoped?.destroy();

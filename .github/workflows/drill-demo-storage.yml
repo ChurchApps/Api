@@ -41,3 +41,5 @@ jobs:
           echo "STORE_S3_BUCKET=$bucket" >> "$GITHUB_ENV"
       - name: Migrate, update, recover from S3 and verify rollback with the live demo API
         run: node tools/church-store/live-drill.mjs
+      - name: Restore the frozen S3 backup on a blank replacement EC2 host
+        run: bash deploy/church-store/replacement-demo.sh

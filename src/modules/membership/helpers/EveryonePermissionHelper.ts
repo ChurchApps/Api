@@ -41,12 +41,12 @@ export class EveryonePermissionHelper {
     return target;
   }
 
-  public static async apply(userChurches: LoginUserChurch[], repos: EveryoneRepos): Promise<void> {
+  public static async apply(userChurches: LoginUserChurch[], repos: EveryoneRepos, reuseResolvedStatuses = false): Promise<void> {
     const candidates = (userChurches || []).filter((uc) => uc?.church?.id && uc.church.id !== "0" && uc.person?.id);
     if (candidates.length === 0 || !repos?.rolePermission?.loadEveryoneApis) return;
 
     if (repos.setting?.loadMulipleChurches) {
-      await MembershipStatusHelper.applyBases(candidates, { setting: repos.setting as Repos["setting"] });
+      await MembershipStatusHelper.applyBases(candidates, { setting: repos.setting as Repos["setting"] }, reuseResolvedStatuses);
     }
 
     const eligible = candidates.filter((uc) => {

@@ -24,6 +24,9 @@ Resources:
             ExpirationInDays: 30
             NoncurrentVersionExpiration: {NoncurrentDays: 1}
             AbortIncompleteMultipartUpload: {DaysAfterInitiation: 1}
+          - Id: RemoveExpiredDeleteMarkers
+            Status: Enabled
+            ExpiredObjectDeleteMarker: true
   Policy:
     Type: AWS::S3::BucketPolicy
     Properties:
@@ -36,6 +39,20 @@ Resources:
             Action: 's3:*'
             Resource: [!GetAtt Bucket.Arn, !Sub '${Bucket.Arn}/*']
             Condition: {Bool: {'aws:SecureTransport': 'false'}}
+          - Sid: RequireAppendOnlyUploads
+            Effect: Deny
+            Principal: '*'
+            Action: s3:PutObject
+            Resource: !Sub '${Bucket.Arn}/*'
+            Condition:
+              StringNotEquals: {'s3:if-none-match': '*'}
+          - Sid: RequireSnapshotEncryption
+            Effect: Deny
+            Principal: '*'
+            Action: s3:PutObject
+            Resource: !Sub '${Bucket.Arn}/*'
+            Condition:
+              StringNotEquals: {'s3:x-amz-server-side-encryption': AES256}
   Writer:
     Type: AWS::IAM::Role
     Properties:
@@ -54,9 +71,8 @@ Resources:
                 Action: s3:PutObject
                 Resource: !Sub '${Bucket.Arn}/churches/*'
                 Condition:
-                  'Null':
-                    s3:if-none-match: 'false'
                   StringEquals:
+                    s3:if-none-match: '*'
                     s3:x-amz-server-side-encryption: AES256
   Profile:
     Type: AWS::IAM::InstanceProfile

@@ -76,9 +76,10 @@ export class RolePermissionRepo {
   public async loadForUser(userId: string, removeUniversal: boolean, unavailable?: Set<string>): Promise<LoginUserChurch[]> {
     const store = demoStore();
     const loadDirectory = () => sql<PermissionRow>`SELECT c.name AS churchName, r.churchId, c.subDomain, rp.apiName, rp.contentType, rp.contentId, rp.action, p.id AS personId, p.membershipStatus, c.archivedDate, c.address1, c.address2, c.city, c.state, c.zip, c.country FROM roleMembers rm INNER JOIN roles r ON r.id=rm.roleId INNER JOIN rolePermissions rp ON rp.roleId=r.id LEFT JOIN churches c ON c.id=r.churchId LEFT JOIN userChurches uc ON uc.churchId=r.churchId AND uc.userId = rm.userId LEFT JOIN people p ON p.id = uc.personId AND p.churchId=uc.churchId AND (p.removed=0 OR p.removed IS NULL) WHERE rm.userId=${userId} AND (COALESCE(rp.contentType,'') <> 'Server' OR r.churchId='0') ${store ? sql`AND NOT EXISTS (SELECT 1 FROM demoChurchStorage s WHERE s.churchId=r.churchId AND s.engine='sqlite2')` : sql``} GROUP BY c.name, r.churchId, rp.apiName, rp.contentType, rp.contentId, rp.action, p.id, p.membershipStatus, c.archivedDate ORDER BY c.name, r.churchId, rp.apiName, rp.contentType, rp.contentId, rp.action, p.id, p.membershipStatus, c.archivedDate`.execute(getDb());
-    const { rows: data } = await (store ? store.run("", loadDirectory) : loadDirectory());
+    const [{ rows: data }, ownedChurches] = store
+      ? await Promise.all([store.run("", loadDirectory), loadOwnedRoleChurches(userId)])
+      : [await loadDirectory(), []] as const;
     if (store) {
-      const ownedChurches = await loadOwnedRoleChurches(userId);
       const started = Date.now();
       for (let offset = 0; offset < ownedChurches.length; offset += 4) {
         if (Date.now() - started >= 8000) {

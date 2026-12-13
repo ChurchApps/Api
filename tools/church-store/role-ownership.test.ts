@@ -13,7 +13,11 @@ import { ensurePublicRegistry } from "../../deploy/church-store/registry.mjs";
 import { demoStore, registerLocalWorker } from "../../src/shared/infrastructure/demo/ChurchStore.js";
 import { DemoDialect } from "../../src/shared/infrastructure/demo/DemoDialect.js";
 import { KyselyPool } from "../../src/shared/infrastructure/KyselyPool.js";
+import { RepoManager } from "../../src/shared/infrastructure/RepoManager.js";
+import { UserController } from "../../src/modules/membership/controllers/UserController.js";
+import { MembershipStatusHelper } from "../../src/modules/membership/helpers/MembershipStatusHelper.js";
 import type { Church } from "../../src/modules/membership/models/index.js";
+import type { Repos } from "../../src/modules/membership/repositories/Repos.js";
 import { RoleHelper } from "../../src/modules/membership/helpers/RoleHelper.js";
 import { ChurchRepo } from "../../src/modules/membership/repositories/ChurchRepo.js";
 import { MemberPermissionRepo } from "../../src/modules/membership/repositories/MemberPermissionRepo.js";
@@ -38,7 +42,7 @@ test("demo registration, authentication and membership use owned roles while SQL
   const owner = "UsR00000001";
   const invited = "UsR00000002";
   const person = "PER00000001";
-  const localTables = ["roles", "roleMembers", "rolePermissions", "memberPermissions", "people"];
+  const localTables = ["roles", "roleMembers", "rolePermissions", "memberPermissions", "people", "groups", "groupMembers", "settings"];
   let scoped: Kysely<unknown>;
   try {
     await db.query("CREATE DATABASE " + schema + " CHARACTER SET utf8mb4");
@@ -65,8 +69,14 @@ test("demo registration, authentication and membership use owned roles while SQL
     process.env.ENVIRONMENT = "dev";
     const worker = createRequire(import.meta.url)("../../deploy/church-store/store.cjs");
     let offline: string | undefined;
+    let profile: { calls: number } | undefined;
+    const simulatedTransportMs = Number(process.env.LOGIN_PROFILE_LATENCY_MS ?? 0);
     registerLocalWorker(async (input) => {
       if (input.church === offline) throw new Error("Worker unavailable");
+      if (profile && input.op === "query") {
+        profile.calls++;
+        if (simulatedTransportMs > 0) await new Promise((resolve) => setTimeout(resolve, simulatedTransportMs));
+      }
       return worker.execute(input);
     });
     const store = demoStore();
@@ -143,6 +153,50 @@ test("demo registration, authentication and membership use owned roles while SQL
       assert.equal((await permissions.loadEveryoneApis([church]))[church][0].permissions[0].action, "Edit Self");
       const [sharedPermissions] = await db.query<RowDataPacket[]>("SELECT id FROM memberPermissions WHERE churchId=?", [church]);
       assert.deepEqual(sharedPermissions, []);
+
+      // Use the same real repositories and routing as interactive login, with synthetic memberships only.
+      await store.call({ op: "create", church: sqlite1, layout: layout.filter(({ name }) => ["people", "groups", "groupMembers", "settings"].includes(name)) });
+      await links.save({ userId: owner, churchId: sqlite1, personId: person });
+      const statuses = JSON.stringify({ custom: [{ name: "Regular", base: "Member" }] });
+      for (const churchId of [church, sqlite1]) {
+        const query = (sql: string, args: unknown[]) => store.call({ op: "query", church: churchId, module: "membership", sql, args });
+        if (churchId === church) {
+          await query("UPDATE people SET membershipStatus = 'Regular' WHERE id = ?", [person]);
+        } else {
+          await query("INSERT INTO people (id,churchId,membershipStatus,removed) VALUES (?,?,'Regular',0)", [person, churchId]);
+        }
+        await query("INSERT INTO groups (id,churchId,name,removed) VALUES ('GRP00000001',?,?,0), ('GRP00000002',?,'Removed Group',1)", [churchId, churchId === church ? "V2 Group" : "V1 Group", churchId]);
+        await query("INSERT INTO groupMembers (id,churchId,groupId,personId,leader) VALUES ('GMB00000001',?,'GRP00000001',?,1), ('GMB00000002',?,'GRP00000002',?,1)", [churchId, person, churchId, person]);
+        await query("INSERT INTO settings (id,churchId,keyName,value,public) VALUES ('SET00000001',?,'membershipStatuses',?,1), ('SET00000002',?,'logoLight','synthetic.svg',1)", [churchId, statuses, churchId]);
+      }
+      const login = new UserController();
+      const repos = await RepoManager.getRepos<Repos>("membership");
+      Object.assign(login, { repos });
+      const runs: number[] = [];
+      const samples = simulatedTransportMs > 0 ? 11 : 1;
+      for (let i = 0; i < samples; i++) {
+        profile = { calls: 0 };
+        const start = performance.now();
+        const userChurches = await login["getUserChurches"](owner);
+        await MembershipStatusHelper.applyBases(userChurches, repos, true);
+        const elapsed = performance.now() - start;
+        if (i > 0) runs.push(elapsed);
+        assert.equal(profile.calls, 6, "Login should use one v2 role lookup and the necessary scoped hydration queries");
+        for (const churchId of [church, sqlite1]) {
+          const result = userChurches.find((uc) => uc.church.id === churchId);
+          assert.equal(result.person.membershipStatusBase, "Member");
+          assert.deepEqual(result.groups.map(({ id, name, leader }) => ({ id, name, leader })), [
+            { id: "GRP00000001", name: churchId === church ? "V2 Group" : "V1 Group", leader: true }
+          ]);
+          assert.equal(result.church.settings[0].value, "synthetic.svg");
+          assert.equal(Object.hasOwn(result, "directoryPersonId"), false);
+        }
+      }
+      if (samples > 1) {
+        runs.sort((a, b) => a - b);
+        t.diagnostic(`Mixed login hydration, ${simulatedTransportMs}ms/request synthetic transport: ${profile.calls} SQLite queries, median ${runs[Math.floor(runs.length / 2)].toFixed(1)}ms, p95 ${runs.at(-1).toFixed(1)}ms (${runs.length} warm samples)`);
+      }
+      profile = undefined;
 
       offline = church;
       const unavailable = new Set<string>();

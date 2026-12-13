@@ -305,6 +305,7 @@ async function invoke(root, op, options = {}) {
   );
   assert(!response.FunctionError && response.StatusCode === 200, "Worker invocation failed for " + op);
   const reply = JSON.parse(readFileSync(output, "utf8"));
+  if (!reply.ok && reply.code === "STORE_PAUSED") throw Object.assign(Error("Worker paused"), { code: reply.code });
   assert(reply.ok && reply.church === church, "Worker rejected " + op);
   return reply;
 }
@@ -723,6 +724,24 @@ async function main(root) {
     await restore(true);
     await verifyApi(true);
     console.log("Verified SQLite service time and permission updates survived rollback to MySQL");
+    if (!local) {
+      stage = "verify retired SQLite file rejects stale writers";
+      await assert.rejects(
+        invoke(root, "query", {
+          module: "attendance",
+          sql: "UPDATE serviceTimes SET name=name WHERE id=? AND churchId=?",
+          args: [timeId, church],
+        }),
+        { code: "STORE_PAUSED" },
+      );
+      console.log("Retired worker file rejected a stale write after rollback");
+      const { key, sha256 } = frozenReceipt;
+      writeFileSync(
+        join(process.env.RUNNER_TEMP, "replacement.json"),
+        JSON.stringify({ church, key, sha256, timeId, rolePermissionId, memberPermissionId }),
+        { flag: "wx", mode: 0o600 },
+      );
+    }
   } catch (error) {
     console.error("Demo drill failed during " + stage + " for " + church);
     throw error;
@@ -768,7 +787,8 @@ try {
   }
   await main(root);
 } catch (error) {
-  console.error(error.sqlState ? "Demo MySQL failure (" + error.code + ", " + error.sqlState + ")" : error.message);
+  // Assertions, SQL errors and CLI diagnostics can contain private row values.
+  console.error("Demo storage exercise failed", /^[A-Z_0-9]+$/.test(error.code || "") ? error.code : "");
   process.exitCode = 1;
 } finally {
   await loopback?.close();

@@ -50,6 +50,8 @@ test("one durable file per church, table collisions, no fallback or statement es
   await assert.rejects(() => run("attach database ':memory:' as db"));
   await assert.rejects(() => run("drop table campuses"));
   await assert.rejects(() => run("select * from manifest"));
+  await assert.rejects(() => run("select * from membership_campuses"));
+  await assert.rejects(() => run("delete from attendance_campuses", [], a, "membership"));
   assert.equal((await run(read, [], b)).rows.length, 0);
   assert.equal((await run(read, [], a, "membership")).rows.length, 0);
   assert.equal((await run(read)).rows[0].id, "first");
@@ -579,6 +581,16 @@ test("only an explicitly provisioned synthetic drill can be frozen, after succes
   assert((await call(request)).ok);
   assert.equal((await call({ church, op: "drillFreeze" })).key, "ok");
   await assert.rejects(call(request), /paused/);
+  const restarted = spawnSync(process.execPath, ["-e", `
+    const { execute } = require("./store.cjs");
+    const request = ${JSON.stringify(request)};
+    (async () => {
+      await require("node:assert/strict").rejects(execute(request), {code:"STORE_PAUSED"});
+      await require("node:assert/strict").rejects(execute({...request,op:"begin"}), {code:"STORE_PAUSED"});
+      await execute({...request,church:${JSON.stringify(peer)}});
+    })().catch(() => {process.exitCode=1});
+  `], { cwd: __dirname });
+  assert.equal(restarted.status, 0, restarted.stderr.toString());
   assert((await call({ ...request, church: peer })).ok);
 });
 

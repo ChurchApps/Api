@@ -9,6 +9,7 @@ import { AuthenticatedUser } from "../auth/index.js";
 import { MembershipBaseController } from "./MembershipBaseController.js";
 import { AuthGuidHelper, UserHelper, UserChurchHelper, UniqueIdHelper, Environment, Permissions, AuditLogHelper, LoginRateLimiter, MauticHelper, ChurchHelper, PublicPersonRateLimiter } from "../helpers/index.js";
 import { EveryonePermissionHelper } from "../helpers/EveryonePermissionHelper.js";
+import { MembershipStatusHelper } from "../helpers/MembershipStatusHelper.js";
 import { ArrayHelper } from "@churchapps/apihelper";
 import { TransactionalEmailHelper } from "../../../shared/helpers/TransactionalEmailHelper.js";
 import { MfaHelper } from "../helpers/MfaHelper.js";
@@ -142,13 +143,14 @@ export class UserController extends MembershipBaseController {
     const incompleteRoleLookups = new Set<string>();
     const userChurches = await this.getUserChurches(user.id, unavailableChurchIds, incompleteRoleLookups);
     const churchesOnly = userChurches.map((uc) => uc.church);
-    if (!demoStore()) await ChurchHelper.appendLogos(churchesOnly);
+    const store = demoStore();
+    if (!store) await ChurchHelper.appendLogos(churchesOnly);
     userChurches.forEach((uc) => {
       const foundChurch = ArrayHelper.getOne(churchesOnly, "id", uc.church.id);
       uc.church.settings = foundChurch?.settings || [];
     });
 
-    const result = await AuthenticatedUser.login(userChurches, user);
+    const result = store ? await AuthenticatedUser.login(userChurches, user, true) : await AuthenticatedUser.login(userChurches, user);
     if (result === null) return this.denyAccess(["No permissions"]);
     user.lastLogin = new Date();
     await this.repos.user.save(user);
@@ -252,16 +254,18 @@ export class UserController extends MembershipBaseController {
 
   private async getUserChurches(id: string, unavailableChurchIds: string[] = [], incompleteRoleLookups = new Set<string>()): Promise<LoginUserChurch[]> {
     const store = demoStore();
-    // Load user churches via Roles
-    const roleUserChurches = store
-      ? await this.repos.rolePermission.loadForUser(id, true, incompleteRoleLookups)
-      : await this.repos.rolePermission.loadForUser(id, true);
-
-    // Load churches via userChurches relationships
-    const userChurches: LoginUserChurch[] = store ? await this.repos.church.loadForUser(id, false) : await this.repos.church.loadForUser(id);
+    const [roleUserChurches, userChurches] = store
+      ? await Promise.all([this.repos.rolePermission.loadForUser(id, true, incompleteRoleLookups), this.repos.church.loadForUser(id, false)])
+      : [await this.repos.rolePermission.loadForUser(id, true), await this.repos.church.loadForUser(id)] as const;
+    const directoryPersonIds = new Map<string, string>();
     userChurches.forEach((uc) => {
+      if (store && "directoryPersonId" in uc) {
+        const candidate = uc.directoryPersonId ?? "";
+        const prior = directoryPersonIds.get(uc.church.id);
+        directoryPersonIds.set(uc.church.id, prior === undefined || prior === candidate ? candidate : "");
+      }
       const existing = ArrayHelper.getOne(roleUserChurches, "church.id", uc.church.id);
-      if (!existing) roleUserChurches.push(uc);
+      if (!existing) roleUserChurches.push(store ? { church: uc.church, person: uc.person, apis: uc.apis } : uc);
       else if (!existing.person?.id && uc.person?.id) existing.person = uc.person;
     });
 
@@ -270,8 +274,9 @@ export class UserController extends MembershipBaseController {
       if (uc.person?.id) peopleIds.push(uc.person.id);
     });
 
-    const allPeople = peopleIds.length > 0 ? await this.repos.person.loadByIdsOnly(peopleIds) : [];
-    const allGroups = peopleIds.length > 0 ? await this.repos.groupMember.loadForPeople(peopleIds) : [];
+    const [allPeople, allGroups] = peopleIds.length === 0 ? [[], []] : store
+      ? await Promise.all([this.repos.person.loadByIdsOnly(peopleIds), this.repos.groupMember.loadForPeople(peopleIds)])
+      : [await this.repos.person.loadByIdsOnly(peopleIds), await this.repos.groupMember.loadForPeople(peopleIds)];
     roleUserChurches.forEach((uc) => {
       const person = uc.person?.id ? ArrayHelper.getOne(allPeople, "id", uc.person.id) : null;
       if (person?.removed) {
@@ -295,26 +300,31 @@ export class UserController extends MembershipBaseController {
           unavailableChurchIds.push(churchId);
           return;
         }
-        if (!await store.assigned(churchId)) {
-          directoryChurches.push(uc);
-          return;
-        }
-        const link = await this.repos.userChurch.loadByUserId(id, churchId);
-        uc.person = { id: "" };
-        uc.groups = [];
+        let sqlite = false;
         try {
           await store.run(churchId, async () => {
-            if (!store.current()?.sqlite) throw new Error("Church storage assignment changed");
-            const person = link?.personId && await this.repos.person.load(churchId, link.personId);
-            if (person && !person.removed) {
-              uc.person = { id: person.id, membershipStatus: person.membershipStatus };
-              const memberships = await this.repos.groupMember.loadForPeople([person.id]);
-              uc.groups = memberships.map(g => ({ id: g.groupId, tags: g.tags, name: g.name, leader: g.leader }));
+            sqlite = store.current()?.sqlite;
+            if (!sqlite) {
+              directoryChurches.push(uc);
+              return;
             }
-            await EveryonePermissionHelper.apply([uc], this.repos);
-            await ChurchHelper.appendLogos([uc.church]);
+            const personId = directoryPersonIds.get(churchId);
+            const logoKeys = ["logoLight", "logoDark"];
+            const [details, settings] = await Promise.all([
+              personId ? this.repos.person.loadLoginPerson(churchId, personId) : null,
+              this.repos.setting.loadMulipleChurches(personId ? [...logoKeys, MembershipStatusHelper.SETTING_KEY] : logoKeys, [churchId])
+            ]);
+            uc.person = details?.person ?? { id: "" };
+            uc.groups = details?.groups ?? [];
+            uc.church.settings = settings.filter((setting) => logoKeys.includes(setting.keyName));
+            if (details?.person.membershipStatus && !MembershipStatusHelper.isBuiltIn(details.person.membershipStatus)) {
+              const config = settings.find((setting) => setting.keyName === MembershipStatusHelper.SETTING_KEY)?.value;
+              uc.person.membershipStatusBase = MembershipStatusHelper.resolve(uc.person.membershipStatus, MembershipStatusHelper.parse(config));
+            }
+            await EveryonePermissionHelper.apply([uc], this.repos, true);
           });
-        } catch {
+        } catch (error) {
+          if (!sqlite) throw error;
           unavailableChurchIds.push(churchId);
           console.warn("Skipped unavailable demo church during login", { userId: id, churchId });
         }
@@ -460,7 +470,7 @@ export class UserController extends MembershipBaseController {
       const register: RegisterUserRequest = req.body;
       // Fake success so bots don't adapt; fillMs is optional so older clients (B1Mobile) still register. No honeypot: browser autofill filled it for real people.
       if (typeof register.fillMs === "number" && register.fillMs < REGISTER_MIN_FILL_MS) {
-        console.log("Register: bot rejected", register.email, "fillMs=" + register.fillMs);
+        console.log("Register: bot rejected", "fillMs=" + register.fillMs);
         return this.json({ email: register.email, firstName: register.firstName, lastName: register.lastName, mailConfigured: true }, 200);
       }
       let user: User = await this.repos.user.loadByEmail(register.email);

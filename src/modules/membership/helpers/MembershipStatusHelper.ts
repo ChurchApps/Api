@@ -103,8 +103,9 @@ export class MembershipStatusHelper {
 
   // Stamps person.membershipStatusBase on each church a user signs in to, so the token carries the
   // base status the access checks compare. The login response still shows the person's own status.
-  public static async applyBases(userChurches: LoginUserChurch[], repos: Pick<Repos, "setting">): Promise<void> {
-    const withStatus = (userChurches || []).filter((uc) => uc?.church?.id && uc.person?.membershipStatus && !this.isBuiltIn(uc.person.membershipStatus));
+  public static async applyBases(userChurches: LoginUserChurch[], repos: Pick<Repos, "setting">, reuseResolved = false): Promise<void> {
+    const withStatus = (userChurches || []).filter((uc) => uc?.church?.id && uc.person?.membershipStatus &&
+      !this.isBuiltIn(uc.person.membershipStatus) && (!reuseResolved || uc.person.membershipStatusBase === undefined));
     if (withStatus.length === 0) return;
     try {
       const churchIds = Array.from(new Set(withStatus.map((uc) => uc.church.id)));

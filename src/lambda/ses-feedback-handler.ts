@@ -32,7 +32,7 @@ export const handleSesFeedback = async (event: SNSEvent): Promise<void> => {
       const log = await repos.deliveryLog.findChurchEmailByAddress(address, new Date(sentAt.getTime() - 2 * MIN_MS), new Date(sentAt.getTime() + 10 * MIN_MS));
       if (!log) continue;
       await repos.deliveryLog.save({ churchId: log.churchId, personId: log.personId, contentType: log.contentType, deliveryMethod: feedback.method, deliveryAddress: address, success: false, errorMessage: feedback.detail });
-      console.log(`[sesFeedback] ${feedback.method} ${log.churchId} ${address}`);
+      console.log(`[sesFeedback] ${feedback.method} ${log.churchId}`);
     }
   }
 };

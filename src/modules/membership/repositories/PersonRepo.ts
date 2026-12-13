@@ -221,6 +221,22 @@ export class PersonRepo {
     return (await getDb().selectFrom("people").selectAll().where("id", "=", id).where("churchId", "=", churchId).where("removed", "=", false).executeTakeFirst()) ?? null;
   }
 
+  public async loadLoginPerson(churchId: string, personId: string) {
+    const rows = await getDb().selectFrom("people as p")
+      .leftJoin("groupMembers as gm", (join) => join.onRef("gm.personId", "=", "p.id").onRef("gm.churchId", "=", "p.churchId"))
+      .leftJoin("groups as g", (join) => join.onRef("g.id", "=", "gm.groupId").onRef("g.churchId", "=", "p.churchId").on("g.removed", "=", false))
+      .select(["p.id as personId", "p.membershipStatus", "g.id as groupId", "g.name", "g.tags", "gm.leader"])
+      .where("p.churchId", "=", churchId)
+      .where("p.id", "=", personId)
+      .where("p.removed", "=", false)
+      .execute();
+    if (!rows.length) return null;
+    return {
+      person: { id: rows[0].personId, membershipStatus: rows[0].membershipStatus },
+      groups: rows.filter((row) => row.groupId).map((row) => ({ id: row.groupId, name: row.name, tags: row.tags, leader: row.leader }))
+    };
+  }
+
   public async loadAll(churchId: string) {
     return getDb().selectFrom("people").selectAll().where("churchId", "=", churchId).where("removed", "=", false).orderBy("lastName", "asc").orderBy("firstName", "asc").execute();
   }
