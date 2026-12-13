@@ -1,6 +1,8 @@
 # Production storage staging
 
-Use **Stage private production SQLite storage** manually from main. It builds
+Use **Stage private production SQLite storage** manually from main. Leave
+**audit_only** checked for a read-only verification. Uncheck it only for
+initial provisioning or a retry after failed provisioning. The job builds
 the six schemas from repository migrations in a disposable local MySQL
 service before loading AWS credentials. It checks the production Lambda
 revision, without opening a production database connection. No church

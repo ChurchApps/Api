@@ -6,8 +6,17 @@ const { spawnSync, execFileSync } = require("node:child_process");
 
 test("production staging cannot run locally or on a pull request", () => {
   const script = join(__dirname, "prod/stage.sh");
-  for (const env of [{}, { GITHUB_ACTIONS: "true", GITHUB_REF: "refs/heads/untrusted", AWS_REGION: "us-east-2" }]) {
-    const result = spawnSync("/bin/bash", [script], { env: { ...env, PATH: "/nonexistent" } });
+  for (const env of [
+    {},
+    {
+      GITHUB_ACTIONS: "true",
+      GITHUB_REF: "refs/heads/untrusted",
+      AWS_REGION: "us-east-2",
+    },
+  ]) {
+    const result = spawnSync("/bin/bash", [script], {
+      env: { ...env, PATH: "/nonexistent" },
+    });
     assert.equal(result.status, 1);
     assert.equal(result.stderr.toString(), "");
   }
@@ -37,7 +46,7 @@ test("production staging has no IAM, API, database or inbound networking resourc
     /--iam-instance-profile|aws iam |aws lambda (update|invoke)|aws cloudformation (deploy|update)|--associate-public-ip-address/,
   );
   const workflow = readFileSync(join(__dirname, "../../.github/workflows/stage-prod-storage.yml"), "utf8");
-  assert.match(workflow, /^on:\n  workflow_dispatch:\npermissions:/m);
+  assert.match(workflow, /^on:\n  workflow_dispatch:\n    inputs:/m);
   assert.match(workflow, /refs\/heads\/main/);
   assert.doesNotMatch(workflow, /deploy\.mjs|registry\.mjs|STAGING_AWS|allow_changes/);
 });
@@ -48,7 +57,10 @@ test("staging worker receives exact, expiring conditional uploads for synthetic 
     execFileSync(
       process.execPath,
       [join(__dirname, "prod/presign.mjs"), "api-prod-church-storage-bucket-test", prefix],
-      { env: { AWS_ACCESS_KEY_ID: "EXAMPLE", AWS_SECRET_ACCESS_KEY: "EXAMPLE" }, encoding: "utf8" },
+      {
+        env: { AWS_ACCESS_KEY_ID: "EXAMPLE", AWS_SECRET_ACCESS_KEY: "EXAMPLE" },
+        encoding: "utf8",
+      },
     ),
   );
   assert.deepEqual(Object.keys(urls), ["app.tgz", "source.sqlite", "receipt.json", "result"]);
@@ -69,4 +81,16 @@ test("synthetic layout is built on loopback before AWS credentials without live 
   assert.match(workflow, /initdb\.ts --schema-only[\s\S]+metadata\.ts[\s\S]+configure-aws-credentials/);
   assert.doesNotMatch(source, /get-parameter|get-function-configuration|execFile/);
   assert.match(source, /127\.0\.0\.1:13306/);
+});
+
+test("staging defaults to audit and waits for EC2 startup before shutdown", () => {
+  const workflow = readFileSync(join(__dirname, "../../.github/workflows/stage-prod-storage.yml"), "utf8");
+  const script = readFileSync(join(__dirname, "prod/stage.sh"), "utf8");
+  assert.match(workflow, /audit_only:[\s\S]+default: true/);
+  assert.match(workflow, /AUDIT_ONLY: \$\{\{ inputs.audit_only \}\}/);
+  assert.match(
+    script,
+    /\[\[ \$AUDIT_ONLY == false \]\] \|\| [^\n]*exit 1;[\s\S]+create-stack[\s\S]+\[\[ \$AUDIT_ONLY == false \]\] \|\| [^\n]*exit 1;[\s\S]+run-instances/,
+  );
+  assert.match(script, /wait instance-exists[\s\S]+wait instance-running[\s\S]+wait instance-stopped/);
 });
