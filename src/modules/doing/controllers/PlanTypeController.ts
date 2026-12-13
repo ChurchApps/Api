@@ -43,6 +43,7 @@ export class PlanTypeController extends DoingBaseController {
   @httpPost("/")
   public async save(req: express.Request<{}, {}, PlanType[]>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
+      if (!Array.isArray(req.body)) return this.json({ error: "Expected an array of plan types" }, 400);
       for (const item of req.body) {
         let ministryId = item.ministryId;
         if (!ministryId && item.id) {
