@@ -2,6 +2,10 @@ name: Stage private production SQLite storage
 on:
   workflow_dispatch:
     inputs:
+      private_canary:
+        description: "Run an isolated API registration and rollback on disposable resources (uncheck audit_only)"
+        type: boolean
+        default: false
       compare_live:
         description: "Compare read-only production metadata via a temporary VPC Lambda"
         type: boolean
@@ -85,7 +89,7 @@ jobs:
           node --import tsx deploy/church-store/prod/metadata.ts "$RUNNER_TEMP/synthetic-layout.json"
 
       - name: Bundle fixed metadata reader without credentials
-        if: inputs.compare_live
+        if: inputs.compare_live || (inputs.private_canary && !inputs.audit_only)
         run: bash deploy/church-store/prod/build-compare.sh
 
       - name: Configure AWS Credentials
@@ -96,10 +100,32 @@ jobs:
           aws-region: us-east-2
 
       - name: Compare production metadata and remove temporary reader
-        if: inputs.compare_live
+        if: inputs.compare_live || (inputs.private_canary && !inputs.audit_only)
+        env:
+          PRIVATE_CANARY: ${{ inputs.private_canary && !inputs.audit_only }}
         run: bash deploy/church-store/prod/compare.sh
+
+      - name: Mirror the selected live definitions only on loopback and seed disposable fixtures
+        if: inputs.private_canary && !inputs.audit_only
+        run: |
+          env -i PATH="$PATH" ENVIRONMENT=dev bash -euc '
+            test ! -e .env
+            for module in membership attendance content giving messaging doing; do
+              export "${module^^}_CONNECTION_STRING=mysql://root:scratch@127.0.0.1:13306/${module}_sqvalprodprep"
+            done
+            node --import tsx deploy/church-store/prod/mirror.mjs "$1"
+            node --import tsx tools/initdb.ts --demo-only
+          ' mirror "$RUNNER_TEMP"
 
       - name: Stage a disconnected production worker and independently restore its synthetic backup
         env:
-          AUDIT_ONLY: ${{ inputs.audit_only }}
+          AUDIT_ONLY: ${{ inputs.audit_only || inputs.private_canary }}
         run: bash deploy/church-store/prod/stage.sh
+
+
+      - name: Run disposable API canary and recover the synthetic church
+        if: inputs.private_canary && !inputs.audit_only
+        env:
+          PRIVATE_CANARY: ${{ inputs.private_canary }}
+          AUDIT_ONLY: ${{ inputs.audit_only }}
+        run: bash deploy/church-store/prod/canary.sh

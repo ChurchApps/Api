@@ -96,7 +96,7 @@ async function inspect(module, url, layout) {
     await db.query("START TRANSACTION READ ONLY");
     const [columns] = await db.query(`SELECT c.table_name AS tbl,c.column_name AS name,c.data_type AS kind,
       c.is_nullable='NO' AS required,c.column_key='PRI' AS pk,c.column_default AS def,
-      c.generation_expression AS generatedValue,t.engine AS engine
+      c.character_maximum_length AS width,c.generation_expression AS generatedValue,t.engine AS engine
       FROM information_schema.columns c JOIN information_schema.tables t
         ON t.table_schema=c.table_schema AND t.table_name=c.table_name
       WHERE c.table_schema=database() AND EXISTS
@@ -112,7 +112,7 @@ async function inspect(module, url, layout) {
         name,
         columns: columns
           .filter((c) => c.tbl === name)
-          .map(({ tbl, name, kind, pk, required, def }) => ({ tbl, name, kind, pk, required, def })),
+          .map(({ tbl, name, kind, pk, required, def, width }) => ({ tbl, name, kind, pk, required, def, width })),
         indexes: indexes
           .filter((i) => i.tbl === name && i.cols)
           .map((i) => ({ unique: Boolean(i.isUnique), columns: i.cols.split(",") })),

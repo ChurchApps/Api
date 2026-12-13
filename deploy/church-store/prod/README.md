@@ -44,3 +44,31 @@ in read-only transactions and returns tenant definitions to the temporary runner
 stay out of function code, configuration and logs. The runner deletes the
 temporary function on exit. Check for a leftover church-store-compare
 function if the runner is forcibly terminated.
+
+### Private registration and rollback
+
+Check **private_canary** and uncheck **audit_only**. The existing staged
+host must pass its read-only audit. The job projects production metadata
+onto the 134 active tables and recreates the observed column and index
+differences in disposable MySQL on the runner. It accepts only the exact
+extra names in `projection.cjs`. These include old copies and doing.notes,
+which collides with membership.notes. No rows from those tables are read
+or moved. Existing churches need an ownership and retention review before
+any transfer. A strict full inventory comparison still reports those differences.
+
+The API listens only on loopback and uses generated secrets and seeded
+fixtures. The new synthetic church is the sole SQLite assignment. Calls
+go through a temporary IAM Lambda that verifies a short-lived Ed25519
+signature, then uses mutual TLS to reach a fresh encrypted EC2 worker.
+The only inbound rule on that worker is TCP 443 from the staging Lambda
+security group. The workflow does not update the live API or its network,
+IAM policies or roles. It reuses the existing Lambda execution role.
+
+The worker snapshots changed files every five seconds for this test. It
+has twelve pairs of conditional upload URLs that expire in 25 minutes.
+The runner checks two successive backups, verifies their SHA-256 digests,
+stops the test instance and restores to the scratch directory. It checks
+login, person identity, service writes and the MySQL control church. Normal
+cleanup deletes the temporary Lambda, instance and its security group.
+Check for leftover church-store-canary resources after forced cancellation.
+The private test does not enable public registration or ongoing backups.
