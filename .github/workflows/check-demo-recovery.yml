@@ -1,0 +1,50 @@
+name: Check demo SQLite snapshot recovery
+on:
+  workflow_dispatch:
+    inputs:
+      certificate:
+        description: Base64 public X.509 certificate for the encrypted test fixture
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: demo-church-store
+  cancel-in-progress: false
+jobs:
+  exercise:
+    if: github.ref == 'refs/heads/main'
+    environment: demo
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - run: corepack enable
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+          cache: yarn
+      - name: Test SQLite isolation
+        run: |
+          yarn install --immutable
+          node --test deploy/church-store/test.cjs
+      - name: Configure demo credentials
+        id: credentials
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          aws-access-key-id: ${{ secrets.STAGING_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.STAGING_AWS_SECRET_ACCESS_KEY }}
+          aws-region: us-east-2
+      - name: Recover only the synthetic demo church from the pre-upgrade snapshot
+        env:
+          RECIPIENT_CERT: ${{ inputs.certificate }}
+        run: bash deploy/church-store/recover-fixture.sh
+      - name: Retain only the encrypted fixture for one day
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: encrypted-demo-fixture
+          path: ${{ runner.temp }}/fixture.cms
+          if-no-files-found: error
+          retention-days: 1
