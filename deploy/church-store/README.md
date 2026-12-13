@@ -183,3 +183,20 @@ on hourly scans, and refreshes idle copies at least weekly when healthy.
 A failed upload keeps the local copy for retry. Monitor for missing off-host
 copies and disk pressure. Back up the directory, shared routes, and uploads
 separately. The worker cannot list, read or delete objects in S3.
+
+## Live migration drill
+
+After rollout, dispatch **Move a demo fixture to SQLite and back via S3**.
+The workflow accepts no target ID. It creates a random synthetic MySQL
+church with a campus, service and scheduled time, exports and checks its
+tenant tables, and loads the running worker. It reads the worker's backup
+from S3 and compares it before moving the registry and clearing the three
+original rows in one transaction. It then writes a change on SQLite, fences
+this fixture, restores the second S3 snapshot to MySQL and removes the
+assignment in one transaction. The public demo endpoint checks each state.
+The synthetic church is archived at the end.
+
+This verifies a single controlled writer. The in-process fence ends on a
+worker restart. Real active churches still need durable write fencing across
+all request handlers and background jobs, draining in-flight work, and
+public route reconciliation. Do not adapt this drill by substituting a live ID.
