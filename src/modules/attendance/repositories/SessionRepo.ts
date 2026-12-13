@@ -3,6 +3,7 @@ import { sql } from "kysely";
 import { UniqueIdHelper } from "@churchapps/apihelper";
 import { DateHelper } from "../../../shared/helpers/DateHelper.js";
 import { getDb } from "../db/index.js";
+import { isSqlite } from "../db/context.js";
 import { Session } from "../models/index.js";
 
 @injectable()
@@ -62,7 +63,8 @@ export class SessionRepo {
   }
 
   public async loadByGroupIdWithNames(churchId: string, groupId: string) {
-    const rows = await sql<Session>`select s.id, s.groupId, s.serviceTimeId, s.sessionDate, s.notes, (SELECT COUNT(*) FROM visitSessions vs WHERE vs.churchId=s.churchId AND vs.sessionId=s.id) AS visitCount, CASE WHEN st.name IS NULL THEN DATE_FORMAT(sessionDate, '%m/%d/%Y') ELSE concat(DATE_FORMAT(sessionDate, '%m/%d/%Y'), ' - ', st.name) END AS displayName FROM sessions s LEFT OUTER JOIN serviceTimes st on st.id = s.serviceTimeId WHERE s.churchId=${churchId} AND s.groupId=${groupId} ORDER by s.sessionDate desc`.execute(getDb());
+    const label = isSqlite() ? sql`strftime('%m/%d/%Y', sessionDate)` : sql`DATE_FORMAT(sessionDate, '%m/%d/%Y')`;
+    const rows = await sql<Session>`select s.id, s.groupId, s.serviceTimeId, s.sessionDate, s.notes, (SELECT COUNT(*) FROM visitSessions vs WHERE vs.churchId=s.churchId AND vs.sessionId=s.id) AS visitCount, CASE WHEN st.name IS NULL THEN ${label} ELSE concat(${label}, ' - ', st.name) END AS displayName FROM sessions s LEFT OUTER JOIN serviceTimes st on st.id = s.serviceTimeId WHERE s.churchId=${churchId} AND s.groupId=${groupId} ORDER by s.sessionDate desc`.execute(getDb());
     return rows.rows;
   }
 

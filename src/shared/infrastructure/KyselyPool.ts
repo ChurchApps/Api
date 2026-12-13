@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { Kysely, MysqlDialect } from "kysely";
 import { createPool, TypeCastField } from "mysql2";
 import { Environment } from "../helpers/Environment.js";
@@ -7,6 +8,12 @@ export type DynamicDatabase = Record<string, Record<string, unknown>>;
 
 /** Multi-database Kysely instance manager for API. */
 export class KyselyPool {
+  private static scope = new AsyncLocalStorage<ReadonlyMap<string, Kysely<unknown>>>();
+
+  static withDatabases<T>(databases: ReadonlyMap<string, Kysely<unknown>>, work: () => Promise<T>) {
+    return this.scope.run(databases, work);
+  }
+
   private static instances: Map<string, Kysely<unknown>> = new Map();
 
   private static getPoolSize(): number {
@@ -17,6 +24,12 @@ export class KyselyPool {
   }
 
   static getDb<T>(moduleName: string): Kysely<T> {
+    const scope = this.scope.getStore();
+    if (scope) {
+      const db = scope?.get(moduleName);
+      if (!db) throw new Error("Missing database scope for " + moduleName);
+      return db as Kysely<T>;
+    }
     let instance = this.instances.get(moduleName) as Kysely<T> | undefined;
 
     if (!instance) {
