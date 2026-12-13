@@ -270,6 +270,7 @@ export class ChurchController extends MembershipBaseController {
   public async save(req: express.Request<{}, {}, Church[]>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
       if (!au.checkAccess(Permissions.settings.edit)) return this.json({}, 401);
+      else if (!Array.isArray(req.body)) return this.json({ error: "Expected an array of churches" }, 400);
       else {
         const allErrors: string[] = [];
         const churches: Church[] = [];
