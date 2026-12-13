@@ -5,6 +5,7 @@ import { withMembershipTransaction } from "../db/transaction.js";
 import { getDb } from "../db/index.js";
 import { UniqueIdHelper } from "@churchapps/apihelper";
 import { Church, Api, LoginUserChurch } from "../models/index.js";
+import { loadDemoLinkedPerson } from "./UserChurchRepo.js";
 
 @injectable()
 export class ChurchRepo {
@@ -39,17 +40,21 @@ export class ChurchRepo {
       const admissions = async (lock: boolean) => {
         const { rows } = await sql<{ newChurchEngine: string }>`select newChurchEngine from demoStorageSettings where id=1 ${lock ? sql`for update` : sql``}`.execute(getDb());
         const engine = rows[0]?.newChurchEngine;
-        if (engine !== "mysql" && engine !== "sqlite") throw new Error("Missing demo storage registration policy");
+        if (engine !== "mysql" && engine !== "sqlite" && engine !== "sqlite2") throw new Error("Missing demo storage registration policy");
         return engine;
       };
       await store.run("", async () => {
         const engine = await admissions(false);
-        if (engine === "sqlite") await store.provision(churchId);
+        if (engine !== "mysql") await store.provision(churchId, engine === "sqlite2");
+        if (engine === "sqlite2" && initializeDirectory) {
+          // Commit the new file's owner roles before publishing access to the file.
+          await store.runOwned(churchId, () => withMembershipTransaction(() => initializeDirectory(churchId)));
+        }
         await withMembershipTransaction(async () => {
           if (await admissions(true) !== engine) throw new Error("Demo registration policy changed, retry registration");
           await getDb().insertInto("churches").values(values).execute();
-          if (engine === "sqlite") await sql`insert into demoChurchStorage (churchId, engine) values (${churchId}, 'sqlite')`.execute(getDb());
-          await initializeDirectory?.(churchId);
+          if (engine !== "mysql") await sql`insert into demoChurchStorage (churchId, engine) values (${churchId}, ${engine})`.execute(getDb());
+          if (engine !== "sqlite2") await initializeDirectory?.(churchId);
         });
       });
     } else await getDb().insertInto("churches").values(values).execute();
@@ -133,7 +138,12 @@ export class ChurchRepo {
     return getDb().selectFrom("churches").selectAll().where("id", "in", ids).orderBy("name").execute();
   }
 
-  public async loadForUser(userId: string) {
+  public async loadRecentByName(name: string, cutoff: Date) {
+    return getDb().selectFrom("churches").selectAll().where("name", "=", name)
+      .where("registrationDate", ">", cutoff).where("archivedDate", "is", null).execute();
+  }
+
+  public async loadForUser(userId: string, hydratePeople = true) {
     const rows = await getDb()
       .selectFrom("userChurches as uc")
       .innerJoin("churches as c", (join) =>
@@ -156,14 +166,20 @@ export class ChurchRepo {
         "c.latitude",
         "c.longitude",
         "c.firstDayOfWeek",
+        "uc.personId as linkedPersonId",
         "p.id as personId",
         "p.membershipStatus"
       ])
       .where("uc.userId", "=", userId)
       .execute();
-    const loginUserChurches: LoginUserChurch[] = [];
-    rows.forEach((row) => {
+    const store = demoStore();
+    return Promise.all(rows.map(async (row): Promise<LoginUserChurch> => {
       const apis: Api[] = [];
+      if (await store?.assigned(row.id)) {
+        const person = hydratePeople ? await loadDemoLinkedPerson(row.id, row.linkedPersonId) : null;
+        row.personId = person?.id ?? null;
+        row.membershipStatus = person?.membershipStatus ?? null;
+      }
       const addChurch = {
         church: {
           id: row.id,
@@ -184,9 +200,8 @@ export class ChurchRepo {
         },
         apis
       };
-      loginUserChurches.push(addChurch);
-    });
-    return loginUserChurches;
+      return addChurch;
+    }));
   }
 
   public async getAbandoned(noMonths = 6) {

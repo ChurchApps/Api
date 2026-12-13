@@ -38,8 +38,11 @@ async function routing() {
       "SELECT s.churchId, s.engine, unix_timestamp(s.assignedAt) * 1000 as since, c.archivedDate is null as active FROM demoChurchStorage s JOIN churches c ON c.id=s.churchId ORDER BY s.churchId",
     );
     const [owners] = await db.query("SELECT kind, resourceId, churchId FROM demoPublicOwners ORDER BY kind,resourceId");
+    const [routes] = await db.query(
+      "SELECT kind, routeKey, churchId, entityId FROM demoOwnedRoutes ORDER BY kind,routeKey",
+    );
     await db.commit();
-    return { assignments, owners };
+    return { assignments, owners, routes };
   } finally {
     await db.end();
   }

@@ -5,31 +5,37 @@ import { SafeHttp } from "./SafeHttp.js";
 import { MailchimpConnector } from "./MailchimpConnector.js";
 import type { Repos as MembershipRepos } from "../../modules/membership/repositories/index.js";
 
+import { demoStore } from "../infrastructure/demo/ChurchStore.js";
+import { runOwnedTenantJob } from "../infrastructure/demo/tenantJobs.js";
+
 const REQUEST_TIMEOUT_MS = 10000;
 const MAX_RESPONSE_BODY = 4000;
 
 export class WebhookDeliveryWorker {
   public static async process(repos: MembershipRepos): Promise<{ attempted: number; succeeded: number; failed: number }> {
-    const due: WebhookDelivery[] = await repos.webhookDelivery.loadDuePending(100);
-    let succeeded = 0;
-    let failed = 0;
+    const store = demoStore();
+    const total = { attempted: 0, succeeded: 0, failed: 0 };
+    await runOwnedTenantJob(async () => {
+      const due = await repos.webhookDelivery.loadDuePending(100);
+      for (const delivery of due) {
+        if (store && !store.current()?.owned && await store.owns(delivery.churchId)) continue;
+        total.attempted++;
 
-    for (const delivery of due) {
-      if (!(await repos.webhookDelivery.claim(delivery.id))) continue;
-      const webhook: Webhook = await repos.webhook.load(delivery.churchId, delivery.webhookId);
-      if (!webhook || webhook.active === false) {
-        delivery.status = "exhausted";
-        delivery.nextAttemptAt = null;
-        delivery.dateCompleted = new Date();
-        await repos.webhookDelivery.update(delivery);
-        continue;
+        if (!(await repos.webhookDelivery.claim(delivery.id))) continue;
+        const webhook: Webhook = await repos.webhook.load(delivery.churchId, delivery.webhookId);
+        if (!webhook || webhook.active === false) {
+          delivery.status = "exhausted";
+          delivery.nextAttemptAt = null;
+          delivery.dateCompleted = new Date();
+          await repos.webhookDelivery.update(delivery);
+          continue;
+        }
+        const ok = await WebhookDeliveryWorker.attempt(repos, webhook, delivery);
+        if (ok) total.succeeded++;
+        else total.failed++;
       }
-      const ok = await WebhookDeliveryWorker.attempt(repos, webhook, delivery);
-      if (ok) succeeded++;
-      else failed++;
-    }
-
-    return { attempted: due.length, succeeded, failed };
+    });
+    return total;
   }
 
   // Public so test-event route can run a single delivery synchronously.

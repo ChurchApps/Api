@@ -35,6 +35,14 @@ test("one durable file per church, table collisions, no fallback or statement es
   await assert.rejects(() => open("../bad/path"));
   await open(a);
   await open(b);
+  const tags = await run("select has_tag(?, ?) as exact, has_tag(?, ?) as partial", [
+    "music, Art ",
+    "art",
+    "heart, worship",
+    "art",
+  ]);
+  assert.equal(tags.rows[0].exact, 1);
+  assert.equal(tags.rows[0].partial, 0);
   await assert.rejects(() => open(a));
   const add = "insert into `campuses` (`id`,`churchId`) values (?,?)";
   assert.equal((await run(add, ["first", a])).changes, 1);
@@ -572,4 +580,36 @@ test("only an explicitly provisioned synthetic drill can be frozen, after succes
   assert.equal((await call({ church, op: "drillFreeze" })).key, "ok");
   await assert.rejects(call(request), /paused/);
   assert((await call({ ...request, church: peer })).ok);
+});
+
+test("registration accepts both pilot layouts and rejects partial ownership upgrades", (t) => {
+  const root = fs.mkdtempSync("/tmp/ownership-versions-");
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const canonical = path.join(root, "layout.json");
+  const additions =
+    "roles roleMembers rolePermissions memberPermissions apiKeys domains sites webhookDeliveries webhooks"
+      .split(" ")
+      .map((name) => ({ ...layout[0], name }));
+  fs.writeFileSync(canonical, JSON.stringify([...layout, ...additions]));
+  const result = spawnSync(
+    process.execPath,
+    [
+      "-e",
+      `
+    const assert = require("node:assert/strict");
+    const { execute } = require("./store.cjs");
+    const full = require(process.env.STORE_LAYOUT);
+    (async () => {
+      for (const [church,layout] of [["LAB00000001",full.slice(0,2)],["LAB00000002",full]]) {
+        await execute({op:"create",church,layout});
+        const rows = (await execute({op:"query",church,module:"membership",sql:"SELECT id FROM roles",args:[]})).rows;
+        assert.equal(rows.length,0);
+      }
+      await assert.rejects(execute({op:"create",church:"LAB00000003",layout:full.slice(0,-1)}),/differs/);
+    })().catch(err => { console.error(err); process.exitCode=1; });
+  `,
+    ],
+    { cwd: __dirname, encoding: "utf8", env: { ...process.env, STORE_DIR: root, STORE_LAYOUT: canonical } },
+  );
+  assert.equal(result.status, 0, result.stderr);
 });

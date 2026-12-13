@@ -332,11 +332,19 @@ export class ChurchController extends MembershipBaseController {
       const appName = church.appName;
 
       // Idempotency guard: double-submits sail past subdomain validation because selectSubDomain auto-increments (issue #957)
-      const existing = await this.repos.church.loadForUser(au.id);
+      const store = demoStore();
+      const existing = store ? await this.repos.church.loadForUser(au.id, false) : await this.repos.church.loadForUser(au.id);
       const sameName = (existing || []).find((uc) => uc.church?.name === church.name);
       if (sameName) {
         const recent = await this.repos.church.loadById(sameName.church.id);
         if (recent?.registrationDate && Date.now() - new Date(recent.registrationDate).getTime() < 5 * 60 * 1000) return recent;
+      }
+      if (store) {
+        // A newly registered owner can hold local roles before claiming a People record.
+        const recent = await this.repos.church.loadRecentByName(church.name, new Date(Date.now() - 5 * 60 * 1000));
+        for (const candidate of recent) {
+          if (await store.owns(candidate.id) && await this.repos.roleMember.existsForUser(candidate.id, au.id)) return candidate;
+        }
       }
 
       church.subDomain = await ChurchHelper.selectSubDomain(church.name);
@@ -345,7 +353,6 @@ export class ChurchController extends MembershipBaseController {
       if (errors.length > 0) return this.json({ errors }, 401);
       else {
         // create the church
-        const store = demoStore();
         const initializeRoles = (id: string) => new RoleHelper(id, au.id).init();
         const savedChurch = store ? await this.repos.church.save(church, initializeRoles) : await this.repos.church.save(church);
         church = savedChurch;
@@ -353,7 +360,7 @@ export class ChurchController extends MembershipBaseController {
         if (process.env.SELF_HOSTED || process.env.RAILWAY_ENVIRONMENT) await this.repos.church.setEmailApproved(savedChurch.id, true);
 
         await withDemoChurch(savedChurch.id, async () => {
-          // Demo commits the owner roles with the directory entry and assignment.
+          // Demo initializes owner roles before publishing the directory entry and assignment.
           if (!store) await initializeRoles(savedChurch.id);
 
           // Start giving on the country's currency instead of usd (#1483); a failed seed must not fail registration

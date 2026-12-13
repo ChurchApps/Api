@@ -6,7 +6,7 @@ on:
         description: Engine for future registrations only
         required: true
         type: choice
-        options: [mysql, sqlite]
+        options: [mysql, sqlite, sqlite2]
 permissions:
   contents: read
 concurrency:

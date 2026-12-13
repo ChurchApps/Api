@@ -139,7 +139,8 @@ export class UserController extends MembershipBaseController {
   /** The response every successful sign-in returns, whichever credential proved it. */
   private async completeLogin(user: User, appName: string, ip: string, onSuccess: (() => Promise<void>) | null, auditDetails: object = {}): Promise<unknown> {
     const unavailableChurchIds: string[] = [];
-    const userChurches = await this.getUserChurches(user.id, unavailableChurchIds);
+    const incompleteRoleLookups = new Set<string>();
+    const userChurches = await this.getUserChurches(user.id, unavailableChurchIds, incompleteRoleLookups);
     const churchesOnly = userChurches.map((uc) => uc.church);
     if (!demoStore()) await ChurchHelper.appendLogos(churchesOnly);
     userChurches.forEach((uc) => {
@@ -157,7 +158,11 @@ export class UserController extends MembershipBaseController {
     if (selectedChurch) {
       AuditLogHelper.logLogin(this.repos, selectedChurch.church.id, user.id, true, ip, { email: user.email, ...auditDetails });
     }
-    return this.json(unavailableChurchIds.length ? { ...result, unavailableChurchIds } : result, 200);
+    const availability = {
+      ...(unavailableChurchIds.length ? { unavailableChurchIds } : {}),
+      ...(incompleteRoleLookups.size ? { incompleteChurchRoleLookup: true } : {})
+    };
+    return this.json({ ...result, ...availability }, 200);
   }
 
   @httpPost("/requestLoginCode", body("email").isEmail().customSanitizer(keepTypedEmail).trim().normalizeEmail({ gmail_remove_dots: false }).withMessage("enter a valid email address"))
@@ -245,12 +250,15 @@ export class UserController extends MembershipBaseController {
     return user;
   }
 
-  private async getUserChurches(id: string, unavailableChurchIds: string[] = []): Promise<LoginUserChurch[]> {
+  private async getUserChurches(id: string, unavailableChurchIds: string[] = [], incompleteRoleLookups = new Set<string>()): Promise<LoginUserChurch[]> {
+    const store = demoStore();
     // Load user churches via Roles
-    const roleUserChurches = await this.repos.rolePermission.loadForUser(id, true); // Set to true so churches[0] is always a real church.  Not sre why it was false before.  If we need to change this make it a param on the login request
+    const roleUserChurches = store
+      ? await this.repos.rolePermission.loadForUser(id, true, incompleteRoleLookups)
+      : await this.repos.rolePermission.loadForUser(id, true);
 
     // Load churches via userChurches relationships
-    const userChurches: LoginUserChurch[] = await this.repos.church.loadForUser(id);
+    const userChurches: LoginUserChurch[] = store ? await this.repos.church.loadForUser(id, false) : await this.repos.church.loadForUser(id);
     userChurches.forEach((uc) => {
       const existing = ArrayHelper.getOne(roleUserChurches, "church.id", uc.church.id);
       if (!existing) roleUserChurches.push(uc);
@@ -278,12 +286,15 @@ export class UserController extends MembershipBaseController {
     });
 
     await UserHelper.replaceDomainAdminPermissions(roleUserChurches);
-    const store = demoStore();
     if (store) {
       const directoryChurches: LoginUserChurch[] = [];
       // Each linked church's person, permissions and logo must come from its assigned backend.
       await Promise.all(roleUserChurches.map(async (uc) => {
         const churchId = uc.church.id;
+        if (incompleteRoleLookups.has(churchId)) {
+          unavailableChurchIds.push(churchId);
+          return;
+        }
         if (!await store.assigned(churchId)) {
           directoryChurches.push(uc);
           return;
@@ -867,9 +878,11 @@ export class UserController extends MembershipBaseController {
         const names = churches.map((c) => c.name).join(", ") || "your church";
         return this.json({ errors: ["You are the only Domain Admin for " + names + ". Make someone else a Domain Admin before deleting your account."] }, 400);
       }
+      const store = demoStore();
+      if (store) await this.repos.roleMember.deleteUser(au.id);
       await this.repos.user.delete(au.id);
       await this.repos.userChurch.delete(au.id);
-      await this.repos.roleMember.deleteUser(au.id);
+      if (!store) await this.repos.roleMember.deleteUser(au.id);
       return this.json({});
     });
   }

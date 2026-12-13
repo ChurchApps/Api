@@ -3,6 +3,9 @@ import { sql } from "kysely";
 import { getDb } from "../db/index.js";
 import { UniqueIdHelper } from "@churchapps/apihelper";
 import { Domain } from "../models/index.js";
+import { demoStore } from "../../../shared/infrastructure/demo/ChurchStore.js";
+import { findOwnedRoute, inDirectory, ownedRouteKey, releaseOwnedRoute, withActiveOwnedChurch, writeOwnedNamespace } from "../../../shared/infrastructure/demo/ownedRoutes.js";
+import { runOwnedTenantJob } from "../../../shared/infrastructure/demo/tenantJobs.js";
 
 @injectable()
 export class DomainRepo {
@@ -12,30 +15,39 @@ export class DomainRepo {
 
   private async create(model: Domain): Promise<Domain> {
     model.id = UniqueIdHelper.shortId();
-    await getDb().insertInto("domains").values({
+    await this.writeNamespace(model, () => getDb().insertInto("domains").values({
       id: model.id,
       churchId: model.churchId,
       domainName: model.domainName,
       lastChecked: model.lastChecked,
       isStale: model.isStale,
       siteId: model.siteId ?? ""
-    }).execute();
+    }).execute());
     return model;
   }
 
   private async update(model: Domain): Promise<Domain> {
+    const owned = await demoStore()?.owns(model.churchId);
+    const previous = owned ? await this.load(model.churchId, model.id) : null;
+    if (owned && !previous) return model;
     // ?? "" is deliberate: Kysely drops undefined keys and B1Admin always resends full rows.
-    await getDb().updateTable("domains").set({
+    const domainName = model.domainName === undefined ? previous?.domainName : model.domainName;
+    await this.writeNamespace({ ...model, domainName }, () => getDb().updateTable("domains").set({
       domainName: model.domainName,
       lastChecked: model.lastChecked,
       isStale: model.isStale,
       siteId: model.siteId ?? ""
-    }).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    }).where("id", "=", model.id).where("churchId", "=", model.churchId).execute());
+    if (previous && ownedRouteKey(previous.domainName) !== ownedRouteKey(domainName)) {
+      await releaseOwnedRoute("domain", previous.domainName, { churchId: model.churchId, entityId: model.id });
+    }
     return model;
   }
 
   public async delete(churchId: string, id: string) {
+    const existing = await demoStore()?.owns(churchId) ? await this.load(churchId, id) : null;
     await getDb().deleteFrom("domains").where("id", "=", id).where("churchId", "=", churchId).execute();
+    if (existing) await releaseOwnedRoute("domain", existing.domainName, { churchId, entityId: id });
   }
 
   public async load(churchId: string, id: string) {
@@ -48,20 +60,33 @@ export class DomainRepo {
 
   public async loadByName(domainName: string) {
     const name = (domainName || "").toLowerCase().trim();
-    const query = (n: string) => getDb().selectFrom("domains as d")
-      .leftJoin("churches as c", "c.id", "d.churchId")
-      .leftJoin("sites as s", "s.id", "d.siteId")
-      .select([
-        "d.id",
-        "d.churchId",
-        "d.domainName",
-        "d.lastChecked",
-        "d.isStale",
-        "d.siteId",
-        sql`COALESCE(NULLIF(s.subDomain,''), c.subDomain)`.as("subDomain")
-      ])
-      .where("d.domainName", "=", n)
-      .executeTakeFirst();
+    const store = demoStore();
+    const query = async (n: string) => {
+      const route = await findOwnedRoute("domain", n);
+      if (route && await store.owns(route.churchId)) {
+        return withActiveOwnedChurch(route.churchId, async () => {
+          const row = await this.load(route.churchId, route.entityId);
+          if (!row || ownedRouteKey(row.domainName) !== n) return null;
+          const subDomain = await this.resolveSubDomain(row.churchId, row.siteId);
+          return { ...row, subDomain };
+        });
+      }
+      const row = await inDirectory(() => getDb().selectFrom("domains as d")
+        .leftJoin("churches as c", "c.id", "d.churchId")
+        .leftJoin("sites as s", "s.id", "d.siteId")
+        .select([
+          "d.id",
+          "d.churchId",
+          "d.domainName",
+          "d.lastChecked",
+          "d.isStale",
+          "d.siteId",
+          sql`COALESCE(NULLIF(s.subDomain,''), c.subDomain)`.as("subDomain")
+        ])
+        .where("d.domainName", "=", n)
+        .executeTakeFirst());
+      return row && !(await store?.owns(row.churchId)) ? row : null;
+    };
     let row = await query(name);
     // Single retry (not recursion) for a bare-domain fallback when a www.* lookup misses.
     if (!row && name.startsWith("www.")) row = await query(name.substring(4));
@@ -69,16 +94,49 @@ export class DomainRepo {
   }
 
   public async loadPairs() {
-    return getDb().selectFrom("domains as d")
-      .innerJoin("churches as c", "c.id", "d.churchId")
-      .leftJoin("sites as s", "s.id", "d.siteId")
-      .select(["d.domainName as host", sql`CONCAT(COALESCE(NULLIF(s.subDomain,''), c.subDomain), '.b1.church:443')`.as("dial")])
-      .where("d.domainName", "not like", "%www.%")
-      .where("d.domainName", "<>", "")
-      .where("d.domainName", "not like", "% %")
-      .execute();
+    const store = demoStore();
+    const pairs: { host: string; dial: unknown }[] = [];
+    await runOwnedTenantJob(async () => {
+      const current = store?.current();
+      if (current?.owned) {
+        const domains = await this.loadAll(current.church);
+        for (const domain of domains) {
+          const host = domain.domainName;
+          if (!host || host.toLowerCase().includes("www.") || host.includes(" ")) continue;
+          const owner = await findOwnedRoute("domain", host);
+          if (owner?.churchId !== domain.churchId || owner.entityId !== domain.id) continue;
+          const subDomain = await this.resolveSubDomain(domain.churchId, domain.siteId);
+          pairs.push({ host, dial: subDomain == null ? null : subDomain + ".b1.church:443" });
+        }
+        return;
+      }
+      const rows = await getDb().selectFrom("domains as d")
+        .innerJoin("churches as c", "c.id", "d.churchId")
+        .leftJoin("sites as s", "s.id", "d.siteId")
+        .select(["d.churchId", "d.domainName as host", sql`CONCAT(COALESCE(NULLIF(s.subDomain,''), c.subDomain), '.b1.church:443')`.as("dial")])
+        .where("d.domainName", "not like", "%www.%")
+        .where("d.domainName", "<>", "")
+        .where("d.domainName", "not like", "% %")
+        .execute();
+      for (const { churchId, host, dial } of rows) {
+        if (!(await store?.owns(churchId))) pairs.push({ host, dial });
+      }
+    });
+    return pairs;
   }
 
+  private async resolveSubDomain(churchId: string, siteId: string) {
+    const site = siteId ? await getDb().selectFrom("sites").select("subDomain")
+      .where("churchId", "=", churchId).where("id", "=", siteId).executeTakeFirst() : null;
+    if (site?.subDomain) return site.subDomain;
+    const church = await getDb().selectFrom("churches").select("subDomain").where("id", "=", churchId).executeTakeFirst();
+    return church?.subDomain ?? null;
+  }
+
+  private writeNamespace<T>(model: Domain, write: () => Promise<T>) {
+    return writeOwnedNamespace("domain", model.domainName, { churchId: model.churchId, entityId: model.id }, () => getDb().selectFrom("domains").select(["churchId", "id as entityId"])
+      .where("domainName", "=", model.domainName).executeTakeFirst(), write);
+  }
   public async clearSiteId(churchId: string, siteId: string) {
     await getDb().updateTable("domains").set({ siteId: "" }).where("churchId", "=", churchId).where("siteId", "=", siteId).execute();
   }

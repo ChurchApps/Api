@@ -1,38 +1,68 @@
+import { createHash } from "node:crypto";
+import { sql } from "kysely";
+import { KyselyPool } from "../../../shared/infrastructure/KyselyPool.js";
 import { UniqueIdHelper } from "@churchapps/apihelper";
 import { demoStore } from "../../../shared/infrastructure/demo/ChurchStore.js";
 import { getDb } from "../db/index.js";
 import { Device } from "../models/index.js";
 
-// Screens enroll without a church and can leave a church when re-enrolled.
-// Keep the paired screen record with its secret in the shared directory.
-// Regular authenticated devices remain in their church file.
-function screenDirectory<T>(work: () => Promise<T>) {
+import { findOwnedRoute, inDirectory, ownedRouteKey, releaseOwnedRoute, replaceOwnedRoute, reserveOwnedRoute, withActiveOwnedChurch } from "../../../shared/infrastructure/demo/ownedRoutes.js";
+
+const screenDirectory = inDirectory;
+
+async function lockOwnedDevice<T>(deviceId: string, action: () => Promise<T>): Promise<T> {
+  const name = createHash("sha256").update("demo-screen:" + ownedRouteKey(deviceId)).digest("hex");
   const store = demoStore();
-  return store ? store.run("0", work) : work();
+  const messagingDb = store.directory("messaging");
+  return inDirectory(() => store.directory().connection().execute(async (db) => {
+    const { rows } = await sql<{ acquired: number }>`SELECT GET_LOCK(${name}, 5) AS acquired`.execute(db);
+    if (Number(rows[0]?.acquired) !== 1) throw new Error("Demo screen is busy");
+    try {
+      return await KyselyPool.withDatabases(new Map([["membership", db], ["messaging", messagingDb]]), action);
+    } finally {
+      await sql`SELECT RELEASE_LOCK(${name})`.execute(db);
+    }
+  }));
 }
 
-async function devicesIncludingScreens<T extends { id?: string; secret?: string }>(church: string, query: () => Promise<T[]>) {
-  if (!(await demoStore()?.assigned(church))) return query();
+async function devicesIncludingScreens<T extends { id?: string; secret?: string; deviceId?: string }>(church: string, query: () => Promise<T[]>) {
   const store = demoStore();
-  const [local, shared] = await Promise.all([store.run(church, query), screenDirectory(query)]);
+  if (!(await store?.assigned(church))) return query();
+  const local = await store.run(church, query);
+  if (await store.owns(church)) {
+    const available = await Promise.all(local.map(async (row) => {
+      if (!row.secret || !row.deviceId) return true;
+      const route = await findOwnedRoute("device", row.deviceId);
+      return route?.churchId === church && route.entityId === row.id;
+    }));
+    return local.filter((_, index) => available[index]);
+  }
+  const shared = await screenDirectory(query);
   const ids = new Set(local.map((row) => row.id));
   return [...local, ...shared.filter((row) => row.secret && !ids.has(row.id))];
 }
 
 async function deviceWrite<T>(church: string, id: string, work: () => Promise<T>) {
-  if (!church || !(await demoStore()?.assigned(church))) return work();
+  const store = demoStore();
+  if (!church || !(await store?.assigned(church))) return work();
+  if (await store.owns(church)) return withActiveOwnedChurch(church, work);
   const screen = await screenDirectory(() => getDb().selectFrom("devices").select("id")
     .where("churchId", "=", church).where("id", "=", id).where("secret", "is not", null).executeTakeFirst());
-  return screen ? screenDirectory(work) : demoStore().run(church, work);
+  return screen ? screenDirectory(work) : store.run(church, work);
 }
 
 export class DeviceRepo {
   public async save(model: Device) {
+    if (demoStore() && model.secret && model.deviceId) {
+      const saved = await this.saveScreen(model);
+      if (!saved) throw new Error("Demo screen changed during enrollment");
+      return saved;
+    }
     return model.id ? this.update(model) : this.create(model);
   }
 
-  private async create(model: Device): Promise<Device> {
-    model.id = UniqueIdHelper.shortId();
+  private async create(model: Device, transfer = false): Promise<Device> {
+    model.id = model.id || UniqueIdHelper.shortId();
     await getDb().insertInto("devices").values({
       id: model.id,
       churchId: model.churchId,
@@ -49,12 +79,26 @@ export class DeviceRepo {
       ipAddress: model.ipAddress,
       contentType: model.contentType,
       contentId: model.contentId,
-      secret: model.secret
+      secret: model.secret,
+      ...(transfer ? { status: model.status } : {})
     }).execute();
     return model;
   }
 
   private async update(model: Device): Promise<Device> {
+    return deviceWrite(model.churchId, model.id, async () => {
+      if (demoStore()?.current()?.owned) {
+        const screen = await this.loadScreenAt(model.churchId, model.id);
+        if (screen) {
+          await this.updateOnCurrentBackend({ ...model, deviceId: screen.deviceId, pairingCode: screen.pairingCode });
+          return model;
+        }
+      }
+      return this.updateOnCurrentBackend(model);
+    });
+  }
+
+  private async updateOnCurrentBackend(model: Device, previousChurch = model.churchId, transfer = false): Promise<Device> {
     let query = getDb().updateTable("devices").set({
       appName: model.appName,
       deviceId: model.deviceId,
@@ -69,11 +113,94 @@ export class DeviceRepo {
       ipAddress: model.ipAddress,
       contentType: model.contentType,
       contentId: model.contentId,
-      secret: model.secret
+      secret: model.secret,
+      ...(transfer ? { status: model.status } : {})
     }).where("id", "=", model.id);
-    if (model.churchId) query = query.where("churchId", "=", model.churchId);
-    await deviceWrite(model.churchId, model.id, () => query.execute());
+    if (previousChurch) query = query.where("churchId", "=", previousChurch);
+    await query.execute();
     return model;
+  }
+
+  private async saveScreen(model: Device, expectedCode?: string): Promise<Device | undefined> {
+    const store = demoStore();
+    const key = ownedRouteKey(model.deviceId);
+    const source = await findOwnedRoute("device", key);
+    const targetOwned = await store.owns(model.churchId);
+    if (source && !await store.owns(source.churchId)) throw new Error("Demo screen assignment changed");
+    return lockOwnedDevice(key, async () => {
+      const currentRoute = await findOwnedRoute("device", key);
+      if (currentRoute?.churchId !== source?.churchId || currentRoute?.entityId !== source?.entityId) return;
+      const original = source
+        ? await withActiveOwnedChurch(source.churchId, () => this.loadScreenAt(source.churchId, source.entityId))
+        : await screenDirectory(() => getDb().selectFrom("devices").selectAll()
+          .where("deviceId", "=", model.deviceId).executeTakeFirst());
+      if (source && ownedRouteKey(original?.deviceId) !== key) throw new Error("Demo screen route does not match its device");
+      if (model.id && (!original || original.id !== model.id)) return;
+      if (expectedCode && (!original || ownedRouteKey(original.pairingCode) !== ownedRouteKey(expectedCode)
+        || !(new Date(original.lastActiveDate).getTime() > Date.now() - 15 * 60 * 1000))) return;
+      if (!model.id && original) return;
+      model.id = model.id || UniqueIdHelper.shortId();
+      const target = { churchId: model.churchId, entityId: model.id };
+      const oldPairing = source && original?.pairingCode;
+      if (targetOwned && model.pairingCode) await reserveOwnedRoute("pairing", model.pairingCode, target);
+
+      if (source?.churchId === (targetOwned ? model.churchId : undefined)) {
+        const write = () => original ? this.updateOnCurrentBackend(model, original.churchId) : this.create(model);
+        if (targetOwned) await withActiveOwnedChurch(model.churchId, write);
+        else await screenDirectory(write);
+      } else {
+        // Publish the destination before switching the pointer. A retry can reuse an unpublished copy.
+        const write = async () => {
+          const row = await getDb().selectFrom("devices").selectAll().where("id", "=", model.id).executeTakeFirst();
+          if (!row) return this.create({ ...original, ...model }, true);
+          if (ownedRouteKey(row.deviceId) !== key) throw new Error("Demo screen destination ID is in use");
+          return this.updateOnCurrentBackend({ ...original, ...model }, row.churchId, true);
+        };
+        if (targetOwned) {
+          await withActiveOwnedChurch(model.churchId, write);
+          if (source) await replaceOwnedRoute("device", key, source, target);
+          else await reserveOwnedRoute("device", key, target);
+        } else {
+          await screenDirectory(write);
+          await releaseOwnedRoute("device", key, source);
+        }
+        if (source) {
+          await withActiveOwnedChurch(source.churchId, () => this.removeScreen(source.churchId, source.entityId));
+        } else if (original) {
+          await screenDirectory(() => this.removeScreen(original.churchId, original.id));
+        }
+      }
+
+      if (oldPairing && (source.churchId !== target.churchId || ownedRouteKey(oldPairing) !== ownedRouteKey(model.pairingCode))) {
+        await releaseOwnedRoute("pairing", oldPairing, source);
+      }
+      return model;
+    });
+  }
+
+  private loadScreenAt(churchId: string, id: string) {
+    return getDb().selectFrom("devices").selectAll()
+      .where("churchId", "=", churchId).where("id", "=", id).where("secret", "is not", null).executeTakeFirst();
+  }
+
+  private removeScreen(churchId: string, id: string) {
+    return getDb().deleteFrom("devices").where("id", "=", id)
+      .where("churchId", churchId == null ? "is" : "=", churchId ?? null).execute();
+  }
+
+  private async loadOwnedScreen(kind: "device" | "pairing", value: string) {
+    const route = await findOwnedRoute(kind, value);
+    if (!route) return { routed: false };
+    const store = demoStore();
+    if (!await store.owns(route.churchId)) return { routed: false };
+    const row = await withActiveOwnedChurch(route.churchId, () => this.loadScreenAt(route.churchId, route.entityId));
+    const key = kind === "device" ? row?.deviceId : row?.pairingCode;
+    if (!row || ownedRouteKey(key) !== ownedRouteKey(value)) return { routed: kind === "device" };
+    if (kind === "pairing") {
+      const device = await findOwnedRoute("device", row.deviceId);
+      if (device?.churchId !== route.churchId || device.entityId !== route.entityId) return { routed: false };
+    }
+    return { routed: true, row };
   }
 
   public async loadByIds(churchId: string, ids: string[]) {
@@ -98,12 +225,22 @@ export class DeviceRepo {
   }
 
   public async loadByPairingCode(pairingCode: string): Promise<Device | undefined> {
-    return (await screenDirectory(() => getDb().selectFrom("devices").selectAll()
-      .where("pairingCode", "=", pairingCode).executeTakeFirst())) ?? null;
+    const result = await this.loadOwnedScreen("pairing", pairingCode);
+    if (result.routed) return result.row ?? null;
+    const row = await screenDirectory(() => getDb().selectFrom("devices").selectAll()
+      .where("pairingCode", "=", pairingCode).executeTakeFirst());
+    if (row && (await findOwnedRoute("device", row.deviceId))) return null;
+    return row ?? null;
   }
 
-  public async claim(id: string, fields: { churchId: string; personId: string; contentType?: string; contentId?: string }) {
-    await screenDirectory(() => getDb().updateTable("devices").set({ ...fields, pairingCode: "", lastActiveDate: new Date() }).where("id", "=", id).execute());
+  public async claim(id: string, fields: { churchId: string; personId: string; contentType?: string; contentId?: string }, existing: Device) {
+    const update = { ...fields, pairingCode: "", lastActiveDate: new Date() };
+    if (demoStore() && existing.secret && existing.deviceId) {
+      return Boolean(await this.saveScreen({ ...existing, ...update }, existing.pairingCode));
+    }
+    const result = await screenDirectory(() => getDb().updateTable("devices").set(update)
+      .where("id", "=", id).where("pairingCode", "=", existing.pairingCode).executeTakeFirst());
+    return Number(result?.numUpdatedRows) > 0;
   }
 
   public async loadByAppName(churchId: string, appName: string) {
@@ -137,21 +274,28 @@ export class DeviceRepo {
   }
 
   public async loadByDeviceId(deviceId: string): Promise<Device | undefined> {
-    return (await getDb().selectFrom("devices").selectAll()
-      .where("deviceId", "=", deviceId).executeTakeFirst()) ?? null;
+    const result = await this.loadOwnedScreen("device", deviceId);
+    if (result.routed) return result.row ?? null;
+    const lookup = () => getDb().selectFrom("devices").selectAll().where("deviceId", "=", deviceId).executeTakeFirst();
+    const local = await lookup();
+    if (local || !demoStore()?.current()?.sqlite) return local ?? null;
+    const shared = await screenDirectory(lookup);
+    return shared?.secret ? shared : null;
   }
 
   public async loadByFcmToken(churchId: string, fcmToken: string): Promise<Device | undefined> {
-    return (await getDb().selectFrom("devices").selectAll()
-      .where("fcmToken", "=", fcmToken).where("churchId", "=", churchId).executeTakeFirst()) ?? null;
+    const query = getDb().selectFrom("devices").selectAll().where("fcmToken", "=", fcmToken).where("churchId", "=", churchId);
+    if (await demoStore()?.owns(churchId)) return (await devicesIncludingScreens(churchId, () => query.execute()))[0] ?? null;
+    return (await query.executeTakeFirst()) ?? null;
   }
 
   public async loadByWebPushEndpointInChurch(churchId: string, endpoint: string): Promise<Device | undefined> {
-    return (await getDb().selectFrom("devices").selectAll()
+    const query = getDb().selectFrom("devices").selectAll()
       .where("churchId", "=", churchId)
       .where("fcmToken", "like", DeviceRepo.webPushEndpointPattern(endpoint))
-      .orderBy("lastActiveDate", "desc")
-      .executeTakeFirst()) ?? null;
+      .orderBy("lastActiveDate", "desc");
+    if (await demoStore()?.owns(churchId)) return (await devicesIncludingScreens(churchId, () => query.execute()))[0] ?? null;
+    return (await query.executeTakeFirst()) ?? null;
   }
 
   public async loadByChurchId(churchId: string) {
@@ -206,7 +350,19 @@ export class DeviceRepo {
   }
 
   public async delete(churchId: string, id: string) {
-    await deviceWrite(churchId, id, () => getDb().deleteFrom("devices").where("id", "=", id).where("churchId", "=", churchId).execute());
+    const store = demoStore();
+    const device = await store?.owns(churchId) ? await this.loadById(churchId, id) : null;
+    if (device?.secret && device.deviceId) {
+      await lockOwnedDevice(device.deviceId, async () => {
+        const route = await findOwnedRoute("device", device.deviceId);
+        if (route?.churchId !== churchId || route.entityId !== id) return;
+        await withActiveOwnedChurch(churchId, () => this.removeScreen(churchId, id));
+        await releaseOwnedRoute("device", device.deviceId, route);
+        await releaseOwnedRoute("pairing", device.pairingCode, route);
+      });
+    } else {
+      await deviceWrite(churchId, id, () => this.removeScreen(churchId, id));
+    }
   }
 
   public convertToModel(_churchId: string, data: Device): Device {

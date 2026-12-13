@@ -58,6 +58,9 @@ test("assignments select the backend, including anonymous bound lookups, without
     function read(id: string) {
       return sql<{ source: string }>`select * from services s where s.name=${current} and s.churchId=${id}`.execute(db).then((r) => r.rows[0].source);
     }
+    assert.equal(await store.owns(undefined), false);
+    await assert.rejects(store.run(old, () => read(current)), /Bound church/);
+    await assert.rejects(store.run(current, () => read(old)), /Bound church/);
     const result = await Promise.all([store.run(old, () => read(old)), store.run(current, () => read(current)), read(old), read(current)]);
     assert.deepEqual(result, ["mysql", "sqlite", "mysql", "sqlite"]);
     await db.insertInto("services").values({ id: "id", churchId: current, name: "name" }).execute();

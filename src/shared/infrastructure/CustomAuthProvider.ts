@@ -1,3 +1,4 @@
+import { withDemoChurch } from "./demo/ChurchStore.js";
 import { CustomAuthProvider as BaseAuthProvider, Principal } from "@churchapps/apihelper";
 import { Environment } from "../helpers/Environment.js";
 import { Repos } from "../../modules/membership/repositories/index.js";
@@ -84,41 +85,43 @@ export class CustomAuthProvider extends BaseAuthProvider {
       const expected = Buffer.from(key.hashedKey, "utf8");
       if (actual.length !== expected.length || !crypto.timingSafeEqual(actual, expected)) return null;
 
-      const [apis, groupMembers, people] = await Promise.all([
-        UserHelper.loadExpandedPermissions(key.userId, key.churchId, repos),
-        repos.groupMember.loadForPeople([key.personId]),
-        repos.person.loadByIdsOnly([key.personId])
-      ]);
-      const permissions = filterPermissionsByScopes(buildPermStrings(apis), parseScopes(key.scopes));
+      return await withDemoChurch(key.churchId, async () => {
+        const [apis, groupMembers, people] = await Promise.all([
+          UserHelper.loadExpandedPermissions(key.userId, key.churchId, repos),
+          repos.groupMember.loadForPeople([key.personId]),
+          repos.person.loadByIdsOnly([key.personId])
+        ]);
+        const permissions = filterPermissionsByScopes(buildPermStrings(apis), parseScopes(key.scopes));
 
-      const groupIds: string[] = [];
-      const leaderGroupIds: string[] = [];
-      groupMembers.forEach((g) => {
-        groupIds.push(g.groupId);
-        if (g.leader) leaderGroupIds.push(g.groupId);
-      });
-      const ownStatus = people.length > 0 ? (people[0].membershipStatus || "") : "";
-      // Access checks compare built-in names, so a church's own status is signed in as its base.
-      const membershipStatus = MembershipStatusHelper.isBuiltIn(ownStatus) || !ownStatus
-        ? ownStatus
-        : MembershipStatusHelper.resolve(ownStatus, await MembershipStatusHelper.load(key.churchId, repos)) || "";
+        const groupIds: string[] = [];
+        const leaderGroupIds: string[] = [];
+        groupMembers.forEach((g) => {
+          groupIds.push(g.groupId);
+          if (g.leader) leaderGroupIds.push(g.groupId);
+        });
+        const ownStatus = people.length > 0 ? (people[0].membershipStatus || "") : "";
+        // Access checks compare built-in names, so a church's own status is signed in as its base.
+        const membershipStatus = MembershipStatusHelper.isBuiltIn(ownStatus) || !ownStatus
+          ? ownStatus
+          : MembershipStatusHelper.resolve(ownStatus, await MembershipStatusHelper.load(key.churchId, repos)) || "";
 
-      // Throttled, fire-and-forget — never blocks or fails the request.
-      repos.apiKey.touchLastUsed(key.id).catch(() => {});
+        // Throttled, fire-and-forget — never blocks or fails the request.
+        repos.apiKey.touchLastUsed(key.id, key.churchId).catch(() => {});
 
-      return new Principal({
-        jwt: "",
-        id: key.userId,
-        churchId: key.churchId,
-        personId: key.personId,
-        permissions,
-        apiName: "",
-        email: "",
-        firstName: "",
-        lastName: "",
-        membershipStatus,
-        groupIds,
-        leaderGroupIds
+        return new Principal({
+          jwt: "",
+          id: key.userId,
+          churchId: key.churchId,
+          personId: key.personId,
+          permissions,
+          apiName: "",
+          email: "",
+          firstName: "",
+          lastName: "",
+          membershipStatus,
+          groupIds,
+          leaderGroupIds
+        });
       });
     } catch (error) {
       console.error("API key authentication error:", error);

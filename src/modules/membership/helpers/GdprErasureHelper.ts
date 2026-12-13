@@ -3,6 +3,7 @@ import { KyselyPool } from "../../../shared/infrastructure/KyselyPool.js";
 import type { RoleMemberRepo } from "../repositories/RoleMemberRepo.js";
 import type { UserRepo } from "../repositories/UserRepo.js";
 import type { MembershipDatabase } from "../db/DatabaseTypes.js";
+import { demoStore } from "../../../shared/infrastructure/demo/ChurchStore.js";
 
 // Membership may not import other modules' DatabaseTypes, so these are the columns the erasure touches there.
 interface PersonOwnedRow { churchId: string; personId: string }
@@ -34,7 +35,7 @@ interface ContentErasureDb {
 
 // The membership repos anonymize() uses; the full Repos satisfies it.
 interface ErasureRepos {
-  roleMember: Pick<RoleMemberRepo, "isSoleDomainAdmin" | "deleteSelf">;
+  roleMember: Pick<RoleMemberRepo, "isSoleDomainAdmin" | "deleteSelf" | "existsForUserAnywhere">;
   user: Pick<UserRepo, "delete">;
 }
 
@@ -63,7 +64,9 @@ export class GdprErasureHelper {
       await db.deleteFrom("userChurches").where("userId", "=", userId).where("churchId", "=", churchId).execute();
       await membershipRepos.roleMember.deleteSelf(churchId, userId);
       const otherChurch = await db.selectFrom("userChurches").select("id").where("userId", "=", userId).executeTakeFirst();
-      const otherRole = await db.selectFrom("roleMembers").select("id").where("userId", "=", userId).executeTakeFirst();
+      const otherRole = demoStore()
+        ? await membershipRepos.roleMember.existsForUserAnywhere(userId)
+        : await db.selectFrom("roleMembers").select("id").where("userId", "=", userId).executeTakeFirst();
       if (!otherChurch && !otherRole) await membershipRepos.user.delete(userId);
     }
   }

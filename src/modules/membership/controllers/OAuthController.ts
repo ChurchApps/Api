@@ -9,6 +9,7 @@ import { Environment } from "../../../shared/helpers/Environment.js";
 import { parseScopes } from "../../../shared/auth/Scopes.js";
 import { toConnections } from "../helpers/OAuthConnectionHelper.js";
 import { isAllowedSelfRegisteredRedirect, isRegisteredRedirectUri, isS256Challenge, oauthBody, verifyS256 } from "../helpers/OAuthClientHelper.js";
+import { withDemoChurch } from "../../../shared/infrastructure/demo/ChurchStore.js";
 
 // How long a rotated refresh token keeps working, so a client that missed the rotation reply can retry (#1024).
 const REFRESH_GRACE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -21,20 +22,21 @@ function accessTokenTtl(): { jwtExpiresIn: number; expiresInSeconds: number } {
 @controller("/membership/oauth")
 export class OAuthController extends MembershipBaseController {
 
-  private async loadPersonAndGroups(personId: string): Promise<{ membershipStatus: string; groups: Array<{ id: string; tags: string; name: string; leader: boolean }> }> {
-    const people = await this.repos.person.loadByIdsOnly([personId]);
-    const person = people.length > 0 ? people[0] : null;
-    const allGroups = await this.repos.groupMember.loadForPeople([personId]);
+  private async loadPersonAndGroups(churchId: string, personId: string): Promise<{ membershipStatus: string; groups: Array<{ id: string; tags: string; name: string; leader: boolean }> }> {
+    return withDemoChurch(churchId, async () => {
+      const people = await this.repos.person.loadByIdsOnly([personId]);
+      const person = people.length > 0 ? people[0] : null;
+      const allGroups = await this.repos.groupMember.loadForPeople([personId]);
 
-    const groups: Array<{ id: string; tags: string; name: string; leader: boolean }> = [];
-    allGroups.forEach((g) => {
-      groups.push({ id: g.groupId, tags: g.tags, name: g.name, leader: g.leader });
+      const groups: Array<{ id: string; tags: string; name: string; leader: boolean }> = [];
+      allGroups.forEach((g) => {
+        groups.push({ id: g.groupId, tags: g.tags, name: g.name, leader: g.leader });
+      });
+      return {
+        membershipStatus: person?.membershipStatus || "Guest",
+        groups
+      };
     });
-
-    return {
-      membershipStatus: person?.membershipStatus || "Guest",
-      groups
-    };
   }
 
   // authz-exempt: self-service — issues an auth code for the caller's own userChurch (loadByUserId(au.id, au.churchId)); user consents on their own behalf
@@ -132,7 +134,7 @@ export class OAuthController extends MembershipBaseController {
         const user = userChurch ? (await this.repos.user.load(userChurch.userId)) : null;
         const church = userChurch ? (await this.repos.church.loadById(userChurch.churchId)) : null;
         if (!user || !church) return this.json({ error: "invalid_grant" }, 400);
-        const personData = await this.loadPersonAndGroups(userChurch.personId);
+        const personData = await this.loadPersonAndGroups(userChurch.churchId, userChurch.personId);
         const loginUserChurch: LoginUserChurch = {
           church: { id: church.id, name: church.name, subDomain: church.subDomain },
           person: {
@@ -188,7 +190,7 @@ export class OAuthController extends MembershipBaseController {
         const user = userChurch ? (await this.repos.user.load(userChurch.userId)) : null;
         const church = userChurch ? (await this.repos.church.loadById(userChurch.churchId)) : null;
         if (!user || !church) return this.json({ error: "invalid_grant" }, 400);
-        const personData = await this.loadPersonAndGroups(userChurch.personId);
+        const personData = await this.loadPersonAndGroups(userChurch.churchId, userChurch.personId);
         const loginUserChurch: LoginUserChurch = {
           church: { id: church.id, name: church.name, subDomain: church.subDomain },
           person: {
@@ -350,7 +352,7 @@ export class OAuthController extends MembershipBaseController {
 
         const user = await this.repos.user.load(userChurch.userId);
         const church = await this.repos.church.loadById(userChurch.churchId);
-        const personData = await this.loadPersonAndGroups(userChurch.personId);
+        const personData = await this.loadPersonAndGroups(userChurch.churchId, userChurch.personId);
 
         if (!user || !church) {
           return this.json({ error: "server_error" }, 500);

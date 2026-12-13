@@ -8,7 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { createConnection } from "mysql2/promise";
 import { modules } from "../../src/shared/infrastructure/demo/ChurchStore.js";
 import { getLayout } from "./layout.js";
-import { ensurePublicRegistry, indexResources } from "../../deploy/church-store/registry.mjs";
+import { ensurePublicRegistry, indexResources, indexOwnedRoutes } from "../../deploy/church-store/registry.mjs";
 
 assert.equal(process.env.ENVIRONMENT, "dev");
 assert(!process.env.AWS_LAMBDA_FUNCTION_NAME);
@@ -41,7 +41,7 @@ try {
   );
   await ensurePublicRegistry(db);
   await db.beginTransaction();
-  await db.execute("INSERT INTO demoChurchStorage(churchId,engine) VALUES (?, 'sqlite')", [church]);
+  await db.execute("INSERT INTO demoChurchStorage(churchId,engine) VALUES (?, 'sqlite2')", [church]);
   await indexResources(
     db,
     church,
@@ -61,6 +61,24 @@ try {
     db,
     "doing_" + suffix,
   );
+  for (const [kind, table, module] of [
+    ["file", "files", "content"],
+    ["conversation", "conversations", "messaging"],
+  ]) {
+    await indexResources(
+      db,
+      church,
+      snapshot
+        .prepare("SELECT id FROM " + table)
+        .all()
+        .map((row) => row.id as string),
+      kind,
+      db,
+      module + "_" + suffix,
+    );
+  }
+  await indexOwnedRoutes(db, church, snapshot);
+  await db.execute("UPDATE demoStorageSettings SET newChurchEngine='sqlite2' WHERE id=1");
   let count = 0;
   for (const { module, name } of layout) {
     assert(modules.includes(module) && /^[a-zA-Z_]\w*$/.test(name));

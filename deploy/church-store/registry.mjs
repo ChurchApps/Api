@@ -8,6 +8,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 export async function ensurePublicRegistry(db) {
+  await db.query(`CREATE TABLE IF NOT EXISTS demoOwnedRoutes (
+    kind varchar(24) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    routeKey varchar(253) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    churchId varchar(11) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    entityId varchar(11) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    PRIMARY KEY(kind,routeKey), INDEX(churchId,kind,entityId), INDEX(kind,entityId,churchId)
+  ) ENGINE=InnoDB`);
   await db.query(
     "CREATE TABLE IF NOT EXISTS demoStorageSettings (id tinyint PRIMARY KEY, newChurchEngine varchar(8) NOT NULL) ENGINE=InnoDB",
   );
@@ -19,11 +26,64 @@ export async function ensurePublicRegistry(db) {
   );
 }
 
+// Only rebuild from an offline, verified file while writes are fenced.
+// Any duplicate key aborts the surrounding transaction, including the deletion.
+export async function indexOwnedRoutes(db, church, snapshot) {
+  assert.match(church, /^[a-zA-Z0-9_-]{11}$/);
+  await db.execute("DELETE FROM demoOwnedRoutes WHERE churchId=?", [church]);
+  // This index is a discovery hint only. Authorization reads the SQLite grants.
+  for (const row of snapshot
+    .prepare("SELECT DISTINCT userId FROM roleMembers WHERE churchId=? AND userId IS NOT NULL AND userId<>''")
+    .iterate(church)) {
+    const [users] = await db.execute("SELECT id FROM users WHERE id=?", [row.userId]);
+    if (!users.length) continue; // Deleted accounts have no login to route.
+    const [{ id }] = users;
+    await db.execute("INSERT INTO demoOwnedRoutes(kind,routeKey,churchId,entityId) VALUES ('roleUser',?,?,?)", [
+      church + "/" + id,
+      church,
+      id,
+    ]);
+  }
+  for (const [kind, table, column] of [
+    ["site", "sites", "subDomain"],
+    ["domain", "domains", "domainName"],
+    ["apiKey", "apiKeys", "prefix"],
+    ["device", "devices", "deviceId"],
+    ["pairing", "devices", "pairingCode"],
+  ]) {
+    const query =
+      "SELECT id,churchId," +
+      column +
+      " AS value FROM " +
+      table +
+      (table === "devices" ? " WHERE secret IS NOT NULL" : "");
+    for (const row of snapshot.prepare(query).iterate()) {
+      assert.equal(row.churchId, church);
+      const key = row.value?.trim().toLowerCase();
+      if (!key) continue;
+      await db.execute("INSERT INTO demoOwnedRoutes(kind,routeKey,churchId,entityId) VALUES (?,?,?,?)", [
+        kind,
+        key,
+        church,
+        row.id,
+      ]);
+    }
+  }
+}
+
+const resources = new Map([
+  ["form", ["membership", "forms"]],
+  ["planType", ["doing", "planTypes"]],
+  ["file", ["content", "files"]],
+  ["conversation", ["messaging", "conversations"]],
+]);
+
 // Call in the same transaction as a local seeding or an offline index update.
-export async function indexResources(db, church, resourceIds, kind = "form", source = db, doingSchema = "") {
-  assert(["form", "planType"].includes(kind));
-  assert(!doingSchema || /^doing_sqval[a-z0-9]+$/.test(doingSchema));
-  const table = kind === "form" ? "forms" : (doingSchema ? doingSchema + "." : "") + "planTypes";
+export async function indexResources(db, church, resourceIds, kind = "form", source = db, schema = "") {
+  assert(resources.has(kind));
+  const [module, name] = resources.get(kind);
+  assert(!schema || new RegExp("^" + module + "_sqval[a-z0-9]+$").test(schema));
+  const table = (schema ? schema + "." : "") + name;
   assert.match(church, /^[A-Za-z0-9_-]{11}$/);
   for (let start = 0; start < resourceIds.length; start += 100) {
     const ids = resourceIds.slice(start, start + 100);
@@ -49,7 +109,7 @@ async function backfill(db, church, kind, source) {
   assert.equal(process.env.AWS_REGION, "us-east-2");
   assert.match(church, /^[A-Za-z0-9_-]{11}$/);
   const [assignments] = await db.execute("SELECT engine FROM demoChurchStorage WHERE churchId=?", [church]);
-  assert.equal(assignments[0]?.engine, "sqlite");
+  assert(["sqlite", "sqlite2"].includes(assignments[0]?.engine));
   const directory = mkdtempSync(join(tmpdir(), "demo-form-index-"));
   const path = join(directory, "result.json");
   const ids = [];
@@ -58,11 +118,8 @@ async function backfill(db, church, kind, source) {
       const request = {
         op: "query",
         church,
-        module: kind === "form" ? "membership" : "doing",
-        sql:
-          "SELECT id FROM " +
-          (kind === "form" ? "forms" : "planTypes") +
-          " WHERE churchId=? AND id>? ORDER BY id LIMIT 200",
+        module: resources.get(kind)[0],
+        sql: "SELECT id FROM " + resources.get(kind)[1] + " WHERE churchId=? AND id>? ORDER BY id LIMIT 200",
         args: [church, ids.at(-1) ?? ""],
       };
       execFileSync(
@@ -105,9 +162,11 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   assert.equal(process.env.GITHUB_REF, "refs/heads/main");
   assert.equal(process.env.GITHUB_ACTIONS, "true");
   const [option, church] = process.argv.slice(2);
-  const admissions = option === "--admissions" && ["mysql", "sqlite"].includes(church) && process.argv.length === 4;
+  const admissions =
+    option === "--admissions" && ["mysql", "sqlite", "sqlite2"].includes(church) && process.argv.length === 4;
   assert(
-    admissions || ((!option || option === "--backfill-active") && !church) ||
+    admissions ||
+      ((!option || option === "--backfill-active") && !church) ||
       (option === "--backfill" && church && process.argv.length === 4),
     "Expected --backfill CHURCH, --backfill-active or no arguments",
   );
@@ -146,17 +205,16 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         ? [{ churchId: church }]
         : (
             await db.query(
-              "SELECT s.churchId FROM demoChurchStorage s JOIN churches c ON c.id=s.churchId WHERE s.engine='sqlite' AND c.archivedDate IS NULL",
+              "SELECT s.churchId FROM demoChurchStorage s JOIN churches c ON c.id=s.churchId WHERE s.engine IN ('sqlite','sqlite2') AND c.archivedDate IS NULL",
             )
           )[0];
-      const doing = await createConnection(connection("doing"));
-      try {
-        for (const row of assigned) {
-          await backfill(db, row.churchId, "form", db);
-          await backfill(db, row.churchId, "planType", doing);
+      for (const [kind, [module]] of resources) {
+        const source = module === "membership" ? db : await createConnection(connection(module));
+        try {
+          for (const row of assigned) await backfill(db, row.churchId, kind, source);
+        } finally {
+          if (source !== db) await source.end();
         }
-      } finally {
-        await doing.end();
       }
     }
     console.log("Demo registries ready");

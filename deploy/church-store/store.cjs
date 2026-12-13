@@ -35,8 +35,22 @@ function duration(name, fallback) {
 
 function provision(target, church, layout) {
   validateLayout(layout);
-  if (desired && (planUpgrade(church, layout, desired) || planUpgrade(church, desired, layout)))
-    throw Error("Provisioning layout differs from the configured schema");
+  if (desired) {
+    // During rollout an older Lambda can still register a v1 church. Permit
+    // exactly the known v1 -> v2 additions, never arbitrary schema drift.
+    const change = planUpgrade(church, layout, desired);
+    const added = new Set(change?.additions.map((t) => t.module + "." + t.name.toLowerCase()));
+    if (
+      change &&
+      (change.alterations.length ||
+        added.size !== 9 ||
+        !"roles rolemembers rolepermissions memberpermissions apikeys domains sites webhookdeliveries webhooks"
+          .split(" ")
+          .every((name) => added.has("membership." + name)))
+    )
+      throw Error("Provisioning layout differs from the configured schema");
+    layout = desired;
+  }
   const temp = target + "." + randomUUID();
   const db = new DatabaseSync(temp);
   try {
@@ -71,6 +85,15 @@ function open(target, church) {
     db.function("month", (x) => (x == null ? null : Number(String(x).slice(5, 7))));
     db.function("day", (x) => (x == null ? null : Number(String(x).slice(8, 10))));
     db.function("find_in_set", (needle, haystack) => String(haystack).split(",").indexOf(String(needle)) + 1);
+    db.function("has_tag", (tags, tag) => {
+      if (!tags || !tag) return 0;
+      const key = String(tag).trim().toLowerCase();
+      return Number(
+        String(tags)
+          .split(",")
+          .some((item) => item.trim().toLowerCase() === key),
+      );
+    });
     db.function("date_format", (input, fmt) => {
       if (!input) return null;
       const s = String(input);

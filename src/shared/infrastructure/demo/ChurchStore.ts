@@ -4,14 +4,15 @@ import { createRequire } from "node:module";
 import { sql, type Kysely, type CompiledQuery, type QueryResult } from "kysely";
 
 export const modules = ["membership", "attendance", "doing", "giving", "content", "messaging"];
-// These repositories serve the directory, access checks or cross-church dispatchers.
-// The remaining churchId tables are local to a church file.
+// The first pilot left these in the directory. Never infer a cutover from an
+// additive schema upgrade: only the sqlite2 registry entry transfers ownership.
+export const ownershipTables = new Set("roles rolemembers rolepermissions memberpermissions apikeys domains sites webhookdeliveries webhooks".split(" "));
 const shared: Record<string, Set<string>> = {
   membership: new Set(
     (
-      "churches users userMfa roles roleMembers rolePermissions userChurches memberPermissions " +
-      "accessLogs apiKeys domains sites loginAttempts oAuthDeviceCodes oAuthCodes oAuthRelaySessions oAuthClients oAuthTokens " +
-      "clientErrors jobRuns usageTrends webhookDeliveries webhooks demoChurchStorage demoPublicOwners demoStorageSettings"
+      "churches users userMfa userChurches " +
+      "accessLogs loginAttempts oAuthDeviceCodes oAuthCodes oAuthRelaySessions oAuthClients oAuthTokens " +
+      "clientErrors jobRuns usageTrends demoOwnedRoutes demoChurchStorage demoPublicOwners demoStorageSettings"
     )
       .toLowerCase()
       .split(" ")
@@ -20,8 +21,8 @@ const shared: Record<string, Set<string>> = {
   messaging: new Set(["connections", "blockedips"])
 };
 
-export function sharedTable(module: string, table: string) {
-  return !modules.includes(module) || shared[module]?.has(table.toLowerCase()) || table.toLowerCase().startsWith("kysely_migration");
+export function sharedTable(module: string, table: string, owned = true) {
+  return (!owned && module === "membership" && ownershipTables.has(table.toLowerCase())) || !modules.includes(module) || shared[module]?.has(table.toLowerCase()) || table.toLowerCase().startsWith("kysely_migration");
 }
 
 export function demoStorageEnabled() {
@@ -79,7 +80,7 @@ async function invoke(input: Request): Promise<Reply> {
 }
 
 export class ChurchStore {
-  private readonly scope = new AsyncLocalStorage<{ church: string; sqlite: boolean }>();
+  private readonly scope = new AsyncLocalStorage<{ church: string; sqlite: boolean; owned: boolean }>();
   constructor(
     private readonly database: (module: string) => Db,
     private readonly transport = invoke
@@ -93,23 +94,49 @@ export class ChurchStore {
     return this.scope.getStore();
   }
 
-  async assigned(church: string): Promise<boolean> {
-    if (!church || church === "0") return false;
+  async placement(church: string) {
     const current = this.current();
-    if (current?.church === church) return current.sqlite;
+    if (current && current.church === church) return current;
+    const mysql = { church, sqlite: false, owned: false };
+    if (!church || church === "0") return mysql;
     const { rows } = await sql<{ churchId: string; engine: string }>`select churchId, engine from demoChurchStorage where churchId COLLATE ascii_general_ci=${church}`.execute(
       this.database("membership")
     );
-    if (!rows.length) return false;
-    if (rows[0].engine !== "sqlite" || rows[0].churchId !== church) throw new Error("Unknown demo church storage assignment");
-    return true;
+    if (!rows.length) return mysql;
+    if (rows.length !== 1 || !["sqlite", "sqlite2"].includes(rows[0].engine) || rows[0].churchId !== church) throw new Error("Unknown demo church storage assignment");
+    return { church, sqlite: true, owned: rows[0].engine === "sqlite2" };
+  }
+
+  async assigned(church: string) {
+    return (await this.placement(church)).sqlite;
+  }
+
+  async owns(church: string) {
+    return (await this.placement(church)).owned;
+  }
+
+  async ownedChurches(includeArchived = false) {
+    return this.sqliteChurches(true, includeArchived);
+  }
+
+  async sqliteChurches(ownedOnly = false, includeArchived = false) {
+    const { rows } = await sql<{churchId: string}>`select s.churchId from demoChurchStorage s join churches c on c.id=s.churchId
+      where s.engine in ('sqlite','sqlite2') ${ownedOnly ? sql`and s.engine='sqlite2'` : sql``}
+      ${includeArchived ? sql`` : sql`and c.archivedDate is null`} order by s.churchId`.execute(this.directory());
+    return rows.map(row => row.churchId);
   }
 
   async run<T>(church: string, fn: () => Promise<T>) {
-    return this.scope.run({ church, sqlite: await this.assigned(church) }, fn);
+    return this.scope.run(await this.placement(church), fn);
   }
 
-  private async schema(module: string) {
+  // Only for a newly provisioned file before publishing the assignment.
+  async runOwned<T>(church: string, fn: () => Promise<T>) {
+    if (!/^[A-Za-z0-9_-]{11}$/.test(church)) throw new Error("Invalid demo church ID");
+    return this.scope.run({ church, sqlite: true, owned: true }, fn);
+  }
+
+  private async schema(module: string, owned: boolean) {
     const db = this.database(module);
     const { rows: columns } = await sql<Column>`select c.table_name as tbl, c.column_name as name, c.data_type as kind,
       c.is_nullable='NO' as required, c.column_key='PRI' as pk, c.column_default as def
@@ -119,7 +146,7 @@ export class ChurchStore {
     const { rows: indexes } = await sql<Index>`select table_name as tbl, 1-non_unique as isUnique,
       group_concat(column_name order by seq_in_index) as cols from information_schema.statistics
       where table_schema=database() and index_name!='PRIMARY' group by table_name,index_name,non_unique`.execute(db);
-    const names = [...new Set(columns.map((c) => c.tbl))].filter((name) => !sharedTable(module, name));
+    const names = [...new Set(columns.map((c) => c.tbl))].filter((name) => !sharedTable(module, name, owned));
     if (!names.length) throw new Error("Missing demo schema for " + module);
     return names.map((name) => ({
       module,
@@ -137,9 +164,9 @@ export class ChurchStore {
     return reply;
   }
 
-  async provision(church: string) {
+  async provision(church: string, owned = true) {
     if (!/^[A-Za-z0-9_-]{11}$/.test(church)) throw new Error("Invalid demo church ID");
-    const layout = (await Promise.all(modules.map((m) => this.schema(m)))).flat();
+    const layout = (await Promise.all(modules.map((m) => this.schema(m, owned)))).flat();
     await this.call({ op: "create", church, layout });
   }
 
@@ -193,4 +220,20 @@ export function registerDemoPool(getDatabase: (module: string) => Db) {
 export function withDemoChurch<T>(church: string, action: () => Promise<T>) {
   const store = demoStore();
   return store && church ? store.run(church, action) : action();
+}
+
+// For read-only queries that have no church ID (global reference checks,
+// email feedback). Fail the entire lookup if a file cannot be verified.
+export async function readAcrossChurches<T>(read: () => Promise<T>, includeArchived = false): Promise<T[]> {
+  const store = demoStore();
+  if (!store) return [await read()];
+  const results = [await store.run("0", read)];
+  const churches = await store.sqliteChurches(false, includeArchived);
+  for (let i = 0; i < churches.length; i += 3) {
+    results.push(...await Promise.all(churches.slice(i, i + 3).map(id => store.run(id, async () => {
+      if (!store.current()?.sqlite) throw new Error("Assignment changed during church lookup");
+      return read();
+    }))));
+  }
+  return results;
 }

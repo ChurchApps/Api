@@ -2,6 +2,7 @@ import { injectable } from "inversify";
 import { getDb } from "../db/index.js";
 import { UniqueIdHelper } from "@churchapps/apihelper";
 import { Role } from "../models/index.js";
+import { withDemoChurch } from "../../../shared/infrastructure/demo/ChurchStore.js";
 
 @injectable()
 export class RoleRepo {
@@ -36,9 +37,11 @@ export class RoleRepo {
     return (await getDb().selectFrom("roles").selectAll().where("id", "=", id).where("churchId", "=", churchId).executeTakeFirst()) ?? null;
   }
 
-  public async loadByIds(ids: string[]) {
+  public async loadByIds(ids: string[], churchId?: string) {
     if (!ids.length) return [];
-    return getDb().selectFrom("roles").selectAll().where("id", "in", ids).execute();
+    let query = getDb().selectFrom("roles").selectAll().where("id", "in", ids);
+    if (churchId) query = query.where("churchId", "=", churchId);
+    return query.execute();
   }
 
   public async loadAll() {
@@ -46,7 +49,7 @@ export class RoleRepo {
   }
 
   public async loadByChurchId(id: string) {
-    return getDb().selectFrom("roles").selectAll().where("churchId", "=", id).execute();
+    return withDemoChurch(id, () => getDb().selectFrom("roles").selectAll().where("churchId", "=", id).execute());
   }
 
   public saveAll(models: Role[]) {

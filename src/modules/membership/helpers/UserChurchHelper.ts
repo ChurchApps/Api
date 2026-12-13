@@ -53,7 +53,7 @@ export class UserChurchHelper {
         FROM demoChurchStorage s
         LEFT JOIN churches c ON c.id = s.churchId
         LEFT JOIN userChurches uc ON uc.churchId = s.churchId AND uc.userId = ${userId}
-        WHERE s.engine = 'sqlite'`.execute(getDb());
+        WHERE s.engine IN ('sqlite', 'sqlite2')`.execute(getDb());
       const assigned = new Set(rows.map((row) => row.churchId));
       for (let i = matches.length - 1; i >= 0; i--) if (assigned.has(matches[i].churchId)) matches.splice(i, 1);
       const eligible = rows.filter((row) => row.eligible);

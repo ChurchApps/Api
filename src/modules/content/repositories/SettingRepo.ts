@@ -1,3 +1,4 @@
+import { demoStore, readAcrossChurches } from "../../../shared/infrastructure/demo/ChurchStore.js";
 import { injectable } from "inversify";
 import { ArrayHelper, UniqueIdHelper } from "@churchapps/apihelper";
 import { getDb } from "../db/index.js";
@@ -113,13 +114,19 @@ export class SettingRepo {
   }
 
   public async loadAllPublicSettings(): Promise<Setting[]> {
-    return this.keepOnePerKey(await getDb().selectFrom("settings").selectAll()
+    return this.keepOnePerKey((await readAcrossChurches(() => getDb().selectFrom("settings").selectAll()
       .where(sql.ref<number>("public"), "=", 1)
-      .where("userId", "is", null).execute());
+      .where("userId", "is", null).execute())).flat());
   }
 
   public async loadMulipleChurches(keyNames: string[], churchIds: string[]): Promise<Setting[]> {
     if (!keyNames || keyNames.length === 0 || !churchIds || churchIds.length === 0) return [];
+    const store = demoStore();
+    if (store) {
+      const wanted = new Set(keyNames);
+      const groups = await Promise.all([...new Set(churchIds)].map(id => store.run(id, () => this.loadPublicSettings(id))));
+      return groups.flat().filter(row => wanted.has(row.keyName));
+    }
     return this.keepOnePerKey(await getDb().selectFrom("settings").selectAll()
       .where("keyName", "in", keyNames)
       .where("churchId", "in", churchIds)
