@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import mysql from "mysql2/promise";
 import { tsImport } from "tsx/esm/api";
@@ -440,6 +441,22 @@ async function exportSqlite(path, mysqlDb, schemas, church, layout) {
   }
 }
 
+async function insertMysqlRows(mysqlDb, schemas, table, rows) {
+  const placeholders = table.columns.map((c) => (c.kind === "bit" ? "CAST(? AS UNSIGNED)" : "?")).join(", ");
+  for (let start = 0; start < rows.length; start += 50) {
+    const batch = rows.slice(start, start + 50);
+    const values = batch.flatMap((row) => row.map((value, i) => mysqlValue(value, table.columns[i])));
+    const sql =
+      "INSERT INTO " +
+      mysqlTable(table, schemas) +
+      " (" +
+      columnsFor(table) +
+      ") VALUES " +
+      batch.map(() => "(" + placeholders + ")").join(", ");
+    await mysqlDb.execute(sql, values);
+  }
+}
+
 async function restoreMysql(path, mysqlDb, schemas, church, scratchSuffix) {
   const sqlite = readSqlite(path);
   try {
@@ -450,19 +467,7 @@ async function restoreMysql(path, mysqlDb, schemas, church, scratchSuffix) {
       const name = mysqlTable(table, schemas);
       const rows = sqliteRows(sqlite, table, church);
       await mysqlDb.execute("DELETE FROM " + name + " WHERE " + churchFilter, [church, church]);
-      const placeholders = table.columns.map((c) => (c.kind === "bit" ? "CAST(? AS UNSIGNED)" : "?")).join(", ");
-      for (let start = 0; start < rows.length; start += 50) {
-        const batch = rows.slice(start, start + 50);
-        const values = batch.flatMap((row) => row.map((value, i) => mysqlValue(value, table.columns[i])));
-        const sql =
-          "INSERT INTO " +
-          name +
-          " (" +
-          columnsFor(table) +
-          ") VALUES " +
-          batch.map(() => "(" + placeholders + ")").join(", ");
-        await mysqlDb.execute(sql, values);
-      }
+      await insertMysqlRows(mysqlDb, schemas, table, rows);
     }
     return { rows: await verify(mysqlDb, schemas, sqlite, layout, church), tables: layout.length };
   } finally {
@@ -543,10 +548,31 @@ async function run() {
   }
 }
 
-try {
-  await run();
-} catch (error) {
-  // MySQL errors can embed SQL and row data.
-  console.error(error.sqlState ? "MySQL transfer failed (" + error.code + ", " + error.sqlState + ")" : error.message);
-  process.exitCode = 1;
+export {
+  checkFile,
+  checkMysqlLayout,
+  checkSqlite,
+  columnsFor,
+  databaseConfig,
+  exportSqlite,
+  ident,
+  insertMysqlRows,
+  label,
+  mysqlRows,
+  mysqlTable,
+  readSqlite,
+  sqliteRows,
+  verifyTable,
+};
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    await run();
+  } catch (error) {
+    // MySQL errors can embed SQL and row data.
+    console.error(
+      error.sqlState ? "MySQL transfer failed (" + error.code + ", " + error.sqlState + ")" : error.message,
+    );
+    process.exitCode = 1;
+  }
 }
