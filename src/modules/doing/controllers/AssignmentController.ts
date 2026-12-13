@@ -229,27 +229,27 @@ export class AssignmentController extends DoingBaseController {
   @httpPost("/signup")
   public async signup(req: express.Request<{}, {}, { positionId: string }>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
-      const { positionId } = req.body;
-      if (!positionId) throw new Error("positionId is required");
+      const { positionId } = req.body || {};
+      if (!positionId) return this.json({ errors: ["positionId is required"] }, 400);
 
       const position = (await this.repos.position.load(au.churchId, positionId)) as Position;
-      if (!position || !position.allowSelfSignup) throw new Error("Self-signup is not enabled for this position");
+      if (!position || !position.allowSelfSignup) return this.json({ errors: ["Self-signup is not enabled for this position"] }, 400);
 
       // Check signup deadline
       const plan = (await this.repos.plan.load(au.churchId, position.planId)) as Plan;
       if (!plan) return this.json({}, 404);
       if (plan.signupDeadlineHours && await SignupDeadlineHelper.hasPassed(au.churchId, plan, await this.repos.time.loadByPlanId(au.churchId, plan.id) as Time[])) {
-        throw new Error("Signup deadline has passed");
+        return this.json({ errors: ["Signup deadline has passed"] }, 400);
       }
 
       // Check capacity
       const countResult = await this.repos.assignment.countByPositionId(au.churchId, positionId);
-      if (countResult.cnt >= position.count) throw new Error("Position is full");
+      if (countResult.cnt >= position.count) return this.json({ errors: ["Position is full"] }, 409);
 
       // Check duplicate
       const existing = await this.repos.assignment.loadByPlanId(au.churchId, position.planId) as Assignment[];
       const alreadyAssigned = existing.find(a => a.positionId === positionId && a.personId === au.personId);
-      if (alreadyAssigned) throw new Error("Already signed up for this position");
+      if (alreadyAssigned) return this.json({ errors: ["Already signed up for this position"] }, 409);
 
       const assignment = new Assignment();
       assignment.churchId = au.churchId;

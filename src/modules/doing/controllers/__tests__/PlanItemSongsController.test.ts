@@ -59,3 +59,15 @@ describe("PlanItemController.getSongsByDateRange", () => {
     assert.equal(loadSongsByDateRange.mock.callCount(), 0);
   });
 });
+
+describe("PlanItemController.save body shape", () => {
+  // Prod 2026-12-11: POST /doing/planItems with a single object answered 500 (req.body is not iterable).
+  it("answers 400 when the body is not an array", async () => {
+    const { controller } = makeController(["Plans"]);
+    const save = mock.fn();
+    Object.assign(controller.repos, { planItem: { save } });
+    const result = (await controller.save({ body: { planId: "pl1", label: "Song" } } as unknown as express.Request, res)) as { status: number };
+    assert.equal(result.status, 400);
+    assert.equal(save.mock.callCount(), 0);
+  });
+});

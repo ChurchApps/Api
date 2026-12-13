@@ -11,7 +11,8 @@ export class SongController extends ContentBaseController {
   @httpGet("/search")
   public async search(req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
-      const query = req.query.q as string;
+      const query = req.query.q;
+      if (typeof query !== "string") return this.json({ error: "q is required" }, 400);
       const limit = parseInt(req.query.limit as string, 10);
       const results = await this.repos.song.search(au.churchId, query, limit > 0 ? limit : undefined);
       return results;

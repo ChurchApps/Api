@@ -106,3 +106,14 @@ describe("PlanTypeController.saveLessonTrim", () => {
     assert.equal(repos.planType.updateLessonTrim.mock.callCount(), 0);
   });
 });
+
+describe("PlanTypeController.save body shape", () => {
+  // Prod 2026-12-11: POST /doing/planTypes with a single object answered 500 (req.body is not iterable).
+  it("answers 400 when the body is not an array", async () => {
+    clearAllMocks();
+    const repos: MockRepos = { planType: { load: mock.fn(), save: mock.fn() } };
+    const result = (await makeController(repos).save(req({ body: { name: "Sunday" } }), res)) as JsonOut;
+    assert.equal(result.status, 400);
+    assert.equal(repos.planType.save.mock.callCount(), 0);
+  });
+});

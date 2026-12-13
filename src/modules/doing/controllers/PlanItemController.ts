@@ -86,6 +86,7 @@ export class PlanItemController extends DoingBaseController {
   @httpPost("/")
   public async save(req: express.Request<{}, {}, PlanItem[]>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
+      if (!Array.isArray(req.body)) return this.json({ error: "Expected an array of plan items" }, 400);
       for (const planItem of req.body) {
         if (!await PlanAuth.canEditPlan(au, planItem.planId)) return this.json({}, 401);
         if (!await this.canEditExisting(au, planItem.id)) return this.json({}, 401);

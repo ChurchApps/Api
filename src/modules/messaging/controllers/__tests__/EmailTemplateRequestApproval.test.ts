@@ -58,3 +58,12 @@ describe("EmailTemplateController.requestApproval requester", () => {
     assert.equal(userLoad.mock.callCount(), 0);
   });
 });
+
+describe("EmailTemplateController.save body shape", () => {
+  // Prod 2026-12-11: POST /messaging/emailTemplates with a single object answered 500 (req.body.map is not a function).
+  it("answers 400 when the body is not an array", async () => {
+    const { controller } = makeController({});
+    const result = (await controller.save({ body: { name: "Welcome", subject: "Hi", htmlContent: "<p>x</p>" } } as unknown as express.Request, {} as express.Response)) as { status: number };
+    assert.equal(result.status, 400);
+  });
+});

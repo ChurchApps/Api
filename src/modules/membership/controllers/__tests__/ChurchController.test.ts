@@ -398,3 +398,13 @@ describe("ChurchController.addChurch currency default", () => {
     assert.equal(result.id, "NEW2");
   });
 });
+
+describe("ChurchController.save body shape", () => {
+  // Prod 2026-12-10: POST /membership/churches with a single object answered 500 (req.body is not iterable).
+  it("answers 400 when the body is not an array", async () => {
+    const { controller, repos } = churchController({ access: ["settingsEdit"], auChurchId: "c1" });
+    const result = (await controller.save(asRequest<Church[]>({ body: { id: "c1", name: "Test Church" } as unknown as Church[] }), res)) as JsonResult;
+    assert.equal(result.status, 400);
+    assert.equal((repos.church.save as Fn | undefined)?.mock.callCount() ?? 0, 0);
+  });
+});

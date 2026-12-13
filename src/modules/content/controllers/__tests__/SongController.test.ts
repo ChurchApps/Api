@@ -110,3 +110,23 @@ describe("SongController.delete cascades to arrangements (FreeShow#3999)", () =>
     assert.equal(repos.song.delete.mock.callCount(), 0);
   });
 });
+
+describe("SongController.search without q", () => {
+  // Prod 2026-12-09: GET /content/songs/search with no q answered 500 (undefined.replace in SongRepo.search).
+  it("answers 400 and does not query", async () => {
+    const { controller } = setup();
+    const search = mock.fn(async () => []);
+    Object.assign(controller, { repos: { song: { search } } });
+    const result = (await controller.search({ query: {} } as unknown as express.Request<{}, {}, null>, res)) as JsonResult;
+    assert.equal(result.status, 400);
+    assert.equal(search.mock.callCount(), 0);
+  });
+
+  it("still searches with q", async () => {
+    const { controller } = setup();
+    const search = mock.fn(async () => [{ id: "sd1" }]);
+    Object.assign(controller, { repos: { song: { search } } });
+    await controller.search({ query: { q: "grace" } } as unknown as express.Request<{}, {}, null>, res);
+    assertCalledWith(search, "c1", "grace", undefined);
+  });
+});

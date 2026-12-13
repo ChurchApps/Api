@@ -70,8 +70,8 @@ describe("ConversationRepo.updateStats", () => {
     assert.equal(queries.length, 2);
     assert.match(queries[0].sql, /^\s*SELECT/);
     assert.doesNotMatch(queries[0].sql, /FOR UPDATE|LOCK IN SHARE MODE/i);
-    assert.match(queries[0].sql, /\(SELECT id FROM messages .* ORDER BY timeSent ASC, id ASC LIMIT 1\) AS firstPostId/);
-    assert.match(queries[0].sql, /\(SELECT id FROM messages .* ORDER BY timeSent DESC, id DESC LIMIT 1\) AS lastPostId/);
+    assert.match(queries[0].sql, /\(SELECT (?:\/\*\+[^*]*\*\/ )?id FROM messages .* ORDER BY timeSent ASC, id ASC LIMIT 1\) AS firstPostId/);
+    assert.match(queries[0].sql, /\(SELECT (?:\/\*\+[^*]*\*\/ )?id FROM messages .* ORDER BY timeSent DESC, id DESC LIMIT 1\) AS lastPostId/);
     assert.match(queries[0].sql, /\(SELECT COUNT\(\*\) FROM messages .*\) AS postCount/);
     assert.deepEqual(queries[0].parameters, ["CVS1"]);
     assert.match(queries[1].sql, /^\s*UPDATE conversations SET firstPostId=\?, lastPostId=\?, postCount=\?\s+WHERE id=\?/);
@@ -83,7 +83,7 @@ describe("ConversationRepo.updateStats", () => {
     const { db, queries } = capturingDb([statsRow]);
     getDb.mock.mockImplementation(() => db);
     await new ConversationRepo().updateStats("CVS1");
-    const subqueries = queries[0].sql.match(/FROM messages (?:FORCE INDEX \([^)]*\) )?WHERE [^)]*/g) || [];
+    const subqueries = queries[0].sql.match(/FROM messages WHERE [^)]*/g) || [];
     assert.equal(subqueries.length, 3);
     for (const where of subqueries) assert.ok(where.includes("churchId=c.churchId AND conversationId=c.id"));
   });
@@ -93,9 +93,12 @@ describe("ConversationRepo.updateStats", () => {
     const { db, queries } = capturingDb([statsRow]);
     getDb.mock.mockImplementation(() => db);
     await new ConversationRepo().updateStats("CVS1");
-    const ordered = queries[0].sql.match(/FROM messages(?:(?!FROM messages).)*?ORDER BY timeSent/gs) || [];
+    const ordered = queries[0].sql.match(/SELECT \/\*\+[^*]*\*\/ id FROM messages WHERE[^)]*ORDER BY timeSent/g) || [];
     assert.equal(ordered.length, 2);
-    for (const q of ordered) assert.ok(q.includes("FROM messages FORCE INDEX (idx_messages_churchId_conversationId) WHERE"));
+    for (const q of ordered) assert.ok(q.startsWith("SELECT /*+ INDEX(messages idx_messages_churchId_conversationId) */ id FROM messages WHERE"));
+    // Production's messages table lacks this index; FORCE/USE INDEX on a missing index fails the statement,
+    // an optimizer hint is ignored with a warning.
+    assert.doesNotMatch(queries[0].sql, /(FORCE|USE) INDEX/);
   });
 });
 

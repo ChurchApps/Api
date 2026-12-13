@@ -821,3 +821,12 @@ describe("attendee type deposits", () => {
     assert.equal(save.mock.callCount(), 0);
   });
 });
+
+describe("saveType body shape", () => {
+  // Prod 2026-12-11: POST /content/registrations/types with a single object answered 500 (req.body.some is not a function).
+  it("answers 400 when the body is not an array", async () => {
+    const { controller } = makeController();
+    const result = (await controller.saveType({ body: { name: "Adult", price: 10 } } as unknown as express.Request, {} as express.Response)) as { status: number };
+    assert.equal(result.status, 400);
+  });
+});
