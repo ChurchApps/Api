@@ -1,7 +1,13 @@
 import { sql } from "kysely";
 import { demoStore } from "./ChurchStore.js";
 
-type Kind = "form" | "planType";
+const resources = {
+  form: ["membership", "forms"],
+  planType: ["doing", "planTypes"],
+  file: ["content", "files"],
+  conversation: ["messaging", "conversations"]
+} as const;
+type Kind = keyof typeof resources;
 
 // These public URLs carry a resource ID and may be opened while signed into a
 // different church. A miss must look in the original, unscoped MySQL directory.
@@ -14,7 +20,7 @@ export async function withDemoOwner<T>(kind: Kind, id: string, action: (owner?: 
     const { rows } = await sql<{ churchId: string }>`
       select f.churchId from demoPublicOwners f
       join demoChurchStorage s on s.churchId=f.churchId
-      where f.kind=${kind} and f.resourceId=${id} and s.engine='sqlite'
+      where f.kind=${kind} and f.resourceId=${id} and s.engine IN ('sqlite','sqlite2')
     `.execute(store.directory());
     owner = rows[0]?.churchId;
   }
@@ -26,8 +32,9 @@ export async function createDemoResource<T>(kind: Kind, id: string, churchId: st
   if (!store) return create();
   return store.run(churchId, async () => {
     if (store.current()?.sqlite) {
-      const db = store.directory(kind === "form" ? "membership" : "doing");
-      const query = kind === "form" ? sql`select id from forms where id=${id}` : sql`select id from planTypes where id=${id}`;
+      const [module, table] = resources[kind];
+      const db = store.directory(module);
+      const query = sql`select id from ${sql.table(table)} where id=${id}`;
       const existing = await store.run("", () => query.execute(db));
       if (existing.rows.length) throw new Error("Demo resource ID already exists");
       // Reserve before creating. An ambiguous write leaves a route to a

@@ -89,7 +89,10 @@ describe("PostRepo published queries", () => {
     await new PostRepo().loadPublished("c1", { category: "News", tag: "worship", limit: 10, offset: 20 });
     const wheres = whereCalls(calls);
     assert.equal(wheres.some((c) => c.args[0] === "category" && c.args[2] === "News"), true);
-    assert.equal(wheres.some((c) => c.args[0] === "tags" && c.args[1] === "like" && c.args[2] === "%worship%"), true);
+    const predicate = wheres.find(c => c.args.length === 1)?.args[0] as { toOperationNode(): { sqlFragments: string[]; parameters: { value: string }[] } };
+    const expression = predicate.toOperationNode();
+    assert.equal(expression.sqlFragments[0], "tags REGEXP ");
+    assert.equal(expression.parameters[0].value, "(^|,)[[:space:]]*worship[[:space:]]*(,|$)");
     assert.equal(firstArg(calls, "limit"), 10);
     assert.equal(firstArg(calls, "offset"), 20);
   });

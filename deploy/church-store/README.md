@@ -8,15 +8,37 @@ Clients keep their URLs and tokens.
 
 ## Ownership
 
-The MySQL membership directory is authoritative for churches, logins, role grants,
-user-to-church links, domains and the storage registry. MySQL also handles shared
-catalogs, anonymous screen registrations and service infrastructure. See `sharedTable` in ChurchStore.ts for the list.
-By default, each newly registered demo church gets a file named with its server-generated ID. Creation
-uses schema metadata from all six module databases and copies no church records.
-The directory insert and the SQLite assignment commit together after provisioning.
-Existing churches have no assignment and stay on MySQL. Re-registering or selecting
-an existing church does not migrate it. Provisioning failure can leave an unreferenced
-file, but cannot switch an existing church or register a MySQL replacement.
+The assignment and the admission policy have different jobs. A missing
+assignment means the church uses MySQL. Changing admissions affects future
+registrations only. Production Lambda names cannot enable either SQLite mode.
+
+| Storage | Authoritative church records |
+| --- | --- |
+| MySQL | All church tables on the existing MySQL service |
+| `sqlite` | Original pilot with 125 local tables. MySQL still owns grants, sites, domains, keys, paired screens and webhooks |
+| `sqlite2` | 134 local tables, including roles, role members, role and member permissions, domains, sites, API key hashes, webhooks and deliveries. Both paired screens and mobile devices use the local devices table |
+
+MySQL owns identity, login and OAuth state, church directory and user links,
+access and error telemetry, infrastructure, shared catalogs, anonymous device
+enrollment and routing indexes. A role locator is only a login hint. The API
+checks the SQLite grant on each lookup. A stale hint cannot grant access.
+Public indexes contain identifiers for forms, plan types, files and conversations.
+Other indexes contain normalized host names, subdomains, API key prefixes, device
+identifiers and pairing codes. Keep the routing backup private. An interrupted
+reservation can leave an unused route. A failed device transfer can leave a
+non-authoritative copy after the route changes. Inspect both records before cleanup.
+
+The SQLite file still depends on the identity directory, encryption keys, shared
+catalogs and uploaded objects. LessonsApp uses both this API and a separate
+LessonsApi database. That database has church-specific schedules, year plans,
+weeks and classroom data alongside publisher content. It needs its own ownership
+review and backup. The six-module transfer does not export it or copy S3 objects.
+
+Registration creates the file and, for v2, commits its initial grants before
+publishing the church and assignment together in MySQL. An interrupted attempt
+can leave an unpublished file and unused role locators. Schema additions alone
+never switch ownership. Never relabel a v1 file as v2 because its newly added
+tables start empty. Never point an older API at an active v2 assignment.
 
 Authenticated controller actions use the verified church scope. Selection and
 registration open explicit scopes for the target church. Public queries and jobs
@@ -71,12 +93,31 @@ node --env-file=.env --import tsx tools/church-store/prepare-local.ts sqvaltest
 node --env-file=.env --import tsx --import ./tools/church-store/local-worker.ts src/index.ts
 ```
 
-The first command with Node exports Grace Community Church, verifies all
-church rows, indexes its form and plan type IDs and removes its tenant rows from scratch
+The first command with Node exports Grace Community Church as v2, verifies all
+church rows, indexes its public resources and role locators and removes its tenant rows from scratch
 MySQL in one transaction. Run the B1Admin and B1Checkin Playwright suites
 against this development API. Use separate freshly seeded fixtures for each
 suite and the MySQL comparison. Local tests include JSON serialization and
 storage routing. They omit Lambda invocation latency.
+
+Run the following with the API on the specified loopback port. The app check
+needs the demo account, creates a disposable registration and exercises screen
+pairing, a scoped API key and an inactive webhook. It covers the API requests
+of B1Admin, B1App, B1Transfer, B1Checkin, LessonsApp, FreePlay, FreePlayAdmin
+and WorshipCommons. It does not run all of their browser or native interfaces.
+
+```sh
+node tools/church-store/apps.mjs http://127.0.0.1:8084
+node --import tsx tools/church-store/audit-repos.ts
+node --env-file=.env --import tsx tools/church-store/live-drill.mjs --loopback sqvaltest
+```
+
+The local drill uses a separate worker, private HTTP server, local snapshots and
+random test identities. Its six connection strings must all use the supplied
+scratch suffix. The repository check compares a static inventory of mixed,
+unscoped, multi-church and dynamic queries against reviewed-queries.txt.
+Review each change with `--list` before updating that inventory. The scan
+cannot verify dynamic SQL semantics, authorization or runtime ordering.
 
 After stopping the development API, use the same checkout and environment to
 check the reverse path. These commands replace the fixture's scratch MySQL
@@ -130,8 +171,9 @@ snapshots per church by default. STORE_BACKUP_INTERVAL_MS and STORE_BACKUP_KEEP
 control these settings. Pre-upgrade and pre-restore copies require separate
 retention review. The default backup directory is on the same volume. Keep a
 separate protected copy off the host before relying on this for disk failure.
-A church file excludes credentials, directory records, shared permissions and
-external uploads. Recover those dependencies separately.
+Protect v2 snapshots as sensitive data. They include key hashes, paired screen
+secrets, webhook signing secrets and potentially encrypted connector settings.
+Restore directory records, identity credentials and uploaded objects separately.
 
 The maintenance socket requires a private directory owned by the worker.
 Run as that user with the service environment. Choose a filename from the
@@ -145,7 +187,11 @@ node deploy/church-store/control.cjs restore CHURCH_ID BACKUP_FILENAME
 For recovery with the worker stopped use
 `node deploy/church-store/lifecycle.cjs restore CHURCH_ID /absolute/backup.sqlite`.
 Check access, a known record and the directory assignment after restoring.
-Refreshing an older file can also require reconciling public form and signage routes.
+For an older file, fence writes and rebuild routes before reopening. Use
+`indexResources` and `indexOwnedRoutes` with a verified, offline snapshot inside
+the same MySQL transaction. Check name collisions against MySQL and confirm
+role locators resolve to existing user IDs. The active public backfill command
+only adds public resource IDs. It cannot repair credential or device routes.
 
 ## Demo checks
 
@@ -188,13 +234,16 @@ separately. The worker cannot list, read or delete objects in S3.
 
 After rollout, dispatch **Move a demo fixture to SQLite and back via S3**.
 The workflow accepts no target ID. It creates a random synthetic MySQL
-church with a campus, service and scheduled time, exports and checks its
-tenant tables, and loads the running worker. It reads the worker's backup
-from S3 and compares it before moving the registry and clearing the three
-original rows in one transaction. It then writes a change on SQLite, fences
-this fixture, restores the second S3 snapshot to MySQL and removes the
-assignment in one transaction. The public demo endpoint checks each state.
-The synthetic church is archived at the end.
+church with attendance, membership, role grants, a form permission, site,
+domain, expired key and inactive webhook. It verifies real login and access,
+exports every table, imports the fixture and checks the S3 snapshot before
+deleting the original tenant rows and publishing the assignment and indexes
+in one MySQL transaction. It changes service time, revokes edit access and
+changes a member permission. A new login must see those changes. The worker
+then freezes this fixture. The drill restores the verified second snapshot,
+including audit records, and removes the indexes and assignment in a single
+transaction. It checks the same permissions through the API after rollback,
+disables the synthetic login and archives the church.
 
 This verifies a single controlled writer. The in-process fence ends on a
 worker restart. Real active churches still need durable write fencing across
@@ -205,7 +254,11 @@ public route reconciliation. Do not adapt this drill by substituting a live ID.
 ## Pause new registrations on SQLite
 
 Use **Select storage for new demo churches**, selecting `mysql` to pause
-SQLite admissions. Set `sqlite` to resume. Both options keep existing
+SQLite admissions. Set `sqlite` for the original pilot. To start v2, deploy
+the guarded API, roll out the worker with the expanded layout, run the live
+drill, then choose `sqlite2` and run **Verify mixed demo churches**. Run the
+backup audit after the next hourly scan. If the check fails, switch admissions
+back to `mysql` and keep the v2-capable API and worker serving active files. All choices keep existing
 assignments and public routing intact. The registration transaction checks
 the setting again before publishing the directory entry, owner roles, and
 assignment. A concurrent policy change fails registration and requires a
@@ -218,7 +271,7 @@ bucket. It verifies checksums and opens the latest periodic snapshots for
 active churches read-only. It allows 90 minutes for the first scheduled
 backup and flags snapshots older than eight days, including idle tenants.
 It cannot detect every missed hourly write. Keep separate MySQL recovery for
-the directory, accounts and roles. Neither the routing snapshot nor SQLite
+the directory, accounts and legacy grants. Neither the routing snapshot nor SQLite
 contains external uploads.
 
 Demo timers run tenant-scoped work against MySQL once and against active

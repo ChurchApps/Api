@@ -8,6 +8,7 @@ import { MembershipStatusHelper } from "../../modules/membership/helpers/Members
 import { CustomFieldPermissionHelper } from "../../modules/membership/helpers/CustomFieldPermissionHelper.js";
 import type { AuthenticatedUser } from "@churchapps/apihelper";
 import type { Repos as MembershipRepos } from "../../modules/membership/repositories/index.js";
+import { demoStore } from "../infrastructure/demo/ChurchStore.js";
 
 // Gateway contract; Db impl is swappable for HTTP if ever separate service.
 
@@ -247,6 +248,27 @@ class MembershipModuleGatewayDb implements MembershipModuleGateway {
   }
 
   public async loadPersonIdsWithPermission(churchId: string, contentType: string, action: string): Promise<string[]> {
+    const store = demoStore();
+    if (await store?.assigned(churchId)) {
+      const loadRoleUsers = () => sql<{ userId: string }>`
+        SELECT DISTINCT rm.userId
+        FROM roleMembers rm
+        INNER JOIN roles r ON r.id = rm.roleId AND r.churchId = rm.churchId
+        INNER JOIN rolePermissions rp ON rp.churchId = rm.churchId AND (rp.roleId = r.id OR rp.roleId IS NULL)
+        WHERE rm.churchId = ${churchId} AND rp.contentType = ${contentType} AND rp.action = ${action}
+      `.execute(this.getDb());
+      const { rows } = await store.run(churchId, loadRoleUsers);
+      const userIds = rows.map(({ userId }) => userId).filter(Boolean);
+      if (!userIds.length) return [];
+      const links = await this.getDb().selectFrom("userChurches").select("personId")
+        .where("churchId", "=", churchId).where("userId", "in", userIds).execute() as { personId: string }[];
+      const personIds = [...new Set(links.map(({ personId }) => personId).filter(Boolean))];
+      if (!personIds.length) return [];
+      const people = await store.run(churchId, () => this.getDb().selectFrom("people").select("id")
+        .where("churchId", "=", churchId).where("id", "in", personIds)
+        .where(sql<boolean>`(removed = 0 OR removed IS NULL)`).execute()) as { id: string }[];
+      return people.map(({ id }) => id);
+    }
     const result = await sql<{ id: string }>`
       SELECT DISTINCT p.id
       FROM roleMembers rm

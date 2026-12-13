@@ -26,7 +26,7 @@ function makeController(principal: typeof ADMIN, device: Device | null = liveDev
   const repo = {
     loadByPairingCode: mock.fn(async () => device),
     loadByDeviceId: mock.fn(async () => device),
-    claim: mock.fn(async (): Promise<void> => undefined),
+    claim: mock.fn(async () => true),
     save: mock.fn(async (d: Device) => d)
   };
   const controller = new DeviceController();
@@ -71,7 +71,7 @@ describe("DeviceController.pair", () => {
     const { controller, repo } = makeController(ADMIN);
     const result = (await controller.pair("ABCD", pairReq, res)) as PairResult;
     assert.equal(result.success, true);
-    assert.ok(callArgs(repo.claim).some((args) => args.length === 2 && args[0] === "d1" && objectContains(args[1], { churchId: "c1", personId: "p1" })));
+    assert.ok(callArgs(repo.claim).some((args) => args.length === 3 && args[0] === "d1" && objectContains(args[1], { churchId: "c1", personId: "p1" })));
   });
 });
 

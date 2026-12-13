@@ -51,7 +51,7 @@ try {
   }));
   for (const t of layout)
     assert.ok(t.columns.some((c) => c.name === "churchId") && t.columns.some((c) => c.name === "id" && c.pk));
-  const [churches] = await db.query("select churchId from demoChurchStorage where engine='sqlite'");
+  const [churches] = await db.query("select churchId from demoChurchStorage where engine IN ('sqlite','sqlite2')");
   let pending = 0;
   for (const { churchId: church } of churches) {
     assert.match(church, /^[A-Za-z0-9_-]{11}$/);

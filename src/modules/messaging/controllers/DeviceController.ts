@@ -54,18 +54,17 @@ export class DeviceController extends MessagingBaseController {
       // Codes are short, so only signed-in users may try them and every attempt counts toward a cap.
       if (!this.isAuthenticated(au)) return this.json({}, 401);
       if (!(await DevicePairRateLimiter.consume(au.id, au.churchId))) return this.json({ error: "Too many pairing attempts. Please try again later." }, 429);
-      let success = false;
       const existing = await this.repos.device.loadByPairingCode(pairingCode);
       if (existing && DeviceController.isCodeLive(existing)) {
         const fields: { churchId: string; personId: string; contentType?: string; contentId?: string } = { churchId: au.churchId, personId: au.personId };
         if (req.query.contentType) fields.contentType = req.query.contentType as string;
         if (req.query.contentId) fields.contentId = req.query.contentId as string;
-        await this.repos.device.claim(existing.id, fields);
-        success = true;
-        const { secret: _secret, ...device } = { ...existing, ...fields, pairingCode: "" };
-        return { success, device };
+        if (await this.repos.device.claim(existing.id, fields, existing)) {
+          const { secret: _secret, ...device } = { ...existing, ...fields, pairingCode: "" };
+          return { success: true, device };
+        }
       }
-      return { success };
+      return { success: false };
     });
   }
 

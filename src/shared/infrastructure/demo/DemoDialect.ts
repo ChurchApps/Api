@@ -36,8 +36,14 @@ class DemoConnection implements DatabaseConnection {
     const { table, church } = target(q);
     if (table && !sharedTable(this.module, table)) {
       const active = this.store.current();
+      // "0" is the explicit shared-directory scope. Callers operating on
+      // another church must switch scopes before selecting a tenant table.
+      if (active?.church && active.church !== "0" && church && church !== active.church) {
+        throw new Error("Bound church differs from the current church");
+      }
       const id = active?.church || church;
-      if (id && (await this.store.assigned(id))) {
+      const placement = id && await this.store.placement(id);
+      if (placement && placement.sqlite && !sharedTable(this.module, table, placement.owned)) {
         if (this.inMysqlTransaction || (this.tx && this.tx.church !== id)) throw new Error("Cannot mix transaction backends");
         return this.store.query<R>(id, this.module, q, this.tx?.id);
       }

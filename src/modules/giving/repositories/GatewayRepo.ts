@@ -1,3 +1,4 @@
+import { readAcrossChurches } from "../../../shared/infrastructure/demo/ChurchStore.js";
 import { injectable } from "inversify";
 import { sql } from "kysely";
 import { getDb } from "../db/index.js";
@@ -63,8 +64,8 @@ export class GatewayRepo {
   }
 
   public async loadByProvider(provider: string): Promise<Gateway[]> {
-    const result = await sql<GatewayRow>`SELECT * FROM gateways WHERE LOWER(provider) = LOWER(${provider})`.execute(getDb());
-    return result.rows.map((r) => this.rowToModel(r));
+    const results = await readAcrossChurches(() => sql<GatewayRow>`SELECT * FROM gateways WHERE LOWER(provider) = LOWER(${provider})`.execute(getDb()));
+    return results.flatMap(result => result.rows.map((r) => this.rowToModel(r)));
   }
 
   private rowToModel(data: GatewayRow): Gateway {

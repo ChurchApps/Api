@@ -3,6 +3,19 @@ import { sql } from "kysely";
 import { getDb } from "../db/index.js";
 import { UniqueIdHelper } from "@churchapps/apihelper";
 import { UserChurch } from "../models/index.js";
+import { demoStore } from "../../../shared/infrastructure/demo/ChurchStore.js";
+
+export async function loadDemoLinkedPerson(churchId: string, personId: string) {
+  const store = demoStore();
+  return store.run(churchId, async () => {
+    if (!store.current()?.sqlite) throw new Error("Demo church storage assignment changed");
+    if (!personId) return null;
+    return getDb().selectFrom("people").select(["id", "firstName", "lastName", "displayName", "membershipStatus"])
+      .where("churchId", "=", churchId).where("id", "=", personId)
+      .where((eb) => eb.or([eb("removed", "=", false), eb("removed", "is", null)]))
+      .executeTakeFirst();
+  });
+}
 
 export interface UserChurchSummary {
   id: string;
@@ -83,25 +96,35 @@ export class UserChurchRepo {
       .select(["c.id as churchId", "c.name as churchName", "c.subDomain", "p.id as activePersonId", "p.firstName", "p.lastName", "p.displayName"])
       .where("uc.userId", "=", userId)
       .execute();
-    return rows.map((row) => ({
-      id: row.id,
-      userId: row.userId,
-      personId: row.activePersonId,
-      church: {
-        id: row.churchId,
-        name: row.churchName,
-        subDomain: row.subDomain
-      },
-      person: row.activePersonId
-        ? {
-          id: row.activePersonId,
-          name: {
-            first: row.firstName,
-            last: row.lastName,
-            display: row.displayName
+    const store = demoStore();
+    return Promise.all(rows.map(async (row) => {
+      if (await store?.assigned(row.churchId)) {
+        const person = await loadDemoLinkedPerson(row.churchId, row.personId);
+        row.activePersonId = person?.id ?? null;
+        row.firstName = person?.firstName ?? null;
+        row.lastName = person?.lastName ?? null;
+        row.displayName = person?.displayName ?? null;
+      }
+      return {
+        id: row.id,
+        userId: row.userId,
+        personId: row.activePersonId,
+        church: {
+          id: row.churchId,
+          name: row.churchName,
+          subDomain: row.subDomain
+        },
+        person: row.activePersonId
+          ? {
+            id: row.activePersonId,
+            name: {
+              first: row.firstName,
+              last: row.lastName,
+              display: row.displayName
+            }
           }
-        }
-        : null
+          : null
+      };
     }));
   }
 

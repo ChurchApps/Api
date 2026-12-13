@@ -32,7 +32,7 @@ export class WebhookDeliveryRepo {
       responseBody: model.responseBody ?? null,
       nextAttemptAt: model.nextAttemptAt ?? null,
       dateCompleted: model.dateCompleted ?? null
-    }).where("id", "=", model.id).execute();
+    }).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
     return model;
   }
 

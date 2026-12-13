@@ -4,6 +4,8 @@ import { getDb } from "../db/index.js";
 import { UniqueIdHelper } from "@churchapps/apihelper";
 import { RolePermission, Api, LoginUserChurch } from "../models/index.js";
 import { ArrayHelper } from "@churchapps/apihelper";
+import { demoStore } from "../../../shared/infrastructure/demo/ChurchStore.js";
+import { loadOwnedRoleChurches } from "./RoleMemberRepo.js";
 
 interface PermissionRow {
   churchName: string;
@@ -71,9 +73,35 @@ export class RolePermissionRepo {
     return getDb().selectFrom("rolePermissions").selectAll().where("churchId", "=", churchId).execute();
   }
 
-  public async loadForUser(userId: string, removeUniversal: boolean): Promise<LoginUserChurch[]> {
-    const rawResult = await sql<PermissionRow>`SELECT c.name AS churchName, r.churchId, c.subDomain, rp.apiName, rp.contentType, rp.contentId, rp.action, p.id AS personId, p.membershipStatus, c.archivedDate, c.address1, c.address2, c.city, c.state, c.zip, c.country FROM roleMembers rm INNER JOIN roles r ON r.id=rm.roleId INNER JOIN rolePermissions rp ON rp.roleId=r.id LEFT JOIN churches c ON c.id=r.churchId LEFT JOIN userChurches uc ON uc.churchId=r.churchId AND uc.userId = rm.userId LEFT JOIN people p ON p.id = uc.personId AND p.churchId=uc.churchId AND (p.removed=0 OR p.removed IS NULL) WHERE rm.userId=${userId} AND (COALESCE(rp.contentType,'') <> 'Server' OR r.churchId='0') GROUP BY c.name, r.churchId, rp.apiName, rp.contentType, rp.contentId, rp.action, p.id, p.membershipStatus, c.archivedDate ORDER BY c.name, r.churchId, rp.apiName, rp.contentType, rp.contentId, rp.action, p.id, p.membershipStatus, c.archivedDate`.execute(getDb());
-    const data = rawResult.rows;
+  public async loadForUser(userId: string, removeUniversal: boolean, unavailable?: Set<string>): Promise<LoginUserChurch[]> {
+    const store = demoStore();
+    const loadDirectory = () => sql<PermissionRow>`SELECT c.name AS churchName, r.churchId, c.subDomain, rp.apiName, rp.contentType, rp.contentId, rp.action, p.id AS personId, p.membershipStatus, c.archivedDate, c.address1, c.address2, c.city, c.state, c.zip, c.country FROM roleMembers rm INNER JOIN roles r ON r.id=rm.roleId INNER JOIN rolePermissions rp ON rp.roleId=r.id LEFT JOIN churches c ON c.id=r.churchId LEFT JOIN userChurches uc ON uc.churchId=r.churchId AND uc.userId = rm.userId LEFT JOIN people p ON p.id = uc.personId AND p.churchId=uc.churchId AND (p.removed=0 OR p.removed IS NULL) WHERE rm.userId=${userId} AND (COALESCE(rp.contentType,'') <> 'Server' OR r.churchId='0') ${store ? sql`AND NOT EXISTS (SELECT 1 FROM demoChurchStorage s WHERE s.churchId=r.churchId AND s.engine='sqlite2')` : sql``} GROUP BY c.name, r.churchId, rp.apiName, rp.contentType, rp.contentId, rp.action, p.id, p.membershipStatus, c.archivedDate ORDER BY c.name, r.churchId, rp.apiName, rp.contentType, rp.contentId, rp.action, p.id, p.membershipStatus, c.archivedDate`.execute(getDb());
+    const { rows: data } = await (store ? store.run("", loadDirectory) : loadDirectory());
+    if (store) {
+      const ownedChurches = await loadOwnedRoleChurches(userId);
+      const started = Date.now();
+      for (let offset = 0; offset < ownedChurches.length; offset += 4) {
+        if (Date.now() - started >= 8000) {
+          const skipped = ownedChurches.slice(offset);
+          for (const churchId of skipped) unavailable?.add(churchId);
+          console.warn("Skipped demo church role lookups after time budget", { churchIds: skipped });
+          break;
+        }
+        const rows = await Promise.all(ownedChurches.slice(offset, offset + 4).map(async (churchId) => {
+          try {
+            return await this.loadOwnedPermissions(churchId, userId);
+          } catch {
+            unavailable?.add(churchId);
+            console.warn("Skipped unavailable demo church role lookup", { churchId });
+            return [];
+          }
+        }));
+        data.push(...rows.flat());
+      }
+      // Keep the server-wide record first so its grants also apply to local roles.
+      data.sort((a, b) => Number(b.churchId === "0") - Number(a.churchId === "0") ||
+        (a.churchName || "").localeCompare(b.churchName || "") || a.churchId.localeCompare(b.churchId));
+    }
 
     const result: LoginUserChurch[] = [];
     let currentUserChurch: LoginUserChurch = null;
@@ -124,8 +152,11 @@ export class RolePermissionRepo {
   }
 
   public async loadForChurch(churchId: string, univeralChurch: LoginUserChurch): Promise<LoginUserChurch> {
-    const rawResult = await sql<PermissionRow>`SELECT c.name AS churchName, r.churchId, c.subDomain, rp.apiName, rp.contentType, rp.contentId, rp.action, c.archivedDate, c.address1, c.address2, c.city, c.state, c.zip, c.country FROM roles r INNER JOIN rolePermissions rp ON rp.roleId=r.id LEFT JOIN churches c ON c.id=r.churchId WHERE c.id=${churchId} AND (COALESCE(rp.contentType,'') <> 'Server' OR r.churchId='0') GROUP BY c.name, r.churchId, rp.apiName, rp.contentType, rp.contentId, rp.action ORDER BY c.name, r.churchId, rp.apiName, rp.contentType, rp.contentId, rp.action`.execute(getDb());
-    const data = rawResult.rows;
+    const loadDirectory = () => sql<PermissionRow>`SELECT c.name AS churchName, r.churchId, c.subDomain, rp.apiName, rp.contentType, rp.contentId, rp.action, c.archivedDate, c.address1, c.address2, c.city, c.state, c.zip, c.country FROM roles r INNER JOIN rolePermissions rp ON rp.roleId=r.id LEFT JOIN churches c ON c.id=r.churchId WHERE c.id=${churchId} AND (COALESCE(rp.contentType,'') <> 'Server' OR r.churchId='0') GROUP BY c.name, r.churchId, rp.apiName, rp.contentType, rp.contentId, rp.action ORDER BY c.name, r.churchId, rp.apiName, rp.contentType, rp.contentId, rp.action`.execute(getDb());
+    const store = demoStore();
+    const data = await store?.owns(churchId)
+      ? await this.loadOwnedPermissions(churchId)
+      : (await (store ? store.run("", loadDirectory) : loadDirectory())).rows;
     let result: LoginUserChurch = null;
     let currentApi: Api = null;
     data.forEach((row) => {
@@ -174,8 +205,11 @@ export class RolePermissionRepo {
   }
 
   public async loadUserPermissionInChurch(userId: string, churchId: string) {
-    const rawResult = await sql<PermissionRow>`SELECT c.name AS churchName, r.churchId, c.subDomain, rp.apiName, rp.contentType, rp.contentId, rp.action, c.archivedDate, c.address1, c.address2, c.city, c.state, c.zip, c.country FROM roleMembers rm INNER JOIN roles r ON r.id=rm.roleId INNER JOIN rolePermissions rp ON rp.roleId=r.id LEFT JOIN churches c ON c.id=r.churchId WHERE rm.userId=${userId} AND r.churchId=${churchId} AND c.archivedDate IS NULL AND (COALESCE(rp.contentType,'') <> 'Server' OR r.churchId='0') GROUP BY c.name, r.churchId, rp.apiName, rp.contentType, rp.contentId, rp.action ORDER BY c.name, r.churchId, rp.apiName, rp.contentType, rp.contentId, rp.action`.execute(getDb());
-    const data = rawResult.rows;
+    const loadDirectory = () => sql<PermissionRow>`SELECT c.name AS churchName, r.churchId, c.subDomain, rp.apiName, rp.contentType, rp.contentId, rp.action, c.archivedDate, c.address1, c.address2, c.city, c.state, c.zip, c.country FROM roleMembers rm INNER JOIN roles r ON r.id=rm.roleId INNER JOIN rolePermissions rp ON rp.roleId=r.id LEFT JOIN churches c ON c.id=r.churchId WHERE rm.userId=${userId} AND r.churchId=${churchId} AND c.archivedDate IS NULL AND (COALESCE(rp.contentType,'') <> 'Server' OR r.churchId='0') GROUP BY c.name, r.churchId, rp.apiName, rp.contentType, rp.contentId, rp.action ORDER BY c.name, r.churchId, rp.apiName, rp.contentType, rp.contentId, rp.action`.execute(getDb());
+    const store = demoStore();
+    const data = await store?.owns(churchId)
+      ? await this.loadOwnedPermissions(churchId, userId)
+      : (await (store ? store.run("", loadDirectory) : loadDirectory())).rows;
 
     let result: LoginUserChurch = null;
     let currentApi: Api = null;
@@ -216,6 +250,31 @@ export class RolePermissionRepo {
     return result;
   }
 
+  private async loadOwnedPermissions(churchId: string, userId?: string): Promise<PermissionRow[]> {
+    const store = demoStore();
+    const church = await getDb().selectFrom("churches")
+      .select([
+        "name as churchName", "subDomain", "archivedDate", "address1", "address2", "city", "state", "zip", "country"
+      ])
+      .where("id", "=", churchId).executeTakeFirst();
+    if (!church || (userId !== undefined && church.archivedDate)) return [];
+    return store.run(churchId, async () => {
+      if (!store.current()?.owned) throw new Error("Demo church ownership assignment changed");
+      let query = getDb().selectFrom("roles as r")
+        .innerJoin("rolePermissions as rp", (join) => join.onRef("rp.roleId", "=", "r.id").onRef("rp.churchId", "=", "r.churchId"))
+        .select(["rp.apiName", "rp.contentType", "rp.contentId", "rp.action"])
+        .distinct()
+        .where("r.churchId", "=", churchId)
+        .where(sql<boolean>`COALESCE(rp.contentType,'') <> 'Server'`);
+      if (userId !== undefined) {
+        query = query.innerJoin("roleMembers as rm", (join) => join.onRef("rm.roleId", "=", "r.id").onRef("rm.churchId", "=", "r.churchId"))
+          .where("rm.userId", "=", userId);
+      }
+      const rows = await query.orderBy("rp.apiName").orderBy("rp.contentType").orderBy("rp.contentId").orderBy("rp.action").execute();
+      return rows.map((permission) => ({ ...church, churchId, ...permission }));
+    });
+  }
+
   // Apply site admin priviledges that aren't tied to a specific church.
   private applyUniversal(userChurches: LoginUserChurch[]) {
     if (userChurches[0].church.id !== "0") return false;
@@ -241,6 +300,17 @@ export class RolePermissionRepo {
 
   // permissions applied to all the members of church
   public async loadForEveryone(churchId: string) {
+    const store = demoStore();
+    if (await store?.owns(churchId)) {
+      const church = await getDb().selectFrom("churches").select(["name as churchName", "subDomain"])
+        .where("id", "=", churchId).executeTakeFirst();
+      const permissions = await store.run(churchId, () => {
+        if (!store.current()?.owned) throw new Error("Demo church ownership assignment changed");
+        return getDb().selectFrom("rolePermissions").selectAll()
+          .where("churchId", "=", churchId).where("roleId", "is", null).execute();
+      });
+      return permissions.map((permission) => ({ ...permission, churchName: church?.churchName ?? null, subDomain: church?.subDomain ?? null }));
+    }
     return getDb().selectFrom("rolePermissions as rp")
       .leftJoin("churches as c", "c.id", "rp.churchId")
       .select([
@@ -255,13 +325,28 @@ export class RolePermissionRepo {
   public async loadEveryoneApis(churchIds: string[]): Promise<Record<string, Api[]>> {
     const result: Record<string, Api[]> = {};
     if (churchIds.length === 0) return result;
-    const rows = await getDb().selectFrom("rolePermissions")
+    const loadPermissions = (ids: string[]) => getDb().selectFrom("rolePermissions")
       .select(["churchId", "apiName", "contentType", "contentId", "action"])
-      .where("churchId", "in", churchIds)
+      .where("churchId", "in", ids)
       .where("roleId", "is", null)
       .where(sql<boolean>`COALESCE(contentType,'') <> 'Server'`)
       .orderBy("churchId").orderBy("apiName").orderBy("contentType").orderBy("action")
       .execute();
+    const store = demoStore();
+    let rows: Awaited<ReturnType<typeof loadPermissions>>;
+    if (store) {
+      const owned: string[] = [];
+      const shared: string[] = [];
+      for (const id of new Set(churchIds)) (await store.owns(id) ? owned : shared).push(id);
+      const local = owned.map((id) => store.run(id, () => {
+        if (!store.current()?.owned) throw new Error("Demo church ownership assignment changed");
+        return loadPermissions([id]);
+      }));
+      if (shared.length) local.push(store.run("", () => loadPermissions(shared)));
+      rows = (await Promise.all(local)).flat();
+    } else {
+      rows = await loadPermissions(churchIds);
+    }
     rows.forEach((row) => {
       const apis = (result[row.churchId] ??= []);
       let api = apis.find((a) => a.keyName === row.apiName);

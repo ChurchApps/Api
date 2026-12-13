@@ -31,7 +31,7 @@ export class MembershipBaseController extends BaseController {
   public async rolesInChurch(roleIds: string[], churchId: string): Promise<boolean> {
     const ids = [...new Set(roleIds.filter((id) => !!id))];
     if (ids.length === 0) return true;
-    const roles = await this.repos.role.loadByIds(ids);
+    const roles = await this.repos.role.loadByIds(ids, churchId);
     return roles.length === ids.length && roles.every((r) => r.churchId === churchId);
   }
 }

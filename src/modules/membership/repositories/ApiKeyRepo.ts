@@ -3,6 +3,8 @@ import { sql } from "kysely";
 import { getDb } from "../db/index.js";
 import { UniqueIdHelper } from "@churchapps/apihelper";
 import { ApiKey } from "../models/index.js";
+import { demoStore } from "../../../shared/infrastructure/demo/ChurchStore.js";
+import { findOwnedRoute, inDirectory, ownedRouteKey, releaseOwnedRoute, withActiveOwnedChurch, writeOwnedNamespace } from "../../../shared/infrastructure/demo/ownedRoutes.js";
 
 @injectable()
 export class ApiKeyRepo {
@@ -12,7 +14,8 @@ export class ApiKeyRepo {
 
   private async create(model: ApiKey): Promise<ApiKey> {
     model.id = UniqueIdHelper.shortId();
-    await getDb().insertInto("apiKeys").values({
+    const route = { churchId: model.churchId, entityId: model.id };
+    await writeOwnedNamespace("apiKey", model.prefix, route, () => getDb().selectFrom("apiKeys").select(["churchId", "id as entityId"]).where("prefix", "=", model.prefix).executeTakeFirst(), () => getDb().insertInto("apiKeys").values({
       id: model.id,
       churchId: model.churchId,
       personId: model.personId,
@@ -23,7 +26,7 @@ export class ApiKeyRepo {
       scopes: model.scopes,
       expiresAt: model.expiresAt,
       createdAt: sql<Date>`NOW()`
-    }).execute();
+    }).execute());
     return model;
   }
 
@@ -39,7 +42,15 @@ export class ApiKeyRepo {
   // Lookup by the plaintext prefix — the indexed, unique credential segment.
   // Not church-scoped: the request hasn't been authenticated yet.
   public async loadByPrefix(prefix: string): Promise<ApiKey> {
-    const row = await getDb().selectFrom("apiKeys").selectAll().where("prefix", "=", prefix).executeTakeFirst();
+    const route = await findOwnedRoute("apiKey", prefix);
+    const store = demoStore();
+    if (route && await store.owns(route.churchId)) {
+      const key = await withActiveOwnedChurch(route.churchId, () => this.load(route.churchId, route.entityId));
+      if (!key || ownedRouteKey(key.prefix) !== ownedRouteKey(prefix)) return null;
+      return key;
+    }
+    const row = await inDirectory(() => getDb().selectFrom("apiKeys").selectAll().where("prefix", "=", prefix).executeTakeFirst());
+    if (row && await store?.owns(row.churchId)) return null;
     return this.rowToModel(row);
   }
 
@@ -54,20 +65,24 @@ export class ApiKeyRepo {
   }
 
   public async delete(churchId: string, id: string) {
+    const owned = await demoStore()?.owns(churchId);
+    const existing = owned ? await this.load(churchId, id) : null;
     await getDb().deleteFrom("apiKeys").where("id", "=", id).where("churchId", "=", churchId).execute();
+    if (existing) await releaseOwnedRoute("apiKey", existing.prefix, { churchId, entityId: id });
   }
 
   // Throttled to at most one write per key per 5 minutes — avoids a write on
   // every authenticated request. Called fire-and-forget; never blocks a request.
-  public async touchLastUsed(id: string) {
-    await getDb().updateTable("apiKeys")
+  public async touchLastUsed(id: string, churchId?: string) {
+    let query = getDb().updateTable("apiKeys")
       .set({ lastUsedAt: sql<Date>`NOW()` })
       .where("id", "=", id)
       .where((eb) => eb.or([
         eb("lastUsedAt", "is", null),
-        eb("lastUsedAt", "<", sql<Date>`NOW() - INTERVAL 5 MINUTE`)
-      ]))
-      .execute();
+        eb("lastUsedAt", "<", sql<Date>`DATE_SUB(NOW(), INTERVAL 5 MINUTE)`)
+      ]));
+    if (churchId) query = query.where("churchId", "=", churchId);
+    await query.execute();
   }
 
   private rowToModel(row: ApiKey): ApiKey {

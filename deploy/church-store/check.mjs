@@ -1,4 +1,5 @@
 // Manual demo-only integration check. Synthetic input and read-only database verification.
+import { checkApps, exerciseOwnership } from "../../tools/church-store/apps.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createConnection } from "mysql2/promise";
@@ -32,16 +33,17 @@ async function db(module) {
 }
 const original = "CHU00000001";
 const prefix = "SQLite demo check " + process.env.GITHUB_RUN_ID + " " + process.env.GITHUB_RUN_ATTEMPT;
-async function request(path, jwt, data) {
+async function request(path, jwt, data, method) {
   const res = await fetch("https://api.demo.churchapps.org" + path, {
     redirect: "error",
     signal: AbortSignal.timeout(30000),
-    method: data ? "POST" : "GET",
+    method: method || (data ? "POST" : "GET"),
     headers: { "content-type": "application/json", ...(jwt ? { Authorization: "Bearer " + jwt } : {}) },
     body: data ? JSON.stringify(data) : undefined,
   });
   if (!res.ok) throw Error("Unexpected HTTP " + res.status + " for " + path.split("?")[0]);
-  return res.json();
+  const text = await res.text();
+  return text ? JSON.parse(text) : null;
 }
 async function login() {
   // Public fixture account used by the demo browser suites.
@@ -117,7 +119,12 @@ try {
   assert.match(church.id, /^[A-Za-z0-9_-]{11}$/);
   assert.ok(church.name === prefix && church.id !== original);
   created = church.id;
-  assert.equal(await registry(created), "sqlite");
+  const [policy] = await (await db("membership")).query("SELECT newChurchEngine FROM demoStorageSettings WHERE id=1");
+  const engine = await registry(created);
+  assert(
+    ["sqlite", "sqlite2"].includes(engine) && engine === policy[0].newChurchEngine,
+    "Registration did not follow admission policy",
+  );
   console.log("Verified new church assignment");
   const selected = await request("/membership/churches/select", originalJwt, { churchId: created });
   assert.ok(selected.jwt && selected.church.id === created);
@@ -179,6 +186,18 @@ try {
   ]);
   assert.ok(!existing.some((s) => s.id === service.id) && fresh.length === 1 && fresh[0].id === service.id);
   console.log("Verified re-login and separate simultaneous reads");
+  if (engine === "sqlite2") {
+    await exerciseOwnership(request, again);
+    await checkApps(request, again);
+    await checkApps(
+      request,
+      initial.userChurches.find((c) => c.church.id === original),
+    );
+    for (const table of ["roles", "roleMembers", "rolePermissions", "sites", "webhooks"]) {
+      await verify(created, "membership", table);
+    }
+    await verify(created, "messaging", "devices");
+  }
   const [jobs] = await (
     await db("membership")
   ).execute(

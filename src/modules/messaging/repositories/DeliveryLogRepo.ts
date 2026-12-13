@@ -1,3 +1,4 @@
+import { readAcrossChurches } from "../../../shared/infrastructure/demo/ChurchStore.js";
 import { sql } from "kysely";
 import { injectable } from "inversify";
 import { UniqueIdHelper } from "@churchapps/apihelper";
@@ -154,14 +155,15 @@ export class DeliveryLogRepo {
   }
 
   public async findChurchEmailByAddress(address: string, from: Date, to: Date) {
-    return (await getDb().selectFrom("deliveryLogs").selectAll()
+    const logs = await readAcrossChurches(() => getDb().selectFrom("deliveryLogs").selectAll()
       .where("deliveryAddress", "=", address)
       .where("deliveryMethod", "=", "email")
       .where("contentType", "in", CHURCH_AUTHORED)
       .where("attemptTime", ">=", mysqlDate(from))
       .where("attemptTime", "<=", mysqlDate(to))
       .orderBy("attemptTime", "desc")
-      .executeTakeFirst()) ?? null;
+      .executeTakeFirst());
+    return logs.filter(Boolean).sort((a, b) => new Date(b.attemptTime).getTime() - new Date(a.attemptTime).getTime())[0] ?? null;
   }
 
   public async delete(churchId: string, id: string) {

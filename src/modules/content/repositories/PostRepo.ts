@@ -1,3 +1,4 @@
+import { demoStore } from "../../../shared/infrastructure/demo/ChurchStore.js";
 import { sql } from "kysely";
 import { injectable } from "inversify";
 import { UniqueIdHelper } from "@churchapps/apihelper";
@@ -81,7 +82,11 @@ export class PostRepo {
       .where("publishDate", "is not", null)
       .where("publishDate", "<=", new Date());
     if (options.category) query = query.where("category", "=", options.category);
-    if (options.tag) query = query.where(sql<boolean>`tags REGEXP ${PostRepo.tagPattern(options.tag)}`);
+    if (options.tag) {
+      query = await demoStore()?.assigned(churchId)
+        ? query.where(sql<boolean>`has_tag(tags, ${options.tag})`)
+        : query.where(sql<boolean>`tags REGEXP ${PostRepo.tagPattern(options.tag)}`);
+    }
     query = query.orderBy("publishDate", "desc");
     if (options.limit) query = query.limit(options.limit);
     if (options.offset) query = query.offset(options.offset);

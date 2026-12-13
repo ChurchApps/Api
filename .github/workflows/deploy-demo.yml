@@ -61,6 +61,7 @@ jobs:
         run: |
           yarn lint:check
           node --import tsx --test tools/church-store/production-guard.test.ts
+          node --import tsx tools/church-store/audit-repos.ts
           yarn tsc
 
       - name: Build application

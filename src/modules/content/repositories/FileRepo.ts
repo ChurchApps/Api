@@ -1,3 +1,4 @@
+import { createDemoResource, withDemoOwner } from "../../../shared/infrastructure/demo/PublicRouting.js";
 import { sql } from "kysely";
 import { UniqueIdHelper } from "@churchapps/apihelper";
 import { getDb } from "../db/index.js";
@@ -10,7 +11,7 @@ export class FileRepo {
 
   private async create(model: File): Promise<File> {
     model.id = UniqueIdHelper.shortId();
-    await getDb().insertInto("files").values({
+    await createDemoResource("file", model.id, model.churchId, () => getDb().insertInto("files").values({
       id: model.id,
       churchId: model.churchId,
       contentType: model.contentType,
@@ -22,7 +23,7 @@ export class FileRepo {
       provider: model.provider,
       externalId: model.externalId,
       dateModified: sql<Date>`NOW()`
-    }).execute();
+    }).execute());
     return model;
   }
 
@@ -58,7 +59,7 @@ export class FileRepo {
   }
 
   public async loadById(id: string): Promise<File | undefined> {
-    return (await getDb().selectFrom("files").selectAll().where("id", "=", id).executeTakeFirst()) ?? null;
+    return withDemoOwner("file", id, async () => (await getDb().selectFrom("files").selectAll().where("id", "=", id).executeTakeFirst()) ?? null);
   }
 
   public async countByProvider(churchId: string, provider: string): Promise<number> {

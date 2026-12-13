@@ -1,3 +1,4 @@
+import { createDemoResource, withDemoOwner } from "../../../shared/infrastructure/demo/PublicRouting.js";
 import { sql } from "kysely";
 import { injectable } from "inversify";
 import { UniqueIdHelper } from "@churchapps/apihelper";
@@ -13,7 +14,7 @@ export class ConversationRepo {
 
   private async create(model: Conversation): Promise<Conversation> {
     model.id = UniqueIdHelper.shortId();
-    await getDb().insertInto("conversations").values({
+    await createDemoResource("conversation", model.id, model.churchId, () => getDb().insertInto("conversations").values({
       id: model.id,
       churchId: model.churchId,
       contentType: model.contentType,
@@ -24,7 +25,7 @@ export class ConversationRepo {
       allowAnonymousPosts: model.allowAnonymousPosts,
       dateCreated: sql`NOW()`,
       postCount: 0
-    }).execute();
+    }).execute());
     return model;
   }
 
@@ -100,8 +101,8 @@ export class ConversationRepo {
   }
 
   public async loadByIdOnly(id: string) {
-    return (await getDb().selectFrom("conversations").selectAll()
-      .where("id", "=", id).executeTakeFirst()) ?? null;
+    return withDemoOwner("conversation", id, async () => (await getDb().selectFrom("conversations").selectAll()
+      .where("id", "=", id).executeTakeFirst()) ?? null);
   }
 
   public async loadForContent(churchId: string, contentType: string, contentId: string) {
