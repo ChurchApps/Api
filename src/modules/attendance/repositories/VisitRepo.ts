@@ -83,14 +83,16 @@ export class VisitRepo {
   }
 
   public async loadLastLoggedDate(churchId: string, serviceId: string, peopleIds: string[]) {
-    let result = new Date();
-    result.setHours(0, 0, 0, 0);
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
 
-    const rows = await sql<{ visitDate: Date | null }>`SELECT max(visitDate) as visitDate FROM visits WHERE churchId=${churchId} AND serviceId = ${serviceId} AND personId IN (${sql.join(peopleIds)})`.execute(getDb());
-    const data = rows.rows.length > 0 ? rows.rows[0] : null;
-
-    if (data?.visitDate) result = new Date(data.visitDate);
-    return result;
+    const rows = await sql<{ visitDate: Date | string | null }>`SELECT max(visitDate) as visitDate FROM visits WHERE churchId=${churchId} AND serviceId = ${serviceId} AND personId IN (${sql.join(peopleIds)})`.execute(getDb());
+    const visitDate = rows.rows[0]?.visitDate;
+    // SQLite aggregates return a DATE as text without column type metadata.
+    if (typeof visitDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(visitDate)) {
+      return new Date(visitDate + "T00:00:00");
+    }
+    return visitDate ? new Date(visitDate) : today;
   }
 
   public async loadByIds(churchId: string, ids: string[]) {

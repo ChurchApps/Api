@@ -1,3 +1,4 @@
+import { createDemoResource } from "../../../shared/infrastructure/demo/PublicRouting.js";
 import { injectable } from "inversify";
 import { UniqueIdHelper } from "@churchapps/apihelper";
 import { PlanType } from "../models/index.js";
@@ -11,7 +12,7 @@ export class PlanTypeRepo {
 
   private async create(model: PlanType): Promise<PlanType> {
     model.id = UniqueIdHelper.shortId();
-    await getDb().insertInto("planTypes").values({ id: model.id, churchId: model.churchId, ministryId: model.ministryId, name: model.name }).execute();
+    await createDemoResource("planType", model.id, model.churchId, () => getDb().insertInto("planTypes").values({ id: model.id, churchId: model.churchId, ministryId: model.ministryId, name: model.name }).execute());
     return model;
   }
 

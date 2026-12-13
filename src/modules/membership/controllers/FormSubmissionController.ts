@@ -14,6 +14,7 @@ import { NotificationService } from "../../../shared/helpers/NotificationService
 import { getContentModuleGateway } from "../../../shared/modules/index.js";
 import type { VerifiedFormUpload } from "../../../shared/modules/index.js";
 import type { AuthenticatedUser } from "@churchapps/apihelper";
+import { withDemoChurch } from "../../../shared/infrastructure/demo/ChurchStore.js";
 
 type FileAnswer = Answer & { uploadToken?: string };
 interface UploadUrlBody { formId: string; questionId: string; fileName: string; mimeType: string; size: number; captchaPass?: string }
@@ -140,24 +141,26 @@ export class FormSubmissionController extends MembershipBaseController {
       if (form.restricted && !((signedIn && au?.churchId === churchId) || (await this.formAccess(au, form.id)))) return this.json({ error: `You're not allowed to submit ${form.name}` }, 401);
       const canManage = au?.churchId === churchId && (await this.formAccess(au, form.id));
       if (!canManage && !this.isWithinAccessWindow(form)) return this.json({ error: `${form.name} is not accepting submissions` }, 400);
-      const questions = this.repos.question.convertAllToModel(churchId, await this.repos.question.loadForForm(churchId, form.id));
-      const question = questions.find((q) => q.id === body.questionId);
-      if (!question || question.fieldType !== FORM_FILE_QUESTION_TYPE) return this.json({ error: "invalid_question" }, 400);
-      const fileName = FormFileRules.safeFileName(body.fileName);
-      const typeError = FormFileRules.checkType(fileName, body.mimeType, Number(body.size));
-      if (typeError) return this.json({ error: typeError }, 400);
-      if (!signedIn && !(await getContentModuleGateway().consumeFormUploadRate(req, form.id))) return this.json({ error: "Too many uploads. Please try again later." }, 429);
-      const uploadToken = FormFileRules.newToken();
-      const key = FormFileRules.buildKey(churchId, form.id, question.id, uploadToken, fileName);
-      if (!key) return this.json({ error: "invalid_file" }, 400);
-      try {
-        const upload = await getContentModuleGateway().getFormUploadUrl(churchId, key, body.mimeType.toLowerCase(), Number(body.size));
-        if (!upload) return this.json({ error: "storage_not_connected" }, 400);
-        return { upload, uploadToken, fileName };
-      } catch (e) {
-        console.error("Form upload link failed:", e);
-        return this.json({ error: "storage_provider_error" }, 400);
-      }
+      return withDemoChurch(churchId, async () => {
+        const questions = this.repos.question.convertAllToModel(churchId, await this.repos.question.loadForForm(churchId, form.id));
+        const question = questions.find((q) => q.id === body.questionId);
+        if (!question || question.fieldType !== FORM_FILE_QUESTION_TYPE) return this.json({ error: "invalid_question" }, 400);
+        const fileName = FormFileRules.safeFileName(body.fileName);
+        const typeError = FormFileRules.checkType(fileName, body.mimeType, Number(body.size));
+        if (typeError) return this.json({ error: typeError }, 400);
+        if (!signedIn && !(await getContentModuleGateway().consumeFormUploadRate(req, form.id))) return this.json({ error: "Too many uploads. Please try again later." }, 429);
+        const uploadToken = FormFileRules.newToken();
+        const key = FormFileRules.buildKey(churchId, form.id, question.id, uploadToken, fileName);
+        if (!key) return this.json({ error: "invalid_file" }, 400);
+        try {
+          const upload = await getContentModuleGateway().getFormUploadUrl(churchId, key, body.mimeType.toLowerCase(), Number(body.size));
+          if (!upload) return this.json({ error: "storage_not_connected" }, 400);
+          return { upload, uploadToken, fileName };
+        } catch (e) {
+          console.error("Form upload link failed:", e);
+          return this.json({ error: "storage_provider_error" }, 400);
+        }
+      });
     });
   }
 
@@ -214,90 +217,92 @@ export class FormSubmissionController extends MembershipBaseController {
               results.push({ error: `${form.name} is not accepting submissions` });
               continue;
             }
-            let existingAnswers: Answer[] = [];
-            if (formSubmission.id) {
-              const existing = canManage ? await this.repos.formSubmission.load(churchId, formSubmission.id) : null;
-              if (!existing || existing.formId !== formId) {
-                results.push({ error: `You're not allowed to edit this submission` });
-                continue;
+            await withDemoChurch(churchId, async () => {
+              let existingAnswers: Answer[] = [];
+              if (formSubmission.id) {
+                const existing = canManage ? await this.repos.formSubmission.load(churchId, formSubmission.id) : null;
+                if (!existing || existing.formId !== formId) {
+                  results.push({ error: `You're not allowed to edit this submission` });
+                  return;
+                }
+                existingAnswers = await this.repos.answer.loadForFormSubmission(churchId, formSubmission.id);
               }
-              existingAnswers = await this.repos.answer.loadForFormSubmission(churchId, formSubmission.id);
-            }
-            if (!canManage && formSubmission.contentType === "person" && formSubmission.contentId !== au?.personId) {
-              formSubmission.contentType = null;
-              formSubmission.contentId = null;
-            }
+              if (!canManage && formSubmission.contentType === "person" && formSubmission.contentId !== au?.personId) {
+                formSubmission.contentType = null;
+                formSubmission.contentId = null;
+              }
 
-            const wantsPerson = form.autoCreatePerson === true;
-            const wantsFollowUp = !!(form.followUpSubject && form.followUpBody);
-            const questions = this.repos.question.convertAllToModel(churchId, await this.repos.question.loadForForm(churchId, formId));
-            const questionIds = new Set(questions.map((q) => q.id));
-            formSubmission.answers = (formSubmission.answers || []).filter((a) => questionIds.has(a.questionId));
-            const existingAnswerIds = existingAnswers.map((a) => a.id);
-            formSubmission.answers.forEach((a) => { if (a.id && !existingAnswerIds.includes(a.id)) delete a.id; });
-            const fileCheck = await this.checkFileAnswers(churchId, formId, formSubmission, questions, existingAnswers);
-            if ("error" in fileCheck) {
-              results.push({ error: fileCheck.error });
-              continue;
-            }
-            const contact: FormContact = ConversationalFormHelper.extractContact(questions, formSubmission.answers || []);
-            let followUpFirstName: string = contact?.firstName;
-            // A signed-in submitter is the person, even when someone else shares their email.
-            // Managers are excluded: they may be entering a submission on someone's behalf.
-            if (wantsPerson && !canManage && !formSubmission.id && au?.personId && au.churchId === churchId && formSubmission.contentType !== "person") {
-              formSubmission.contentType = "person";
-              formSubmission.contentId = au.personId;
-            }
-            if (wantsPerson && contact?.email && formSubmission.contentType !== "person") {
-              const person = await ConversationalFormHelper.findOrCreatePerson(this.repos, churchId, contact);
-              if (person) {
+              const wantsPerson = form.autoCreatePerson === true;
+              const wantsFollowUp = !!(form.followUpSubject && form.followUpBody);
+              const questions = this.repos.question.convertAllToModel(churchId, await this.repos.question.loadForForm(churchId, formId));
+              const questionIds = new Set(questions.map((q) => q.id));
+              formSubmission.answers = (formSubmission.answers || []).filter((a) => questionIds.has(a.questionId));
+              const existingAnswerIds = existingAnswers.map((a) => a.id);
+              formSubmission.answers.forEach((a) => { if (a.id && !existingAnswerIds.includes(a.id)) delete a.id; });
+              const fileCheck = await this.checkFileAnswers(churchId, formId, formSubmission, questions, existingAnswers);
+              if ("error" in fileCheck) {
+                results.push({ error: fileCheck.error });
+                return;
+              }
+              const contact: FormContact = ConversationalFormHelper.extractContact(questions, formSubmission.answers || []);
+              let followUpFirstName: string = contact?.firstName;
+              // A signed-in submitter is the person, even when someone else shares their email.
+              // Managers are excluded: they may be entering a submission on someone's behalf.
+              if (wantsPerson && !canManage && !formSubmission.id && au?.personId && au.churchId === churchId && formSubmission.contentType !== "person") {
                 formSubmission.contentType = "person";
-                formSubmission.contentId = person.id;
-                followUpFirstName = person.name?.first || contact.firstName;
+                formSubmission.contentId = au.personId;
               }
-            }
+              if (wantsPerson && contact?.email && formSubmission.contentType !== "person") {
+                const person = await ConversationalFormHelper.findOrCreatePerson(this.repos, churchId, contact);
+                if (person) {
+                  formSubmission.contentType = "person";
+                  formSubmission.contentId = person.id;
+                  followUpFirstName = person.name?.first || contact.firstName;
+                }
+              }
 
-            // A linked group also shows the form on that group page; only person-creating forms add submitters to it.
-            if (wantsPerson && form.groupId && formSubmission.contentType === "person" && formSubmission.contentId) {
+              // A linked group also shows the form on that group page; only person-creating forms add submitters to it.
+              if (wantsPerson && form.groupId && formSubmission.contentType === "person" && formSubmission.contentId) {
+                try {
+                  await this.addToGroup(churchId, form.groupId, formSubmission.contentId);
+                } catch (err) {
+                  console.error("Form group auto-add failed (non-fatal):", err);
+                }
+              }
+
+              const savedSubmissions = await this.repos.formSubmission.save(formSubmission);
+
+              const answerPromises: Promise<Answer>[] = [];
+              formSubmission?.answers?.forEach((answer) => {
+                answer.churchId = churchId;
+                answer.formSubmissionId = savedSubmissions.id;
+                answerPromises.push(this.repos.answer.save(answer));
+              });
+              if (answerPromises.length > 0) {
+                await Promise.all(answerPromises);
+              }
+              await this.saveFileAnswers(churchId, savedSubmissions.id, !!formSubmission.id, fileCheck.uploads);
+
+              results.push(savedSubmissions);
+              // Submitters land in workflows via the unified trigger engine, which
+              // subscribes to this event (form.submission.created) on the internal bus.
+              const submitterName = [contact?.firstName, contact?.lastName].filter(Boolean).join(" ") || contact?.email;
+              await WebhookDispatcher.emit(churchId, "form.submission.created", { ...savedSubmissions, formName: form.name, submitterName });
+
               try {
-                await this.addToGroup(churchId, form.groupId, formSubmission.contentId);
+                await this.sendEmails(formSubmission, questions, form, churchId);
               } catch (err) {
-                console.error("Form group auto-add failed (non-fatal):", err);
+                console.error("Form submission notifications failed (non-fatal):", err);
               }
-            }
 
-            const savedSubmissions = await this.repos.formSubmission.save(formSubmission);
-
-            const answerPromises: Promise<Answer>[] = [];
-            formSubmission?.answers?.forEach((answer) => {
-              answer.churchId = churchId;
-              answer.formSubmissionId = savedSubmissions.id;
-              answerPromises.push(this.repos.answer.save(answer));
+              if (wantsFollowUp && contact?.email) {
+                try {
+                  await this.sendFollowUp(churchId, contact.email, followUpFirstName, form.followUpSubject, form.followUpBody, ConversationalFormHelper.answersTable(questions, formSubmission.answers));
+                } catch (err) {
+                  console.error("Form follow-up email failed (non-fatal):", err);
+                }
+              }
             });
-            if (answerPromises.length > 0) {
-              await Promise.all(answerPromises);
-            }
-            await this.saveFileAnswers(churchId, savedSubmissions.id, !!formSubmission.id, fileCheck.uploads);
-
-            results.push(savedSubmissions);
-            // Submitters land in workflows via the unified trigger engine, which
-            // subscribes to this event (form.submission.created) on the internal bus.
-            const submitterName = [contact?.firstName, contact?.lastName].filter(Boolean).join(" ") || contact?.email;
-            await WebhookDispatcher.emit(churchId, "form.submission.created", { ...savedSubmissions, formName: form.name, submitterName });
-
-            try {
-              await this.sendEmails(formSubmission, questions, form, churchId);
-            } catch (err) {
-              console.error("Form submission notifications failed (non-fatal):", err);
-            }
-
-            if (wantsFollowUp && contact?.email) {
-              try {
-                await this.sendFollowUp(churchId, contact.email, followUpFirstName, form.followUpSubject, form.followUpBody, ConversationalFormHelper.answersTable(questions, formSubmission.answers));
-              } catch (err) {
-                console.error("Form follow-up email failed (non-fatal):", err);
-              }
-            }
           }
         }
 

@@ -4,6 +4,7 @@ import { getDb } from "../db/index.js";
 import { UniqueIdHelper } from "@churchapps/apihelper";
 import { Question, QuestionCondition } from "../models/index.js";
 import type { MembershipDatabase } from "../db/DatabaseTypes.js";
+import { withDemoOwner } from "../../../shared/infrastructure/demo/PublicRouting.js";
 
 // A questions row as stored (showIf is the JSON string the repo wrote), or a model being read back after save.
 type QuestionRow = MembershipDatabase["questions"] | Question;
@@ -78,15 +79,18 @@ export class QuestionRepo {
   }
 
   public async loadForUnrestrictedForm(formId: string) {
-    return getDb().selectFrom("questions as q")
-      .innerJoin("forms as f", (join) => join.onRef("f.id", "=", "q.formId").onRef("f.churchId", "=", "q.churchId"))
-      .selectAll("q")
-      .where("q.formId", "=", formId)
-      .where("q.removed", "=", false)
-      .where((eb) => eb.or([eb("f.restricted", "=", false), eb("f.restricted", "is", null)]))
-      .where("f.removed", "=", false)
-      .orderBy("q.sort")
-      .execute();
+    return withDemoOwner("form", formId, async (owner) => {
+      let query = getDb().selectFrom("questions as q")
+        .innerJoin("forms as f", (join) => join.onRef("f.id", "=", "q.formId").onRef("f.churchId", "=", "q.churchId"))
+        .selectAll("q")
+        .where("q.formId", "=", formId)
+        .where("q.removed", "=", false)
+        .where((eb) => eb.or([eb("f.restricted", "=", false), eb("f.restricted", "is", null)]))
+        .where("f.removed", "=", false)
+        .orderBy("q.sort");
+      if (owner) query = query.where("q.churchId", "=", owner);
+      return query.execute();
+    });
   }
 
   public async moveQuestionUp(churchId: string, id: string) {

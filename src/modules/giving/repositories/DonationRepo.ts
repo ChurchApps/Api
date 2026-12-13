@@ -1,3 +1,4 @@
+import { demoStore } from "../../../shared/infrastructure/demo/ChurchStore.js";
 import { injectable } from "inversify";
 import { sql } from "kysely";
 import { getDb } from "../db/index.js";
@@ -221,8 +222,12 @@ export class DonationRepo {
   public async loadSummary(churchId: string, startDate: Date, endDate: Date) {
     const sDate = DateHelper.toMysqlDate(startDate);
     const eDate = DateHelper.toMysqlDate(endDate);
+    const sqlite = demoStore()?.current()?.sqlite;
+    const sunday = sql`date(d.donationDate, '-6 days', 'weekday 0')`;
+    const week = sqlite ? sunday : sql`STR_TO_DATE(concat(year(d.donationDate), ' ', week(d.donationDate, 0), ' Sunday'), '%X %V %W')`;
+    const group = sqlite ? sunday : sql`year(d.donationDate), week(d.donationDate, 0)`;
     const result = await sql<DonationWeekRow>`
-      SELECT STR_TO_DATE(concat(year(d.donationDate), ' ', week(d.donationDate, 0), ' Sunday'), '%X %V %W') AS week,
+      SELECT ${week} AS week,
         SUM(fd.amount) as totalAmount, f.name as fundName, d.currency AS currency
       FROM donations d
       INNER JOIN fundDonations fd on fd.donationId = d.id
@@ -230,8 +235,8 @@ export class DonationRepo {
       WHERE d.churchId = ${churchId}
         AND (d.status IS NULL OR d.status = 'complete')
         AND d.donationDate BETWEEN ${sDate} AND ${eDate}
-      GROUP BY year(d.donationDate), week(d.donationDate, 0), f.name, d.currency
-      ORDER BY year(d.donationDate), week(d.donationDate, 0), f.name`.execute(getDb());
+      GROUP BY ${group}, f.name, d.currency
+      ORDER BY ${group}, f.name`.execute(getDb());
     return result.rows;
   }
 

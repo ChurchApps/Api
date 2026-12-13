@@ -1,3 +1,5 @@
+import { demoStore } from "../../../shared/infrastructure/demo/ChurchStore.js";
+import { sqliteReport, sqliteReportTypes } from "../../../shared/infrastructure/demo/sqliteSql.js";
 import { ArrayHelper } from "@churchapps/apihelper";
 import { Parameter, Query, Report } from "../models/index.js";
 import { Repos } from "../repositories/Repos.js";
@@ -47,23 +49,23 @@ export class RunReportHelper {
   private static async runQuery(query: Query, report: Report) {
     const parameters: unknown[] = [];
 
+    const sqlite = demoStore()?.current()?.sqlite;
     const storedSql = query.sqlLines.join(" ");
-
-    storedSql.match(/:[A-Za-z0-9]{1,99}/g)?.forEach((m) => {
-      const keyName = m.replace(":", "");
-      const p: Parameter = ArrayHelper.getOne(report.parameters, "keyName", keyName);
-      // Empty arrays expand to `IN ()` and crash MySQL with a syntax error; substitute
-      // `[null]` so the clause becomes `IN (NULL)` (matches no rows but parses cleanly).
+    const template = sqlite ? sqliteReport(storedSql) : storedSql;
+    const sql = template.replace(/:[A-Za-z0-9]{1,99}/g, (m) => {
+      const p: Parameter = ArrayHelper.getOne(report.parameters, "keyName", m.slice(1));
       const value = Array.isArray(p.value) && p.value.length === 0 ? [null] : p.value;
+      // mysql2 expands lists, while SQLite needs one binding per element.
+      if (sqlite && Array.isArray(value)) {
+        parameters.push(...value);
+        return value.map(() => "?").join(", ");
+      }
       parameters.push(value);
-    });
-
-    let sql = storedSql;
-    storedSql.match(/:[A-Za-z0-9]{1,99}/g)?.forEach((m) => {
-      sql = sql.replace(m, "?");
+      return "?";
     });
 
     const repos = await RepoManager.getRepos<Repos>("reporting");
     query.value = await repos.report.run(query.db, sql, parameters);
+    if (sqlite) sqliteReportTypes(storedSql, query.value);
   }
 }

@@ -1,3 +1,4 @@
+import { sqliteSql } from "./sqliteSql.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createRequire } from "node:module";
 import { sql, type Kysely, type CompiledQuery, type QueryResult } from "kysely";
@@ -10,7 +11,7 @@ const shared: Record<string, Set<string>> = {
     (
       "churches users userMfa roles roleMembers rolePermissions userChurches memberPermissions " +
       "accessLogs apiKeys domains sites loginAttempts oAuthDeviceCodes oAuthCodes oAuthRelaySessions oAuthClients oAuthTokens " +
-      "clientErrors jobRuns usageTrends webhookDeliveries webhooks demoChurchStorage"
+      "clientErrors jobRuns usageTrends webhookDeliveries webhooks demoChurchStorage demoPublicOwners"
     )
       .toLowerCase()
       .split(" ")
@@ -84,6 +85,10 @@ export class ChurchStore {
     private readonly transport = invoke
   ) {}
 
+  directory(module = "membership") {
+    return this.database(module);
+  }
+
   current() {
     return this.scope.getStore();
   }
@@ -140,18 +145,15 @@ export class ChurchStore {
 
   async query<R>(church: string, module: string, q: CompiledQuery, tx?: string): Promise<QueryResult<R>> {
     const args = q.parameters.map((value) => {
-      if (value instanceof Date) return value.toISOString().slice(0, 19).replace("T", " ");
+      // mysql2 and DateHelper use the API process's local calendar, including
+      // all-day events. Lambda is UTC. A local developer may be in another zone.
+      if (value instanceof Date) return new Date(value.getTime() - value.getTimezoneOffset() * 60000).toISOString().slice(0, 19).replace("T", " ");
       if (typeof value === "boolean") return Number(value);
       if (typeof value === "bigint") return String(value);
       if (typeof value === "object" && value !== null) return JSON.stringify(value);
       return value ?? null;
     });
-    const statement = q.sql
-      .replace(/\bCURDATE\(\)\s*([+-])\s*INTERVAL\s+(\d+)\s+DAY\b/gi, "date(CURDATE(), '$1$2 days')")
-      .replace(/\bNOW\(3\)/gi, "strftime('%Y-%m-%d %H:%M:%f','now')")
-      .replace(/\binsert ignore into\b/gi, "insert or ignore into")
-      .replace(/\bon duplicate key update\b/gi, "on conflict do update set")
-      .replace(/\bvalues\((`?[a-zA-Z_]\w*`?)\)/gi, "excluded.$1");
+    const statement = sqliteSql(q.sql);
     const reply = await this.call({ op: "query", church, module, sql: statement, args, tx });
     const rows = reply.rows || [];
     for (const row of rows) {
@@ -161,7 +163,7 @@ export class ChurchStore {
         if (kind === "bit") row[key] = Boolean(value);
         if (kind === "json" && typeof value === "string") row[key] = JSON.parse(value);
         if (["date", "datetime", "timestamp"].includes(kind) && typeof value === "string") {
-          row[key] = new Date(value.length === 10 ? value + "T00:00:00Z" : value.replace(" ", "T") + "Z");
+          row[key] = new Date(value.length === 10 ? value + "T00:00:00" : value.replace(" ", "T"));
         }
       }
     }
@@ -171,7 +173,16 @@ export class ChurchStore {
 }
 
 let store: ChurchStore | undefined;
+let local: ChurchStore | undefined;
+
+// A local Playwright bootstrap injects the worker before creating the API. No
+// environment switch can activate a local transport in a deployed Lambda.
+export function registerLocalWorker(transport: (request: Request) => Promise<Reply>) {
+  if (process.env.ENVIRONMENT !== "dev" || process.env.AWS_LAMBDA_FUNCTION_NAME || local || store) throw new Error("Local worker requires a fresh dev process");
+  local = new ChurchStore((module) => pool(module), transport);
+}
 export function demoStore() {
+  if (local && process.env.ENVIRONMENT === "dev" && !process.env.AWS_LAMBDA_FUNCTION_NAME) return local;
   if (!demoStorageEnabled()) return undefined;
   return (store ??= new ChurchStore((module) => pool(module)));
 }

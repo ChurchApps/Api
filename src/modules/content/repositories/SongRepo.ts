@@ -1,8 +1,10 @@
 import { injectable } from "inversify";
 import { sql } from "kysely";
 import { DateHelper, UniqueIdHelper } from "@churchapps/apihelper";
+import { isSqlite } from "../db/context.js";
 import { getDb } from "../db/index.js";
 import { Song } from "../models/index.js";
+import { loadSongDetailsByIds } from "./SongDetailLookup.js";
 
 @injectable()
 export class SongRepo {
@@ -71,6 +73,33 @@ export class SongRepo {
   public static readonly searchLimit = 100;
 
   public async search(churchId: string, query: string, limit: number = SongRepo.searchLimit) {
+    if (isSqlite()) {
+      const localRows = await getDb().selectFrom("songs as s")
+        .innerJoin("arrangements as a", (join) => join.onRef("a.songId", "=", "s.id").on("a.churchId", "=", churchId))
+        .innerJoin("arrangementKeys as ak", (join) => join.onRef("ak.arrangementId", "=", "a.id").on("ak.churchId", "=", churchId))
+        .select([
+          "s.songDetailId",
+          "ak.id as arrangementKeyId",
+          "ak.keySignature as arrangementKeySignature",
+          "ak.shortDescription",
+          "a.name as arrangementName",
+          "a.seconds as arrangementSeconds"
+        ])
+        .where("s.churchId", "=", churchId)
+        .execute();
+      const detailIds = [...new Set(localRows.map((row) => row.songDetailId).filter((id): id is string => Boolean(id)))];
+      const details = await loadSongDetailsByIds(detailIds, query);
+      const detailsById = new Map(details.map((detail) => [detail.id, detail]));
+      return localRows
+        .flatMap((row) => {
+          const detail = detailsById.get(row.songDetailId);
+          if (!detail) return [];
+          const { songDetailId: _songDetailId, ...arrangement } = row;
+          return [{ ...detail, ...arrangement }];
+        })
+        .sort((a, b) => (a.title || "").localeCompare(b.title || "", undefined, { sensitivity: "base" }) || (a.artist || "").localeCompare(b.artist || "", undefined, { sensitivity: "base" }))
+        .slice(0, limit);
+    }
     const q = "%" + query.replace(/ /g, "%") + "%";
     return getDb().selectFrom("songs as s")
       // Scope every join to the church so MySQL starts from this church's

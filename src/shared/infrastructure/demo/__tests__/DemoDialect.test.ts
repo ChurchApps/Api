@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Kysely, sql } from "kysely";
+import { CompiledQuery, Kysely, sql } from "kysely";
 import { ChurchStore, demoStorageEnabled, type Request } from "../ChurchStore.js";
 import { DemoDialect } from "../DemoDialect.js";
 
@@ -82,4 +82,15 @@ test("assignments select the backend, including anonymous bound lookups, without
     await db.destroy();
     await directory.destroy();
   }
+});
+
+test("date-only and datetime columns preserve the local calendar including all-day events", async () => {
+  const current = "CHU00000001";
+  const store = new ChurchStore(() => { throw new Error("No MySQL reads"); }, async (input) => {
+    assert.deepEqual(input.args, ["2026-12-20 00:00:00"]);
+    return { ok: true, church: current, rows: [{ start: input.args[0], birthDate: "2026-12-20" }], types: { start: "datetime", birthDate: "date" } };
+  });
+  const midnight = new Date(2026, 11, 20);
+  const result = await store.query(current, "content", CompiledQuery.raw("select ?", [midnight]));
+  assert.deepEqual(result.rows, [{ start: midnight, birthDate: midnight }]);
 });

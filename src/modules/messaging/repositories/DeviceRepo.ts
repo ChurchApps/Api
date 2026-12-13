@@ -1,6 +1,30 @@
 import { UniqueIdHelper } from "@churchapps/apihelper";
+import { demoStore } from "../../../shared/infrastructure/demo/ChurchStore.js";
 import { getDb } from "../db/index.js";
 import { Device } from "../models/index.js";
+
+// Screens enroll without a church and can leave a church when re-enrolled.
+// Keep the paired screen record with its secret in the shared directory.
+// Regular authenticated devices remain in their church file.
+function screenDirectory<T>(work: () => Promise<T>) {
+  const store = demoStore();
+  return store ? store.run("0", work) : work();
+}
+
+async function devicesIncludingScreens<T extends { id?: string; secret?: string }>(church: string, query: () => Promise<T[]>) {
+  if (!(await demoStore()?.assigned(church))) return query();
+  const store = demoStore();
+  const [local, shared] = await Promise.all([store.run(church, query), screenDirectory(query)]);
+  const ids = new Set(local.map((row) => row.id));
+  return [...local, ...shared.filter((row) => row.secret && !ids.has(row.id))];
+}
+
+async function deviceWrite<T>(church: string, id: string, work: () => Promise<T>) {
+  if (!church || !(await demoStore()?.assigned(church))) return work();
+  const screen = await screenDirectory(() => getDb().selectFrom("devices").select("id")
+    .where("churchId", "=", church).where("id", "=", id).where("secret", "is not", null).executeTakeFirst());
+  return screen ? screenDirectory(work) : demoStore().run(church, work);
+}
 
 export class DeviceRepo {
   public async save(model: Device) {
@@ -48,52 +72,53 @@ export class DeviceRepo {
       secret: model.secret
     }).where("id", "=", model.id);
     if (model.churchId) query = query.where("churchId", "=", model.churchId);
-    await query.execute();
+    await deviceWrite(model.churchId, model.id, () => query.execute());
     return model;
   }
 
   public async loadByIds(churchId: string, ids: string[]) {
     if (!ids || ids.length === 0) return [];
-    return getDb().selectFrom("devices").selectAll()
+    return devicesIncludingScreens(churchId, () => getDb().selectFrom("devices").selectAll()
       .where("churchId", "=", churchId)
       .where("id", "in", ids)
-      .execute();
+      .execute());
   }
 
   public async loadByPersonId(churchId: string, personId: string) {
-    return getDb().selectFrom("devices").selectAll()
+    return devicesIncludingScreens(churchId, () => getDb().selectFrom("devices").selectAll()
       .where("churchId", "=", churchId)
       .where("personId", "=", personId)
-      .execute();
+      .execute());
   }
 
   public async loadById(churchId: string, id: string): Promise<Device | undefined> {
+    if (await demoStore()?.assigned(churchId)) return (await this.loadByIds(churchId, [id]))[0] ?? null;
     return (await getDb().selectFrom("devices").selectAll()
       .where("id", "=", id).where("churchId", "=", churchId).executeTakeFirst()) ?? null;
   }
 
   public async loadByPairingCode(pairingCode: string): Promise<Device | undefined> {
-    return (await getDb().selectFrom("devices").selectAll()
-      .where("pairingCode", "=", pairingCode).executeTakeFirst()) ?? null;
+    return (await screenDirectory(() => getDb().selectFrom("devices").selectAll()
+      .where("pairingCode", "=", pairingCode).executeTakeFirst())) ?? null;
   }
 
   public async claim(id: string, fields: { churchId: string; personId: string; contentType?: string; contentId?: string }) {
-    await getDb().updateTable("devices").set({ ...fields, pairingCode: "", lastActiveDate: new Date() }).where("id", "=", id).execute();
+    await screenDirectory(() => getDb().updateTable("devices").set({ ...fields, pairingCode: "", lastActiveDate: new Date() }).where("id", "=", id).execute());
   }
 
   public async loadByAppName(churchId: string, appName: string) {
-    return getDb().selectFrom("devices").selectAll()
+    return devicesIncludingScreens(churchId, () => getDb().selectFrom("devices").selectAll()
       .where("churchId", "=", churchId)
       .where("appName", "=", appName)
       .orderBy("lastActiveDate", "desc")
-      .execute();
+      .execute());
   }
 
   public async saveStatus(churchId: string, id: string, status: unknown, ipAddress?: string) {
     const update: Record<string, unknown> = { status: JSON.stringify(status ?? null), lastActiveDate: new Date() };
     if (ipAddress) update.ipAddress = ipAddress;
-    await getDb().updateTable("devices").set(update)
-      .where("id", "=", id).where("churchId", "=", churchId).execute();
+    await deviceWrite(churchId, id, () => getDb().updateTable("devices").set(update)
+      .where("id", "=", id).where("churchId", "=", churchId).execute());
   }
 
   // Merge syncRequestedAt into each device's status JSON without touching lastActiveDate (so offline screens stay offline).
@@ -105,8 +130,8 @@ export class DeviceRepo {
       const next = prev && typeof prev === "object" && !Array.isArray(prev)
         ? { ...(prev as Record<string, unknown>), syncRequestedAt: requestedAt }
         : { syncRequestedAt: requestedAt };
-      return getDb().updateTable("devices").set({ status: JSON.stringify(next) })
-        .where("id", "=", row.id).where("churchId", "=", churchId).execute();
+      return deviceWrite(churchId, row.id, () => getDb().updateTable("devices").set({ status: JSON.stringify(next) })
+        .where("id", "=", row.id).where("churchId", "=", churchId).execute());
     }));
     return rows.length;
   }
@@ -130,17 +155,17 @@ export class DeviceRepo {
   }
 
   public async loadByChurchId(churchId: string) {
-    return getDb().selectFrom("devices").selectAll()
+    return devicesIncludingScreens(churchId, () => getDb().selectFrom("devices").selectAll()
       .where("churchId", "=", churchId)
       .orderBy("lastActiveDate", "desc")
-      .execute();
+      .execute());
   }
 
   public async loadForPerson(churchId: string, personId: string) {
-    return getDb().selectFrom("devices").selectAll()
+    return devicesIncludingScreens(churchId, () => getDb().selectFrom("devices").selectAll()
       .where("churchId", "=", churchId)
       .where("personId", "=", personId)
-      .execute();
+      .execute());
   }
 
   public async deleteByFcmToken(fcmToken: string) {
@@ -181,7 +206,7 @@ export class DeviceRepo {
   }
 
   public async delete(churchId: string, id: string) {
-    await getDb().deleteFrom("devices").where("id", "=", id).where("churchId", "=", churchId).execute();
+    await deviceWrite(churchId, id, () => getDb().deleteFrom("devices").where("id", "=", id).where("churchId", "=", churchId).execute());
   }
 
   public convertToModel(_churchId: string, data: Device): Device {
