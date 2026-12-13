@@ -1,17 +1,18 @@
 import { demoStore } from "../../../shared/infrastructure/demo/ChurchStore.js";
 import { injectable } from "inversify";
 import { sql } from "kysely";
+import { withMembershipTransaction } from "../db/transaction.js";
 import { getDb } from "../db/index.js";
 import { UniqueIdHelper } from "@churchapps/apihelper";
 import { Church, Api, LoginUserChurch } from "../models/index.js";
 
 @injectable()
 export class ChurchRepo {
-  public async save(model: Church) {
-    return model.id ? this.update(model) : this.create(model);
+  public async save(model: Church, initializeDirectory?: (churchId: string) => Promise<void>) {
+    return model.id ? this.update(model) : this.create(model, initializeDirectory);
   }
 
-  private async create(church: Church): Promise<Church> {
+  private async create(church: Church, initializeDirectory?: (churchId: string) => Promise<void>): Promise<Church> {
     church.id = UniqueIdHelper.shortId();
     const values = {
       id: church.id,
@@ -33,12 +34,24 @@ export class ChurchRepo {
     const store = demoStore();
     if (store) {
       const churchId = church.id;
-      await store.provision(churchId);
-      // A church must never become visible without its storage assignment.
-      await store.run("", () => getDb().transaction().execute(async trx => {
-        await trx.insertInto("churches").values(values).execute();
-        await sql`insert into demoChurchStorage (churchId, engine) values (${churchId}, 'sqlite')`.execute(trx);
-      }));
+      // Provision before taking directory locks. Recheck the policy at commit so
+      // pausing admissions also fences registrations already in flight.
+      const admissions = async (lock: boolean) => {
+        const { rows } = await sql<{ newChurchEngine: string }>`select newChurchEngine from demoStorageSettings where id=1 ${lock ? sql`for update` : sql``}`.execute(getDb());
+        const engine = rows[0]?.newChurchEngine;
+        if (engine !== "mysql" && engine !== "sqlite") throw new Error("Missing demo storage registration policy");
+        return engine;
+      };
+      await store.run("", async () => {
+        const engine = await admissions(false);
+        if (engine === "sqlite") await store.provision(churchId);
+        await withMembershipTransaction(async () => {
+          if (await admissions(true) !== engine) throw new Error("Demo registration policy changed, retry registration");
+          await getDb().insertInto("churches").values(values).execute();
+          if (engine === "sqlite") await sql`insert into demoChurchStorage (churchId, engine) values (${churchId}, 'sqlite')`.execute(getDb());
+          await initializeDirectory?.(churchId);
+        });
+      });
     } else await getDb().insertInto("churches").values(values).execute();
     return church;
   }

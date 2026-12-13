@@ -60,6 +60,7 @@ jobs:
         if: ${{ !inputs.rollback_release }}
         run: |
           yarn lint:check
+          node --import tsx --test tools/church-store/production-guard.test.ts
           yarn tsc
 
       - name: Build application

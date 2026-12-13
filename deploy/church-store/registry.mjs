@@ -9,6 +9,12 @@ import { join } from "node:path";
 
 export async function ensurePublicRegistry(db) {
   await db.query(
+    "CREATE TABLE IF NOT EXISTS demoStorageSettings (id tinyint PRIMARY KEY, newChurchEngine varchar(8) NOT NULL) ENGINE=InnoDB",
+  );
+  await db.query(
+    "INSERT INTO demoStorageSettings (id, newChurchEngine) VALUES (1,'sqlite') ON DUPLICATE KEY UPDATE id=id",
+  );
+  await db.query(
     "CREATE TABLE IF NOT EXISTS demoPublicOwners (kind varchar(12) NOT NULL, resourceId varchar(11) CHARACTER SET ascii COLLATE ascii_general_ci NOT NULL, PRIMARY KEY(kind, resourceId), churchId varchar(11) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, INDEX (churchId)) ENGINE=InnoDB",
   );
 }
@@ -99,8 +105,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   assert.equal(process.env.GITHUB_REF, "refs/heads/main");
   assert.equal(process.env.GITHUB_ACTIONS, "true");
   const [option, church] = process.argv.slice(2);
+  const admissions = option === "--admissions" && ["mysql", "sqlite"].includes(church) && process.argv.length === 4;
   assert(
-    ((!option || option === "--backfill-active") && !church) ||
+    admissions || ((!option || option === "--backfill-active") && !church) ||
       (option === "--backfill" && church && process.argv.length === 4),
     "Expected --backfill CHURCH, --backfill-active or no arguments",
   );
@@ -128,7 +135,13 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       "CREATE TABLE IF NOT EXISTS demoChurchStorage (churchId varchar(11) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY, engine varchar(8) NOT NULL, assignedAt timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB",
     );
     await ensurePublicRegistry(db);
-    if (option) {
+    if (admissions) {
+      assert.equal(process.env.AWS_REGION, "us-east-2");
+      await db.execute("UPDATE demoStorageSettings SET newChurchEngine=? WHERE id=1", [church]);
+      const [policy] = await db.query("SELECT newChurchEngine FROM demoStorageSettings WHERE id=1");
+      assert.equal(policy[0]?.newChurchEngine, church);
+      console.log("New demo registrations now use " + church + ". Existing assignments unchanged.");
+    } else if (option) {
       const assigned = church
         ? [{ churchId: church }]
         : (

@@ -28,8 +28,9 @@ export class UserChurchHelper {
   }
 
   // Scenario 2: When user is created, find all matching people across non-archived churches
-  public static async createForNewUser(userId: string, email: string): Promise<void> {
-    if (!email) return;
+  public static async createForNewUser(userId: string, email: string): Promise<Set<string>> {
+    const skippedChurches = new Set<string>();
+    if (!email) return skippedChurches;
     const repos = await this.repos();
 
     // Find people with exact email match in non-archived churches,
@@ -55,13 +56,28 @@ export class UserChurchHelper {
         WHERE s.engine = 'sqlite'`.execute(getDb());
       const assigned = new Set(rows.map((row) => row.churchId));
       for (let i = matches.length - 1; i >= 0; i--) if (assigned.has(matches[i].churchId)) matches.splice(i, 1);
-      for (const { churchId, eligible } of rows) {
-        if (!eligible) continue;
-        const local = await store.run(churchId, () => sql<{ personId: string; churchId: string }>`
-          SELECT id AS personId, churchId FROM people
-          WHERE churchId = ${churchId} AND LOWER(email) = LOWER(${email}) AND removed = 0 LIMIT 2`.execute(getDb()));
-        matches.push(...local.rows);
+      const eligible = rows.filter((row) => row.eligible);
+      const stopStartingAt = Date.now() + 8000;
+      for (let offset = 0; offset < eligible.length; offset += 4) {
+        if (Date.now() >= stopStartingAt) {
+          for (const { churchId } of eligible.slice(offset)) skippedChurches.add(churchId);
+          break;
+        }
+        await Promise.all(eligible.slice(offset, offset + 4).map(async ({ churchId }) => {
+          try {
+            const local = await store.run(churchId, () => {
+              if (!store.current()?.sqlite) throw new Error("Church storage assignment changed");
+              return sql<{ personId: string; churchId: string }>`
+                SELECT id AS personId, churchId FROM people
+                WHERE churchId = ${churchId} AND LOWER(email) = LOWER(${email}) AND removed = 0 LIMIT 2`.execute(getDb());
+            });
+            matches.push(...local.rows);
+          } catch {
+            skippedChurches.add(churchId);
+          }
+        }));
       }
+      if (skippedChurches.size) console.warn("Skipped demo church account linking", { userId, churchIds: [...skippedChurches] });
     }
 
     // Link only when the email identifies exactly one person in the church. When several people
@@ -74,6 +90,7 @@ export class UserChurchHelper {
       savePromises.push(repos.userChurch.save({ userId, churchId: match.churchId, personId: match.personId }));
     }
     if (savePromises.length > 0) await Promise.all(savePromises);
+    return skippedChurches;
   }
 
   // Scenario 3: When person email is updated, create userChurch if matching user exists and person is in groups

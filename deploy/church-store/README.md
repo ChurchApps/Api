@@ -11,7 +11,7 @@ Clients keep their URLs and tokens.
 The MySQL membership directory is authoritative for churches, logins, role grants,
 user-to-church links, domains and the storage registry. MySQL also handles shared
 catalogs, anonymous screen registrations and service infrastructure. See `sharedTable` in ChurchStore.ts for the list.
-Each newly registered church gets a file named with its server-generated ID. Creation
+By default, each newly registered demo church gets a file named with its server-generated ID. Creation
 uses schema metadata from all six module databases and copies no church records.
 The directory insert and the SQLite assignment commit together after provisioning.
 Existing churches have no assignment and stay on MySQL. Re-registering or selecting
@@ -34,7 +34,7 @@ Each remote query adds a Lambda invocation. This is a demo pilot.
 
 1. Run **Provision demo church store** from main. It creates the stack and the
    assignment and public form and signage routing tables if absent. Subsequent runs check readiness and do not
-   upgrade the instance. The instance has no public IP or instance credentials.
+   upgrade the instance. The instance starts without a public IP or instance credentials. Rollout adds a write-only backup role.
 2. The normal Deploy Demo workflow deploys the API. **Verify mixed demo churches**
    runs on demand. It uses the public demo fixture account and checks the original
    church, registers a synthetic church, checks data in both engines, and archives
@@ -200,3 +200,29 @@ This verifies a single controlled writer. The in-process fence ends on a
 worker restart. Real active churches still need durable write fencing across
 all request handlers and background jobs, draining in-flight work, and
 public route reconciliation. Do not adapt this drill by substituting a live ID.
+
+
+## Pause new registrations on SQLite
+
+Use **Select storage for new demo churches**, selecting `mysql` to pause
+SQLite admissions. Set `sqlite` to resume. Both options keep existing
+assignments and public routing intact. The registration transaction checks
+the setting again before publishing the directory entry, owner roles, and
+assignment. A concurrent policy change fails registration and requires a
+retry. A failed attempt can leave an unreferenced file. Never disable routing
+to pause admissions.
+
+**Audit demo SQLite backups and preserve routing** exports a consistent
+snapshot of the assignment and public owner tables to the private demo
+bucket. It verifies checksums and opens the latest periodic snapshots for
+active churches read-only. It allows 90 minutes for the first scheduled
+backup and flags snapshots older than eight days, including idle tenants.
+It cannot detect every missed hourly write. Keep separate MySQL recovery for
+the directory, accounts and roles. Neither the routing snapshot nor SQLite
+contains external uploads.
+
+Demo timers run tenant-scoped work against MySQL once and against active
+SQLite assignments with at most three churches at a time. The shared queue
+and administration jobs stay global. The per-church sweep still needs
+realistic timeout and throughput measurements before use at scale. Failed
+account-link lookups are logged and must be retried after service recovery.
