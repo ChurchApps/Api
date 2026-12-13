@@ -143,8 +143,8 @@ jq -e --arg stack "$stack" '.State.Name=="running" and (.Tags|any(.Key=="aws:clo
 node upgrade-layout.mjs "$dir" "$bucket" "$prefix"
 [[ -f $dir/layout.json ]] || exit 0
 cp "$(command -v node)" "$dir/node"
-cp store.cjs upgrade.cjs "$dir/"
-tar czf "$dir/app.tgz" -C "$dir" node store.cjs upgrade.cjs layout.json
+cp store.cjs lifecycle.cjs upgrade.cjs "$dir/"
+tar czf "$dir/app.tgz" -C "$dir" node store.cjs lifecycle.cjs upgrade.cjs layout.json
 sha=$(sha256sum "$dir/app.tgz" | cut -d' ' -f1)
 touch "$dir/staged"
 aws s3 cp "$dir/app.tgz" "s3://$bucket/$prefix/app.tgz" --only-show-errors

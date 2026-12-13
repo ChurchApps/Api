@@ -1,68 +1,50 @@
-// Runs only on the private demo instance, with no AWS or MySQL credentials.
+// Runs locally or on the private demo instance, with no AWS or MySQL credentials.
 const { DatabaseSync, constants: C } = require("node:sqlite");
 const fs = require("node:fs");
 const http = require("node:http");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
+const {
+  configuredLayout,
+  createTables,
+  idPattern,
+  key,
+  lockStore,
+  migrate,
+  physical,
+  planUpgrade,
+  quote,
+  readManifest,
+  restoreInBackground,
+  scheduleBackups,
+  validateLayout,
+  verify,
+} = require("./lifecycle.cjs");
 const root = process.env.STORE_DIR || "/var/lib/church-store";
-const idPattern = /^[a-zA-Z0-9_-]{11}$/;
-const quote = (name) => {
-  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw Error("Identifier rejected");
-  return '"' + name + '"';
-};
-const literal = (value) => "'" + String(value).replaceAll("'", "''") + "'";
-const duplicate = /^(campuses|settings|playlists)$/i;
-const physical = (module, table) => (duplicate.test(table) ? module + "_" + table : table);
-const key = (module, table) => physical(module, table).toLowerCase();
+const backups = process.env.STORE_BACKUPS || path.join(root, "backups");
+const desired = configuredLayout(process.env.STORE_LAYOUT);
+const writeWaitMs = duration("STORE_WRITE_WAIT_MS", 5000);
+const transactionMs = duration("STORE_TRANSACTION_MS", 20000);
 
-function column(c, church) {
-  const type = /^(bigint|int|tinyint|bit)$/.test(c.kind)
-    ? "INTEGER"
-    : /^(decimal|float|double)$/.test(c.kind)
-      ? "REAL"
-      : "TEXT COLLATE NOCASE";
-  let result = quote(c.name) + " " + type;
-  if (c.pk) result += " PRIMARY KEY";
-  if (c.required || c.pk || c.name === "churchId") result += " NOT NULL";
-  if (c.name === "churchId") result += " CHECK (churchId COLLATE BINARY = " + literal(church) + ")";
-  if (c.def != null) {
-    if (c.def === "CURRENT_TIMESTAMP") result += " DEFAULT CURRENT_TIMESTAMP";
-    else result += " DEFAULT " + literal(String(c.def).replace(/^b'([01])'$/, "$1"));
-  }
-  return result;
-}
-
-function createTables(db, church, layout) {
-  for (const t of layout) {
-    if (!t.columns.some((c) => c.name === "churchId")) throw Error("Missing church column");
-    const name = physical(t.module, t.name);
-    db.exec("CREATE TABLE " + quote(name) + " (" + t.columns.map((c) => column(c, church)).join(",") + ")");
-    for (const [i, idx] of t.indexes.entries()) {
-      db.exec(
-        "CREATE " +
-          (idx.unique ? "UNIQUE " : "") +
-          "INDEX " +
-          quote(name + "_idx" + i) +
-          " ON " +
-          quote(name) +
-          " (" +
-          idx.columns.map(quote).join(",") +
-          ")",
-      );
-    }
-  }
+function duration(name, fallback) {
+  const value = Number(process.env[name] ?? fallback);
+  if (!Number.isSafeInteger(value) || value < 1 || value > 2 ** 31 - 1) throw Error("Invalid " + name);
+  return value;
 }
 
 function provision(target, church, layout) {
-  if (!Array.isArray(layout) || !layout.length) throw Error("Missing schema");
+  validateLayout(layout);
+  if (desired && (planUpgrade(church, layout, desired) || planUpgrade(church, desired, layout)))
+    throw Error("Provisioning layout differs from the configured schema");
   const temp = target + "." + randomUUID();
   const db = new DatabaseSync(temp);
   try {
     db.exec("BEGIN; CREATE TABLE manifest (church TEXT PRIMARY KEY, layout TEXT NOT NULL)");
     db.prepare("INSERT INTO manifest VALUES (?, ?)").run(church, JSON.stringify(layout));
     createTables(db, church, layout);
+    db.exec("PRAGMA user_version=1");
+    verify(db, church);
     db.exec("COMMIT");
-    if (db.prepare("PRAGMA quick_check").get().quick_check !== "ok") throw Error("Database check failed");
     // An existing file is never replaced, even for a retried registration.
     fs.linkSync(temp, target);
   } finally {
@@ -75,10 +57,10 @@ function open(target, church) {
   if (!fs.lstatSync(target).isFile()) throw Error("Missing database");
   const db = new DatabaseSync(target, { enableDoubleQuotedStringLiterals: false });
   try {
-    const meta = db.prepare("SELECT * FROM manifest").get();
-    if (meta.church !== church) throw Error("Church mismatch");
-    const tables = new Map(JSON.parse(meta.layout).map((t) => [key(t.module, t.name), t]));
-    db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=1200;");
+    db.exec("PRAGMA trusted_schema=OFF");
+    const { layout } = readManifest(db, church);
+    const tables = new Map(layout.map((t) => [key(t.module, t.name), t]));
+    db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
     db.function("now", () => new Date().toISOString().slice(0, 19).replace("T", " "));
     db.function("curdate", () => new Date().toISOString().slice(0, 10));
     db.function("utc_timestamp", () => new Date().toISOString().slice(0, 19).replace("T", " "));
@@ -101,6 +83,7 @@ function open(target, church) {
       };
       return fmt.replace(/%([YmdHis])/g, (_, k) => parts[k]);
     });
+    let writes = false;
     const authorize = (op, table, fn) => {
       if (op === C.SQLITE_SELECT || op === C.SQLITE_RECURSIVE) return C.SQLITE_OK;
       if (op === C.SQLITE_FUNCTION && !["load_extension", "writefile", "readfile"].includes(String(fn).toLowerCase()))
@@ -108,12 +91,19 @@ function open(target, church) {
       if (
         [C.SQLITE_READ, C.SQLITE_INSERT, C.SQLITE_UPDATE, C.SQLITE_DELETE].includes(op) &&
         tables.has(String(table).toLowerCase())
-      )
+      ) {
+        writes ||= op !== C.SQLITE_READ;
         return C.SQLITE_OK;
+      }
       return C.SQLITE_DENY;
     };
     db.setAuthorizer(authorize);
-    return { db, tables, authorize };
+    const prepare = (sql) => {
+      writes = false;
+      const stmt = db.prepare(sql);
+      return { stmt, writes };
+    };
+    return { db, tables, authorize, prepare };
   } catch (err) {
     db.close();
     throw err;
@@ -122,6 +112,60 @@ function open(target, church) {
 
 const cached = new Map();
 const transactions = new Map();
+const migrations = new Map();
+const writers = new Map();
+const requests = new Map();
+const paused = new Set();
+const inProgress = new Set();
+let maintenanceLock;
+
+function claimWrite(church) {
+  let queue = writers.get(church);
+  if (!queue) {
+    queue = {
+      pending: [],
+      release() {
+        const next = queue.pending.shift();
+        if (next) {
+          clearTimeout(next.timer);
+          next.resolve(queue.release);
+        } else {
+          writers.delete(church);
+        }
+      },
+    };
+    writers.set(church, queue);
+    return Promise.resolve(queue.release);
+  }
+  if (queue.pending.length >= 64) throw Error("Church write queue is full");
+  return new Promise((resolve, reject) => {
+    const next = {
+      resolve,
+      timer: setTimeout(() => {
+        queue.pending.splice(queue.pending.indexOf(next), 1);
+        reject(Error("Church write queue timed out"));
+      }, writeWaitMs).unref(),
+    };
+    queue.pending.push(next);
+  });
+}
+
+async function ensureCurrent(target, church) {
+  if (!desired || cached.has(church)) return;
+  if (!migrations.has(church)) {
+    const pending = migrate(target, church, desired, backups).catch((err) => {
+      if (err.message !== "Missing database")
+        console.error("Church schema upgrade failed for %s: %s", church, err.message);
+      throw err;
+    });
+    migrations.set(
+      church,
+      pending.finally(() => migrations.delete(church)),
+    );
+  }
+  await migrations.get(church);
+}
+
 function endTransaction(id, commit) {
   const entry = transactions.get(id);
   clearTimeout(entry.expiry);
@@ -130,47 +174,15 @@ function endTransaction(id, commit) {
     entry.db.setAuthorizer(null);
     entry.db.exec(commit ? "COMMIT" : "ROLLBACK");
   } finally {
-    entry.db.close();
+    try {
+      entry.db.close();
+    } finally {
+      entry.release();
+    }
   }
 }
-function execute(input) {
-  const { church, module, op } = input;
-  if (op === "health") {
-    fs.accessSync(root, fs.constants.W_OK);
-    return { ok: true, version: 1, engine: "sqlite", boot: fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim() };
-  }
-  if (!idPattern.test(church) || typeof church !== "string") throw Error("Invalid church");
-  const target = path.join(root, church + ".sqlite");
-  if (op === "create") {
-    provision(target, church, input.layout);
-    return { ok: true, church };
-  }
-  if (op === "begin") {
-    const entry = open(target, church);
-    const id = randomUUID();
-    try {
-      entry.db.setAuthorizer(null);
-      entry.db.exec("BEGIN IMMEDIATE");
-      entry.db.setAuthorizer(entry.authorize);
-      entry.church = church;
-      entry.expiry = setTimeout(() => endTransaction(id, false), 20000).unref();
-      transactions.set(id, entry);
-      return { ok: true, church, id };
-    } catch (err) {
-      entry.db.close();
-      throw err;
-    }
-  }
-  if (input.tx) {
-    const entry = transactions.get(input.tx);
-    if (!entry || entry.church !== church) throw Error("Invalid transaction");
-    if (op === "commit" || op === "rollback") {
-      endTransaction(input.tx, op === "commit");
-      return { ok: true, church };
-    }
-  }
-  if (op !== "query" || !/^(membership|attendance|content|doing|giving|messaging)$/.test(module))
-    throw Error("Invalid operation");
+
+function cachedConnection(target, church) {
   let entry = cached.get(church);
   if (entry) cached.delete(church);
   else entry = open(target, church);
@@ -180,16 +192,13 @@ function execute(input) {
     cached.get(first).db.close();
     cached.delete(first);
   }
-  const { db, tables } = input.tx ? transactions.get(input.tx) : entry;
-  // Only these table names collide among the six module schemas.
-  const sql = input.sql.replace(
-    /(\b(?:from|join|into|update)\s+)(`?)(settings|campuses|playlists)\2(?=\s|$|[(),])/gi,
-    (_, prefix, tick, table) => prefix + quote(physical(module, table)),
-  );
-  const stmt = db.prepare(sql);
+  return entry;
+}
+
+function runQuery(church, stmt, args, tables) {
   const fields = stmt.columns();
   if (!fields.length) {
-    const { changes } = stmt.run(...input.args);
+    const { changes } = stmt.run(...args);
     return { ok: true, church, changes, rows: [] };
   }
   const types = {};
@@ -197,11 +206,142 @@ function execute(input) {
     const kind = tables.get(f.table?.toLowerCase())?.columns.find((c) => c.name === f.column)?.kind;
     if (kind) types[f.name] = kind;
   }
-  return { ok: true, church, rows: stmt.all(...input.args), types };
+  return { ok: true, church, rows: stmt.all(...args), types };
+}
+
+async function execute(input) {
+  const { church, op } = input;
+  if (op === "health") {
+    fs.accessSync(root, fs.constants.W_OK);
+    return {
+      ok: true,
+      version: 1,
+      engine: "sqlite",
+      boot: fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(),
+    };
+  }
+  if (typeof church !== "string" || !idPattern.test(church)) throw Error("Invalid church");
+  if (paused.has(church)) throw Error("Church storage is paused for restore");
+  requests.set(church, (requests.get(church) || 0) + 1);
+  try {
+    return await executeChurch(input);
+  } finally {
+    const remaining = requests.get(church) - 1;
+    if (remaining) requests.set(church, remaining);
+    else requests.delete(church);
+  }
+}
+
+async function executeChurch(input) {
+  const { church, module, op } = input;
+  const target = path.join(root, church + ".sqlite");
+  if (op === "create") {
+    provision(target, church, input.layout);
+    return { ok: true, church };
+  }
+  if (op === "begin") {
+    await ensureCurrent(target, church);
+    const release = await claimWrite(church);
+    let entry;
+    try {
+      const id = randomUUID();
+      entry = open(target, church);
+      entry.db.setAuthorizer(null);
+      entry.db.exec("BEGIN IMMEDIATE");
+      entry.db.setAuthorizer(entry.authorize);
+      entry.church = church;
+      entry.release = release;
+      entry.expiry = setTimeout(() => {
+        try {
+          endTransaction(id, false);
+        } catch (err) {
+          console.error("Church transaction expiry failed for %s: %s", church, err.message);
+        }
+      }, transactionMs).unref();
+      transactions.set(id, entry);
+      return { ok: true, church, id };
+    } catch (err) {
+      try {
+        entry?.db.close();
+      } finally {
+        release();
+      }
+      throw err;
+    }
+  }
+  let transaction;
+  if (input.tx) {
+    transaction = transactions.get(input.tx);
+    if (!transaction || transaction.church !== church) throw Error("Invalid transaction");
+    if (op === "commit" || op === "rollback") {
+      endTransaction(input.tx, op === "commit");
+      return { ok: true, church };
+    }
+  }
+  if (op !== "query" || !/^(membership|attendance|content|doing|giving|messaging)$/.test(module))
+    throw Error("Invalid operation");
+  // Only these table names collide among the six module schemas.
+  const sql = input.sql.replace(
+    /(\b(?:from|join|into|update)\s+)(`?)(settings|campuses|playlists)\2(?=\s|$|[(),])/gi,
+    (_, prefix, tick, table) => prefix + quote(physical(module, table)),
+  );
+  if (transaction) return runQuery(church, transaction.prepare(sql).stmt, input.args, transaction.tables);
+  await ensureCurrent(target, church);
+  const entry = cachedConnection(target, church);
+  let prepared = entry.prepare(sql);
+  if (!prepared.writes || !writers.has(church)) return runQuery(church, prepared.stmt, input.args, entry.tables);
+  prepared = null;
+  const release = await claimWrite(church);
+  try {
+    const writer = cachedConnection(target, church);
+    return runQuery(church, writer.prepare(sql).stmt, input.args, writer.tables);
+  } finally {
+    release();
+  }
+}
+
+function startMaintenance() {
+  if (maintenanceLock) throw Error("Church store maintenance has already started");
+  process.umask(0o077);
+  const interval = duration("STORE_BACKUP_INTERVAL_MS", 3600000);
+  const keep = Number(process.env.STORE_BACKUP_KEEP ?? 3);
+  const lock = lockStore(root);
+  let timer;
+  try {
+    timer = scheduleBackups(root, backups, interval, keep, { paused, inProgress });
+    if (process.env.STORE_CONTROL) require("./control.cjs").listen(process.env.STORE_CONTROL, backups, restoreChurch);
+    maintenanceLock = lock;
+  } catch (err) {
+    clearInterval(timer);
+    lock.close();
+    throw err;
+  }
+  process.on("exit", () => {
+    clearInterval(timer);
+    lock.close();
+  });
+}
+
+async function restoreChurch(church, source) {
+  if (!maintenanceLock) throw Error("Church store maintenance is not running");
+  if (typeof church !== "string" || !idPattern.test(church)) throw Error("Invalid church");
+  if (paused.has(church) || requests.has(church) || writers.has(church) || inProgress.has(church))
+    throw Error("Church storage is busy");
+  paused.add(church);
+  try {
+    const entry = cached.get(church);
+    if (entry) {
+      cached.delete(church);
+      entry.db.close();
+    }
+    return await restoreInBackground(root, backups, desired, church, source);
+  } finally {
+    paused.delete(church);
+  }
 }
 
 if (require.main === module) {
-  process.umask(0o077);
+  startMaintenance();
   const server = http.createServer(async (req, res) => {
     res.setHeader("content-type", "application/json");
     if (req.method !== "POST" || req.url !== "/v1") return res.writeHead(404).end();
@@ -213,7 +353,7 @@ if (require.main === module) {
         if (size > 5000000) throw Error("Too large");
         chunks.push(chunk);
       }
-      res.end(JSON.stringify(execute(JSON.parse(Buffer.concat(chunks).toString()))));
+      res.end(JSON.stringify(await execute(JSON.parse(Buffer.concat(chunks).toString()))));
     } catch (e) {
       const duplicate = e.errcode === 1555 || e.errcode === 2067;
       res.end(JSON.stringify({ ok: false, code: duplicate ? "ER_DUP_ENTRY" : "SQLITE_ERROR" }));
@@ -221,4 +361,4 @@ if (require.main === module) {
   });
   server.listen(Number(process.env.PORT || 8080), process.env.HOST || "0.0.0.0");
 }
-module.exports = { execute, createTables };
+module.exports = { execute, createTables, restoreChurch, startMaintenance };

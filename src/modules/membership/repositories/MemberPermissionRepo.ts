@@ -3,6 +3,7 @@ import { sql } from "kysely";
 import { getDb } from "../db/index.js";
 import { UniqueIdHelper } from "@churchapps/apihelper";
 import { MemberPermission } from "../models/index.js";
+import { demoStore, withDemoChurch } from "../../../shared/infrastructure/demo/ChurchStore.js";
 
 @injectable()
 export class MemberPermissionRepo {
@@ -74,6 +75,17 @@ export class MemberPermissionRepo {
   }
 
   public async loadFormsByPerson(churchId: string, personId: string) {
+    if (await demoStore()?.assigned(churchId)) {
+      const [person] = await this.loadActivePeople(churchId, [personId]);
+      if (!person) return [];
+      const permissions = await getDb().selectFrom("memberPermissions").selectAll()
+        .where("churchId", "=", churchId)
+        .where("memberId", "=", personId)
+        .orderBy("action")
+        .orderBy("emailNotification", "desc")
+        .execute();
+      return permissions.map((permission) => ({ ...permission, personName: person.displayName }));
+    }
     return getDb().selectFrom("memberPermissions as mp")
       .innerJoin("people as p", (join) => join.onRef("p.id", "=", "mp.memberId").on((eb) => eb.or([eb(sql.ref<number>("p.removed"), "=", 0), eb("p.removed", "is", null)])))
       .selectAll("mp")
@@ -86,6 +98,24 @@ export class MemberPermissionRepo {
   }
 
   public async loadPeopleByForm(churchId: string, formId: string) {
+    if (await demoStore()?.assigned(churchId)) {
+      const permissions = await getDb().selectFrom("memberPermissions").selectAll()
+        .where("churchId", "=", churchId)
+        .where("contentId", "=", formId)
+        .execute();
+      const byPerson = new Map<string, typeof permissions>();
+      for (const permission of permissions) {
+        if (!permission.memberId) continue;
+        const key = permission.memberId.toLowerCase();
+        if (!byPerson.has(key)) byPerson.set(key, []);
+        byPerson.get(key).push(permission);
+      }
+      const people = await this.loadActivePeople(churchId, [...byPerson.keys()]);
+      return people.flatMap((person) => {
+        const personPermissions = byPerson.get(person.id.toLowerCase()) ?? [];
+        return personPermissions.map((permission) => ({ ...permission, personName: person.displayName }));
+      });
+    }
     return getDb().selectFrom("memberPermissions as mp")
       .innerJoin("people as p", (join) => join.onRef("p.id", "=", "mp.memberId").on((eb) => eb.or([eb(sql.ref<number>("p.removed"), "=", 0), eb("p.removed", "is", null)])))
       .selectAll("mp")
@@ -95,6 +125,17 @@ export class MemberPermissionRepo {
       .orderBy("p.lastName")
       .orderBy("p.firstName")
       .execute();
+  }
+
+  private async loadActivePeople(churchId: string, ids: string[]) {
+    if (!ids.length || !ids[0]) return [];
+    return withDemoChurch(churchId, () => getDb().selectFrom("people").select(["id", "displayName"])
+      .where("churchId", "=", churchId)
+      .where("id", "in", ids)
+      .where((eb) => eb.or([eb("removed", "=", false), eb("removed", "is", null)]))
+      .orderBy("lastName")
+      .orderBy("firstName")
+      .execute());
   }
 
   public saveAll(models: MemberPermission[]) {

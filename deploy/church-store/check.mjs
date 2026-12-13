@@ -45,7 +45,11 @@ async function request(path, jwt, data) {
 }
 async function login() {
   // Public fixture account used by the demo browser suites.
-  return request("/membership/users/login", null, { email: "demo@b1.church", password: "password", appName: "B1Admin" });
+  return request("/membership/users/login", null, {
+    email: "demo@b1.church",
+    password: "password",
+    appName: "B1Admin",
+  });
 }
 async function registry(id) {
   const [rows] = await (await db("membership")).execute("select engine from demoChurchStorage where churchId=?", [id]);
@@ -54,7 +58,13 @@ async function registry(id) {
 async function verify(id, module, table) {
   const [rows] = await (await db(module)).execute("select count(*) as n from `" + table + "` where churchId=?", [id]);
   assert.equal(Number(rows[0].n), 0, "unexpected MySQL data in " + module + "." + table);
-  const data = { op: "query", church: id, module, sql: "select count(*) as n from `" + table + "` where churchId=?", args: [id] };
+  const data = {
+    op: "query",
+    church: id,
+    module,
+    sql: "select count(*) as n from `" + table + "` where churchId=?",
+    args: [id],
+  };
   const outfile = join(root, "response.json");
   aws(
     "lambda",
@@ -68,7 +78,10 @@ async function verify(id, module, table) {
     outfile,
   );
   const result = JSON.parse(readFileSync(outfile, "utf8"));
-  assert.ok(result.ok && result.church === id && result.rows[0].n > 0, "missing SQLite data in " + module + "." + table);
+  assert.ok(
+    result.ok && result.church === id && result.rows[0].n > 0,
+    "missing SQLite data in " + module + "." + table,
+  );
   console.log("Verified SQLite only for " + module + "." + table);
 }
 
@@ -80,7 +93,9 @@ try {
   assert.ok(originalJwt, "Missing demo login");
   assert.equal(await registry(original), undefined);
   const before = await request("/attendance/services", originalJwt);
-  const [oldRows] = await (await db("attendance")).execute("select id from services where churchId=? and removed=0", [original]);
+  const [oldRows] = await (
+    await db("attendance")
+  ).execute("select id from services where churchId=? and removed=0", [original]);
   assert.ok(
     oldRows.length > 0 && oldRows.every((row) => before.some((s) => s.id === row.id)),
     "Existing church must read MySQL services",
@@ -114,13 +129,36 @@ try {
   assert.ok(tree.some((s) => s.serviceId === service.id && s.serviceName === prefix));
   console.log("Verified public church lookup");
   const [group] = await post("/membership/groups", { name: prefix, categoryName: "Example", trackAttendance: true });
+  const [form] = await post("/membership/forms", { name: prefix, contentType: "form", restricted: false });
+  const [question] = await post("/membership/questions", {
+    formId: form.id,
+    title: prefix,
+    fieldType: "Text",
+    sort: 1,
+    required: false,
+  });
+  const questions = await request("/membership/questions/unrestricted?formId=" + form.id);
+  assert.ok(questions.some((q) => q.id === question.id && q.title === prefix));
+  console.log("Verified public form lookup without a church token");
+  for (const key of ["attendanceTrend", "donationDashboardQuarterly"]) {
+    await request("/reporting/reports/" + key + "/run?startDate=2025-01-01&endDate=2026-12-31", selected.jwt);
+  }
+  console.log("Verified attendance and giving reports");
   await post("/doing/planTypes", { name: prefix, ministryId: group.id });
   await post("/giving/funds", { name: prefix, taxDeductible: true });
   await post("/messaging/emailTemplates", { name: prefix, subject: "Example", htmlContent: "<p>Example</p>" });
-  await post("/content/pages", { name: prefix, title: prefix, url: "/example", layout: "headerFooter", published: false });
+  await post("/content/pages", {
+    name: prefix,
+    title: prefix,
+    url: "/example",
+    layout: "headerFooter",
+    published: false,
+  });
   for (const [module, table] of [
     ["membership", "people"],
     ["membership", "groups"],
+    ["membership", "forms"],
+    ["membership", "questions"],
     ["attendance", "services"],
     ["attendance", "serviceTimes"],
     ["doing", "planTypes"],
@@ -131,6 +169,7 @@ try {
     await verify(created, module, table);
   const again = (await login()).userChurches.find((c) => c.church.id === created);
   assert.ok(again?.person?.id && again.jwt);
+  assert.equal(selected.person?.id, again.person.id, "Registration and re-login must resolve the same person");
   const [existing, fresh] = await Promise.all([
     request("/attendance/services", originalJwt),
     request("/attendance/services", again.jwt),
@@ -148,7 +187,10 @@ try {
   if (created) {
     const [result] = await (
       await db("membership")
-    ).execute("update churches set archivedDate=NOW() where id=? and name=? and archivedDate is null", [created, prefix]);
+    ).execute("update churches set archivedDate=NOW() where id=? and name=? and archivedDate is null", [
+      created,
+      prefix,
+    ]);
     assert.equal(result.affectedRows, 1);
     console.log("Archived the synthetic test church");
   }

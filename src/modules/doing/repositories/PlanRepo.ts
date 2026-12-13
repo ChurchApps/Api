@@ -1,3 +1,4 @@
+import { withDemoOwner } from "../../../shared/infrastructure/demo/PublicRouting.js";
 import { injectable } from "inversify";
 import { sql } from "kysely";
 import { UniqueIdHelper } from "@churchapps/apihelper";
@@ -123,12 +124,12 @@ export class PlanRepo {
 
   public async loadCurrentByPlanTypeId(planTypeId: string) {
     // One-day grace so a screen can still pull up yesterday's service (Sunday's lesson on Monday)
-    return (await getDb().selectFrom("plans").selectAll()
+    return withDemoOwner("planType", planTypeId, async () => (await getDb().selectFrom("plans").selectAll()
       .where("planTypeId", "=", planTypeId)
       .where("serviceDate", ">=", sql<Date>`CURDATE() - INTERVAL 1 DAY`)
       .orderBy("serviceDate")
       .limit(1)
-      .executeTakeFirst()) ?? null;
+      .executeTakeFirst()) ?? null);
   }
 
   public async loadSignupPlans(churchId: string) {

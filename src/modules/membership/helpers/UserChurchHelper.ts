@@ -1,3 +1,4 @@
+import { demoStore } from "../../../shared/infrastructure/demo/ChurchStore.js";
 import { sql } from "kysely";
 import { Repos } from "../repositories/index.js";
 import { RepoManager } from "../../../shared/infrastructure/index.js";
@@ -33,7 +34,7 @@ export class UserChurchHelper {
 
     // Find people with exact email match in non-archived churches,
     // excluding churches where a userChurch already exists.
-    const result = await sql<{ personId: string; churchId: string }>`
+    const directory = () => sql<{ personId: string; churchId: string }>`
       SELECT p.id as personId, p.churchId
       FROM people p
       INNER JOIN churches c ON c.id = p.churchId AND c.archivedDate IS NULL
@@ -41,7 +42,27 @@ export class UserChurchHelper {
       WHERE LOWER(p.email) = LOWER(${email}) AND p.removed = 0 AND uc.id IS NULL
       GROUP BY p.churchId, p.id
     `.execute(getDb());
-    const matches = result.rows;
+    const store = demoStore();
+    const matches = (await (store ? store.run("", directory) : directory())).rows;
+    if (store) {
+      // New user discovery is global. Never join the shared directory inside a church file,
+      // or use a stale MySQL person for an assigned church.
+      const { rows } = await sql<{ churchId: string; eligible: number }>`
+        SELECT s.churchId, (c.id IS NOT NULL AND c.archivedDate IS NULL AND uc.id IS NULL) AS eligible
+        FROM demoChurchStorage s
+        LEFT JOIN churches c ON c.id = s.churchId
+        LEFT JOIN userChurches uc ON uc.churchId = s.churchId AND uc.userId = ${userId}
+        WHERE s.engine = 'sqlite'`.execute(getDb());
+      const assigned = new Set(rows.map((row) => row.churchId));
+      for (let i = matches.length - 1; i >= 0; i--) if (assigned.has(matches[i].churchId)) matches.splice(i, 1);
+      for (const { churchId, eligible } of rows) {
+        if (!eligible) continue;
+        const local = await store.run(churchId, () => sql<{ personId: string; churchId: string }>`
+          SELECT id AS personId, churchId FROM people
+          WHERE churchId = ${churchId} AND LOWER(email) = LOWER(${email}) AND removed = 0 LIMIT 2`.execute(getDb()));
+        matches.push(...local.rows);
+      }
+    }
 
     // Link only when the email identifies exactly one person in the church. When several people
     // share it, don't guess - the caller (e.g. B1Admin adding a person to a role) links the right one.

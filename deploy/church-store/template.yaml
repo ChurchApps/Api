@@ -126,7 +126,7 @@ Resources:
           echo '${Sha256}  app.tgz' | sha256sum --check -
           tar -xzf app.tgz
           chmod 0755 node
-          chmod 0644 store.cjs
+          chmod 0644 store.cjs lifecycle.cjs control.cjs layout.json
           cat > /etc/systemd/system/church-store.service <<'UNIT'
           [Unit]
           After=network.target
@@ -136,6 +136,8 @@ Resources:
           User=church-store
           Group=church-store
           WorkingDirectory=/var/lib/church-store
+          Environment=STORE_LAYOUT=/opt/church-store/layout.json
+          Environment=STORE_CONTROL=/var/lib/church-store/restore.sock
           ExecStart=/opt/church-store/node /opt/church-store/store.cjs
           Restart=on-failure
           UMask=0077

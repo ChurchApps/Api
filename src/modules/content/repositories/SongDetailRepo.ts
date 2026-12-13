@@ -1,8 +1,10 @@
 import { injectable } from "inversify";
 import { sql } from "kysely";
 import { UniqueIdHelper } from "@churchapps/apihelper";
+import { isSqlite } from "../db/context.js";
 import { getDb } from "../db/index.js";
 import { SongDetail } from "../models/index.js";
+import { loadSongDetailsByIds } from "./SongDetailLookup.js";
 
 @injectable()
 export class SongDetailRepo {
@@ -93,6 +95,28 @@ export class SongDetailRepo {
   }
 
   public async loadForChurch(churchId: string, limit?: number, offset?: number, search?: string, category?: string) {
+    if (isSqlite()) {
+      const songQuery = getDb().selectFrom("songs")
+        .select(["id as songId", "songDetailId", "churchId", "categoryName"])
+        .where("churchId", "=", churchId);
+      const songs = category ? await songQuery.where("categoryName", "=", category).execute() : await songQuery.execute();
+      const detailIds = [...new Set(songs.map((song) => song.songDetailId).filter((id): id is string => Boolean(id)))];
+      const details = await loadSongDetailsByIds(detailIds, search);
+      const songsByDetailId = new Map<string, typeof songs>();
+      for (const song of songs) {
+        const rows = songsByDetailId.get(song.songDetailId) || [];
+        rows.push(song);
+        songsByDetailId.set(song.songDetailId, rows);
+      }
+      const rows = details.flatMap((detail) => (songsByDetailId.get(detail.id) || []).map((song) => ({
+        ...detail,
+        songId: song.songId,
+        churchId: song.churchId,
+        categoryName: song.categoryName
+      }))).sort((a, b) => (a.title || "").localeCompare(b.title || "", undefined, { sensitivity: "base" }) || (a.artist || "").localeCompare(b.artist || "", undefined, { sensitivity: "base" }));
+      const start = offset ?? 0;
+      return limit === undefined ? rows.slice(start) : rows.slice(start, start + limit);
+    }
     let query = getDb().selectFrom("songs as s")
       .innerJoin("songDetails as sd", "sd.id", "s.songDetailId")
       .selectAll("sd")
@@ -122,6 +146,17 @@ export class SongDetailRepo {
   }
 
   public async loadCountForChurch(churchId: string, search?: string, category?: string) {
+    if (isSqlite()) {
+      const songQuery = getDb().selectFrom("songs")
+        .select(["songDetailId"])
+        .where("churchId", "=", churchId);
+      const songs = category ? await songQuery.where("categoryName", "=", category).execute() : await songQuery.execute();
+      const detailIds = [...new Set(songs.map((song) => song.songDetailId).filter((id): id is string => Boolean(id)))];
+      const details = await loadSongDetailsByIds(detailIds, search);
+      const songCounts = new Map<string, number>();
+      for (const song of songs) songCounts.set(song.songDetailId, (songCounts.get(song.songDetailId) || 0) + 1);
+      return details.reduce((count, detail) => count + (songCounts.get(detail.id) || 0), 0);
+    }
     let query = getDb().selectFrom("songs as s")
       .innerJoin("songDetails as sd", "sd.id", "s.songDetailId")
       .select((eb) => eb.fn.count("sd.id").as("count"))

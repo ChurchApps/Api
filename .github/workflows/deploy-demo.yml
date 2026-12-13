@@ -70,6 +70,10 @@ jobs:
         if: ${{ !inputs.rollback_release }}
         run: yarn build-layer
 
+      - name: Ensure demo routing tables exist
+        if: ${{ !inputs.plan && !inputs.rollback_release && github.ref == 'refs/heads/main' }}
+        run: node deploy/church-store/registry.mjs
+
       # plan: create the CloudFormation change set, print it, check it, compare the live functions, delete it.
       # deploy: same, then upload the zips, execute it, wait, and check the live functions (see deploy/deploy.mjs).
       # rollback_release: redeploy an earlier recorded release's template and zips through the same checks.

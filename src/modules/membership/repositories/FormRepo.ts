@@ -4,6 +4,8 @@ import { getDb } from "../db/index.js";
 import { UniqueIdHelper } from "@churchapps/apihelper";
 import { Form } from "../models/index.js";
 import { DateHelper } from "../helpers/index.js";
+import { createDemoResource, withDemoOwner } from "../../../shared/infrastructure/demo/PublicRouting.js";
+import { demoStore } from "../../../shared/infrastructure/demo/ChurchStore.js";
 
 @injectable()
 export class FormRepo {
@@ -15,7 +17,7 @@ export class FormRepo {
     form.id = UniqueIdHelper.shortId();
     const accessStartTime = form.accessStartTime ? DateHelper.toMysqlDate(form.accessStartTime) : null;
     const accessEndTime = form.accessEndTime ? DateHelper.toMysqlDate(form.accessEndTime) : null;
-    await getDb().insertInto("forms").values({
+    await createDemoResource("form", form.id, form.churchId, () => getDb().insertInto("forms").values({
       id: form.id,
       churchId: form.churchId,
       name: form.name,
@@ -35,7 +37,7 @@ export class FormRepo {
       modifiedTime: sql<Date>`NOW()`,
       archived: false,
       removed: false
-    }).execute();
+    }).execute());
     return form;
   }
 
@@ -68,6 +70,18 @@ export class FormRepo {
 
   public async load(churchId: string, id: string) {
     return (await getDb().selectFrom("forms").selectAll().where("id", "=", id).where("churchId", "=", churchId).where("removed", "=", false).executeTakeFirst()) ?? null;
+  }
+
+  public async loadStandalone(churchId: string, id: string) {
+    if (!demoStore()) return this.load(churchId, id);
+    return withDemoOwner("form", id, async (owner) => {
+      if (owner) return owner === churchId ? this.load(owner, id) : null;
+      const form = await getDb().selectFrom("forms").selectAll()
+        .where("id", "=", id)
+        .where("removed", "=", false)
+        .executeTakeFirst();
+      return form?.churchId === churchId ? form : null;
+    });
   }
 
   public async loadAll(churchId: string) {
@@ -119,6 +133,7 @@ export class FormRepo {
   }
 
   public async loadMemberForms(churchId: string, personId: string) {
+    if (await demoStore()?.assigned(churchId)) return this.loadMemberFormsFromSeparateStores(churchId, false, personId);
     return getDb().selectFrom("forms as f")
       .leftJoin("memberPermissions as mp", "mp.contentId", "f.id")
       .selectAll("f")
@@ -131,6 +146,7 @@ export class FormRepo {
   }
 
   public async loadMemberArchivedForms(churchId: string, personId: string) {
+    if (await demoStore()?.assigned(churchId)) return this.loadMemberFormsFromSeparateStores(churchId, true, personId);
     return getDb().selectFrom("forms as f")
       .leftJoin("memberPermissions as mp", "mp.contentId", "f.id")
       .selectAll("f")
@@ -142,6 +158,16 @@ export class FormRepo {
   }
 
   public async loadWithMemberPermissions(churchId: string, formId: string, personId: string) {
+    if (await demoStore()?.assigned(churchId)) {
+      const form = await this.load(churchId, formId);
+      if (!form || form.archived) return null;
+      const permission = await getDb().selectFrom("memberPermissions").select("action")
+        .where("churchId", "=", churchId)
+        .where("contentId", "=", formId)
+        .where("memberId", "=", personId)
+        .executeTakeFirst();
+      return permission ? { ...form, action: permission.action } : null;
+    }
     return (await getDb().selectFrom("forms as f")
       .leftJoin("memberPermissions as mp", "mp.contentId", "f.id")
       .selectAll("f")
@@ -154,15 +180,40 @@ export class FormRepo {
       .executeTakeFirst()) ?? null;
   }
 
+  private async loadMemberFormsFromSeparateStores(churchId: string, archived: boolean, personId: string) {
+    const permissions = await getDb().selectFrom("memberPermissions").select(["contentId", "action"])
+      .where("churchId", "=", churchId)
+      .where("memberId", "=", personId)
+      .execute();
+    const actions = new Map<string, string[]>();
+    for (const permission of permissions) {
+      if (!permission.contentId) continue;
+      const id = permission.contentId.toLowerCase();
+      if (!actions.has(id)) actions.set(id, []);
+      actions.get(id).push(permission.action);
+    }
+    if (!actions.size) return [];
+    const forms = await getDb().selectFrom("forms").selectAll()
+      .where("churchId", "=", churchId)
+      .where("removed", "=", false)
+      .where("archived", "=", archived)
+      .where("id", "in", [...actions.keys()])
+      .execute();
+    return forms.flatMap((form) => (actions.get(form.id.toLowerCase()) ?? []).map((action) => archived ? form : { ...form, action }));
+  }
+
   public async access(id: string) {
-    return (await getDb().selectFrom("forms")
-      .select([
-        "id", "name", "restricted", "churchId", "autoCreatePerson", "groupId", "followUpSubject", "followUpBody", "accessStartTime", "accessEndTime"
-      ])
-      .where("id", "=", id)
-      .where("removed", "=", sql<boolean>`${0}`)
-      .where("archived", "=", sql<boolean>`${0}`)
-      .executeTakeFirst()) ?? null;
+    return withDemoOwner("form", id, async (owner) => {
+      let query = getDb().selectFrom("forms")
+        .select([
+          "id", "name", "restricted", "churchId", "autoCreatePerson", "groupId", "followUpSubject", "followUpBody", "accessStartTime", "accessEndTime"
+        ])
+        .where("id", "=", id)
+        .where("removed", "=", sql<boolean>`${0}`)
+        .where("archived", "=", sql<boolean>`${0}`);
+      if (owner) query = query.where("churchId", "=", owner);
+      return (await query.executeTakeFirst()) ?? null;
+    });
   }
 
   public saveAll(models: Form[]) {

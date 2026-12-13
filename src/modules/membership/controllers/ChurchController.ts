@@ -416,6 +416,12 @@ export class ChurchController extends MembershipBaseController {
         if (!userChurch) return this.json({ message: "Church not found" }, 404);
         if (demoStore()?.current()?.sqlite) await UserHelper.replaceDomainAdminPermissions([userChurch]);
         await EveryonePermissionHelper.apply([userChurch], this.repos);
+        if (demoStore()?.current()?.sqlite) {
+          // The single-church lookup omits the reporting container that login
+          // uses to qualify existing grants with the owning API in the JWT.
+          if (!userChurch.apis.some((api) => api.keyName === "ReportingApi")) userChurch.apis.unshift({ keyName: "ReportingApi", permissions: [] });
+          UserHelper.addAllReportingPermissions([userChurch]);
+        }
         const user = await this.repos.user.load(au.id);
 
         const data = await AuthenticatedUser.login([userChurch], user);
