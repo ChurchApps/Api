@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { Kysely, MysqlDialect } from "kysely";
 import { createPool, TypeCastField } from "mysql2";
 import { demoStore, modules, registerDemoPool } from "./demo/ChurchStore.js";
+import { demoWebPool, trackDemoSessions } from "./demo/idleMysql.js";
 import { DemoDialect } from "./demo/DemoDialect.js";
 import { Environment } from "../helpers/Environment.js";
 
@@ -47,6 +48,7 @@ export class KyselyPool {
         user: dbConfig.user,
         password: dbConfig.password,
         connectionLimit: this.getPoolSize(),
+        ...(demoWebPool() ? { gracefulEnd: true } : {}),
         connectTimeout: 60000,
         waitForConnections: true,
         queueLimit: 9999,
@@ -65,6 +67,7 @@ export class KyselyPool {
           return useDefaultTypeCasting();
         }
       });
+      trackDemoSessions(pool);
       const store = demoStore();
       instance = new Kysely<T>({ dialect: store && modules.includes(moduleName) ? new DemoDialect({ pool }, store, moduleName) : new MysqlDialect({ pool }) });
 
