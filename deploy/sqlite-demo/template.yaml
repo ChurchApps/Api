@@ -1,0 +1,210 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Short-lived demo only. API Gateway to Lambda to a private SQLite Attendance worker.
+Parameters:
+  Image:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+  ArchiveUrl:
+    Type: String
+    NoEcho: true
+  Sha256:
+    Type: String
+    AllowedPattern: '[a-f0-9]{64}'
+Resources:
+  Network:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.93.0.0/24
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+  Private:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Network
+      CidrBlock: 10.93.0.0/25
+      MapPublicIpOnLaunch: false
+  Routes:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Network
+  PrivateRoutes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref Private
+      RouteTableId: !Ref Routes
+  Artifacts:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Network
+      ServiceName: !Sub com.amazonaws.${AWS::Region}.s3
+      RouteTableIds: [!Ref Routes]
+  RouterGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Router egress to the worker port only
+      VpcId: !Ref Network
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 8080
+          ToPort: 8080
+          CidrIp: 10.93.0.0/25
+  WorkerGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Only the demo router can reach the worker
+      VpcId: !Ref Network
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 8080
+          ToPort: 8080
+          SourceSecurityGroupId: !Ref RouterGroup
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+  Worker:
+    Type: AWS::EC2::Instance
+    DependsOn: [PrivateRoutes, Artifacts]
+    Properties:
+      ImageId: !Ref Image
+      InstanceType: t3.micro
+      SubnetId: !Ref Private
+      SecurityGroupIds: [!Ref WorkerGroup]
+      MetadataOptions:
+        HttpTokens: required
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            Encrypted: true
+            VolumeType: gp3
+            VolumeSize: 10
+            DeleteOnTermination: true
+      Tags:
+        - Key: Name
+          Value: !Ref AWS::StackName
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -euo pipefail
+          # Backstop for an interrupted CI run. Reboot starts a fresh timer.
+          cat > /etc/systemd/system/lab-stop.timer <<'UNIT'
+          [Timer]
+          OnBootSec=45min
+          Unit=poweroff.target
+          [Install]
+          WantedBy=timers.target
+          UNIT
+          systemctl enable --now lab-stop.timer
+          useradd --system --no-create-home --shell /sbin/nologin churchlab
+          install -d -o churchlab -g churchlab -m 0700 /var/lib/churchlab
+          install -d /opt/churchlab
+          cd /opt/churchlab
+          curl -fsS --retry 5 --retry-all-errors --max-time 90 '${ArchiveUrl}' -o app.tgz
+          echo '${Sha256}  app.tgz' | sha256sum --check -
+          tar -xzf app.tgz
+          chmod 0755 node
+          chmod 0644 worker.cjs
+          cat > /etc/systemd/system/churchlab.service <<'UNIT'
+          [Unit]
+          After=network.target
+          [Service]
+          User=churchlab
+          Group=churchlab
+          WorkingDirectory=/var/lib/churchlab
+          ExecStart=/opt/churchlab/node /opt/churchlab/worker.cjs
+          Restart=on-failure
+          UMask=0077
+          NoNewPrivileges=true
+          ProtectSystem=strict
+          ReadWritePaths=/var/lib/churchlab
+          PrivateTmp=true
+          [Install]
+          WantedBy=multi-user.target
+          UNIT
+          systemctl daemon-reload
+          systemctl enable --now churchlab
+          echo 'ChurchApps demo worker installed' >/dev/console
+  RouterRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
+  Router:
+    Type: AWS::Lambda::Function
+    Properties:
+      Runtime: nodejs24.x
+      Handler: index.handler
+      Timeout: 8
+      MemorySize: 256
+      Role: !GetAtt RouterRole.Arn
+      RuntimeManagementConfig:
+        UpdateRuntimeOn: Auto
+      VpcConfig:
+        SecurityGroupIds: [!Ref RouterGroup]
+        SubnetIds: [!Ref Private]
+      Environment:
+        Variables:
+          WORKER_IP: !GetAtt Worker.PrivateIp
+      Code:
+        ZipFile: |
+          #ROUTER_SOURCE
+  RouterLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${Router}'
+      RetentionInDays: 1
+  Endpoint:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: !Ref AWS::StackName
+      ProtocolType: HTTP
+  Stage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref Endpoint
+      StageName: '$default'
+      AutoDeploy: true
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 5
+        ThrottlingRateLimit: 3
+  Integration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref Endpoint
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt Router.Arn
+      PayloadFormatVersion: '2.0'
+  Read:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref Endpoint
+      RouteKey: 'GET /attendance/services'
+      AuthorizationType: AWS_IAM
+      Target: !Join ['/', [integrations, !Ref Integration]]
+  Write:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref Endpoint
+      RouteKey: 'PUT /attendance/services'
+      AuthorizationType: AWS_IAM
+      Target: !Join ['/', [integrations, !Ref Integration]]
+  Invoke:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref Router
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${Endpoint}/*/*/attendance/services
+Outputs:
+  Url:
+    Value: !Sub '${Endpoint.ApiEndpoint}/attendance/services'
+  Instance:
+    Value: !Ref Worker
