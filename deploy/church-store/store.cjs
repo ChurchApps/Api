@@ -32,6 +32,27 @@ function column(c, church) {
   return result;
 }
 
+function createTables(db, church, layout) {
+  for (const t of layout) {
+    if (!t.columns.some((c) => c.name === "churchId")) throw Error("Missing church column");
+    const name = physical(t.module, t.name);
+    db.exec("CREATE TABLE " + quote(name) + " (" + t.columns.map((c) => column(c, church)).join(",") + ")");
+    for (const [i, idx] of t.indexes.entries()) {
+      db.exec(
+        "CREATE " +
+          (idx.unique ? "UNIQUE " : "") +
+          "INDEX " +
+          quote(name + "_idx" + i) +
+          " ON " +
+          quote(name) +
+          " (" +
+          idx.columns.map(quote).join(",") +
+          ")",
+      );
+    }
+  }
+}
+
 function provision(target, church, layout) {
   if (!Array.isArray(layout) || !layout.length) throw Error("Missing schema");
   const temp = target + "." + randomUUID();
@@ -39,24 +60,7 @@ function provision(target, church, layout) {
   try {
     db.exec("BEGIN; CREATE TABLE manifest (church TEXT PRIMARY KEY, layout TEXT NOT NULL)");
     db.prepare("INSERT INTO manifest VALUES (?, ?)").run(church, JSON.stringify(layout));
-    for (const t of layout) {
-      if (!t.columns.some((c) => c.name === "churchId")) throw Error("Missing church column");
-      const name = physical(t.module, t.name);
-      db.exec("CREATE TABLE " + quote(name) + " (" + t.columns.map((c) => column(c, church)).join(",") + ")");
-      for (const [i, idx] of t.indexes.entries()) {
-        db.exec(
-          "CREATE " +
-            (idx.unique ? "UNIQUE " : "") +
-            "INDEX " +
-            quote(name + "_idx" + i) +
-            " ON " +
-            quote(name) +
-            " (" +
-            idx.columns.map(quote).join(",") +
-            ")",
-        );
-      }
-    }
+    createTables(db, church, layout);
     db.exec("COMMIT");
     if (db.prepare("PRAGMA quick_check").get().quick_check !== "ok") throw Error("Database check failed");
     // An existing file is never replaced, even for a retried registration.
@@ -217,4 +221,4 @@ if (require.main === module) {
   });
   server.listen(Number(process.env.PORT || 8080), process.env.HOST || "0.0.0.0");
 }
-module.exports = { execute };
+module.exports = { execute, createTables };
