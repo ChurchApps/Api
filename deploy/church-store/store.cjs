@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const http = require("node:http");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
+const { setTimeout: delay } = require("node:timers/promises");
 const {
   configuredLayout,
   createTables,
@@ -79,7 +80,7 @@ function open(target, church) {
     if (!legacy && version !== schemaMigrations.length) throw Error("Pending church schema migrations");
     if (legacy && !desired && schemaMigrations.length > 1) throw Error("Legacy file requires a configured layout");
     const tables = new Map(layout.map((t) => [key(t.module, t.name), t]));
-    db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
+    db.exec("PRAGMA synchronous=FULL;");
     db.function("now", () => new Date().toISOString().slice(0, 19).replace("T", " "));
     db.function("curdate", () => new Date().toISOString().slice(0, 10));
     db.function("utc_timestamp", () => new Date().toISOString().slice(0, 19).replace("T", " "));
@@ -202,10 +203,36 @@ function claimWrite(church) {
   });
 }
 
+// The startup backup can already be reading a freshly restored, rollback-journal
+// file. Only retry activation of WAL, never a migration, transaction or user SQL.
+async function prepareFile(target, church) {
+  if (!fs.lstatSync(target, { throwIfNoEntry: false })?.isFile()) throw Error("Missing database");
+  const deadline = performance.now() + 2000;
+  const db = new DatabaseSync(target);
+  try {
+    db.exec("PRAGMA trusted_schema=OFF");
+    if (db.prepare("PRAGMA journal_mode").get().journal_mode !== "wal") {
+      readManifest(db, church);
+      while (true) {
+        try {
+          if (db.prepare("PRAGMA journal_mode=WAL").get().journal_mode !== "wal") throw Error("WAL unavailable");
+          break;
+        } catch (error) {
+          if (error.errcode !== 5 || performance.now() >= deadline) throw error;
+          await delay(25);
+        }
+      }
+    }
+  } finally {
+    db.close();
+  }
+  if (desired) await migrate(target, church, desired, backups);
+}
+
 async function ensureCurrent(target, church) {
-  if (!desired || cached.has(church)) return;
+  if (cached.has(church)) return;
   if (!migrations.has(church)) {
-    const pending = migrate(target, church, desired, backups).catch((err) => {
+    const pending = prepareFile(target, church).catch((err) => {
       if (err.message !== "Missing database")
         console.error("Church schema upgrade failed for %s: %s", church, err.message);
       throw err;

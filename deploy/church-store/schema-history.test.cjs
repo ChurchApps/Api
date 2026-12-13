@@ -165,3 +165,41 @@ test("schema markers fail closed for gaps, edits, future versions and reserved a
   await assert.rejects(migrate(file, church, layout, backups, [...schemaMigrations, releases[2]]), /sequence/);
   assert.throws(() => require("./lifecycle.cjs").validateLayout([{ ...layout[0], name: "schema_migrations" }]));
 });
+
+test("a startup reader delays WAL activation without losing or replaying the first write", async (t) => {
+  const { root, file, open } = fixture(t);
+  const previous = { ...process.env };
+  process.env.STORE_DIR = root;
+  process.env.STORE_LAYOUT = join(root, "layout.json");
+  fs.writeFileSync(process.env.STORE_LAYOUT, JSON.stringify(desired));
+  delete process.env.STORE_S3_BUCKET;
+  t.after(() => {
+    for (const key of ["STORE_DIR", "STORE_LAYOUT", "STORE_S3_BUCKET"]) {
+      if (previous[key] === undefined) delete process.env[key];
+      else process.env[key] = previous[key];
+    }
+  });
+  const { execute } = require("./store.cjs");
+  const reader = new DatabaseSync(file, { readOnly: true });
+  reader.exec("BEGIN");
+  reader.prepare("SELECT * FROM people").all();
+  const release = setTimeout(() => reader.close(), 125);
+  t.after(() => {
+    clearTimeout(release);
+    if (reader.isOpen) reader.close();
+  });
+  const write = () =>
+    execute({
+      op: "query",
+      church,
+      module: "membership",
+      sql: "UPDATE people SET name=name||'!' WHERE id=?",
+      args: ["one"],
+    });
+  await Promise.all([write(), write()]);
+  open((db) => {
+    assert.equal(db.prepare("PRAGMA journal_mode").get().journal_mode, "wal");
+    assert.equal(db.prepare("SELECT name FROM people").get().name, "test!!");
+    assert.equal(verify(db, church).layout[0].columns.at(-1).name, "visible");
+  });
+});
