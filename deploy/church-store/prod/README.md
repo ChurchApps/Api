@@ -35,3 +35,12 @@ inside the production network, configure a production-only backup writer,
 replace the probe identities with production worker and bridge credentials,
 limit callers, enable alarms and test a private production API registration,
 login, rollback and recovery. Keep public admissions disabled until approved.
+
+**compare_live** optionally checks the current production table definitions
+and indexes. The temporary Lambda uses the production network and existing
+execution role. Its published version accepts only the digest-bound request
+for that run, opens one TLS connection at a time, reads information_schema
+in read-only transactions and returns difference labels only. Credentials
+stay out of function code, configuration and logs. The runner deletes the
+temporary function on exit. Check for a leftover church-store-compare
+function if the runner is forcibly terminated.
