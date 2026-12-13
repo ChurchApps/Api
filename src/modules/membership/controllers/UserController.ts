@@ -4,7 +4,7 @@ import express from "express";
 import bcrypt from "bcryptjs";
 import crypto from "crypto";
 import { body, oneOf, validationResult, CustomSanitizer } from "express-validator";
-import { LoginRequest, User, ResetPasswordRequest, LoadCreateUserRequest, RegisterUserRequest, Church, EmailPassword, NewPasswordRequest, LoginUserChurch, Person } from "../models/index.js";
+import { LoginRequest, User, ResetPasswordRequest, LoadCreateUserRequest, RegisterUserRequest, EmailPassword, NewPasswordRequest, LoginUserChurch, Person } from "../models/index.js";
 import { AuthenticatedUser } from "../auth/index.js";
 import { MembershipBaseController } from "./MembershipBaseController.js";
 import { AuthGuidHelper, UserHelper, UserChurchHelper, UniqueIdHelper, Environment, Permissions, AuditLogHelper, LoginRateLimiter, MauticHelper, ChurchHelper, PublicPersonRateLimiter } from "../helpers/index.js";
@@ -138,11 +138,10 @@ export class UserController extends MembershipBaseController {
 
   /** The response every successful sign-in returns, whichever credential proved it. */
   private async completeLogin(user: User, appName: string, ip: string, onSuccess: (() => Promise<void>) | null, auditDetails: object = {}): Promise<unknown> {
-    const userChurches = await this.getUserChurches(user.id);
-
-    const churchesOnly: Church[] = [];
-    userChurches.forEach((uc) => churchesOnly.push(uc.church));
-    await ChurchHelper.appendLogos(churchesOnly);
+    const unavailableChurchIds: string[] = [];
+    const userChurches = await this.getUserChurches(user.id, unavailableChurchIds);
+    const churchesOnly = userChurches.map((uc) => uc.church);
+    if (!demoStore()) await ChurchHelper.appendLogos(churchesOnly);
     userChurches.forEach((uc) => {
       const foundChurch = ArrayHelper.getOne(churchesOnly, "id", uc.church.id);
       uc.church.settings = foundChurch?.settings || [];
@@ -158,7 +157,7 @@ export class UserController extends MembershipBaseController {
     if (selectedChurch) {
       AuditLogHelper.logLogin(this.repos, selectedChurch.church.id, user.id, true, ip, { email: user.email, ...auditDetails });
     }
-    return this.json(result, 200);
+    return this.json(unavailableChurchIds.length ? { ...result, unavailableChurchIds } : result, 200);
   }
 
   @httpPost("/requestLoginCode", body("email").isEmail().customSanitizer(keepTypedEmail).trim().normalizeEmail({ gmail_remove_dots: false }).withMessage("enter a valid email address"))
@@ -246,7 +245,7 @@ export class UserController extends MembershipBaseController {
     return user;
   }
 
-  private async getUserChurches(id: string): Promise<LoginUserChurch[]> {
+  private async getUserChurches(id: string, unavailableChurchIds: string[] = []): Promise<LoginUserChurch[]> {
     // Load user churches via Roles
     const roleUserChurches = await this.repos.rolePermission.loadForUser(id, true); // Set to true so churches[0] is always a real church.  Not sre why it was false before.  If we need to change this make it a param on the login request
 
@@ -278,29 +277,46 @@ export class UserController extends MembershipBaseController {
       groups.forEach((g) => uc.groups.push({ id: g.groupId, tags: g.tags, name: g.name, leader: g.leader }));
     });
 
-    // Directory joins cannot see people in a church file. Resolve only the user's own links.
+    await UserHelper.replaceDomainAdminPermissions(roleUserChurches);
     const store = demoStore();
     if (store) {
-      for (const uc of roleUserChurches) {
+      const directoryChurches: LoginUserChurch[] = [];
+      // Each linked church's person, permissions and logo must come from its assigned backend.
+      await Promise.all(roleUserChurches.map(async (uc) => {
         const churchId = uc.church.id;
-        if (!await store.assigned(churchId)) continue;
-        await store.run(churchId, async () => {
-          const link = await this.repos.userChurch.loadByUserId(id, churchId);
-          if (!link?.personId) return;
-          const person = await this.repos.person.load(churchId, link.personId);
-          if (!person || person.removed) return;
-          uc.person = { id: person.id, membershipStatus: person.membershipStatus };
-          const memberships = await this.repos.groupMember.loadForPeople([person.id]);
-          uc.groups = memberships.map(g => ({ id: g.groupId, tags: g.tags, name: g.name, leader: g.leader }));
-        });
-      }
+        if (!await store.assigned(churchId)) {
+          directoryChurches.push(uc);
+          return;
+        }
+        const link = await this.repos.userChurch.loadByUserId(id, churchId);
+        uc.person = { id: "" };
+        uc.groups = [];
+        try {
+          await store.run(churchId, async () => {
+            if (!store.current()?.sqlite) throw new Error("Church storage assignment changed");
+            const person = link?.personId && await this.repos.person.load(churchId, link.personId);
+            if (person && !person.removed) {
+              uc.person = { id: person.id, membershipStatus: person.membershipStatus };
+              const memberships = await this.repos.groupMember.loadForPeople([person.id]);
+              uc.groups = memberships.map(g => ({ id: g.groupId, tags: g.tags, name: g.name, leader: g.leader }));
+            }
+            await EveryonePermissionHelper.apply([uc], this.repos);
+            await ChurchHelper.appendLogos([uc.church]);
+          });
+        } catch {
+          unavailableChurchIds.push(churchId);
+          console.warn("Skipped unavailable demo church during login", { userId: id, churchId });
+        }
+      }));
+      await EveryonePermissionHelper.apply(directoryChurches, this.repos);
+      await ChurchHelper.appendLogos(directoryChurches.map((uc) => uc.church));
+    } else {
+      await EveryonePermissionHelper.apply(roleUserChurches, this.repos);
     }
 
-    UserHelper.replaceDomainAdminPermissions(roleUserChurches);
-    await EveryonePermissionHelper.apply(roleUserChurches, this.repos);
-    UserHelper.addAllReportingPermissions(roleUserChurches);
-
-    return roleUserChurches;
+    const availableChurches = roleUserChurches.filter((uc) => !unavailableChurchIds.includes(uc.church.id));
+    UserHelper.addAllReportingPermissions(availableChurches);
+    return availableChurches;
   }
 
   @httpPost("/verifyCredentials", ...emailPasswordValidation)
@@ -438,6 +454,7 @@ export class UserController extends MembershipBaseController {
       }
       let user: User = await this.repos.user.loadByEmail(register.email);
       let minted: { raw: string; stored: string } | null = null;
+      let incompleteChurchLinking = false;
 
       if (user) return res.status(400).json({ errors: ["user already exists"] });
       else {
@@ -480,11 +497,14 @@ export class UserController extends MembershipBaseController {
 
         // Create userChurch records for matching people in non-archived churches
         stepStart = Date.now();
-        await UserChurchHelper.createForNewUser(user.id, user.email);
+        const skippedChurches = await UserChurchHelper.createForNewUser(user.id, user.email);
+        incompleteChurchLinking = !!skippedChurches?.size;
         console.log("Register: createForNewUser", Date.now() - stepStart, "ms");
 
-        // Link pre-selected church from People record match (even if person isn't in a group)
-        if (register.churchId) {
+        // SQLite assignments already had an exact, unambiguous lookup above. The selected
+        // church must not trigger a second lookup or link an ambiguous match in that store.
+        const store = demoStore();
+        if (register.churchId && !skippedChurches?.has(register.churchId) && !(store && await store.assigned(register.churchId))) {
           stepStart = Date.now();
           const existingUC = await this.repos.userChurch.loadByUserId(user.id, register.churchId);
           if (!existingUC) {
@@ -513,7 +533,7 @@ export class UserController extends MembershipBaseController {
       const mailConfigured = Environment.isMailConfigured;
       const response: User & { mailConfigured: boolean } = { ...user, mailConfigured };
       if (!mailConfigured && minted) response.authGuid = minted.raw;
-      return this.json(response, 200);
+      return this.json(incompleteChurchLinking ? { ...response, incompleteChurchLinking } : response, 200);
     });
   }
 

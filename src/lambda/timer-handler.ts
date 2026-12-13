@@ -1,5 +1,6 @@
 import { ScheduledEvent, Context } from "aws-lambda";
 
+import { runTenantJob } from "../shared/infrastructure/demo/tenantJobs.js";
 import { Environment } from "../shared/helpers/Environment.js";
 import { JobRunHelper } from "../shared/helpers/JobRunHelper.js";
 
@@ -11,6 +12,11 @@ import type { Repos as DoingRepos } from "../modules/doing/repositories/index.js
 import type { Repos as CommonsRepos } from "../modules/commons/repositories/index.js";
 import type { Repos as ContentRepos } from "../modules/content/repositories/index.js";
 import type { Repos as MembershipRepos } from "../modules/membership/repositories/index.js";
+
+// Only jobs whose discovery query starts with tenant tables belong here.
+// Keep global maintenance, shared directories and cross-church joins single-run.
+const runChurchJob = (name: string, action: () => Promise<unknown>) =>
+  JobRunHelper.run(name, () => runTenantJob(action));
 
 const initEnv = async () => {
   console.debug("[initEnv] Starting environment initialization...");
@@ -38,35 +44,35 @@ export const handle30MinTimer = async (_event: ScheduledEvent, _context: Context
   console.log("[handle30MinTimer] Timestamp:", new Date().toISOString());
   await initEnv();
 
-  await JobRunHelper.run("escalateDelivery", () => NotificationHelper.escalateDelivery());
-  await JobRunHelper.run("individualEmails", () => NotificationHelper.sendEmailNotifications("individual"));
+  await runChurchJob("escalateDelivery", () => NotificationHelper.escalateDelivery());
+  await runChurchJob("individualEmails", () => NotificationHelper.sendEmailNotifications("individual"));
 
-  await JobRunHelper.run("approvalDigests", async () => {
+  await runChurchJob("approvalDigests", async () => {
     const { ApprovalHelper } = await import("../modules/content/helpers/ApprovalHelper.js");
     return ApprovalHelper.sendApprovalDigests();
   });
 
-  await JobRunHelper.run("automationRetries", async () => {
+  await runChurchJob("automationRetries", async () => {
     const { ExecutionHelper } = await import("../modules/doing/helpers/ExecutionHelper.js");
     const doingRepos = await RepoManager.getRepos<DoingRepos>("doing");
     return ExecutionHelper.processDue(doingRepos);
   });
 
   // Resume workflow cards whose wait has ended, so a "1 day" wait means about a day.
-  await JobRunHelper.run("workflowSnoozed", async () => {
+  await runChurchJob("workflowSnoozed", async () => {
     const { WorkflowHelper } = await import("../modules/doing/helpers/WorkflowHelper.js");
     const doingRepos = await RepoManager.getRepos<DoingRepos>("doing");
     return WorkflowHelper.processSnoozed(doingRepos);
   });
 
   // Scheduled rules (birthdays, anniversaries...) run just after each church's local midnight.
-  await JobRunHelper.run("scheduledRules", async () => {
+  await runChurchJob("scheduledRules", async () => {
     const { RuleEngine } = await import("../modules/doing/helpers/RuleEngine.js");
     const doingRepos = await RepoManager.getRepos<DoingRepos>("doing");
     return RuleEngine.runScheduled(doingRepos, { nearChurchMidnight: true });
   });
 
-  await JobRunHelper.run("scanReminders", async () => {
+  await runChurchJob("scanReminders", async () => {
     const { scanReminders } = await import("../modules/messaging/helpers/ReminderBootstrap.js");
     const messagingRepos = await RepoManager.getRepos<MessagingRepos>("messaging");
     return scanReminders(messagingRepos);
@@ -99,40 +105,40 @@ export const handleMidnightTimer = async (_event: ScheduledEvent, _context: Cont
   console.log("[handleMidnightTimer] Timestamp:", new Date().toISOString());
   await initEnv();
 
-  await JobRunHelper.run("remindGroupAttendance", () => AutomationHelper.remindGroupAttendance());
+  await runChurchJob("remindGroupAttendance", () => AutomationHelper.remindGroupAttendance());
 
-  await JobRunHelper.run("advanceRecurringServices", async () => {
+  await runChurchJob("advanceRecurringServices", async () => {
     const contentRepos = await RepoManager.getRepos<ContentRepos>("content");
     const { RecurringStreamHelper } = await import("../modules/content/helpers/RecurringStreamHelper.js");
     return RecurringStreamHelper.advanceStale(contentRepos.streamingService);
   });
 
   // Re-evaluate auto-refresh Lists (saved filters) and run their attached actions.
-  await JobRunHelper.run("refreshAutoLists", async () => {
+  await runChurchJob("refreshAutoLists", async () => {
     const { ListRefreshHelper } = await import("../modules/membership/helpers/ListRefreshHelper.js");
     return ListRefreshHelper.refreshAutoLists();
   });
 
   // Annual grade promotion for churches that opted in via the gradePromotionDate setting.
-  await JobRunHelper.run("gradePromotions", async () => {
+  await runChurchJob("gradePromotions", async () => {
     const { GradePromotionHelper } = await import("../modules/membership/helpers/GradePromotionHelper.js");
     return GradePromotionHelper.checkPromotions();
   });
 
   // Automation execution history retention (>= 32 days required; we keep 90).
-  await JobRunHelper.run("purgeAutomationExecutions", async () => {
+  await runChurchJob("purgeAutomationExecutions", async () => {
     const doingRepos = await RepoManager.getRepos<DoingRepos>("doing");
     return doingRepos.automationExecution.purgeOld();
   });
 
-  await JobRunHelper.run("expandReminders", async () => {
+  await runChurchJob("expandReminders", async () => {
     const { expandReminders } = await import("../modules/messaging/helpers/ReminderBootstrap.js");
     const messagingRepos = await RepoManager.getRepos<MessagingRepos>("messaging");
     return expandReminders(messagingRepos);
   });
 
   // Audit log retention (365 days) — must stay above any future undo window.
-  await JobRunHelper.run("purgeAuditLogs", async () => {
+  await runChurchJob("purgeAuditLogs", async () => {
     const membershipRepos = await RepoManager.getRepos<MembershipRepos>("membership");
     return membershipRepos.auditLog.deleteOld(365);
   });
@@ -148,12 +154,12 @@ export const handleMidnightTimer = async (_event: ScheduledEvent, _context: Cont
     return membershipRepos.loginAttempt.deleteOld(1);
   });
 
-  await JobRunHelper.run("dunningEmails", async () => {
+  await runChurchJob("dunningEmails", async () => {
     const { DunningHelper } = await import("../modules/giving/helpers/DunningHelper.js");
     return DunningHelper.run();
   });
 
-  await JobRunHelper.run("dailyEmails", () => NotificationHelper.sendEmailNotifications("daily"));
+  await runChurchJob("dailyEmails", () => NotificationHelper.sendEmailNotifications("daily"));
   await JobRunHelper.run("commonsNightly", async () => {
     const { MaintenanceHelper } = await import("../modules/commons/helpers/MaintenanceHelper.js");
     const commonsRepos = await RepoManager.getRepos<CommonsRepos>("commons");
@@ -178,7 +184,7 @@ export const handleWebhookTimer = async (_event: ScheduledEvent, _context: Conte
     return WebhookDeliveryWorker.process(repos);
   });
   // Scheduled push notifications go out on this one-minute clock (ChurchAppsSupport#1411).
-  await JobRunHelper.run("scheduledNotifications", async () => {
+  await runChurchJob("scheduledNotifications", async () => {
     const { ScheduledNotificationHelper } = await import("../modules/messaging/helpers/ScheduledNotificationHelper.js");
     const messagingRepos = await RepoManager.getRepos<MessagingRepos>("messaging");
     return ScheduledNotificationHelper.dispatchDue(messagingRepos);
@@ -192,7 +198,7 @@ export const handleScheduledTasks = async (_event: ScheduledEvent, _context: Con
   const doingRepos = await RepoManager.getRepos<DoingRepos>("doing");
 
   // Workflow card overdue reminders (the un-snooze sweep runs on the 30-minute timer).
-  await JobRunHelper.run("workflowOverdue", async () => {
+  await runChurchJob("workflowOverdue", async () => {
     const { WorkflowHelper } = await import("../modules/doing/helpers/WorkflowHelper.js");
     return WorkflowHelper.processOverdue(doingRepos);
   });

@@ -345,15 +345,16 @@ export class ChurchController extends MembershipBaseController {
       if (errors.length > 0) return this.json({ errors }, 401);
       else {
         // create the church
-        const savedChurch = await this.repos.church.save(church);
+        const store = demoStore();
+        const initializeRoles = (id: string) => new RoleHelper(id, au.id).init();
+        const savedChurch = store ? await this.repos.church.save(church, initializeRoles) : await this.repos.church.save(church);
         church = savedChurch;
         // The SES vetting gate protects ChurchApps' sender reputation; a self-hosted SMTP server has no approver.
         if (process.env.SELF_HOSTED || process.env.RAILWAY_ENVIRONMENT) await this.repos.church.setEmailApproved(savedChurch.id, true);
 
         await withDemoChurch(savedChurch.id, async () => {
-          // Configure church
-          const instance = new RoleHelper(savedChurch.id, au.id);
-          await instance.init(); // Setup roles and permissions
+          // Demo commits the owner roles with the directory entry and assignment.
+          if (!store) await initializeRoles(savedChurch.id);
 
           // Start giving on the country's currency instead of usd (#1483); a failed seed must not fail registration
           const currency = CurrencyDefaults.currencyForCountry(church.country);
