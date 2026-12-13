@@ -35,14 +35,48 @@ function compare(module, expected, columns, indexes) {
         a.engine !== "InnoDB" ||
         a.generatedValue
       )
-        errors.push(label + "." + c.name + " definition");
+        errors.push(
+          [
+            label + "." + c.name,
+            "definition",
+            a.kind !== c.kind ? c.kind + " to " + a.kind : "",
+            !!a.pk !== !!c.pk ? "primary" : "",
+            !!a.required !== !!c.required ? (a.required ? "required" : "nullable") : "",
+            (a.def ?? null) !== (c.def ?? null) ? "default" : "",
+            a.engine !== "InnoDB" ? "engine" : "",
+            a.generatedValue ? "generated" : "",
+          ]
+            .filter(Boolean)
+            .join(" "),
+        );
     }
     const actualIndexes = indexes
       .filter((r) => r.tbl === table.name && r.cols)
       .map((r) => ({ unique: !!r.isUnique, columns: r.cols.split(",") }));
-    if (signature(table.indexes) !== signature(actualIndexes)) errors.push(label + " indexes");
+    if (signature(table.indexes) !== signature(actualIndexes))
+      errors.push(
+        label +
+          " indexes " +
+          table.indexes.length +
+          " to " +
+          actualIndexes.length +
+          (signature(table.indexes.filter((i) => i.unique)) === signature(actualIndexes.filter((i) => i.unique))
+            ? " nonunique"
+            : " unique"),
+      );
   }
-  if (tables.size) errors.push(module + " extra tables " + tables.size);
+  for (const [name, cols] of tables)
+    errors.push(
+      module +
+        "." +
+        name +
+        " extra " +
+        cols.size +
+        " columns " +
+        [...cols.values()].filter((c) => c.pk).length +
+        " PK " +
+        ([...cols.values()][0].engine || "view"),
+    );
   return errors;
 }
 
@@ -67,16 +101,31 @@ async function inspect(module, url, layout) {
         ON t.table_schema=c.table_schema AND t.table_name=c.table_name
       WHERE c.table_schema=database() AND EXISTS
         (SELECT 1 FROM information_schema.columns k WHERE k.table_schema=c.table_schema
-          AND k.table_name=c.table_name AND k.column_name='churchId')`);
+          AND k.table_name=c.table_name AND k.column_name='churchId') ORDER BY c.table_name,c.ordinal_position`);
     const [indexes] = await db.query(`SELECT table_name AS tbl,1-non_unique AS isUnique,
       GROUP_CONCAT(column_name ORDER BY seq_in_index) AS cols FROM information_schema.statistics
       WHERE table_schema=database() AND index_name!='PRIMARY' GROUP BY table_name,index_name,non_unique`);
-    return compare(
-      module,
-      layout.filter((t) => t.module === module),
-      columns,
-      indexes,
-    );
+    const definitions = [...new Set(columns.map((c) => c.tbl))]
+      .filter((t) => !sharedTable(module, t, true))
+      .map((name) => ({
+        module,
+        name,
+        columns: columns
+          .filter((c) => c.tbl === name)
+          .map(({ tbl, name, kind, pk, required, def }) => ({ tbl, name, kind, pk, required, def })),
+        indexes: indexes
+          .filter((i) => i.tbl === name && i.cols)
+          .map((i) => ({ unique: Boolean(i.isUnique), columns: i.cols.split(",") })),
+      }));
+    return {
+      definitions,
+      differences: compare(
+        module,
+        layout.filter((t) => t.module === module),
+        columns,
+        indexes,
+      ),
+    };
   } finally {
     await db.end();
   }
@@ -89,12 +138,15 @@ exports.handler = async (event) => {
     assert(typeof event === "string" && Date.now() < Number(process.env.EXPIRES));
     assert(createHash("sha256").update(event).digest("hex") === process.env.CHALLENGE);
     const { urls, layout } = JSON.parse(event);
-    const differences = [];
+    const differences = [],
+      definitions = [];
     for (const name of names) {
       phase = name;
-      differences.push(...(await inspect(name, urls[name], layout)));
+      const result = await inspect(name, urls[name], layout);
+      differences.push(...result.differences);
+      definitions.push(...result.definitions);
     }
-    return { checked: layout.length, differences };
+    return { checked: layout.length, differences, definitions };
   } catch (err) {
     const codes = [
       "ETIMEDOUT",
