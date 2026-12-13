@@ -17,7 +17,7 @@ export class ExpoPushHelper {
 
     for (const pushToken of tokens) {
       if (!Expo.isExpoPushToken(pushToken)) {
-        console.error(`Push token ${pushToken} is not a valid Expo push token`);
+        console.error("Skipping invalid Expo push token");
         continue;
       }
 
@@ -40,14 +40,14 @@ export class ExpoPushHelper {
         try {
           const ticketChunk = await ExpoPushHelper.expo.sendPushNotificationsAsync(chunk);
           tickets.push(...ticketChunk);
-        } catch (error) {
-          console.error("Error sending push notification chunk:", error);
+        } catch {
+          console.error("Error sending push notification chunk");
         }
       }
 
       return tickets;
-    } catch (error) {
-      console.error("Error in sendBulkMessages:", error);
+    } catch {
+      console.error("Error in sendBulkMessages");
     }
   }
 
@@ -59,7 +59,7 @@ export class ExpoPushHelper {
 
     for (const pushToken of tokens) {
       if (!Expo.isExpoPushToken(pushToken)) {
-        console.error(`Push token ${pushToken} is not a valid Expo push token`);
+        console.error("Skipping invalid Expo push token");
         continue;
       }
 
@@ -84,8 +84,8 @@ export class ExpoPushHelper {
       let ticketChunk: ExpoPushTicket[] = [];
       try {
         ticketChunk = await ExpoPushHelper.expo.sendPushNotificationsAsync(chunk);
-      } catch (error) {
-        console.error("Error sending typed push notification chunk:", error);
+      } catch {
+        console.error("Error sending typed push notification chunk");
       }
       chunk.forEach((m, i) => ticketByToken.set(m.to as string, ticketChunk[i] || ({ status: "error", message: "Chunk send failed" } as ExpoPushTicket)));
     }
