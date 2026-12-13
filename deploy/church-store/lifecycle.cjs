@@ -3,9 +3,12 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 const { Worker, isMainThread, parentPort, workerData } = require("node:worker_threads");
+const { upload, uploaded, receiptPath } = require("./s3-backup.cjs");
 
 const idPattern = /^[a-zA-Z0-9_-]{11}$/;
 const filenamePattern = /^([a-zA-Z0-9_-]{11})\.sqlite$/;
+const offHostRefreshMs = 7 * 24 * 60 * 60 * 1000;
+const backupPattern = /^\d{8}T\d{6}\.\d{3}Z-(periodic|pre-upgrade|pre-restore)-[a-f0-9-]+\.sqlite$/;
 const duplicate = /^(campuses|settings|playlists)$/i;
 const physical = (module, table) => (duplicate.test(table) ? module + "_" + table : table);
 const key = (module, table) => physical(module, table).toLowerCase();
@@ -270,7 +273,9 @@ async function snapshot(target, church, backups, reason) {
 
 function runInBackground(operation, ...args) {
   return new Promise((resolve, reject) => {
-    const worker = new Worker(__filename, { workerData: { operation, args }, execArgv: [], env: {} });
+    const env =
+      operation === "restore" && process.env.STORE_S3_BUCKET ? { STORE_S3_BUCKET: process.env.STORE_S3_BUCKET } : {};
+    const worker = new Worker(__filename, { workerData: { operation, args }, execArgv: [], env });
     worker.once("message", ({ value, error }) => {
       if (error) reject(Error(error));
       else resolve(value);
@@ -293,7 +298,8 @@ async function migrate(target, church, desired, backups) {
     plan = planUpgrade(church, meta.layout, desired);
     if (!plan && meta.version > 0) return false;
     requireDataMigration(db, meta.layout, plan);
-    await snapshot(target, church, backups, "pre-upgrade");
+    const previous = await snapshot(target, church, backups, "pre-upgrade");
+    if (process.env.STORE_S3_BUCKET) await upload(previous, church);
     applyUpgrade(db, church, meta, plan);
     db.exec("COMMIT");
     return true;
@@ -350,17 +356,39 @@ function scheduleBackups(root, backups, interval, keep, { paused = new Set(), in
         try {
           const target = path.join(root, file.name);
           const before = revision(target);
-          if (saved.get(church) === before) continue;
-          await runInBackground("snapshot", target, church, backups, "periodic");
-          if (revision(target) === before) saved.set(church, before);
+          const last = saved.get(church);
+          const offHost = Boolean(process.env.STORE_S3_BUCKET);
+          if (last?.revision !== before || (offHost && Date.now() - last.time >= offHostRefreshMs)) {
+            await runInBackground("snapshot", target, church, backups, "periodic");
+            if (revision(target) === before) saved.set(church, { revision: before, time: Date.now() });
+          } else if (!offHost) {
+            continue;
+          }
+
+          const dir = path.join(backups, church);
+          const snapshots = fs
+            .readdirSync(dir, { withFileTypes: true })
+            .filter((entry) => entry.isFile() && backupPattern.test(entry.name))
+            .map((entry) => entry.name)
+            .sort();
+          if (offHost) {
+            for (const name of snapshots) {
+              const file = path.join(dir, name);
+              try {
+                if (!uploaded(file)) await upload(file, church);
+              } catch (err) {
+                console.error("Church S3 backup failed for %s/%s: %s", church, name, err.message);
+              }
+            }
+          }
           if (keep > 0) {
-            const dir = path.join(backups, church);
-            const expired = fs
-              .readdirSync(dir)
-              .filter((name) => /^\d{8}T\d{6}\.\d{3}Z-periodic-[a-f0-9-]+\.sqlite$/.test(name))
-              .sort()
-              .slice(0, -keep);
-            for (const old of expired) fs.unlinkSync(path.join(dir, old));
+            const expired = snapshots.filter((name) => backupPattern.exec(name)[1] === "periodic").slice(0, -keep);
+            for (const old of expired) {
+              const file = path.join(dir, old);
+              if (offHost && !uploaded(file)) continue;
+              fs.unlinkSync(file);
+              fs.rmSync(receiptPath(file), { force: true });
+            }
           }
         } catch (err) {
           console.error("Church backup failed for %s: %s", church, err.message);
@@ -414,6 +442,7 @@ async function restoreLocked(root, backups, desired, church, source) {
     syncPath(temp);
     if (original) {
       previous = await snapshot(target, church, backups, "pre-restore");
+      if (process.env.STORE_S3_BUCKET) await upload(previous, church);
       const live = new DatabaseSync(target);
       try {
         if (live.prepare("PRAGMA journal_mode=DELETE").get().journal_mode !== "delete")

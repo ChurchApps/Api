@@ -164,3 +164,22 @@ the deployment nor the snapshot exercise updates an already running worker.
 The new worker features require a separate worker rollout. An operator can
 reindex a specific assigned church on the demo runner with
 `node deploy/church-store/registry.mjs --backfill CHURCH_ID`.
+
+## Roll out the demo worker
+
+Run **Roll out demo worker and confirm S3 backups** from main. It provisions a
+dedicated versioned, encrypted S3 bucket with 30-day expiration and attaches a
+conditional PutObject-only profile to the demo worker. The installer prepares
+an encrypted clone of the OS disk. It stops demo SQLite briefly, snapshots
+the retained data volume and swaps only the OS disk. If the new worker fails
+its boot checks the cleanup step reinstalls the original boot disk. Keep the
+old disk and data snapshot until recovery has been verified. Record their IDs
+and review retention after each rollout. A failed API smoke test after a
+successful boot needs operator review. Do not restore an older data disk over
+newer writes.
+
+The worker uploads verified standalone snapshots at startup and after changes
+on hourly scans, and refreshes idle copies at least weekly when healthy.
+A failed upload keeps the local copy for retry. Monitor for missing off-host
+copies and disk pressure. Back up the directory, shared routes, and uploads
+separately. The worker cannot list, read or delete objects in S3.

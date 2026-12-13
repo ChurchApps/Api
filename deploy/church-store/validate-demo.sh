@@ -27,7 +27,7 @@ cleanup() {
 trap cleanup EXIT
 node --import tsx tools/church-store/demo-layout.ts "$dir/layout.json"
 cp "$(command -v node)" "$dir/node"
-tar -czf "$dir/bundle.tgz" deploy/church-store/{store,lifecycle,control,rehearse}.cjs tools/church-store/load.mjs -C "$dir" node layout.json
+tar -czf "$dir/bundle.tgz" deploy/church-store/{store,lifecycle,s3-backup,control,rehearse}.cjs tools/church-store/load.mjs -C "$dir" node layout.json
 sha=$(sha256sum "$dir/bundle.tgz" |cut -d' ' -f1)
 aws s3 cp "$dir/bundle.tgz" "s3://$bucket/$prefix/bundle.tgz" --only-show-errors
 url=$(aws s3 presign "s3://$bucket/$prefix/bundle.tgz" --endpoint-url "https://s3.$AWS_REGION.amazonaws.com" --expires-in 900)

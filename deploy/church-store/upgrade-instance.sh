@@ -7,7 +7,7 @@ curl -fsS --retry 4 --retry-all-errors --max-time 90 "$url" -o app.tgz
 echo "$sha  app.tgz" | sha256sum --check -
 tar -xzf app.tgz
 chmod 0755 node
-chmod 0644 store.cjs lifecycle.cjs upgrade.cjs layout.json
+chmod 0644 store.cjs lifecycle.cjs s3-backup.cjs upgrade.cjs layout.json
 ./node -e 'require("./upgrade.cjs"); require("./layout.json")'
 signal_status() {
   curl -fsS --retry 4 --max-time 10 -X PUT --data-binary ok "$1"

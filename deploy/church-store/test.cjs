@@ -2,11 +2,14 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { spawn, spawnSync } = require("node:child_process");
+const childProcess = require("node:child_process");
+const { spawn, spawnSync } = childProcess;
+const { createHash } = require("node:crypto");
 const { once } = require("node:events");
 const { setTimeout: wait } = require("node:timers/promises");
 const { DatabaseSync } = require("node:sqlite");
 const { lockStore, migrate, readManifest, restore, scheduleBackups, snapshot } = require("./lifecycle.cjs");
+const { upload, uploaded } = require("./s3-backup.cjs");
 process.env.STORE_DIR = fs.mkdtempSync("/tmp/demo-church-store-");
 delete process.env.STORE_LAYOUT;
 const { createTables, execute } = require("./store.cjs");
@@ -304,6 +307,72 @@ test("periodic backups skip unchanged files and detect WAL-only writes", async (
   assert.equal(list("periodic", b).length, 1);
 });
 
+test("S3 startup backups retry an unchanged snapshot and persist successful upload receipts", async (t) => {
+  const { root, backups, file, list } = lifecycleFixture(t);
+  t.mock.method(console, "error", () => {});
+  const bucket = "church-store-backup-test";
+  const previousBucket = process.env.STORE_S3_BUCKET;
+  process.env.STORE_S3_BUCKET = bucket;
+  t.after(() => {
+    if (previousBucket === undefined) delete process.env.STORE_S3_BUCKET;
+    else process.env.STORE_S3_BUCKET = previousBucket;
+  });
+
+  const historical = await snapshot(file(), a, backups, "pre-upgrade");
+  const calls = new Map();
+  let recoveredKey;
+  t.mock.method(childProcess, "execFile", (command, args, _options, done) => {
+    try {
+      assert.equal(command, "/usr/bin/aws");
+      assert.deepEqual(args.slice(0, 2), ["s3api", "put-object"]);
+      const option = (name) => {
+        const inline = args.find((arg) => arg.startsWith(name + "="));
+        return inline ? inline.slice(name.length + 1) : args[args.indexOf(name) + 1];
+      };
+      const body = option("--body");
+      const key = option("--key");
+      const checksum = createHash("sha256").update(fs.readFileSync(body)).digest("base64");
+      assert.equal(option("--region"), "us-east-2");
+      assert.equal(option("--bucket"), bucket);
+      const expected = "churches/" + path.basename(path.dirname(body)) + "/" + path.basename(body);
+      if (key === expected && body === historical) throw Error("An error occurred (PreconditionFailed)");
+      if (body === historical) {
+        assert.ok(key.startsWith(expected.slice(0, -".sqlite".length) + "-retry-"));
+        assert.match(key, /-retry-[a-f0-9-]+\.sqlite$/);
+        recoveredKey = key;
+      } else {
+        assert.equal(key, expected);
+      }
+      assert.equal(option("--if-none-match"), "*");
+      assert.equal(option("--checksum-algorithm"), "SHA256");
+      assert.equal(option("--checksum-sha256"), checksum);
+      assert.equal(option("--server-side-encryption"), "AES256");
+      calls.set(body, (calls.get(body) || 0) + 1);
+      if (body.includes("-periodic-") && calls.get(body) === 1) throw Error("temporary S3 failure");
+      done(null, JSON.stringify({ ChecksumSHA256: checksum }));
+    } catch (err) {
+      done(err);
+    }
+  });
+
+  const timer = scheduleBackups(root, backups, 30, 3);
+  t.after(() => clearInterval(timer));
+  const verified = (church) => list("periodic", church).filter(uploaded);
+  await until(() => verified(a).length === 1 && verified(b).length === 1 && uploaded(historical));
+  await wait(100);
+  for (const church of [a, b]) {
+    const [copy] = verified(church);
+    assert.equal(list("periodic", church).length, 1);
+    assert.equal(calls.get(copy), 2);
+  }
+  assert.equal(calls.get(historical), 1);
+  assert.deepEqual(await upload(historical, a), {
+    key: recoveredKey,
+    sha256: createHash("sha256").update(fs.readFileSync(historical)).digest("hex"),
+  });
+  assert.equal(calls.get(historical), 1);
+});
+
 function workerScript(root, backups, script, env = {}) {
   const result = spawnSync(
     process.execPath,
@@ -469,4 +538,38 @@ test("the worker only accepts named church backups over its host-local socket", 
     server.kill();
     await exited;
   }
+});
+
+test("only an explicitly provisioned synthetic drill can be frozen, after successful upload", async (t) => {
+  const fsRoot = fs.mkdtempSync("/tmp/drill-test-");
+  // Re-import with the test directory. No live storage or AWS calls.
+  delete require.cache[require.resolve("./store.cjs")];
+  t.after(() => {
+    delete process.env.STORE_S3_BUCKET;
+    fs.rmSync(fsRoot, { recursive: true, force: true });
+  });
+  process.env.STORE_DIR = fsRoot;
+  process.env.STORE_S3_BUCKET = "unit-test";
+  const { execute: call } = require("./store.cjs");
+  const church = "DRL00000001";
+  const peer = "DRL00000002";
+  await call({ church: peer, op: "create", layout });
+  await assert.rejects(call({ church: peer, op: "drillFreeze" }));
+  await assert.rejects(call({ church: a, op: "drillCreate", layout }));
+  await call({ church, op: "drillCreate", layout });
+  const request = { church, module: "membership", op: "query", sql: "select * from campuses", args: [] };
+  const tx = (await call({ church, op: "begin" })).id;
+  await assert.rejects(call({ church, op: "drillFreeze" }));
+  await call({ church, op: "rollback", tx });
+  const upload = t.mock.method(require("./s3-backup.cjs"), "upload", async () => {
+    throw Error("offline");
+  });
+  await assert.rejects(call({ church, op: "drillFreeze" }), /offline/);
+  assert((await call(request)).ok);
+  upload.mock.mockImplementation(async () => ({ key: "ok" }));
+  assert.equal((await call({ church, op: "drillBackup" })).key, "ok");
+  assert((await call(request)).ok);
+  assert.equal((await call({ church, op: "drillFreeze" })).key, "ok");
+  await assert.rejects(call(request), /paused/);
+  assert((await call({ ...request, church: peer })).ok);
 });
