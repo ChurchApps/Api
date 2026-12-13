@@ -8,11 +8,11 @@ import { buildPermStrings } from "../../../shared/auth/buildPermStrings.js";
 import { filterPermissionsByScopes } from "../../../shared/auth/Scopes.js";
 
 export class AuthenticatedUser extends BaseAuthenticatedUser {
-  public static async login(allUserChurches: LoginUserChurch[], user: User) {
+  public static async login(allUserChurches: LoginUserChurch[], user: User, reuseResolvedStatuses = false) {
     const userChurches = [...allUserChurches];
     if (userChurches.length > 1 && userChurches[0].church.id === "") userChurches.splice(0, 1);
 
-    await MembershipStatusHelper.applyBases(userChurches, Repos.getCurrent());
+    await MembershipStatusHelper.applyBases(userChurches, Repos.getCurrent(), reuseResolvedStatuses);
     AuthenticatedUser.setJwt(userChurches, user);
     const result: LoginResponse = {
       user: {

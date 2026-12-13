@@ -17,14 +17,18 @@ export async function withDemoOwner<T>(kind: Kind, id: string, action: (owner?: 
 
   let owner: string;
   if (typeof id === "string" && /^[A-Za-z0-9_-]{1,11}$/.test(id)) {
-    const { rows } = await sql<{ churchId: string }>`
-      select f.churchId from demoPublicOwners f
-      join demoChurchStorage s on s.churchId=f.churchId
-      where f.kind=${kind} and f.resourceId=${id} and s.engine IN ('sqlite','sqlite2')
+    const { rows } = await sql<{ churchId: string; engine: string | null }>`
+      select f.churchId, s.engine from demoPublicOwners f
+      left join demoChurchStorage s on s.churchId=f.churchId
+      where f.kind=${kind} and f.resourceId=${id}
     `.execute(store.directory());
+    if (rows.length && (rows.length !== 1 || !["sqlite", "sqlite2"].includes(rows[0].engine))) throw new Error("Invalid demo resource assignment");
     owner = rows[0]?.churchId;
   }
-  return store.run(owner ?? "", () => action(owner));
+  return store.run(owner ?? "", () => {
+    if (owner && !store.current()?.sqlite) throw new Error("Demo resource assignment changed");
+    return action(owner);
+  });
 }
 
 export async function createDemoResource<T>(kind: Kind, id: string, churchId: string, create: () => Promise<T>): Promise<T> {

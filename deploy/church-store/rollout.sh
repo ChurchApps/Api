@@ -2,6 +2,7 @@
 # Run from the repository root. Prepare an OS disk in parallel with the live
 # worker, swap only the boot disk, and retain the old boot disk for rollback.
 set -Eeuo pipefail
+umask 077
 [[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_REF:-} == refs/heads/main && ${AWS_REGION:-} == us-east-2 ]]
 stack=api-demo-church-store
 dir="$RUNNER_TEMP/worker-release"
@@ -53,7 +54,14 @@ attach_root() {
 bucket=$(aws cloudformation describe-stack-resource --stack-name api-demo --logical-resource-id ServerlessDeploymentBucket --query StackResourceDetail.PhysicalResourceId --output text)
 original=$(instance)
 jq -e --arg stack "$stack" '.RootDeviceName=="/dev/xvda" and (.Tags|any(.Key=="aws:cloudformation:stack-name" and .Value==$stack))' <<<"$original" >/dev/null
+update_bridge() {
+  aws lambda update-function-configuration --function-name "$stack" --environment "file://$dir/$1.json" >/dev/null
+  aws lambda wait function-updated-v2 --function-name "$stack"
+  aws lambda update-function-code --function-name "$stack" --zip-file "fileb://$dir/$1.zip" >/dev/null
+  aws lambda wait function-updated-v2 --function-name "$stack"
+}
 if [[ ${1:-} == cleanup ]]; then
+  trap 'rm -f "$dir"/{previous.json,private.json,client.key,boot}' EXIT
   if [[ -f $dir/switch && ! -f $dir/online ]]; then
     old=$(cat "$dir/old")
     new=$(cat "$dir/new")
@@ -64,6 +72,7 @@ if [[ ${1:-} == cleanup ]]; then
       aws ec2 wait volume-available --volume-ids "$old"
       attach_root "$old"
     fi
+    if [[ -f $dir/router-change ]]; then update_bridge previous; fi
     start_worker
     echo "Previous demo worker online"
   fi
@@ -107,7 +116,7 @@ if [[ $(jq -r '.IamInstanceProfile.Arn // ""' <<<"$original") == "" ]]; then
 else
   [[ $(jq -er .IamInstanceProfile.Arn <<<"$original") == "$profile" ]]
 fi
-if jq -e --arg sha "$GITHUB_SHA" '.release==$sha and .offsite' "$dir/check" >/dev/null; then
+if jq -e --arg sha "$GITHUB_SHA" '.release==$sha and .offsite and .mtls' "$dir/check" >/dev/null; then
   echo 'Demo worker already current'
   exit 0
 fi
@@ -116,7 +125,17 @@ echo "$old" >"$dir/old"
 disk "$old" | jq -e '.Encrypted' >/dev/null
 node --import tsx tools/church-store/demo-layout.ts "$dir/layout.json"
 cp "$(command -v node)" "$dir/node"
-tar czf "$dir/bundle.tgz" -C deploy/church-store store.cjs lifecycle.cjs s3-backup.cjs control.cjs -C "$dir" node layout.json
+# Keep the rollback package and Lambda environment on this private runner only.
+aws lambda get-function-configuration --function-name "$stack" --query Environment > "$dir/previous.json"
+jq -e --arg ip "$(jq -er .PrivateIpAddress <<<"$original")" '.Variables.WORKER_IP==$ip' "$dir/previous.json" >/dev/null
+location=$(aws lambda get-function --function-name "$stack" --query Code.Location --output text)
+curl -fs --proto '=https' "$location" -o "$dir/previous.zip"
+unzip -tq "$dir/previous.zip" >/dev/null
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 365 \
+  -subj /CN=router.demo.internal -addext extendedKeyUsage=clientAuth -keyout "$dir/client.key" -out "$dir/client.pem"
+cp deploy/church-store/bridge.cjs "$dir/index.js"
+(cd "$dir" && chmod 0644 index.js && zip -q private.zip index.js)
+tar czf "$dir/bundle.tgz" -C deploy/church-store store.cjs lifecycle.cjs s3-backup.cjs control.cjs -C "$dir" node layout.json client.pem
 sha=$(sha256sum "$dir/bundle.tgz" | cut -d' ' -f1)
 aws s3 cp "$dir/bundle.tgz" "s3://$bucket/$prefix/bundle.tgz" --only-show-errors
 url=$(aws s3 presign "s3://$bucket/$prefix/bundle.tgz" --endpoint-url "https://s3.$AWS_REGION.amazonaws.com" --expires-in 1800)
@@ -145,7 +164,7 @@ aws ec2 wait volume-available --volume-ids "$new"
 } >"$dir/boot"
 aws ec2 run-instances --image-id "$(jq -er .ImageId <<<"$original")" --instance-type t3.micro \
   --subnet-id "$(jq -er .SubnetId <<<"$original")" --security-group-ids "$(jq -er '.SecurityGroups[0].GroupId' <<<"$original")" \
-  --no-associate-public-ip-address --metadata-options HttpTokens=required --instance-initiated-shutdown-behavior stop \
+  --no-associate-public-ip-address --metadata-options HttpTokens=required,HttpPutResponseHopLimit=1,InstanceMetadataTags=disabled --instance-initiated-shutdown-behavior stop \
   --block-device-mappings '[{"DeviceName":"/dev/xvda","Ebs":{"Encrypted":true,"VolumeSize":10,"VolumeType":"gp3","DeleteOnTermination":true}}]' \
   --user-data "file://$dir/boot" --tag-specifications "ResourceType=instance,Tags=[{Key=Name,Value=api-demo-os-installer},{Key=Maintenance,Value=$prefix}]" \
   --query 'Instances[0].InstanceId' --output text >"$dir/helper"
@@ -154,8 +173,12 @@ aws ec2 wait instance-running --instance-ids "$helper"
 aws ec2 attach-volume --volume-id "$new" --instance-id "$helper" --device /dev/sdg >/dev/null
 aws ec2 wait instance-stopped --instance-ids "$helper"
 aws s3 cp "s3://$bucket/$prefix/status" "$dir/status" --only-show-errors
-cat "$dir/status"
-grep -qx ready "$dir/status"
+if ! openssl x509 -in "$dir/status" -noout -checkend 2592000 >/dev/null 2>&1; then
+  echo "Demo OS installer did not report readiness" >&2
+  exit 1
+fi
+jq --rawfile client "$dir/client.pem" --rawfile key "$dir/client.key" --rawfile server "$dir/status" \
+  '{Variables:(.Variables + {WORKER_TLS:({client:$client,key:$key,server:$server}|tojson)})}' "$dir/previous.json" > "$dir/private.json"
 aws ec2 detach-volume --volume-id "$new" --instance-id "$helper" >/dev/null
 aws ec2 wait volume-available --volume-ids "$new"
 attached
@@ -165,7 +188,10 @@ stop_worker
 aws ec2 create-snapshot --volume-id "$volume" --description "Demo SQLite files before release $GITHUB_SHA" --query SnapshotId --output text >"$dir/safety"
 detach_root "$old"
 attach_root "$new"
+touch "$dir/router-change"
+update_bridge private
+date -u +%Y-%m-%dT%H:%M:%S >"$dir/restarted"
 start_worker
-jq -e --arg sha "$GITHUB_SHA" '.release==$sha and .offsite' "$dir/check"
+jq -e --arg sha "$GITHUB_SHA" '.release==$sha and .offsite and .mtls' "$dir/check"
 touch "$dir/online"
 echo "Upgraded demo worker. Previous boot disk $old retained for rollback."

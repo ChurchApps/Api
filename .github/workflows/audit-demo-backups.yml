@@ -43,3 +43,5 @@ jobs:
           echo "STORE_S3_BUCKET=$bucket" >> "$GITHUB_ENV"
       - name: Verify the registry and restore active demo backups read-only
         run: node deploy/church-store/audit-backups.mjs
+      - name: Verify live EC2, backup privacy controls and certificate expiry
+        run: bash deploy/church-store/check-privacy.sh

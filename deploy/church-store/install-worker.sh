@@ -1,10 +1,11 @@
 # Run on a disposable maintenance instance with only a CLONE of the OS disk.
 set -euo pipefail
+umask 077
 trap 'shutdown -h now' EXIT
-report() { curl -fsS --max-time 15 --retry 3 -X PUT --data-binary "$1" "$status_url"; }
+report() { curl -fsS --proto "=https" --tlsv1.2 --max-time 15 --retry 3 -X PUT --data-binary "$1" "$status_url"; }
 trap 'report "failed at line $LINENO" || true' ERR
 cd "$(mktemp -d)"
-curl -fsS --retry 4 --retry-all-errors --max-time 120 "$url" -o bundle.tgz
+curl -fsS --proto "=https" --tlsv1.2 --retry 4 --retry-all-errors --max-time 120 "$url" -o bundle.tgz
 echo "$sha  bundle.tgz" | sha256sum --check -
 udevadm settle
 for _ in {1..120}; do
@@ -23,18 +24,29 @@ test -f root/usr/bin/aws
 /usr/bin/aws s3api put-object --generate-cli-skeleton | grep '"IfNoneMatch"'
 dest=root/opt/church-store
 test -f "$dest/store.cjs"
-tar xzf bundle.tgz -C "$dest"
+tar --no-same-owner --no-same-permissions -xzf bundle.tgz -C "$dest"
 chmod 755 "$dest/node"
 chmod 644 "$dest"/*.cjs "$dest/layout.json"
-install -d root/etc/systemd/system/church-store.service.d
+# Only public certificates travel via the installer status object or bundle.
+group=$(awk -F: '$1=="church-store" {print $3}' root/etc/group)
+[[ $group =~ ^[0-9]+$ ]]
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 365 \
+  -subj /CN=worker.demo.internal -addext subjectAltName=DNS:worker.demo.internal \
+  -addext extendedKeyUsage=serverAuth -keyout "$dest/server.key" -out "$dest/server.pem"
+chgrp "$group" "$dest/server.key" "$dest/server.pem" "$dest/client.pem"
+chmod 0640 "$dest/server.key" "$dest/server.pem" "$dest/client.pem"
+cp "$dest/server.pem" public.pem
+install -d -m 0755 root/etc/systemd/system/church-store.service.d
 cat >root/etc/systemd/system/church-store.service.d/worker.conf <<UNIT
 [Service]
+Environment=STORE_TLS_DIR=/opt/church-store
 Environment=STORE_LAYOUT=/opt/church-store/layout.json
 Environment=STORE_CONTROL=/var/lib/church-store/restore.sock
 Environment=STORE_S3_BUCKET=$backups
 Environment=STORE_RELEASE=$release
 Environment=AWS_REGION=us-east-2
 UNIT
+chmod 0644 root/etc/systemd/system/church-store.service.d/worker.conf
 sync
 umount root
-report ready
+report @public.pem

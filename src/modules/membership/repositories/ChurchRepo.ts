@@ -4,7 +4,7 @@ import { sql } from "kysely";
 import { withMembershipTransaction } from "../db/transaction.js";
 import { getDb } from "../db/index.js";
 import { UniqueIdHelper } from "@churchapps/apihelper";
-import { Church, Api, LoginUserChurch } from "../models/index.js";
+import { Church, Api } from "../models/index.js";
 import { loadDemoLinkedPerson } from "./UserChurchRepo.js";
 
 @injectable()
@@ -144,13 +144,16 @@ export class ChurchRepo {
   }
 
   public async loadForUser(userId: string, hydratePeople = true) {
+    const store = demoStore();
     const rows = await getDb()
       .selectFrom("userChurches as uc")
       .innerJoin("churches as c", (join) =>
         join.onRef("c.id", "=", "uc.churchId").on("c.archivedDate", "is", null))
-      .leftJoin("people as p", (join) =>
-        join.onRef("p.id", "=", "uc.personId").onRef("p.churchId", "=", "uc.churchId").on((eb) =>
-          eb.or([eb("p.removed", "=", false), eb("p.removed", "is", null)])))
+      .leftJoin("people as p", (join) => {
+        const people = join.onRef("p.id", "=", "uc.personId").onRef("p.churchId", "=", "uc.churchId").on((eb) =>
+          eb.or([eb("p.removed", "=", false), eb("p.removed", "is", null)]));
+        return store ? people.on(sql<boolean>`NOT EXISTS (SELECT 1 FROM demoChurchStorage s WHERE s.churchId=uc.churchId AND s.engine IN ('sqlite', 'sqlite2'))`) : people;
+      })
       .select([
         "c.id",
         "c.name",
@@ -172,11 +175,10 @@ export class ChurchRepo {
       ])
       .where("uc.userId", "=", userId)
       .execute();
-    const store = demoStore();
-    return Promise.all(rows.map(async (row): Promise<LoginUserChurch> => {
+    return Promise.all(rows.map(async (row) => {
       const apis: Api[] = [];
-      if (await store?.assigned(row.id)) {
-        const person = hydratePeople ? await loadDemoLinkedPerson(row.id, row.linkedPersonId) : null;
+      if (hydratePeople && await store?.assigned(row.id)) {
+        const person = await loadDemoLinkedPerson(row.id, row.linkedPersonId);
         row.personId = person?.id ?? null;
         row.membershipStatus = person?.membershipStatus ?? null;
       }
@@ -200,7 +202,7 @@ export class ChurchRepo {
         },
         apis
       };
-      return addChurch;
+      return hydratePeople ? addChurch : { ...addChurch, directoryPersonId: row.linkedPersonId };
     }));
   }
 

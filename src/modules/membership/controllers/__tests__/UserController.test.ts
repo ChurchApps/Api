@@ -239,7 +239,8 @@ describe("UserController authGuid", () => {
     assert.equal(result.obj.mailConfigured, true);
   });
 
-  it("register fakes success and sends nothing for a too-fast submit", async () => {
+  it("register fakes success for a too-fast submit without sending mail or logging the email", async (t) => {
+    const log = t.mock.method(console, "log", () => {});
     UserHelper.sendWelcomeEmail.mock.resetCalls();
     const { controller, repos } = userController(null);
     const result = await controller.register(req({ body: { email: "new@b.c", firstName: "N", lastName: "U", fillMs: 400 } }), res) as Result;
@@ -247,6 +248,7 @@ describe("UserController authGuid", () => {
     assert.equal(result.obj.mailConfigured, true);
     assert.equal(UserHelper.sendWelcomeEmail.mock.callCount(), 0);
     assert.equal(repos.user.save.mock.callCount(), 0);
+    assert.deepEqual(log.mock.calls.map((call) => call.arguments), [["Register: bot rejected", "fillMs=400"]]);
   });
 
   it("register accepts a human-paced signup even when autofill filled the old honeypot", async () => {
