@@ -5,6 +5,8 @@ import { DynamicDatabase, KyselyPool } from "../infrastructure/KyselyPool.js";
 import { WebhookDispatcher } from "../webhooks/WebhookDispatcher.js";
 import { GdprErasureHelper } from "../../modules/membership/helpers/GdprErasureHelper.js";
 import { MembershipStatusHelper } from "../../modules/membership/helpers/MembershipStatusHelper.js";
+import { CustomFieldPermissionHelper } from "../../modules/membership/helpers/CustomFieldPermissionHelper.js";
+import type { AuthenticatedUser } from "@churchapps/apihelper";
 import type { Repos as MembershipRepos } from "../../modules/membership/repositories/index.js";
 
 // Gateway contract; Db impl is swappable for HTTP if ever separate service.
@@ -51,6 +53,9 @@ export interface MembershipModuleGateway {
   removeGroupMember(churchId: string, groupId: string, personId: string): Promise<void>;
   // field is a built-in people column or "personField_<fieldId>" for one of the church's custom fields.
   setPersonField(churchId: string, personId: string, field: string, value: string): Promise<void>;
+  // Whether au may have an automation write these person fields: 400 for a custom field not in au's church,
+  // 403 without the custom field's own edit permission, null when allowed (built-in fields are not checked here).
+  personFieldWriteBlocked(au: AuthenticatedUser, fields: string[]): Promise<400 | 403 | null>;
   loadPeopleForAutomation(churchId: string): Promise<{ id: string; displayName: string; membershipStatus?: string; gender?: string; maritalStatus?: string }[]>;
   loadList(churchId: string, listId: string): Promise<{ id: string; name: string } | null>;
   loadListMemberPersonIds(churchId: string, listId: string): Promise<string[]>;
@@ -499,6 +504,17 @@ class MembershipModuleGatewayDb implements MembershipModuleGateway {
       .where("churchId", "=", churchId)
       .where("id", "=", personId)
       .execute();
+  }
+
+  public async personFieldWriteBlocked(au: AuthenticatedUser, fields: string[]): Promise<400 | 403 | null> {
+    const prefix = MembershipModuleGatewayDb.CUSTOM_FIELD_PREFIX;
+    const ids = [...new Set((fields || []).filter((f) => typeof f === "string" && f.startsWith(prefix)).map((f) => f.substring(prefix.length)))];
+    if (ids.length === 0) return null;
+    if (ids.some((id) => !id)) return 400;
+    const repos = await this.repos();
+    const found = repos.customField.convertAllToModel(await repos.customField.loadByIds(au.churchId, ids));
+    if (ids.some((id) => !found.some((f) => f.id === id && f.entityType === "person"))) return 400;
+    return found.every((f) => CustomFieldPermissionHelper.canEditField(au, f)) ? null : 403;
   }
 
   private async setCustomPersonField(churchId: string, personId: string, field: string, value: string): Promise<void> {
