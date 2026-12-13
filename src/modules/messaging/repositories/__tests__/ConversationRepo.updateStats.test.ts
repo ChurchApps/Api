@@ -95,6 +95,35 @@ describe("ConversationRepo.updateStats", () => {
     // on each side of it.
     assert.ok(rowsRead < 2000, `rowsRead ${rowsRead}`);
   });
+
+  // Production (2026-12-06..12-13): ~89,600 "Failed to update conversation stats ... Key
+  // 'idx_messages_churchId_conversationId' doesn't exist in table 'messages'". Production's messages table
+  // does not carry that index, and a FORCE INDEX naming a missing index fails the whole statement, so no
+  // conversation's first/last post or count moved. Stats must still update without that index.
+  it("still updates the stats when messages has no idx_messages_churchId_conversationId", async () => {
+    current = db;
+    await sql`UPDATE conversations SET firstPostId=NULL, lastPostId=NULL, postCount=0 WHERE id=${CONV_ID}`.execute(db);
+    const expected = await sql<{ firstPostId: string; lastPostId: string; postCount: number }>`
+      SELECT
+        (SELECT id FROM messages WHERE conversationId=${CONV_ID} ORDER BY timeSent ASC, id ASC LIMIT 1) AS firstPostId,
+        (SELECT id FROM messages WHERE conversationId=${CONV_ID} ORDER BY timeSent DESC, id DESC LIMIT 1) AS lastPostId,
+        (SELECT COUNT(*) FROM messages WHERE conversationId=${CONV_ID}) AS postCount
+    `.execute(db);
+    await sql`ALTER TABLE messages DROP INDEX idx_messages_churchId_conversationId`.execute(db);
+    const errors: unknown[] = [];
+    const errorMock = mock.method(console, "error", (...args: unknown[]) => { errors.push(args); });
+    try {
+      await new ConversationRepo().updateStats(CONV_ID);
+    } finally {
+      errorMock.mock.restore();
+      await sql`CREATE INDEX idx_messages_churchId_conversationId ON messages (churchId, conversationId)`.execute(db);
+    }
+    assert.equal(errors.length, 0, `updateStats logged ${errors.length} error(s)`);
+    const row = (await db.selectFrom("conversations" as never).selectAll().where("id" as never, "=", CONV_ID as never).executeTakeFirst()) as { firstPostId?: string; lastPostId?: string; postCount?: number | string };
+    assert.equal(row.firstPostId, expected.rows[0].firstPostId);
+    assert.equal(row.lastPostId, expected.rows[0].lastPostId);
+    assert.equal(Number(row.postCount), Number(expected.rows[0].postCount));
+  });
 });
 
 async function seedFiller() {
