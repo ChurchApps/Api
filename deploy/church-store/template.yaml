@@ -1,0 +1,199 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Persistent demo-only church SQLite storage. IAM invocation only.
+Parameters:
+  Image:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+  ArchiveUrl:
+    Type: String
+    NoEcho: true
+  Sha256:
+    Type: String
+    AllowedPattern: '[a-f0-9]{64}'
+Resources:
+  Network:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.94.0.0/24
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+  Private:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Network
+      CidrBlock: 10.94.0.0/25
+      MapPublicIpOnLaunch: false
+  Routes:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Network
+  PrivateRoutes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref Private
+      RouteTableId: !Ref Routes
+  Artifacts:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Network
+      ServiceName: !Sub com.amazonaws.${AWS::Region}.s3
+      RouteTableIds: [!Ref Routes]
+  RouterGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Router egress to the worker port only
+      VpcId: !Ref Network
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 8080
+          ToPort: 8080
+          CidrIp: 10.94.0.0/25
+  WorkerGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Only the demo router can reach the worker
+      VpcId: !Ref Network
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 8080
+          ToPort: 8080
+          SourceSecurityGroupId: !Ref RouterGroup
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+  Data:
+    Type: AWS::EC2::Volume
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      AvailabilityZone: !GetAtt Private.AvailabilityZone
+      Encrypted: true
+      VolumeType: gp3
+      Size: 16
+      Tags:
+        - Key: Name
+          Value: api-demo-church-data
+  Worker:
+    Type: AWS::EC2::Instance
+    DependsOn: [PrivateRoutes, Artifacts]
+    Properties:
+      Volumes:
+        - Device: /dev/sdf
+          VolumeId: !Ref Data
+      ImageId: !Ref Image
+      InstanceType: t3.micro
+      SubnetId: !Ref Private
+      SecurityGroupIds: [!Ref WorkerGroup]
+      MetadataOptions:
+        HttpTokens: required
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            Encrypted: true
+            VolumeType: gp3
+            VolumeSize: 10
+            DeleteOnTermination: true
+      Tags:
+        - Key: Name
+          Value: !Ref AWS::StackName
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -euo pipefail
+          serial=$(echo '${Data}' | tr -d '-')
+          disk=""
+          for _ in {1..90}; do
+            disk=$(lsblk -dnpo NAME,SERIAL | awk -v id="$serial" '$2 == id {print $1}')
+            if test -b "$disk"; then break; fi
+            sleep 2
+          done
+          test -b "$disk"
+          # mkfs without -f also refuses a disk with an existing signature.
+          if ! blkid "$disk"; then mkfs.xfs "$disk"; fi
+          uuid=$(blkid -s UUID -o value "$disk")
+          test -n "$uuid"
+          mkdir -p /var/lib/church-store
+          echo "UUID=$uuid /var/lib/church-store xfs defaults 0 2" >> /etc/fstab
+          mount /var/lib/church-store
+          mountpoint -q /var/lib/church-store
+          useradd --system --no-create-home --shell /sbin/nologin church-store
+          install -d -o church-store -g church-store -m 0700 /var/lib/church-store
+          install -d /opt/church-store
+          cd /opt/church-store
+          curl -fsS --retry 5 --retry-all-errors --max-time 90 '${ArchiveUrl}' -o app.tgz
+          echo '${Sha256}  app.tgz' | sha256sum --check -
+          tar -xzf app.tgz
+          chmod 0755 node
+          chmod 0644 store.cjs
+          cat > /etc/systemd/system/church-store.service <<'UNIT'
+          [Unit]
+          After=network.target
+          RequiresMountsFor=/var/lib/church-store
+          ConditionPathIsMountPoint=/var/lib/church-store
+          [Service]
+          User=church-store
+          Group=church-store
+          WorkingDirectory=/var/lib/church-store
+          ExecStart=/opt/church-store/node /opt/church-store/store.cjs
+          Restart=on-failure
+          UMask=0077
+          NoNewPrivileges=true
+          ProtectSystem=strict
+          ReadWritePaths=/var/lib/church-store
+          PrivateTmp=true
+          [Install]
+          WantedBy=multi-user.target
+          UNIT
+          systemctl daemon-reload
+          systemctl enable --now church-store
+          echo 'ChurchApps demo worker installed' >/dev/console
+  RouterRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
+  Router:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: api-demo-church-store
+      Runtime: nodejs24.x
+      Handler: index.handler
+      Timeout: 10
+      MemorySize: 256
+      Role: !GetAtt RouterRole.Arn
+      RuntimeManagementConfig:
+        UpdateRuntimeOn: Auto
+      VpcConfig:
+        SecurityGroupIds: [!Ref RouterGroup]
+        SubnetIds: [!Ref Private]
+      Environment:
+        Variables:
+          WORKER_IP: !GetAtt Worker.PrivateIp
+      Code:
+        ZipFile: |
+          #ROUTER_SOURCE
+  RouterLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${Router}'
+      RetentionInDays: 1
+  Invoke:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref Router
+      Action: lambda:InvokeFunction
+      Principal: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/ChurchAppsRole
+Outputs:
+  Instance:
+    Value: !Ref Worker
+  DataVolume:
+    Value: !Ref Data
