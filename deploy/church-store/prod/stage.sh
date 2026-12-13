@@ -4,6 +4,7 @@ set -euo pipefail
 umask 077
 [[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_REF:-} == refs/heads/main && ${AWS_REGION:-} == us-east-2 ]]
 [[ ${GITHUB_REPOSITORY:-} == ChurchApps/Api && ${GITHUB_SHA:-} =~ ^[a-f0-9]{40}$ ]]
+[[ ${AUDIT_ONLY:-} == true || ${AUDIT_ONLY:-} == false ]]
 [[ $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
 [[ $(aws sts get-caller-identity --query Account --output text) == 428019619026 ]]
 stack=api-prod-church-storage
@@ -41,6 +42,7 @@ mv "$RUNNER_TEMP/synthetic-layout.json" "$dir/layout.json"
 aws cloudformation validate-template --template-body "file://$base/storage.yaml" >/dev/null
 describe(){ aws cloudformation describe-stacks --stack-name "$stack" --query 'Stacks[0]'; }
 if ! describe >"$dir/stack" 2>"$dir/error"; then
+  [[ $AUDIT_ONLY == false ]] || { echo "No staging stack to audit"; exit 1; }
   grep -q 'does not exist' "$dir/error"
   aws cloudformation create-stack --stack-name "$stack" --template-body "file://$base/storage.yaml" \
     --tags Key=Environment,Value=Prod Key=Purpose,Value=ChurchStoreStaging --timeout-in-minutes 12 \
@@ -82,6 +84,7 @@ echo "Verified separate production bucket, encryption, versioning, API role excl
 hosts=$(aws ec2 describe-instances --filters "Name=subnet-id,Values=$subnet" \
   'Name=instance-state-name,Values=pending,running,stopping,stopped' --query 'Reservations[].Instances[]')
 if [[ $(jq length <<<"$hosts") == 0 ]]; then
+  [[ $AUDIT_ONLY == false ]] || { echo "No stopped host to audit"; exit 1; }
   image=$(aws ssm get-parameter --name /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64 --query Parameter.Value --output text)
   [[ $image =~ ^ami-[a-f0-9]+$ ]]
   release=$GITHUB_SHA
@@ -116,8 +119,11 @@ if [[ $(jq length <<<"$hosts") == 0 ]]; then
     --query 'Instances[0].InstanceId' --output text)
   [[ $id =~ ^i-[a-f0-9]+$ ]]
   echo "Waiting for the isolated worker to create a synthetic church, upload its backup and reboot"
+  aws ec2 wait instance-exists --instance-ids "$id"
+  aws ec2 wait instance-running --instance-ids "$id"
   aws ec2 wait instance-stopped --instance-ids "$id"
 else
+  echo "Auditing the existing stopped production staging host"
   # A rerun audits the staged host. Never replace, boot or modify it.
   jq -e 'length==1 and .[0].State.Name=="stopped"' <<<"$hosts" >/dev/null
   id=$(jq -er '.[0].InstanceId' <<<"$hosts")

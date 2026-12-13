@@ -1,6 +1,11 @@
 name: Stage private production SQLite storage
 on:
   workflow_dispatch:
+    inputs:
+      audit_only:
+        description: "Check the stopped host and restore its backup without creating any resources"
+        type: boolean
+        default: true
 permissions:
   contents: read
 concurrency:
@@ -83,4 +88,6 @@ jobs:
           aws-region: us-east-2
 
       - name: Stage a disconnected production worker and independently restore its synthetic backup
+        env:
+          AUDIT_ONLY: ${{ inputs.audit_only }}
         run: bash deploy/church-store/prod/stage.sh
