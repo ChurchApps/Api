@@ -1,0 +1,33 @@
+# Production storage staging
+
+Use **Stage private production SQLite storage** manually from main. It checks
+the production Lambda revision and reads table and index definitions from
+the six production MySQL schemas. No church records or production secrets
+are bundled. The production API, admission settings, directory and IAM
+roles remain unchanged. All production churches continue to use MySQL.
+
+The create-only CloudFormation stack `api-prod-church-storage` contains a
+separate versioned S3 bucket and an isolated VPC. The worker has no inbound
+rules, public IP, instance profile or path to another VPC. A gateway endpoint
+allows access only to the staging prefix in this bucket. The shared application
+role is explicitly denied access. Four signed URLs expire after 30 minutes.
+One downloads the code bundle, and the other three are encrypted conditional
+writes of the synthetic backup, checksum receipt and reboot result.
+
+The workflow launches one tagged instance in this subnet outside CloudFormation.
+A host-local mTLS probe provisions a random synthetic file on an empty disk.
+The worker reboots, verifies the record, removes the probe's client key and
+stops. A separate runner checks the object digest, restores every table and
+checks a new write across another restart. The instance remains stopped
+with a 10 GiB encrypted system disk and a retained 16 GiB encrypted data disk.
+EBS and S3 storage charges continue. Staged objects expire after 30 days.
+Reruns audit the existing stopped host and recheck the original snapshot
+within that window. They never replace it or refresh an expired backup.
+A cancelled job can leave an unverified staging host. Review its StageToken
+and disk attachments before cleanup. Never recycle a populated data disk.
+
+This is a storage rehearsal. The signed URLs cannot support ongoing backups.
+Before accepting customer data, configure a production-only backup writer,
+replace the probe identities with production worker and bridge credentials,
+limit callers, enable alarms and test a private production API registration,
+login, rollback and recovery. Keep public admissions disabled until approved.
