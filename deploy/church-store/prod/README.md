@@ -40,7 +40,7 @@ login, rollback and recovery. Keep public admissions disabled until approved.
 and indexes. The temporary Lambda uses the production network and existing
 execution role. Its published version accepts only the digest-bound request
 for that run, opens one TLS connection at a time, reads information_schema
-in read-only transactions and returns difference labels only. Credentials
+in read-only transactions and returns tenant definitions to the temporary runner directory. Only difference labels and counts are logged. Credentials
 stay out of function code, configuration and logs. The runner deletes the
 temporary function on exit. Check for a leftover church-store-compare
 function if the runner is forcibly terminated.
