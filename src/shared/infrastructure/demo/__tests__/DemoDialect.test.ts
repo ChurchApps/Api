@@ -71,6 +71,8 @@ test("assignments select the backend, including anonymous bound lookups, without
         remote.slice(-3).map((r) => r.op),
         ["begin", "query", "commit"]
       );
+      await sql`select * from services where serviceDate <= CURDATE() + INTERVAL 7 DAY`.execute(db);
+      assert.ok(remote.at(-1).sql.includes("date(CURDATE(), '+7 days')"));
       const before = mysql.length;
       unavailable = true;
       await assert.rejects(db.deleteFrom("services").where("id", "=", "id").execute(), /offline/);

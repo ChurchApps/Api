@@ -94,16 +94,23 @@ jobs:
       - name: Run database migrations
         if: ${{ !inputs.plan && !inputs.rollback_release }}
         run: |
-          aws lambda invoke \
-            --function-name api-demo-migrate \
-            --cli-binary-format raw-in-base64-out \
-            --payload '{"autoBaseline":true}' \
-            --cli-read-timeout 910 \
-            migrate-result.json
-          cat migrate-result.json
+          run_migrations() {
+            aws lambda invoke \
+              --function-name api-demo-migrate \
+              --cli-binary-format raw-in-base64-out \
+              --payload '{"autoBaseline":true}' \
+              --cli-read-timeout 910 \
+              migrate-result.json
+            cat migrate-result.json
+          }
+          run_migrations
+          if jq -e '.needsBaseline.membership' migrate-result.json >/dev/null; then
+            node deploy/church-store/repair-demo-membership.mjs
+            run_migrations
+          fi
           node -e '
             const r = JSON.parse(require("fs").readFileSync("migrate-result.json", "utf8"));
-            if (!r.ok) { console.error("Database migrations failed"); process.exit(1); }
+            if (!r.ok || r.needsBaseline?.membership) { console.error("Database migrations failed or Membership was skipped"); process.exit(1); }
           '
 
       - name: Verify deployment

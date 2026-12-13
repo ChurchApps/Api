@@ -85,7 +85,8 @@ try {
     oldRows.length > 0 && oldRows.every((row) => before.some((s) => s.id === row.id)),
     "Existing church must read MySQL services",
   );
-  console.log("Verified existing MySQL church");
+  assert.ok(Array.isArray(await request("/membership/personfields", originalJwt)));
+  console.log("Verified existing MySQL church and person fields");
   const church = await request("/membership/churches/add", originalJwt, {
     name: prefix,
     address1: "1 Demo Way",
@@ -102,6 +103,10 @@ try {
   console.log("Verified new church assignment");
   const selected = await request("/membership/churches/select", originalJwt, { churchId: created });
   assert.ok(selected.jwt && selected.church.id === created);
+  assert.ok(Array.isArray(await request("/membership/personfields", selected.jwt)));
+  await request("/membership/customizations/active", selected.jwt);
+  await request("/doing/plans/presenter", selected.jwt);
+  console.log("Verified SQLite person fields and dashboard endpoints");
   const post = (path, data) => request(path, selected.jwt, [data]);
   const [service] = await post("/attendance/services", { name: prefix });
   await post("/attendance/servicetimes", { name: "9 AM", serviceId: service.id });
