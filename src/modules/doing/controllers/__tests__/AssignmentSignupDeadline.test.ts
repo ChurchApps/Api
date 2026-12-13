@@ -58,12 +58,48 @@ describe("AssignmentController signup deadline", () => {
 
   it("closes signup the given number of hours before the first service time", async () => {
     mock.timers.enable({ apis: ["Date"], now: new Date("2026-10-25T13:30:00Z") });
-    await assert.rejects(makeController(repos).signup(req({ body: { positionId: "pos1" } }), res), /Signup deadline has passed/);
+    const result = await makeController(repos).signup(req({ body: { positionId: "pos1" } }), res);
+    assert.deepEqual(result, { obj: { errors: ["Signup deadline has passed"] }, status: 400 });
+    assert.equal(repos.assignment.save.mock.callCount(), 0);
   });
 
   it("lets a volunteer remove a signup before the deadline", async () => {
     mock.timers.enable({ apis: ["Date"], now: new Date("2026-10-25T12:00:00Z") });
     assert.deepEqual(await makeController(repos).signupRemove("a1", req({ body: null }), res), {});
     assertCalledWith(repos.assignment.delete, "c1", "a1");
+  });
+});
+
+// Prod 2026-12-12: POST /doing/assignments/signup answered 500 when the volunteer was already signed up (a
+// double tap). Expected refusals are 4xx, with the message in errors[0] where B1App's ApiHelper reads it.
+describe("AssignmentController signup refusals", () => {
+  const position = { id: "pos1", planId: "plan1", allowSelfSignup: true, count: 2 };
+  const makeRepos = (opts: { cnt?: number; existing?: Partial<Assignment>[] } = {}): MockRepos => ({
+    position: { load: mock.fn(async () => position) },
+    plan: { load: mock.fn(async () => ({ id: "plan1", serviceDate: new Date("2026-10-25") })) },
+    time: { loadByPlanId: mock.fn(async () => []) },
+    assignment: {
+      countByPositionId: mock.fn(async () => ({ cnt: opts.cnt ?? 0 })),
+      loadByPlanId: mock.fn(async () => opts.existing ?? []),
+      save: mock.fn(async (a: Assignment) => ({ ...a, id: "a1" }))
+    }
+  });
+
+  it("answers 409 when the volunteer is already signed up for the position", async () => {
+    const repos = makeRepos({ existing: [{ id: "a0", positionId: "pos1", personId: "p1" }] });
+    const result = await makeController(repos).signup(req({ body: { positionId: "pos1" } }), res);
+    assert.deepEqual(result, { obj: { errors: ["Already signed up for this position"] }, status: 409 });
+    assert.equal(repos.assignment.save.mock.callCount(), 0);
+  });
+
+  it("answers 409 when the position is full", async () => {
+    const repos = makeRepos({ cnt: 2 });
+    const result = await makeController(repos).signup(req({ body: { positionId: "pos1" } }), res);
+    assert.deepEqual(result, { obj: { errors: ["Position is full"] }, status: 409 });
+  });
+
+  it("answers 400 without a positionId", async () => {
+    const result = await makeController(makeRepos()).signup(req({ body: {} }), res);
+    assert.deepEqual(result, { obj: { errors: ["positionId is required"] }, status: 400 });
   });
 });
