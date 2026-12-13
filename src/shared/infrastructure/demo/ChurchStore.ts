@@ -147,6 +147,7 @@ export class ChurchStore {
       return value ?? null;
     });
     const statement = q.sql
+      .replace(/\bCURDATE\(\)\s*([+-])\s*INTERVAL\s+(\d+)\s+DAY\b/gi, "date(CURDATE(), '$1$2 days')")
       .replace(/\bNOW\(3\)/gi, "strftime('%Y-%m-%d %H:%M:%f','now')")
       .replace(/\binsert ignore into\b/gi, "insert or ignore into")
       .replace(/\bon duplicate key update\b/gi, "on conflict do update set")
