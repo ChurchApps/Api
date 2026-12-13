@@ -79,6 +79,15 @@ async function run() {
     }
     ContinuationToken = page.NextContinuationToken;
   } while (ContinuationToken);
+  // A manual audit also proves that the next worker can open every active
+  // recovery copy. Never alter the downloaded snapshot or a deployed file.
+  let desired;
+  let upgraded = 0;
+  if (process.env.GITHUB_EVENT_NAME === "workflow_dispatch") {
+    const path = join(temp, "layout.json");
+    execFileSync(process.execPath, ["--import", "tsx", "tools/church-store/demo-layout.ts", path], { stdio: "pipe" });
+    desired = lifecycle.configuredLayout(path);
+  }
   let verified = 0,
     waiting = 0,
     failed = 0;
@@ -101,7 +110,20 @@ async function run() {
     const db = new DatabaseSync(file, { readOnly: true });
     try {
       db.exec("PRAGMA trusted_schema=OFF");
-      lifecycle.verify(db, row.churchId);
+      const original = lifecycle.verify(db, row.churchId);
+      if (desired) {
+        const root = mkdtempSync(join(temp, "restored-"));
+        await lifecycle.restore(root, join(root, "backups"), desired, row.churchId, file);
+        const copy = new DatabaseSync(join(root, row.churchId + ".sqlite"), { readOnly: true });
+        try {
+          const current = lifecycle.verify(copy, row.churchId);
+          assert(!current.legacy && current.version === lifecycle.schemaMigrations.length);
+          assert.equal(lifecycle.planUpgrade(row.churchId, current.layout, desired), null);
+          if (original.legacy || original.version !== current.version) upgraded++;
+        } finally {
+          copy.close();
+        }
+      }
       verified++;
     } finally {
       db.close();
@@ -114,6 +136,13 @@ async function run() {
     waiting,
     failed,
   );
+  if (desired)
+    console.log(
+      "Verified isolated restores at schema version %d for %d churches, %d with older version metadata",
+      lifecycle.schemaMigrations.length,
+      verified,
+      upgraded,
+    );
   assert.equal(failed, 0, "Missing or stale demo church backups");
 }
 try {

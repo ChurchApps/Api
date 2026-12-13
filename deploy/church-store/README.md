@@ -165,6 +165,51 @@ additions transactionally. Removing or changing columns or indexes and changes
 that need data conversion require an explicit migration. Provisioning rejects
 a layout that is inconsistent with the configured target.
 
+### Dormant files and skipped releases
+
+The file carries both the actual schema and the numbered conversion history.
+Inspect a **copy** with SQLite in read-only mode.
+
+```sql
+PRAGMA application_id;
+PRAGMA user_version;
+SELECT version, name, appliedAt FROM schema_migrations ORDER BY version;
+SELECT church, json_array_length(layout) AS tenantTables FROM manifest;
+```
+
+The application ID is 0x42315351 (B1SQ). On marked files, user_version is
+the latest numbered migration in lifecycle.cjs. The history records the UTC
+time each baseline or conversion was recorded. A new file or current MySQL
+import starts at the current baseline. Earlier unmarked files used a local
+counter. Even a large counter on an unmarked file cannot skip a conversion.
+
+On first access after startup or during restore, the worker checks the
+migration sequence and the stored manifest. It runs all missing numbered
+steps in order, then compares the resulting layout with STORE_LAYOUT to
+add safe columns, tables and indexes. An additive change updates the manifest
+without inventing another numbered conversion. Neither the file date nor
+the appliedAt timestamp controls this decision. Future versions, unknown
+objects during verification and inconsistent histories stop the upgrade.
+The application query interface denies access to the history and manifest.
+
+Append a named, consecutive entry to schemaMigrations in lifecycle.cjs for
+a backfill, rename or other change requiring an explicit conversion. Keep
+published entries unchanged. Implement a synchronous up({ db, church, layout })
+using the provided transaction. Return the revised layout after any DDL.
+Include any intermediate columns the step requires, even if the latest layout
+has them. Never run transaction control, network calls or untrusted SQL from
+the file. Test both fresh imports and a jump from each supported old layout.
+The MySQL migration runner does not translate data transformations for SQLite.
+
+The worker snapshots before upgrading, including the S3 upload when its
+backup writer is configured. Data, schema, history and version commit together.
+A failed restore leaves the previous file in place. Upgrade readers, backup
+tools and recovery workers together. Older software may reject the history
+table. To downgrade, recover the pre-upgrade snapshot and reconcile later
+writes before routing traffic. A manual demo backup audit now restores each
+active snapshot to a temporary directory and checks it against the target
+layout without changing the remote file.
+
 One worker owns the directory. The worker snapshots committed data including
 WAL changes at startup and checks for changes hourly. It keeps three periodic
 snapshots per church by default. STORE_BACKUP_INTERVAL_MS and STORE_BACKUP_KEEP

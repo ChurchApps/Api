@@ -7,6 +7,7 @@ import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto"
 import { execFileSync, fork } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { DatabaseSync } from "node:sqlite";
+import lifecycle from "../lifecycle.cjs";
 import { SignatureV4 } from "@smithy/signature-v4";
 import { Sha256 } from "@aws-crypto/sha256-js";
 import { S3Client, GetObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
@@ -141,14 +142,21 @@ async function exercise() {
         save(file, contents);
         const db = new DatabaseSync(join(dir, file), { readOnly: true });
         try {
-          assert.equal(db.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
+          const meta = lifecycle.verify(db, church);
+          assert(
+            !meta.legacy && meta.version === health.schemaVersion && meta.version === lifecycle.schemaMigrations.length,
+          );
           assert.equal(db.prepare("SELECT church FROM manifest").get().church, church);
           const count = db
             .prepare("SELECT COUNT(*) AS n FROM services WHERE churchId=? AND name LIKE ?")
             .get(church, input.name + "%").n;
           if (count === input.number) {
             restored++;
-            console.log("Verified scheduled S3 snapshot", restored, "including checksum and tenant identity");
+            console.log(
+              "Verified scheduled S3 snapshot",
+              restored,
+              "including checksum, migration history and tenant identity",
+            );
             return { path: join(dir, file) };
           }
         } finally {

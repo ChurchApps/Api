@@ -50,6 +50,8 @@ test("one durable file per church, table collisions, no fallback or statement es
   await assert.rejects(() => run("attach database ':memory:' as db"));
   await assert.rejects(() => run("drop table campuses"));
   await assert.rejects(() => run("select * from manifest"));
+  await assert.rejects(() => run("select * from schema_migrations"));
+  await assert.rejects(() => run("delete from schema_migrations"));
   await assert.rejects(() => run("select * from membership_campuses"));
   await assert.rejects(() => run("delete from attendance_campuses", [], a, "membership"));
   assert.equal((await run(read, [], b)).rows.length, 0);
