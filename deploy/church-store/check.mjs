@@ -88,7 +88,10 @@ async function verify(id, module, table) {
 let created;
 try {
   assert.equal((await request("/health")).environment, "demo");
+  const loginStart = performance.now();
   const initial = await login();
+  console.log("Demo login completed in %d ms", Math.round(performance.now() - loginStart));
+  assert(!initial.unavailableChurchIds?.length, "Login skipped an unavailable church");
   const originalJwt = initial.userChurches.find((c) => c.church.id === original)?.jwt;
   assert.ok(originalJwt, "Missing demo login");
   assert.equal(await registry(original), undefined);
@@ -176,6 +179,16 @@ try {
   ]);
   assert.ok(!existing.some((s) => s.id === service.id) && fresh.length === 1 && fresh[0].id === service.id);
   console.log("Verified re-login and separate simultaneous reads");
+  const [jobs] = await (
+    await db("membership")
+  ).execute(
+    "SELECT status,durationMs FROM jobRuns WHERE jobName='scheduledNotifications' AND startedAt >= UTC_TIMESTAMP() - INTERVAL 5 MINUTE ORDER BY startedAt DESC LIMIT 3",
+  );
+  console.log(
+    "Recent scheduled notification runs",
+    jobs.map(({ status, durationMs }) => ({ status, durationMs })),
+  );
+  assert(jobs.length && jobs[0].status === "success", "No recent successful scheduled notification sweep");
 } catch (err) {
   console.error(
     err instanceof Error && (/^Unexpected HTTP/.test(err.message) || err.name === "AssertionError")
