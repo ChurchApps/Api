@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Demo has a private worker with no administrative port or instance role.
 # Only a stopped worker's encrypted data volume may be moved for offline migration.
-set -euo pipefail
+set -Eeuo pipefail
+trap 'echo "Demo maintenance failed at line $LINENO"' ERR
 [[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_REF:-} == refs/heads/main && ${AWS_REGION:-} == us-east-2 ]]
 stack=api-demo-church-store
 dir=$RUNNER_TEMP/church-upgrade
@@ -52,6 +53,53 @@ wait_for_marker() {
   return 1
 }
 
+verify_worker() {
+  aws ec2 wait instance-running --instance-ids "$worker"
+  # EC2 re-reports the attachment during startup, even when already attached while stopped.
+  for _ in {1..30}; do
+    if attached "$worker"; then
+      echo "Original worker is running with the retained demo volume"
+      return 0
+    fi
+    sleep 3
+  done
+  echo "Could not verify demo data volume"
+  return 1
+}
+cleanup_artifacts() {
+  for key in app.tgz ready done; do aws s3api delete-object --bucket "$bucket" --key "$prefix/$key" >/dev/null; done
+  echo "Removed temporary deployment objects"
+}
+if [[ ${1:-} == verify ]]; then
+  [[ $PREVIOUS =~ ^([0-9]+)-[0-9]+$ ]]
+  run=${BASH_REMATCH[1]}
+  prefix="church-maintenance/$PREVIOUS"
+  verify_worker
+  node upgrade-layout.mjs "$dir"
+  subnet=$(instance "$worker" | jq -er .SubnetId)
+  helpers=$(aws ec2 describe-instances --filters "Name=tag:Maintenance,Values=$prefix" \
+    "Name=tag:Name,Values=api-demo-church-upgrade" "Name=subnet-id,Values=$subnet" \
+    'Name=instance-state-name,Values=pending,running,stopping,stopped' --query 'Reservations[].Instances[]')
+  # A repeat cleanup may only release a stopped, root-disk-only helper for this run.
+  jq -e 'length <= 1' <<<"$helpers" >/dev/null
+  if [[ $(jq length <<<"$helpers") == 1 ]]; then
+    helper=$(jq -er '.[0] | select(.State.Name=="stopped" and (.BlockDeviceMappings|length)==1 and
+      .BlockDeviceMappings[0].DeviceName==.RootDeviceName and .BlockDeviceMappings[0].Ebs.DeleteOnTermination==true) | .InstanceId' <<<"$helpers")
+    [[ $helper =~ ^i-[0-9a-f]+$ && $helper != "$worker" ]]
+    aws ec2 terminate-instances --instance-ids "$helper" >/dev/null
+    aws ec2 wait instance-terminated --instance-ids "$helper"
+  fi
+  echo "No temporary worker remains"
+  cleanup_artifacts
+  backup=$(aws ec2 describe-snapshots --owner-ids self --filters "Name=volume-id,Values=$volume" \
+    "Name=description,Values=Demo church files before membership upgrade $run" \
+    'Name=tag:Name,Values=api-demo-before-membership-upgrade' --query 'Snapshots[0].SnapshotId' --output text)
+  [[ $backup =~ ^snap-[0-9a-f]+$ ]]
+  aws ec2 wait snapshot-completed --snapshot-ids "$backup"
+  echo "Verified completed backup for the demo data volume"
+  exit 0
+fi
+
 if [[ ${1:-} == restore ]]; then
   # Separate always() step, including if setup, snapshot or migration failed.
   if [[ -s $dir/helper ]]; then
@@ -72,14 +120,13 @@ if [[ ${1:-} == restore ]]; then
         aws ec2 start-instances --instance-ids "$worker" >/dev/null
       fi
     fi
-    attached "$worker"
+    verify_worker
     aws ec2 terminate-instances --instance-ids "$helper" >/dev/null
   fi
   if [[ -f $dir/staged ]]; then
-    for key in app.tgz ready done; do aws s3api delete-object --bucket "$bucket" --key "$prefix/$key" >/dev/null; done
+    cleanup_artifacts
   fi
   if [[ -f $dir/restart ]]; then
-    aws ec2 wait instance-running --instance-ids "$worker"
     bash provision.sh
     node upgrade-layout.mjs "$dir"
     if [[ -s $dir/snapshot ]]; then
