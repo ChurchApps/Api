@@ -8,6 +8,8 @@ const {
   configuredLayout,
   createTables,
   idPattern,
+  initializeSchema,
+  schemaMigrations,
   key,
   lockStore,
   migrate,
@@ -57,7 +59,7 @@ function provision(target, church, layout) {
     db.exec("BEGIN; CREATE TABLE manifest (church TEXT PRIMARY KEY, layout TEXT NOT NULL)");
     db.prepare("INSERT INTO manifest VALUES (?, ?)").run(church, JSON.stringify(layout));
     createTables(db, church, layout);
-    db.exec("PRAGMA user_version=1");
+    initializeSchema(db);
     verify(db, church);
     db.exec("COMMIT");
     // An existing file is never replaced, even for a retried registration.
@@ -73,7 +75,9 @@ function open(target, church) {
   const db = new DatabaseSync(target, { enableDoubleQuotedStringLiterals: false });
   try {
     db.exec("PRAGMA trusted_schema=OFF");
-    const { layout } = readManifest(db, church);
+    const { layout, version, legacy } = readManifest(db, church);
+    if (!legacy && version !== schemaMigrations.length) throw Error("Pending church schema migrations");
+    if (legacy && !desired && schemaMigrations.length > 1) throw Error("Legacy file requires a configured layout");
     const tables = new Map(layout.map((t) => [key(t.module, t.name), t]));
     db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
     db.function("now", () => new Date().toISOString().slice(0, 19).replace("T", " "));
@@ -264,6 +268,7 @@ async function execute(input) {
     return {
       ok: true,
       version: 1,
+      schemaVersion: schemaMigrations.at(-1).version,
       engine: "sqlite",
       release: process.env.STORE_RELEASE,
       offsite: Boolean(process.env.STORE_S3_BUCKET),

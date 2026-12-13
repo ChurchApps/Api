@@ -114,7 +114,12 @@ test(
 
       const sqlite = new DatabaseSync(file);
       try {
-        assert.equal(sqlite.prepare("PRAGMA user_version").get().user_version, 1);
+        assert.equal(sqlite.prepare("PRAGMA user_version").get().user_version, lifecycle.schemaMigrations.length);
+        assert.equal(lifecycle.verify(sqlite, church).legacy, false);
+        assert.equal(
+          sqlite.prepare("SELECT count(*) AS n FROM schema_migrations").get().n,
+          lifecycle.schemaMigrations.length,
+        );
         const stmt = sqlite.prepare(
           "SELECT flags, enabled, disabled, wide, bytes, offsetTime, note FROM transferValues",
         );
@@ -167,7 +172,10 @@ test(
         const membershipSettings = (t) => t.module === "membership" && t.name === "settings";
         assert.equal(desired.find(membershipSettings).columns[1].name, "added");
         assert.equal(layout.find(membershipSettings).columns.at(-1).name, "added");
-        assert.equal(version, 2);
+        // A layout-only addition changes the manifest, without inventing a new numbered conversion.
+        assert.equal(version, lifecycle.schemaMigrations.length);
+        assert.equal(lifecycle.planUpgrade(church, layout, desired), null);
+        assert.equal(upgraded.prepare("SELECT count(*) AS n FROM schema_migrations").get().n, version);
         upgraded.prepare("UPDATE membership_settings SET added='new value'").run();
       } finally {
         upgraded.close();

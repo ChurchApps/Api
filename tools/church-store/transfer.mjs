@@ -222,7 +222,7 @@ function initializeSqlite(db, church, layout) {
   db.exec(manifestSql);
   db.prepare("INSERT INTO manifest VALUES (?, ?)").run(church, JSON.stringify(layout));
   lifecycle.createTables(db, church, layout);
-  db.exec("PRAGMA user_version=1");
+  lifecycle.initializeSchema(db);
 }
 
 function decimalKey(value) {
