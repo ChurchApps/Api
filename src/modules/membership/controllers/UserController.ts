@@ -1,3 +1,4 @@
+import { demoStore } from "../../../shared/infrastructure/demo/ChurchStore.js";
 import { controller, httpDelete, httpGet, httpPost } from "inversify-express-utils";
 import express from "express";
 import bcrypt from "bcryptjs";
@@ -276,6 +277,24 @@ export class UserController extends MembershipBaseController {
       // PASS groupId TO ID FIELD. OR CREATE NEW groupId FIELD.
       groups.forEach((g) => uc.groups.push({ id: g.groupId, tags: g.tags, name: g.name, leader: g.leader }));
     });
+
+    // Directory joins cannot see people in a church file. Resolve only the user's own links.
+    const store = demoStore();
+    if (store) {
+      for (const uc of roleUserChurches) {
+        const churchId = uc.church.id;
+        if (!await store.assigned(churchId)) continue;
+        await store.run(churchId, async () => {
+          const link = await this.repos.userChurch.loadByUserId(id, churchId);
+          if (!link?.personId) return;
+          const person = await this.repos.person.load(churchId, link.personId);
+          if (!person || person.removed) return;
+          uc.person = { id: person.id, membershipStatus: person.membershipStatus };
+          const memberships = await this.repos.groupMember.loadForPeople([person.id]);
+          uc.groups = memberships.map(g => ({ id: g.groupId, tags: g.tags, name: g.name, leader: g.leader }));
+        });
+      }
+    }
 
     UserHelper.replaceDomainAdminPermissions(roleUserChurches);
     await EveryonePermissionHelper.apply(roleUserChurches, this.repos);

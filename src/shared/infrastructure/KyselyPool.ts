@@ -1,6 +1,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { Kysely, MysqlDialect } from "kysely";
 import { createPool, TypeCastField } from "mysql2";
+import { demoStore, modules, registerDemoPool } from "./demo/ChurchStore.js";
+import { DemoDialect } from "./demo/DemoDialect.js";
 import { Environment } from "../helpers/Environment.js";
 
 /** Schema for queries over tables chosen at runtime (audit snapshots, batch undo): any table, any column. */
@@ -38,35 +40,33 @@ export class KyselyPool {
         throw new Error(`No database config for module: ${moduleName}`);
       }
 
-      instance = new Kysely<T>({
-        dialect: new MysqlDialect({
-          pool: createPool({
-            host: dbConfig.host,
-            port: dbConfig.port || 3306,
-            database: dbConfig.database,
-            user: dbConfig.user,
-            password: dbConfig.password,
-            connectionLimit: this.getPoolSize(),
-            connectTimeout: 60000,
-            waitForConnections: true,
-            queueLimit: 9999,
-            enableKeepAlive: true,
-            keepAliveInitialDelay: 0,
-            charset: "utf8mb4",
-            typeCast: function castField(field: TypeCastField, useDefaultTypeCasting: () => unknown) {
-              if (field.type === "BIT" && field.length === 1) {
-                try {
-                  const bytes = field.buffer();
-                  return bytes[0] === 1;
-                } catch {
-                  return false;
-                }
-              }
-              return useDefaultTypeCasting();
+      const pool = createPool({
+        host: dbConfig.host,
+        port: dbConfig.port || 3306,
+        database: dbConfig.database,
+        user: dbConfig.user,
+        password: dbConfig.password,
+        connectionLimit: this.getPoolSize(),
+        connectTimeout: 60000,
+        waitForConnections: true,
+        queueLimit: 9999,
+        enableKeepAlive: true,
+        keepAliveInitialDelay: 0,
+        charset: "utf8mb4",
+        typeCast: function castField(field: TypeCastField, useDefaultTypeCasting: () => unknown) {
+          if (field.type === "BIT" && field.length === 1) {
+            try {
+              const bytes = field.buffer();
+              return bytes[0] === 1;
+            } catch {
+              return false;
             }
-          })
-        })
+          }
+          return useDefaultTypeCasting();
+        }
       });
+      const store = demoStore();
+      instance = new Kysely<T>({ dialect: store && modules.includes(moduleName) ? new DemoDialect({ pool }, store, moduleName) : new MysqlDialect({ pool }) });
 
       this.instances.set(moduleName, instance as Kysely<unknown>);
     }
@@ -81,3 +81,5 @@ export class KyselyPool {
     this.instances.clear();
   }
 }
+
+registerDemoPool((module) => KyselyPool.getDb(module));
