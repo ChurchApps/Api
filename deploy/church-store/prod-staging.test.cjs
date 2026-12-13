@@ -94,3 +94,28 @@ test("staging defaults to audit and waits for EC2 startup before shutdown", () =
   );
   assert.match(script, /wait instance-exists[\s\S]+wait instance-running[\s\S]+wait instance-stopped/);
 });
+
+test("the temporary metadata reader accepts only its bound input and detects schema drift", () => {
+  const run = `
+    const assert = require("node:assert/strict");
+    const {compare,handler}=require("./deploy/church-store/prod/compare.cjs");
+    const c={name:"id",pk:1,required:1,kind:"char",def:null};
+    const spec=[{name:"people",columns:[c],indexes:[]}];
+    const table=[{...c,tbl:"people",engine:"InnoDB"}];
+    assert.deepEqual(compare("membership",spec,table,[]),[]);
+    for (const field of ["pk","required","kind","def","engine","generatedValue"]) {
+      const value=["pk","required"].includes(field)?0:"changed";
+      assert.equal(compare("membership",spec,[{...table[0],[field]:value}],[]).length,1);
+    }
+    assert.equal(compare("membership",spec,table,[{tbl:"people",cols:"id",isUnique:1}]).length,1);
+    assert.equal(compare("membership",spec,[],[]).length,1);
+    process.env.EXPIRES=String(Date.now()+10000);
+    process.env.CHALLENGE="wrong";
+    handler("{}").then(r=>assert.equal(r.phase,"challenge"));
+  `;
+  execFileSync(process.execPath, ["--import", "tsx", "-e", run], { cwd: join(__dirname, "../..") });
+  const source = readFileSync(join(__dirname, "prod/compare.cjs"), "utf8");
+  assert.match(source, /START TRANSACTION READ ONLY/);
+  assert.doesNotMatch(source, /\b(?:update|delete|insert|alter|drop|truncate)\s+/i);
+  assert.match(source, /verifyIdentity: true/);
+});
