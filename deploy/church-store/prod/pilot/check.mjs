@@ -24,14 +24,12 @@ function call(input) {
   return JSON.parse(readFileSync(dir + "/response"));
 }
 const result = call({ op: "health", church });
-assert(
-  result.ok &&
-    result.mtls &&
-    result.offsite &&
-    result.engine === "sqlite" &&
-    result.schemaVersion >= 1,
-);
+assert(result.ok && result.mtls && result.offsite && result.engine === "sqlite" && result.schemaVersion >= 1);
 assert(call({ op: "health", church: "CHU00000001" }).code === "PILOT_REJECTED");
-console.log(
-  "Signed private bridge reached SQLite with mTLS and offsite backups enabled. Second church rejected.",
-);
+console.log("Signed private bridge reached SQLite with mTLS and offsite backups enabled. Second church rejected.");
+if (process.argv[4] === "activate") {
+  const { seed } = await import("./seed.mjs");
+  await seed(call, JSON.parse(readFileSync(process.env.RUNNER_TEMP + "/mirror.json")));
+  const { checkSnapshot } = await import("./snapshot.mjs");
+  await checkSnapshot(process.argv[3], dir);
+}

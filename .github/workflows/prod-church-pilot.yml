@@ -5,12 +5,12 @@ on:
       action:
         type: choice
         description: "Internal church 2ZSd14aDYE4 only"
-        options: [audit, provision]
+        options: [audit, provision, activate, verify, status]
         default: audit
 permissions:
   contents: read
 concurrency:
-  group: prod-church-store-staging
+  group: ${{ inputs.action == 'status' && 'prod-church-store-inspection' || 'prod-church-store-staging' }}
   cancel-in-progress: false
 jobs:
   stage:
@@ -64,6 +64,7 @@ jobs:
           cache: "yarn"
 
       - name: Test storage and check production defaults
+        if: inputs.action != 'status'
         run: |
           yarn install --immutable
           node --import tsx --test tools/church-store/production-guard.test.ts
@@ -71,6 +72,7 @@ jobs:
           for script in deploy/church-store/prod/*.sh deploy/church-store/prod/pilot/*.sh; do bash -n "$script"; done
 
       - name: Build only the synthetic layout on a disposable local MySQL service
+        if: inputs.action != 'status'
         run: |
           set -euo pipefail
           test ! -e .env
@@ -82,7 +84,12 @@ jobs:
           node --import tsx deploy/church-store/prod/metadata.ts "$RUNNER_TEMP/synthetic-layout.json"
 
       - name: Bundle fixed metadata reader without credentials
-        run: bash deploy/church-store/prod/build-compare.sh
+        if: inputs.action != 'status'
+        run: |
+          bash deploy/church-store/prod/build-compare.sh
+          dir=$(mktemp -d)
+          node_modules/.bin/esbuild deploy/church-store/prod/pilot/directory.cjs --bundle --platform=node --target=node24 --external:@aws-sdk/client-lambda --outfile="$dir/index.js"
+          (cd "$dir" && node -e 'require("./index.js").handler(null).then(r=>require("node:assert").equal(r.phase,"challenge"))' && zip -q "$RUNNER_TEMP/publish.zip" index.js)
 
       - name: Configure AWS Credentials
         uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
@@ -92,11 +99,13 @@ jobs:
           aws-region: us-east-2
 
       - name: Compare production metadata and remove temporary reader
+        if: inputs.action != 'status'
         env:
           PRIVATE_CANARY: "true"
         run: bash deploy/church-store/prod/compare.sh
 
       - name: Mirror the selected live definitions only on loopback and seed disposable fixtures
+        if: inputs.action != 'status'
         run: |
           env -i PATH="$PATH" ENVIRONMENT=dev bash -euc '
             test ! -e .env
@@ -108,6 +117,16 @@ jobs:
           ' mirror "$RUNNER_TEMP"
 
       - name: Check or provision the single pilot
+        if: inputs.action != 'status'
         env:
           ACTION: ${{ inputs.action }}
         run: bash deploy/church-store/prod/pilot/worker.sh
+
+      - name: Inspect provisioning without changes
+        if: inputs.action == 'status'
+        run: |
+          set -euo pipefail
+          test "$(aws sts get-caller-identity --query Account --output text)" = 428019619026
+          aws cloudformation describe-stack-events --stack-name api-prod-single-church-access --query 'StackEvents[:12].[LogicalResourceId,ResourceStatus,ResourceStatusReason]' --output text
+          aws ec2 describe-instances --filters Name=tag:Name,Values=api-Prod-church-pilot --query 'Reservations[].Instances[].{state:State.Name,release:Tags[?Key==`Release`].Value,disks:BlockDeviceMappings[].DeviceName}'
+          aws lambda list-functions --query 'Functions[?FunctionName==`api-Prod-church-pilot`].[FunctionName,LastModified]'
