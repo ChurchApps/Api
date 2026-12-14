@@ -174,11 +174,19 @@ async function stage(ids) {
         })
       ))
     );
-  const { records } = await question("stage", inputs);
+  const { records: results } = await question("stage", inputs);
   assert.deepEqual(
-    records.map((x) => x.id),
+    results.map((x) => x.id),
     ids
   );
+  const records = results.filter((record) => !record.hold);
+  for (const { id, hold } of results)
+    if (hold) {
+      assert(action === "remaining" && /^[a-zA-Z.]+$/.test(hold) && !held.has(id));
+      held.set(id, hold);
+    }
+  if (records.length !== results.length) console.log("Held on MySQL for route review", JSON.stringify(summary()));
+  if (!records.length) return [];
   phase = "backups";
   const items = [];
   for (let i = 0; i < records.length; i += 8) items.push(...(await Promise.all(records.slice(i, i + 8).map(prepare))));
@@ -202,6 +210,11 @@ async function publicSample(id) {
     .digest("hex");
 }
 
+const held = new Map();
+const summary = () =>
+  Object.fromEntries(
+    [...new Set(held.values())].map((reason) => [reason, [...held.values()].filter((v) => v === reason).length])
+  );
 const paused = new Map();
 let count = 0,
   rows = 0;
@@ -254,6 +267,7 @@ async function main() {
   for (let i = 0; i < selected.length; i += 100) {
     if (Date.now() >= deadline) break;
     const items = await stage(selected.slice(i, i + 100));
+    if (!items.length) continue;
     phase = "public-before";
     const samples = new Map();
     for (const size of [8, 11]) {
@@ -270,7 +284,8 @@ async function main() {
   }
   for (const batch of pending) await finish(batch);
   const final = await question("plan");
-  assert(final.done === done + selected.length && count === selected.length);
+  assert(final.done === done + count && count + held.size === selected.length);
+  if (held.size) console.log("Total held on MySQL for route review", held.size, JSON.stringify(summary()));
   console.log("Verified transfer complete", count, "files", rows, "rows");
 }
 try {

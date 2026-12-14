@@ -8,7 +8,7 @@ import { ensurePublicRegistry } from "../../registry.mjs";
 const dbs = {},
   layout = JSON.parse(readFileSync(process.argv[2]));
 const random = () => randomBytes(8).toString("base64url");
-const id = random().slice(0,8),
+const id = random().slice(0, 8),
   neighbor = random(),
   token = randomBytes(16).toString("hex");
 const files = new Map();
@@ -53,6 +53,13 @@ try {
     await dbs.attendance.query("INSERT INTO services(id,churchId,name) VALUES (?,?,'Fixture')", [random(), church]);
     await dbs.doing.query("INSERT INTO planTypes(id,churchId,name) VALUES (?,?,'Fixture')", [random(), church]);
   }
+  const host = random() + ".example.invalid";
+  for (const church of [id, neighbor])
+    await m.query("INSERT INTO domains(id,churchId,domainName) VALUES (?,?,?)", [random(), church, host]);
+  assert.deepEqual((await run("stage")).records, [{ id, hold: "domains.domainName" }]);
+  assert.equal(files.has(id), false);
+  assert.equal((await m.query("SELECT * FROM demoChurchStorage WHERE churchId=?", [id]))[0].length, 0);
+  await m.query("DELETE FROM domains WHERE churchId IN (?) AND domainName=?", [[id, neighbor], host]);
   const { records } = await run("stage");
   assert.equal(records[0].rows, 4);
   const prior = [{ id, reuse: records[0].packed }];
