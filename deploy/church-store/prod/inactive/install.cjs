@@ -67,9 +67,9 @@ async function install(item) {
       assert.equal(saved.current.sha256, item.sha);
       saved.current.revision = lifecycle.revision(dest);
       const next = receipt + "." + randomUUID();
-      fs.writeFileSync(next, JSON.stringify(saved), {flag:"wx",mode:0o600});
+      fs.writeFileSync(next, JSON.stringify(saved), { flag: "wx", mode: 0o600 });
       sync(next);
-      fs.renameSync(next,receipt);
+      fs.renameSync(next, receipt);
       sync(dir);
     }
     assert(fs.lstatSync(dest).isFile() && sha(fs.readFileSync(dest)) === item.sha);

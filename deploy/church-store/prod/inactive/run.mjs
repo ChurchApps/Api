@@ -187,11 +187,26 @@ async function stage(ids) {
   install(items);
   return items;
 }
+// Sample the real API path on both sides of the cutover. Only compare in memory.
+async function publicSample(id) {
+  const r = await fetch("https://api.churchapps.org/membership/settings/public/" + id, {
+    redirect: "error",
+    signal: AbortSignal.timeout(20000),
+    cache: "no-store",
+  });
+  assert.equal(r.status, 200);
+  const payload = await r.json();
+  assert(payload && typeof payload === "object" && !Array.isArray(payload) && !payload.error);
+  return createHash("sha256")
+    .update(JSON.stringify(Object.entries(payload).sort(([a], [b]) => a.localeCompare(b))))
+    .digest("hex");
+}
+
 const paused = new Map();
 let count = 0,
   rows = 0;
 async function finish(batch) {
-  const { items, ready } = batch;
+  const { items, ready, samples } = batch;
   await sleep(Math.max(0, ready - Date.now()));
   const result = await question("publish", items);
   assert.equal(result.published, items.length);
@@ -201,6 +216,9 @@ async function finish(batch) {
     items.map(({ id }) => ({ id }))
   );
   assert.equal(checked.verified, items.length);
+  phase = "public-after";
+  for (const [id, before] of samples) assert.equal(await publicSample(id), before);
+  console.log("Verified matching public API responses", samples.size);
   count += items.length;
   rows += items.reduce((sum, r) => sum + r.rows, 0);
   console.log("Verified published files, directory assignments and zero remaining projected MySQL rows", count, rows);
@@ -231,15 +249,24 @@ async function main() {
   if (action === "expand") assert(done >= 25);
   if (action === "remaining") assert(done >= 425);
   const pending = [];
+  // Allow time to release any unpublished placements and remove private access.
+  const deadline = Date.now() + 290 * 60 * 1000;
   for (let i = 0; i < selected.length; i += 100) {
+    if (Date.now() >= deadline) break;
     const items = await stage(selected.slice(i, i + 100));
+    phase = "public-before";
+    const samples = new Map();
+    for (const size of [8, 11]) {
+      const sample = items.find((item) => item.id.length === size);
+      if (sample) samples.set(sample.id, await publicSample(sample.id));
+    }
     if (pending.length && (pending[0].ready <= Date.now() || pending.length >= 3)) await finish(pending.shift());
     for (const { id } of items) paused.set(id, { id });
     await question(
       "pause",
       items.map(({ id }) => ({ id }))
     );
-    pending.push({ items, ready: Date.now() + 95000 });
+    pending.push({ items, samples, ready: Date.now() + 95000 });
   }
   for (const batch of pending) await finish(batch);
   const final = await question("plan");
