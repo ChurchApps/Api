@@ -1,3 +1,4 @@
+import { scanTables } from "./inactive.js";
 import { discoverIronwood, inIronwoodScope, ironwoodEnvelope, ironwoodId, ironwoodRuntime, isIronwood } from "./ironwood.js";
 import { productionChurchEnvelope, productionChurchStorageEnabled } from "./productionChurchStorage.js";
 import { inPilot, pilotChurch, pilotEnvelope, reservedPilot } from "./productionPilot.js";
@@ -97,7 +98,7 @@ async function invoke(input: Request, target: keyof typeof transports = "demo"):
 }
 
 export class ChurchStore {
-  private readonly scope = new AsyncLocalStorage<{ church: string; sqlite: boolean; owned: boolean }>();
+  private readonly scope = new AsyncLocalStorage<{ church: string; sqlite: boolean; owned: boolean; inactive?: boolean }>();
   constructor(
     private readonly database: (module: string) => Db,
     private readonly transport = invoke
@@ -140,7 +141,7 @@ export class ChurchStore {
     return this.sqliteChurches(true, includeArchived);
   }
 
-  async sqliteChurches(ownedOnly = false, includeArchived = false) {
+  async sqliteChurches(ownedOnly = false, includeArchived = false, _scan?: string) {
     const { rows } = await sql<{churchId: string}>`select s.churchId from demoChurchStorage s join churches c on c.id=s.churchId
       where s.engine in ('sqlite','sqlite2') ${ownedOnly ? sql`and s.engine='sqlite2'` : sql``}
       ${includeArchived ? sql`` : sql`and c.archivedDate is null`} order by s.churchId`.execute(this.directory());
@@ -234,8 +235,9 @@ class ProductionChurchStore extends ChurchStore {
     if (current?.church === church) return current;
     const mysql = { church, sqlite: false, owned: false };
     if (!church || church === "0") return mysql;
-    const { rows } = await sql<{ churchId: string; engine: string }>`select churchId, engine from demoChurchStorage
-      where churchId COLLATE ascii_general_ci=${church.trim()}`.execute(this.directory());
+    const { rows } = await sql<{ churchId: string; engine: string; inactive?: number }>`select s.churchId, s.engine,
+      exists(select 1 from demoOwnedRoutes i where i.kind='inactive' and i.routeKey=s.churchId) as inactive
+      from demoChurchStorage s where s.churchId COLLATE ascii_general_ci=${church.trim()}`.execute(this.directory());
     if (!rows.length) return mysql;
     if (rows.length !== 1 || rows[0].churchId !== church || !/^[A-Za-z0-9_-]{11}$/.test(church)) {
       throw Error("Noncanonical production church storage assignment");
@@ -244,11 +246,32 @@ class ProductionChurchStore extends ChurchStore {
       const name = isIronwood(church) ? "Ironwood Church" : "Church";
       throw Object.assign(Error(name + " storage is temporarily paused"), { statusCode: 503 });
     }
-    return { church, sqlite: true, owned: true };
+    return { church, sqlite: true, owned: true, ...(rows[0].inactive ? { inactive: true } : {}) };
   }
 
-  async sqliteChurches(_ownedOnly = false, includeArchived = false) {
-    return (await super.sqliteChurches(true, includeArchived)).filter((church) => !reservedPilot(church));
+  async sqliteChurches(_ownedOnly = false, includeArchived = false, scan?: string) {
+    if (!scan || !Object.hasOwn(scanTables, scan)) {
+      return (await super.sqliteChurches(true, includeArchived)).filter((church) => !reservedPilot(church));
+    }
+    const { rows } = await sql<{ churchId: string }>`
+      select s.churchId from demoChurchStorage s join churches c on c.id=s.churchId
+      where s.engine='sqlite2' ${includeArchived ? sql`` : sql`and c.archivedDate is null`}
+        and (not exists(select 1 from demoOwnedRoutes i where i.kind='inactive' and i.routeKey=s.churchId)
+          or exists(select 1 from demoOwnedRoutes a where a.kind='scan' and a.routeKey=concat(s.churchId,'/',${scan})))
+      order by s.churchId`.execute(this.directory());
+    return rows.map(row => row.churchId).filter(church => !reservedPilot(church));
+  }
+
+  async query<R>(church: string, module: string, q: CompiledQuery, tx?: string): Promise<QueryResult<R>> {
+    if (!/^\s*select\b/i.test(q.sql)) {
+      const placement = await this.placement(church);
+      if ("inactive" in placement && placement.inactive) {
+        // Wake before attempting a write. A failed write can safely leave extra scans enabled.
+        await sql`delete from demoOwnedRoutes where churchId=${church} and kind in ('inactive','scan')`.execute(this.directory());
+        placement.inactive = false;
+      }
+    }
+    return super.query<R>(church, module, q, tx);
   }
 
   allowsRegistrationEngine(engine: string) {
@@ -355,12 +378,12 @@ export function withDemoChurch<T>(church: string, action: () => Promise<T>) {
 
 // For read-only queries that have no church ID (global reference checks,
 // email feedback). Fail the entire lookup if a file cannot be verified.
-export async function readAcrossChurches<T>(read: () => Promise<T>, includeArchived = false): Promise<T[]> {
-  if (ironwoodRuntime() && !inIronwoodScope() && !productionChurchStorageEnabled()) return discoverIronwood(() => readAcrossChurches(read, includeArchived));
+export async function readAcrossChurches<T>(read: () => Promise<T>, includeArchived = false, scan?: string): Promise<T[]> {
+  if (ironwoodRuntime() && !inIronwoodScope() && !productionChurchStorageEnabled()) return discoverIronwood(() => readAcrossChurches(read, includeArchived, scan));
   const store = demoStore();
   if (!store) return [await read()];
   const results = [await store.run("0", read)];
-  const churches = await store.sqliteChurches(false, includeArchived);
+  const churches = await store.sqliteChurches(false, includeArchived, scan);
   for (let i = 0; i < churches.length; i += 3) {
     results.push(...await Promise.all(churches.slice(i, i + 3).map(id => store.run(id, async () => {
       if (!store.current()?.sqlite) throw new Error("Assignment changed during church lookup");

@@ -116,7 +116,7 @@ export class SettingRepo {
   public async loadAllPublicSettings(): Promise<Setting[]> {
     return this.keepOnePerKey((await readAcrossChurches(() => getDb().selectFrom("settings").selectAll()
       .where(sql.ref<number>("public"), "=", 1)
-      .where("userId", "is", null).execute())).flat());
+      .where("userId", "is", null).execute(), false, "settings")).flat());
   }
 
   public async loadMulipleChurches(keyNames: string[], churchIds: string[]): Promise<Setting[]> {

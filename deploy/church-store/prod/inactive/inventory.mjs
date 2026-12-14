@@ -35,6 +35,7 @@ export async function handler(event) {
     assert(layout.length===134);
     const totals=new Map(), groups=new Set(), hosts=new Set(), tables={}, special=new Set();
     let invalid=0,exact=0;
+    const shapes={},grants={};
     for(const module of modules) {
       phase=module;
       const {host,port,user,password}=connection(urls[module]);
@@ -46,9 +47,20 @@ export async function handler(event) {
         if(module==="membership"){
           const ids=await candidates(db);
           exact=ids.length;
+          for(const name of modules) {
+            try {
+              const sample=layout.find(t=>t.module===name);
+              await db.query("SELECT id FROM "+ident(connection(urls[name]).database)+"."+ident(sample.name)+" LIMIT 0");
+              grants[name]=true;
+            } catch { grants[name]=false; }
+          }
           for(const id of ids) {
             if(valid(id)) totals.set(id,0);
-            else invalid++;
+            else {
+              invalid++;
+              const shape=id.length+":"+[...new Set(id.replace(/[a-zA-Z0-9_-]/g,""))].map(c=>c.codePointAt(0)).sort().join(",");
+              shapes[shape]=(shapes[shape]||0)+1;
+            }
           }
         }
         const names=layout.filter(t=>t.module===module);
@@ -69,7 +81,7 @@ export async function handler(event) {
       }finally{db.destroy()}
     }
     const sizes=[...totals.values()];
-    return {ok:true,report:{exact,invalid,groups:groups.size,hosts:hosts.size,special:special.size,rows:sizes.reduce((a,b)=>a+b,0),
+    return {ok:true,report:{exact,invalid,shapes,grants,groups:groups.size,hosts:hosts.size,special:special.size,rows:sizes.reduce((a,b)=>a+b,0),
       sizes:Object.fromEntries([0,10,100,500,1000,5000,10000,50000].map(n=>[n,sizes.filter(x=>x>n).length])),tables}};
   }catch(error){
     return {ok:false,phase,code:/^ER_[A-Z0-9_]+$/.test(error.code)?error.code:"CHECK_FAILED"};

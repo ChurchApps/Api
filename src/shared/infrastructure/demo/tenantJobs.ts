@@ -4,10 +4,10 @@ import { withActiveOwnedChurch } from "./ownedRoutes.js";
 const sqliteConcurrency = 3;
 
 export function runOwnedTenantJob<T>(action: () => Promise<T>): Promise<T> {
-  return runTenantJob(action, true);
+  return runTenantJob(action, true, "owned");
 }
 
-export async function runTenantJob<T>(action: () => Promise<T>, ownedOnly = false): Promise<T> {
+export async function runTenantJob<T>(action: () => Promise<T>, ownedOnly = false, scan?: string): Promise<T> {
   const store = demoStore();
   if (!store) return action();
 
@@ -21,7 +21,7 @@ export async function runTenantJob<T>(action: () => Promise<T>, ownedOnly = fals
 
   let churches: string[] = [];
   try {
-    churches = await store.sqliteChurches(ownedOnly);
+    churches = await store.sqliteChurches(ownedOnly, false, scan);
   } catch (cause) {
     errors.push(new Error("Tenant job could not list active demo churches", { cause }));
   }

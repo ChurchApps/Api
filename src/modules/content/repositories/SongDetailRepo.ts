@@ -87,7 +87,7 @@ export class SongDetailRepo {
   public async isExclusiveTo(churchId: string, id: string): Promise<boolean> {
     const sd = await this.loadGlobal(id);
     if (!sd) return false;
-    const others = await readAcrossChurches(() => getDb().selectFrom("songs").select("id").where("songDetailId", "=", id).where("churchId", "<>", churchId).executeTakeFirst(), true);
+    const others = await readAcrossChurches(() => getDb().selectFrom("songs").select("id").where("songDetailId", "=", id).where("churchId", "<>", churchId).executeTakeFirst(), true, "songs");
     return !others.some(Boolean);
   }
 

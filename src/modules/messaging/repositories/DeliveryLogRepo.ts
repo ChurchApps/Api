@@ -162,7 +162,7 @@ export class DeliveryLogRepo {
       .where("attemptTime", ">=", mysqlDate(from))
       .where("attemptTime", "<=", mysqlDate(to))
       .orderBy("attemptTime", "desc")
-      .executeTakeFirst());
+      .executeTakeFirst(), false, "feedback");
     return logs.filter(Boolean).sort((a, b) => new Date(b.attemptTime).getTime() - new Date(a.attemptTime).getTime())[0] ?? null;
   }
 
