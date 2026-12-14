@@ -13,12 +13,12 @@ assert(
     process.env.GITHUB_REF === "refs/heads/main" &&
     process.env.AWS_REGION === region
 );
-const limits = { rehearse: 8, first: 1, pilot: 24, expand: 400, remaining: 9212, reconcile: 0 };
+const limits = { rehearse: 8, first: 1, pilot: 24, expand: 400, remaining: 9212, refresh: 100 };
 assert(Object.hasOwn(limits, action));
 const data = (name) => JSON.parse(readFileSync(dir + "/" + name));
 const config = data("input"),
   key = readFileSync(dir + "/secret");
-const token = randomBytes(16).toString("hex");
+let token = randomBytes(16).toString("hex");
 const lambda = new LambdaClient({ region, maxAttempts: 1, requestHandler: { requestTimeout: 500000 } });
 const s3 = new S3Client({ region, requestChecksumCalculation: "WHEN_REQUIRED" });
 const worker = existsSync(dir + "/worker") ? data("worker") : null;
@@ -44,13 +44,35 @@ async function prepare(record) {
   const { id, packed } = record;
   const src = incoming(id);
   const expected = Buffer.from(packed, "hex").toString("base64");
+  const conditions = {};
+  if (record.previous) {
+    assert(action === "refresh");
+    // Only replace identical, unpublished migration seeds. The immutable private
+    // staging copy of the prior bytes was verified before restaging.
+    for (const slot of ["churches", "weekly"]) {
+      const old = await s3.send(
+        new HeadObjectCommand({
+          Bucket: worker.rolling,
+          Key: "production/" + slot + "/" + id + ".sqlite",
+          ChecksumMode: "ENABLED",
+        })
+      );
+      assert(
+        old.ServerSideEncryption === "AES256" &&
+          !old.VersionId &&
+          old.ETag &&
+          old.ChecksumSHA256 === Buffer.from(record.previous.packed, "hex").toString("base64")
+      );
+      conditions[slot] = { IfMatch: old.ETag };
+    }
+  }
   for (const slot of ["churches", "weekly"]) {
     const dest = { Bucket: worker.rolling, Key: "production/" + slot + "/" + id + ".sqlite" };
     try {
       await s3.send(
         new CopyObjectCommand({
           ...dest,
-          IfNoneMatch: "*",
+          ...(conditions[slot] ?? { IfNoneMatch: "*" }),
           ServerSideEncryption: "AES256",
           MetadataDirective: "REPLACE",
           ContentType: "application/gzip",
@@ -67,12 +89,12 @@ async function prepare(record) {
   }
   return { ...record, url: await getUrl(id) };
 }
-function install(items) {
+function install(items, inspect = false) {
   const { instance, endpoint, rolling } = worker;
   assert(/^i-[a-f0-9]+$/.test(instance) && /^eice-[a-f0-9]+$/.test(endpoint));
   const source =
     "const request=" +
-    JSON.stringify({ items, token, rolling }) +
+    JSON.stringify({ items, token, rolling, inspect }) +
     ";\n" +
     readFileSync(new URL("./install.cjs", import.meta.url), "utf8");
   const ok = execFileSync("aws", [
@@ -131,7 +153,12 @@ function install(items) {
           .update(JSON.stringify(items.map((x) => x.sha)))
           .digest("hex")
   );
-  console.log("Installed verified files on retained worker volume, free GiB", result.freeGiB);
+  console.log(
+    inspect
+      ? "Verified unpublished seed revisions, free GiB"
+      : "Installed verified files on retained worker volume, free GiB",
+    result.freeGiB
+  );
 }
 async function stage(ids) {
   const inputs = [];
@@ -179,14 +206,46 @@ async function stage(ids) {
     results.map((x) => x.id),
     ids
   );
+  if (action === "refresh") {
+    assert(results.every((item) => item.hold));
+    const stale = results.filter((item) => item.previous);
+    assert(stale.length > 0 && stale.length <= 10);
+    token = randomBytes(16).toString("hex");
+    const fresh = await question(
+      "stage",
+      await Promise.all(
+        stale.map(async ({ id }) => ({
+          id,
+          url: await getSignedUrl(
+            s3,
+            new PutObjectCommand({ ...incoming(id), IfNoneMatch: "*", ServerSideEncryption: "AES256" }),
+            { expiresIn: 1000 }
+          ),
+        }))
+      )
+    );
+    assert.deepEqual(
+      fresh.records.map((record) => record.id),
+      stale.map((record) => record.id)
+    );
+    for (const [i, item] of stale.entries()) {
+      assert(!fresh.records[i].hold);
+      delete item.hold;
+      Object.assign(item, fresh.records[i]);
+    }
+  }
   const records = results.filter((record) => !record.hold);
   for (const { id, hold } of results)
     if (hold) {
-      assert(action === "remaining" && /^[a-zA-Z.]+$/.test(hold) && !held.has(id));
+      assert(["remaining", "refresh"].includes(action) && /^[a-zA-Z.]+$/.test(hold) && !held.has(id));
       held.set(id, hold);
     }
   if (records.length !== results.length) console.log("Held on MySQL for review", JSON.stringify(summary()));
   if (!records.length) return [];
+  if (action === "refresh") {
+    phase = "inspect";
+    install(records, true);
+  }
   phase = "backups";
   const items = [];
   for (let i = 0; i < records.length; i += 8) items.push(...(await Promise.all(records.slice(i, i + 8).map(prepare))));
@@ -237,22 +296,6 @@ async function finish(batch) {
   console.log("Verified published files, directory assignments and zero remaining projected MySQL rows", count, rows);
 }
 async function main() {
-  if (action === "reconcile") {
-    const result = await question("reconcile");
-    const plan = await question("plan");
-    console.log(
-      "Verified interrupted transfer",
-      result.verified,
-      "published,",
-      result.released,
-      "unpublished released,",
-      plan.done,
-      "total published,",
-      plan.eligible,
-      "eligible"
-    );
-    return;
-  }
   const initial = await question("plan");
   const { ids, done } = initial;
   assert(ids.length + done <= 9212 && ids.every((id) => /^[a-zA-Z0-9_-]{8}(?:[a-zA-Z0-9_-]{3})?$/.test(id)));
@@ -277,6 +320,7 @@ async function main() {
   if (action === "pilot") assert(done >= 1);
   if (action === "expand") assert(done >= 25);
   if (action === "remaining") assert(done >= 425);
+  if (action === "refresh") assert(done >= 9100 && ids.length <= limits.refresh);
   const pending = [];
   // Allow time to release any unpublished placements and remove private access.
   const deadline = Date.now() + 290 * 60 * 1000;

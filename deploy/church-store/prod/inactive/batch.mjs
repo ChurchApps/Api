@@ -193,7 +193,7 @@ export async function execute({ dbs, layout, items, step, token, upload, downloa
         } catch (error) {
           const changed = /^Row (?:count|content) mismatch in ([a-zA-Z]+\.[a-zA-Z]+)$/.exec(error.message);
           if (step !== "stage" || !item.reuse || !changed || !layout.some((t) => label(t) === changed[1])) throw error;
-          records.push({ id, hold: "changed." + changed[1] });
+          records.push({ id, hold: "changed." + changed[1], previous: { sha: sha(sqlite), packed: item.reuse } });
           rmSync(file);
           continue;
         }
@@ -261,7 +261,7 @@ export async function handler(event) {
     );
     const { urls, layout, items, step, token, until } = JSON.parse(event.body);
     assert(until >= Date.now() && until <= Date.now() + 90000 && /^[a-f0-9]{32}$/.test(token));
-    assert(["plan", "stage", "pause", "cancel", "publish", "verify", "rehearse", "reconcile"].includes(step));
+    assert(["plan", "stage", "pause", "cancel", "publish", "verify", "rehearse"].includes(step));
     assert(process.env.WRITE === "yes" || ["plan", "rehearse"].includes(step));
     phase = "layout";
     validateLayout(layout);
@@ -281,47 +281,6 @@ export async function handler(event) {
           projection.project
         );
       }
-    }
-    if (step === "reconcile") {
-      phase = "reconcile";
-      const db = dbs.membership;
-      const from = "2026-12-14 20:19:00",
-        to = "2026-12-14 20:25:45";
-      // Publication and its directory inserts share this lock and transaction.
-      // Only remove reservations with no publication, owners or route information.
-      await db.beginTransaction();
-      const [paused] = await db.query(
-        "SELECT churchId FROM demoChurchStorage WHERE engine='moving' AND assignedAt BETWEEN ? AND ? FOR UPDATE",
-        [from, to]
-      );
-      const ids = paused.map((r) => r.churchId);
-      assert(ids.length <= 300 && ids.every(valid));
-      if (ids.length) {
-        for (const table of ["demoOwnedRoutes", "demoPublicOwners"]) {
-          const [owners] = await db.query("SELECT 1 FROM " + table + " WHERE churchId IN (?) LIMIT 1", [ids]);
-          assert(!owners.length);
-        }
-        const [r] = await db.query(
-          "DELETE FROM demoChurchStorage WHERE churchId IN (?) AND engine='moving' AND assignedAt BETWEEN ? AND ?",
-          [ids, from, to]
-        );
-        assert.equal(r.affectedRows, ids.length);
-      }
-      await db.commit();
-      const [done] = await db.query(
-        "SELECT DISTINCT s.churchId FROM demoChurchStorage s JOIN demoOwnedRoutes r ON r.churchId=s.churchId AND r.kind='transfer' WHERE s.engine='sqlite2' AND s.assignedAt BETWEEN ? AND ?",
-        [from, to]
-      );
-      assert([396, 496].includes(done.length));
-      for (let i = 0; i < done.length; i += 100)
-        await execute({
-          dbs,
-          layout,
-          step: "verify",
-          token,
-          items: done.slice(i, i + 100).map(({ churchId }) => ({ id: churchId })),
-        });
-      return { ok: true, verified: done.length, released: ids.length };
     }
     if (step === "plan") {
       phase = "eligibility";

@@ -1,5 +1,5 @@
 // Streamed over a private, host-key-verified tunnel as the worker service user.
-// Only link verified, standalone files. Never replace a live database.
+// Only link verified standalone files. Replacement is restricted to identical, untouched unpublished seeds.
 const fs = require("node:fs"),
   assert = require("node:assert/strict");
 const { createHash, randomUUID } = require("node:crypto");
@@ -20,11 +20,22 @@ function sync(p) {
 async function install(item) {
   const { id, url, size, packed } = item;
   assert(/^[a-zA-Z0-9_-]{8}(?:[a-zA-Z0-9_-]{3})?$/.test(id) && !/^(Hchi650pfrH|2ZSd14aDYE4|REGCHECK001)$/i.test(id));
+  const dest = root + "/" + id + ".sqlite";
+  const files = ["-wal", "-shm", "-journal"];
+  const dir = root + "/backups/" + id;
+  const receipt = dir + "/.rolling.json";
+  function validateSeed() {
+    assert(item.previous && item.previous.sha !== item.sha);
+    const saved = JSON.parse(fs.readFileSync(receipt, "utf8"));
+    assert(saved.bucket === request.rolling && saved.stage === "production");
+    assert(saved.current.sha256 === item.previous.sha && saved.weekly.sha256 === item.previous.sha);
+    assert(fs.lstatSync(dest).isFile() && sha(fs.readFileSync(dest)) === item.previous.sha);
+    assert(files.every((s) => !fs.existsSync(dest + s)) && lifecycle.revision(dest) === saved.current.revision);
+  }
+  if (request.inspect) return validateSeed();
   const u = new URL(url);
   assert(/^https:\/\/api-prod-church-storage-bucket-[a-z0-9]+\.s3\.us-east-2\.amazonaws\.com$/.test(u.origin));
   assert(u.pathname === "/staging/inactive/" + request.token + "/" + id + ".sqlite.gz");
-  const dest = root + "/" + id + ".sqlite";
-  const files = ["-wal", "-shm", "-journal"];
   assert(files.every((s) => !fs.existsSync(dest + s)));
   const temp = root + "/.incoming-" + randomUUID();
   try {
@@ -46,11 +57,26 @@ async function install(item) {
     } finally {
       db.close();
     }
-    const dir = root + "/backups/" + id;
     fs.mkdirSync(dir, { mode: 0o700, recursive: true });
     const stamp = { sha256: item.sha, uploadedAt: new Date().toISOString() };
-    const receipt = dir + "/.rolling.json";
-    if (!fs.existsSync(receipt)) {
+    if (item.previous) {
+      validateSeed();
+      fs.renameSync(temp, dest);
+      const next = receipt + "." + randomUUID();
+      fs.writeFileSync(
+        next,
+        JSON.stringify({
+          bucket: request.rolling,
+          stage: "production",
+          current: { ...stamp, revision: lifecycle.revision(dest) },
+          weekly: stamp,
+        }),
+        { flag: "wx", mode: 0o600 }
+      );
+      sync(next);
+      fs.renameSync(next, receipt);
+      sync(dir);
+    } else if (!fs.existsSync(receipt)) {
       assert(!fs.existsSync(dest));
       fs.writeFileSync(
         receipt,
