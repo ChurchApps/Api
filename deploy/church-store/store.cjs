@@ -28,6 +28,9 @@ const root = process.env.STORE_DIR || "/var/lib/church-store";
 const backups = process.env.STORE_BACKUPS || path.join(root, "backups");
 const desired = configuredLayout(process.env.STORE_LAYOUT);
 const pilot = process.env.STORE_SINGLE_PILOT;
+const canonicalCreate = process.env.STORE_CANONICAL_CREATE === "true";
+if (canonicalCreate && (!desired || pilot)) throw Error("Dedicated registration worker requires a local layout");
+const demoV1 = process.env.STORE_BACKUP_STAGE === "demo" && !canonicalCreate && !pilot;
 const ironwood = pilot === "Hchi650pfrH" ? require("./ironwood.cjs").create(root, backups, desired) : null;
 const ironOperations = new Set(["ironImport", "ironBackup", "ironFreeze"]);
 const writeWaitMs = duration("STORE_WRITE_WAIT_MS", 5000);
@@ -202,13 +205,14 @@ function open(target, church) {
   const db = new DatabaseSync(target, { enableDoubleQuotedStringLiterals: false });
   try {
     db.exec("PRAGMA trusted_schema=OFF");
-    const { layout, version, legacy } = readManifest(db, church);
-    if (legacy || version !== schemaMigrations.at(-1).version) throw Error("Pending church schema migrations");
-    const tables = new Map(layout.map((t) => [key(t.module, t.name), t]));
+    const { layout, version, legacy, physicalVersion } = readManifest(db, church);
+    if (!(demoV1 && physicalVersion === 1) && (legacy || version !== schemaMigrations.at(-1).version))
+      throw Error("Pending church schema migrations");
+    const tables = new Map(layout.map((t) => [key(t.module, t.name, physicalVersion), t]));
     const logicalNames = new Map();
     for (const { module, name } of layout) {
       if (!logicalNames.has(module)) logicalNames.set(module, new Map());
-      logicalNames.get(module).set(name.toLowerCase(), physical(module, name));
+      logicalNames.get(module).set(name.toLowerCase(), physical(module, name, physicalVersion));
     }
     db.exec("PRAGMA synchronous=FULL;");
     db.function("now", () => new Date().toISOString().slice(0, 19).replace("T", " "));
@@ -353,6 +357,11 @@ async function prepareFile(target, church) {
         }
       }
     }
+    // Existing demo files keep their original table names and version.
+    if (demoV1 && readManifest(db, church).physicalVersion === 1) {
+      verify(db, church);
+      return;
+    }
   } finally {
     db.close();
   }
@@ -430,12 +439,15 @@ async function execute(input, mtls = false) {
       release: process.env.STORE_RELEASE,
       offsite: Boolean(process.env.STORE_S3_BUCKET || process.env.STORE_ROLLING_BUCKET),
       rollingBackups: Boolean(process.env.STORE_ROLLING_BUCKET),
+      canonicalCreate,
       mtls: Boolean(process.env.STORE_TLS_DIR),
       boot: fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(),
     };
   }
   if (pilot && church !== pilot) throw Error("Wrong pilot");
   if (typeof church !== "string" || !idPattern.test(church)) throw Error("Invalid church");
+  if (canonicalCreate && (!mtls || /^(Hchi650pfrH|2ZSd14aDYE4)$/i.test(church) || op.startsWith("drill")))
+    throw Error("Outside registration worker scope");
   if (ironOperations.has(op)) {
     if (!ironwood || !mtls) throw Error("Ironwood operations require its dedicated mTLS worker");
     if (paused.has(church) || requests.has(church) || writers.has(church)) throw Error("Ironwood storage is busy");
@@ -496,7 +508,8 @@ async function executeChurch(input) {
     return { ok: true, church };
   }
   if (op === "create") {
-    provision(target, church, input.layout);
+    if (canonicalCreate && Object.keys(input).length !== 2) throw Error("Registration uses the worker layout");
+    provision(target, church, canonicalCreate ? desired : input.layout);
     return { ok: true, church };
   }
   if (op === "begin") {
