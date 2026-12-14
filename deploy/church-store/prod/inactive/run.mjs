@@ -52,6 +52,9 @@ async function prepare(record) {
           ...dest,
           IfNoneMatch: "*",
           ServerSideEncryption: "AES256",
+          MetadataDirective: "REPLACE",
+          ContentType: "application/gzip",
+          ContentDisposition: "attachment; filename=" + id + ".sqlite.gz",
           CopySource: src.Bucket + "/" + src.Key,
           ChecksumAlgorithm: "SHA256",
         })
@@ -131,16 +134,46 @@ function install(items) {
   console.log("Installed verified files on retained worker volume, free GiB", result.freeGiB);
 }
 async function stage(ids) {
-  const inputs = await Promise.all(
-    ids.map(async (id) => ({
-      id,
-      url: await getSignedUrl(
-        s3,
-        new PutObjectCommand({ ...incoming(id), IfNoneMatch: "*", ServerSideEncryption: "AES256" }),
-        { expiresIn: 1000 }
-      ),
-    }))
-  );
+  const inputs = [];
+  for (let i = 0; i < ids.length; i += 10)
+    inputs.push(
+      ...(await Promise.all(
+        ids.slice(i, i + 10).map(async (id) => {
+          // schema_migrations.appliedAt makes otherwise identical snapshots differ on retry.
+          // Reuse an existing seed only after full validation against the live source.
+          const key = "production/churches/" + id + ".sqlite";
+          let old;
+          try {
+            old = await s3.send(new HeadObjectCommand({ Bucket: worker.rolling, Key: key, ChecksumMode: "ENABLED" }));
+          } catch (error) {
+            if (error.$metadata?.httpStatusCode !== 404) throw error;
+          }
+          if (old) {
+            assert(old.ChecksumSHA256 && old.ServerSideEncryption === "AES256" && !old.VersionId);
+            const copy = await s3.send(
+              new CopyObjectCommand({
+                ...incoming(id),
+                CopySource: worker.rolling + "/" + key,
+                CopySourceIfMatch: old.ETag,
+                IfNoneMatch: "*",
+                ServerSideEncryption: "AES256",
+                ChecksumAlgorithm: "SHA256",
+              })
+            );
+            assert(copy.VersionId && copy.CopyObjectResult?.ChecksumSHA256 === old.ChecksumSHA256);
+            return { id, url: await getUrl(id), reuse: Buffer.from(old.ChecksumSHA256, "base64").toString("hex") };
+          }
+          return {
+            id,
+            url: await getSignedUrl(
+              s3,
+              new PutObjectCommand({ ...incoming(id), IfNoneMatch: "*", ServerSideEncryption: "AES256" }),
+              { expiresIn: 1000 }
+            ),
+          };
+        })
+      ))
+    );
   const { records } = await question("stage", inputs);
   assert.deepEqual(
     records.map((x) => x.id),

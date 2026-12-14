@@ -55,12 +55,15 @@ try {
   }
   const { records } = await run("stage");
   assert.equal(records[0].rows, 4);
+  const prior = [{ id, reuse: records[0].packed }];
+  assert.deepEqual((await run("stage", prior)).records, records);
   await m.query("INSERT INTO accessLogs(id,churchId,loginTime) VALUES (?,?,NOW())", [random(), neighbor]);
   await assert.rejects(run("pause", [{ id: neighbor }]), /recent/);
   await run("pause");
   await m.query("UPDATE people SET displayName='Changed' WHERE churchId=?", [id]);
   await assert.rejects(run("publish", records), /source changed/);
   await run("cancel");
+  await assert.rejects(run("stage", prior));
   const staged = await run("stage");
   await run("pause");
   await assert.rejects(run("publish", [{ ...staged.records[0], packed: "bad" }]));
