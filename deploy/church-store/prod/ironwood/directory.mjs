@@ -68,15 +68,17 @@ export function directoryData(path, church = ironwoodId, { equivalentDomains = f
         // Preserve every imported row. Only a proven single destination may share
         // one directory entry. checkModule still rejects all cross-church claims.
         if (kind === "domain" && equivalentDomains) {
-          if (keys.has(key) && sites.get(key) === row.siteId && row.value.trim() === row.value) {
-            if (row.id < keys.get(key)) keys.set(key, row.id);
-            continue;
-          }
-          if (row.value.trim() === row.value) sites.set(key, row.siteId);
+          requireCondition(!sites.has(key) || sites.get(key) === row.siteId, "Duplicate Ironwood routing key in domain");
+          sites.set(key, row.siteId);
+          // Whitespace variants remain in SQLite but cannot establish a host.
+          if (row.value.trim() !== row.value) continue;
+          if (!keys.has(key) || row.id < keys.get(key)) keys.set(key, row.id);
+          continue;
         }
         requireCondition(!keys.has(key), "Duplicate Ironwood routing key in " + kind);
         keys.set(key, row.id);
       }
+      requireCondition([...sites.keys()].every((host) => keys.has(host)), "Invalid Ironwood routing record in domain");
       return { kind, module, table, column, keys };
     });
     const resourceGroups = resourceKinds.map(({ kind, module, table, column }) => {

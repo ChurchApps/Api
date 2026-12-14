@@ -68,8 +68,10 @@ try {
   ]);
   assert.deepEqual((await run("stage")).records, [{ id, hold: "domain" }]);
   await m.query("UPDATE domains SET siteId='one' WHERE churchId=? AND domainName=?", [id, host]);
+  const padded = random();
+  await m.query("INSERT INTO domains(id,churchId,domainName,siteId) VALUES (?,?,?,?)", [padded, id, " " + host, "one"]);
   const { records } = await run("stage");
-  assert.equal(records[0].rows, 6);
+  assert.equal(records[0].rows, 7);
   const prior = [{ id, reuse: records[0].packed }];
   assert.deepEqual((await run("stage", prior)).records, records);
   await m.query("INSERT INTO accessLogs(id,churchId,loginTime) VALUES (?,?,NOW())", [random(), neighbor]);
@@ -89,9 +91,10 @@ try {
   assert.equal((await run("verify")).verified, 1);
   assert.equal(
     (
-      await m.query("SELECT 1 FROM demoOwnedRoutes WHERE kind='domain' AND churchId=? AND routeKey=?", [
+      await m.query("SELECT 1 FROM demoOwnedRoutes WHERE kind='domain' AND churchId=? AND routeKey=? AND entityId<>?", [
         id,
         host.toLowerCase(),
+        padded,
       ])
     )[0].length,
     1
