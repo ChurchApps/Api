@@ -113,7 +113,8 @@ function readHistory(db, steps) {
   const marker = db.prepare("PRAGMA application_id").get().application_id;
   const history = db.prepare("SELECT sql FROM sqlite_schema WHERE name='schema_migrations'").get();
   if (version < 0) throw Error("Invalid schema version");
-  if (!marker && !history) return { version, legacy: true, physicalVersion: 2 };
+  // Unmarked files use the layout of the release doing the verification.
+  if (!marker && !history) return { version, legacy: true, physicalVersion: steps.length };
   if (marker !== applicationId || history?.sql !== historySql) throw Error("Invalid SQLite migration history");
   if (version > steps.length) throw Error("Database requires a newer church store");
   const applied = db.prepare("SELECT version,name FROM schema_migrations ORDER BY version").all();

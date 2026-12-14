@@ -4,7 +4,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { DatabaseSync } = require("node:sqlite");
 const { after, test } = require("node:test");
-const { createTables, initializeSchema, schemaMigrations } = require("./lifecycle.cjs");
+const { createTables, initializeSchema, schemaMigrations, verify } = require("./lifecycle.cjs");
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "church-prefix-query-"));
 process.env.STORE_DIR = root;
@@ -140,10 +140,13 @@ test("v1 snapshots are readable for recovery and never renamed on first access",
     db.exec("CREATE TABLE manifest (church TEXT PRIMARY KEY, layout TEXT NOT NULL)");
     db.prepare("INSERT INTO manifest VALUES (?, ?)").run(tenant, JSON.stringify(layout));
     createTables(db, tenant, layout, 1);
-    initializeSchema(db, schemaMigrations.slice(0, 1));
+    const archived = schemaMigrations.slice(0, 1);
+    db.exec("PRAGMA user_version=17");
+    assert(verify(db, tenant, archived).legacy);
+    initializeSchema(db, archived);
     db.prepare("INSERT INTO people (id, churchId) VALUES (?, ?)").run("legacy", tenant);
     await assert.rejects(query("SELECT * FROM people", [], "membership", undefined, tenant), /baseline/);
-    assert.equal(require("./lifecycle.cjs").verify(db, tenant).version, 1);
+    assert.equal(verify(db, tenant).version, 1);
     assert.equal(db.prepare("SELECT id FROM people").get().id, "legacy");
     assert(!fs.existsSync(path.join(root, "backups", tenant)));
   } finally {

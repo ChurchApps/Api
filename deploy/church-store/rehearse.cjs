@@ -7,7 +7,7 @@ const path = require("node:path");
 const { tmpdir } = require("node:os");
 const { DatabaseSync } = require("node:sqlite");
 const { setTimeout: delay } = require("node:timers/promises");
-const { createTables, verify } = require("./lifecycle.cjs");
+const { createTables, verify, schemaMigrations } = require("./lifecycle.cjs");
 const { request } = require("./control.cjs");
 const [layoutFile, fixtures] = process.argv.slice(2);
 const canonical = JSON.parse(fs.readFileSync(layoutFile, "utf8"));
@@ -34,15 +34,15 @@ function read(target, fn) {
   }
 }
 function fixture(id) {
-  if (fixtures) {
-    for (const ext of ["", "-wal"]) {
-      const source = path.join(fixtures, id + ".sqlite" + ext);
-      if (ext && !fs.existsSync(source)) continue;
-      assert(fs.lstatSync(source).isFile());
-      fs.copyFileSync(source, file(id) + ext, fs.constants.COPYFILE_EXCL);
-    }
-    return;
-  }
+  // The historical demo disk holds two synthetic v1 churches. Verify each
+  // recovered file directly, then exercise the current worker with its test IDs.
+  const ids = fixtures
+    ? read(path.join(fixtures, id + ".sqlite"), (db) => {
+        verify(db, id, schemaMigrations.slice(0, 1));
+        return db.prepare("SELECT id FROM people WHERE churchId=?").all(id);
+      })
+    : [{ id: "PERSAMPLE01" }];
+  assert(ids.length > 0);
   const layout =
     id === other
       ? canonical
@@ -57,7 +57,8 @@ function fixture(id) {
     db.exec("BEGIN; CREATE TABLE manifest (church TEXT PRIMARY KEY, layout TEXT NOT NULL)");
     db.prepare("INSERT INTO manifest VALUES (?,?)").run(id, JSON.stringify(layout));
     createTables(db, id, layout);
-    db.prepare("INSERT INTO membership_people (id,churchId) VALUES (?,?)").run("PERSAMPLE01", id);
+    const insert = db.prepare("INSERT INTO membership_people (id,churchId) VALUES (?,?)");
+    for (const person of ids) insert.run(person.id, id);
     db.exec("COMMIT");
   } finally {
     db.close();

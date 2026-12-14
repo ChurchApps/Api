@@ -5,7 +5,7 @@ on:
       action:
         type: choice
         description: "Hchi650pfrH only"
-        options: [inspect, provision, audit, dryrun, cutover, verify, rollback, groups, prepare-backups, baseline]
+        options: [inspect, provision, audit, dryrun, cutover, verify, rollback, groups, prepare-backups]
         default: inspect
 permissions:
   contents: read
@@ -96,7 +96,7 @@ jobs:
           (cd "$dir" && node -e 'require("./index.js").handler(null).then(r=>require("node:assert").equal(r.phase,"challenge"))' && zip -q "$RUNNER_TEMP/dry.zip" index.js)
 
       - name: Bundle private transfer operations
-        if: inputs.action == 'cutover' || inputs.action == 'verify' || inputs.action == 'rollback' || inputs.action == 'baseline'
+        if: inputs.action == 'cutover' || inputs.action == 'verify' || inputs.action == 'rollback'
         run: |
           dir=$(mktemp -d)
           node_modules/.bin/esbuild deploy/church-store/prod/ironwood/cutover.mjs --bundle --platform=node --target=node24 --format=cjs --define:import.meta.url=undefined --outfile="$dir/index.js"
@@ -143,17 +143,11 @@ jobs:
         if: inputs.action == 'dryrun'
         run: bash deploy/church-store/prod/ironwood/inspect.sh dry
 
-      - name: Remove the one-time migration from the verified Ironwood worker
-        if: inputs.action == 'baseline'
-        run: |
-          bash deploy/church-store/prod/ironwood/baseline.sh
-
       - name: Check the dedicated worker and perform only the selected Ironwood operation
-        if: inputs.action == 'cutover' || inputs.action == 'verify' || inputs.action == 'rollback' || inputs.action == 'baseline'
+        if: inputs.action == 'cutover' || inputs.action == 'verify' || inputs.action == 'rollback'
         env:
           ACTION: ${{ inputs.action }}
         run: |
-          if [[ $ACTION == baseline ]]; then export ACTION=verify EXPECT_PREFIXES=true; fi
           if [[ $ACTION == verify ]]; then export CHECK_BACKUP_SCOPE=true; fi
           ACTION=audit bash deploy/church-store/prod/ironwood/worker.sh
           bash deploy/church-store/prod/ironwood/cutover.sh
