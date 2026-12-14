@@ -40,7 +40,7 @@ aws lambda get-function-configuration --function-name api-Prod-web --query 'Envi
     . as $vars | {nonce:$nonce,layout:$layout[0],urls:(["membership","content","giving","doing","messaging","attendance"] |
       map({key:.,value:$vars[(ascii_upcase + "_CONNECTION_STRING")]})|from_entries)}
     | select(.layout|length>=134) | select(.urls|all(type=="string" and length>0)) ' >"$dir/input"
-[[ $ACTION =~ ^(rehearse|first|pilot|expand|remaining)$ && ! -e .env ]]
+[[ $ACTION =~ ^(rehearse|first|pilot|expand|remaining|reconcile)$ && ! -e .env ]]
 base=deploy/church-store/prod/inactive
 store=api-prod-church-storage
 write=no
@@ -63,7 +63,7 @@ JS
   grep -q "api-Prod-church-store:1" "$dir/store"
   grep -q "api-Prod-church-store:2" "$dir/store"
   grep -q 'inactive' "$dir/store"
-  source "$base/access.sh"
+  if [[ $ACTION == reconcile ]]; then source "$base/reconcile.sh"; else source "$base/access.sh"; fi
   write=yes
 fi
 openssl rand -hex 32 | tr -d '\n' >"$dir/secret"
