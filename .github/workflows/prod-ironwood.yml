@@ -5,7 +5,7 @@ on:
       action:
         type: choice
         description: "Hchi650pfrH only"
-        options: [inspect, provision, audit, dryrun, cutover, verify, rollback]
+        options: [inspect, provision, audit, dryrun, cutover, verify, rollback, groups]
         default: inspect
 permissions:
   contents: read
@@ -125,6 +125,8 @@ jobs:
           ' mirror "$RUNNER_TEMP"
 
       - name: Verify the exact active church and count its rows without changing data
+        env:
+          ACTION: ${{ inputs.action }}
         run: bash deploy/church-store/prod/ironwood/inspect.sh
 
       - name: Provision or audit private Ironwood storage

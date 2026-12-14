@@ -12,7 +12,7 @@ exports.handler = async (event) => {
         Date.now() < Number(process.env.EXPIRES) &&
         createHash("sha256").update(event).digest("hex") === process.env.CHALLENGE,
     );
-    const { urls, layout } = JSON.parse(event);
+    const { urls, layout, compareGroups } = JSON.parse(event);
     const modules = ["membership", "attendance", "content", "doing", "giving", "messaging"];
     const configs = modules.map((m) => DatabaseUrlParser.parseConnectionString(urls[m]));
     const shared = configs.every((c) => ["host", "port", "user", "password"].every((k) => c[k] === configs[0][k]));
@@ -46,6 +46,11 @@ exports.handler = async (event) => {
                 "SELECT 1 FROM information_schema.tables WHERE table_schema=database() AND table_name='demoChurchStorage'",
               )
             ).length && !!(await rows("SELECT 1 FROM demoChurchStorage WHERE churchId=?", [church])).length;
+        }
+        if (i === 0 && compareGroups) {
+          const [assignment] = await rows("SELECT engine FROM demoChurchStorage WHERE churchId=?", [church]);
+          assert(assignment?.engine === "sqlite2");
+          report.groups = await require("./groups.cjs").compareGroups(db);
         }
         report.triggers += Number(
           (await rows("SELECT COUNT(*) n FROM information_schema.triggers WHERE trigger_schema=database()"))[0].n,
