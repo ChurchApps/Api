@@ -6,7 +6,6 @@ const { tmpdir } = require("node:os");
 const { DatabaseSync } = require("node:sqlite");
 const { migrate, restore, verify, createTables, initializeSchema, schemaMigrations } = require("./lifecycle.cjs");
 const church = "TST00000001";
-const baseline = schemaMigrations.slice(0, 1);
 const layout = [
   {
     module: "membership",
@@ -38,10 +37,10 @@ function fixture(t, legacy = false) {
   open((db) => {
     db.exec("CREATE TABLE manifest (church TEXT PRIMARY KEY, layout TEXT NOT NULL)");
     db.prepare("INSERT INTO manifest VALUES(?,?)").run(church, JSON.stringify(layout));
-    createTables(db, church, layout, 1);
+    createTables(db, church, layout);
     if (legacy) db.exec("PRAGMA user_version=17");
-    else initializeSchema(db, baseline);
-    db.prepare("INSERT INTO people VALUES('one',?,'test')").run(church);
+    else initializeSchema(db);
+    db.prepare("INSERT INTO membership_people VALUES('one',?,'test')").run(church);
   });
   const old = new Date("2021-01-01T00:00:00Z");
   fs.utimesSync(file, old, old);
@@ -49,29 +48,29 @@ function fixture(t, legacy = false) {
 }
 
 const releases = [
-  ...baseline,
+  ...schemaMigrations,
   {
-    version: 2,
+    version: 3,
     name: "test_backfill",
     up({ db, church }) {
-      db.prepare("UPDATE people SET name=name||'2' WHERE churchId=?").run(church);
+      db.prepare("UPDATE membership_people SET name=name||'2' WHERE churchId=?").run(church);
     },
   },
   {
-    version: 3,
+    version: 4,
     name: "test_rename",
     up({ db, layout }) {
-      db.exec('ALTER TABLE "people" RENAME COLUMN "name" TO "displayName"');
+      db.exec('ALTER TABLE "membership_people" RENAME COLUMN "name" TO "displayName"');
       layout[0].columns[2].name = "displayName";
       for (const idx of layout[0].indexes) idx.columns = idx.columns.map((c) => (c === "name" ? "displayName" : c));
       return layout;
     },
   },
   {
-    version: 4,
+    version: 5,
     name: "test_after_rename",
     up({ db }) {
-      db.exec("UPDATE people SET displayName=displayName||'4'");
+      db.exec("UPDATE membership_people SET displayName=displayName||'4'");
     },
   },
 ];
@@ -86,12 +85,11 @@ test("a dormant church catches up in order once, including data, rename, column,
   const check = () =>
     open((db) => {
       const meta = verify(db, church, releases);
-      assert.equal(meta.version, 4);
+      assert.equal(meta.version, 5);
       assert.equal(meta.legacy, false);
-      assert.equal(meta.physicalVersion, 1);
       assert.deepEqual(
         db
-          .prepare("select displayName,visible from people")
+          .prepare("select displayName,visible from membership_people")
           .all()
           .map((x) => [x.displayName, x.visible]),
         [["test24", 1]],
@@ -113,12 +111,12 @@ test("a dormant church catches up in order once, including data, rename, column,
   await restore(restored, backups, final, church, old, releases);
   open(
     (db) => {
-      assert.equal(verify(db, church, releases).version, 4);
-      assert.equal(db.prepare("select displayName from people").get().displayName, "test24");
+      assert.equal(verify(db, church, releases).version, 5);
+      assert.equal(db.prepare("select displayName from membership_people").get().displayName, "test24");
     },
     join(restored, church + ".sqlite"),
   );
-  open((db) => assert.equal(verify(db, church).version, 1), old);
+  open((db) => assert.equal(verify(db, church).version, 2), old);
 });
 
 test("legacy counters are never release IDs and a mid-upgrade failure preserves the old file and restore target", async (t) => {
@@ -126,9 +124,9 @@ test("legacy counters are never release IDs and a mid-upgrade failure preserves 
   const old = join(root, "legacy.sqlite");
   fs.copyFileSync(file, old);
   const failed = [
-    ...releases.slice(0, 3),
+    ...releases.slice(0, 4),
     {
-      version: 4,
+      version: 5,
       name: "fail",
       up() {
         throw Error("simulated interruption");
@@ -138,16 +136,16 @@ test("legacy counters are never release IDs and a mid-upgrade failure preserves 
   await assert.rejects(migrate(file, church, final, backups, failed), /simulated interruption/);
   open((db) => {
     assert.equal(verify(db, church).version, 17);
-    assert.equal(db.prepare("select name from people").get().name, "test");
+    assert.equal(db.prepare("select name from membership_people").get().name, "test");
     assert.equal(db.prepare("pragma application_id").get().application_id, 0);
     assert.throws(() => db.prepare("select * from schema_migrations"));
   });
-  assert(await migrate(file, church, desired, backups, baseline));
-  open((db) => assert.equal(verify(db, church).version, 1));
+  assert(await migrate(file, church, desired, backups));
+  open((db) => assert.equal(verify(db, church).version, 2));
   await assert.rejects(restore(root, backups, final, church, old, failed), /simulated interruption/);
-  open((db) => assert.equal(db.prepare("select visible from people").get().visible, 1));
+  open((db) => assert.equal(db.prepare("select visible from membership_people").get().visible, 1));
   assert(await migrate(file, church, final, backups, releases));
-  open((db) => assert.equal(db.prepare("select displayName from people").get().displayName, "test24"));
+  open((db) => assert.equal(db.prepare("select displayName from membership_people").get().displayName, "test24"));
 });
 
 test("schema markers fail closed for gaps, edits, future versions and reserved application tables", async (t) => {
@@ -164,7 +162,7 @@ test("schema markers fail closed for gaps, edits, future versions and reserved a
     assert(!fs.existsSync(backups));
   }
   const { file, backups } = fixture(t);
-  await assert.rejects(migrate(file, church, layout, backups, [...schemaMigrations, releases[1]]), /sequence/);
+  await assert.rejects(migrate(file, church, layout, backups, [...schemaMigrations, releases[3]]), /sequence/);
   assert.throws(() => require("./lifecycle.cjs").validateLayout([{ ...layout[0], name: "schema_migrations" }]));
 });
 
@@ -184,7 +182,7 @@ test("a startup reader delays WAL activation without losing or replaying the fir
   const { execute } = require("./store.cjs");
   const reader = new DatabaseSync(file, { readOnly: true });
   reader.exec("BEGIN");
-  reader.prepare("SELECT * FROM people").all();
+  reader.prepare("SELECT * FROM membership_people").all();
   const release = setTimeout(() => reader.close(), 125);
   t.after(() => {
     clearTimeout(release);

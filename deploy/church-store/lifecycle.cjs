@@ -72,44 +72,24 @@ function createTables(db, church, layout, version = 2) {
   }
 }
 
-function prefixTables({ db, layout }) {
-  validateLayout(layout);
-  const renames = layout
-    .map((table) => ({
-      table,
-      from: physical(table.module, table.name, 1),
-      to: physical(table.module, table.name),
-    }))
-    .filter(({ from, to }) => from !== to);
-  // Index names share the table namespace and SQLite leaves explicit index
-  // names in place on ALTER TABLE. Recreate them after the tables are renamed.
-  for (const { table, from } of renames) {
-    for (const i of table.indexes.keys()) db.exec("DROP INDEX " + quote(indexName(from, i)));
-  }
-  // A destination can be another table's old name. Prefixing always lengthens
-  // a name, so moving the longer names first frees every such destination.
-  renames.sort((a, b) => b.from.length - a.from.length);
-  for (const { from, to } of renames) db.exec("ALTER TABLE " + quote(from) + " RENAME TO " + quote(to));
-  for (const { table } of renames) {
-    for (const [i, idx] of table.indexes.entries()) db.exec(createIndex(table, idx, i));
-  }
-}
-
 // The old user_version was an arbitrary per-file counter. Only trust it as a
 // release number in a marked file with the complete matching migration log.
 const applicationId = 0x42315351; // B1SQ
 const historySql =
   "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, appliedAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)";
-const prefixMigration = "2026-12-14_module_table_prefixes";
 const schemaMigrations = [
   { version: 1, name: "2026-12-13_manifest_baseline" },
-  { version: 2, name: prefixMigration, up: prefixTables },
+  // Existing v1 files are only supported as recovery sources.
+  { version: 2, name: "2026-12-14_module_table_prefixes", baseline: true },
   // Append only. A synchronous up({ db, church, layout }) runs in the same
   // transaction as the marker. Return the revised layout when changing DDL.
 ];
 
 function checkSequence(steps) {
-  if (!steps.length || steps.some((s, i) => s.version !== i + 1 || !s.name || (i && typeof s.up !== "function")))
+  if (
+    !steps.length ||
+    steps.some((s, i) => s.version !== i + 1 || !s.name || (i && !s.baseline && typeof s.up !== "function"))
+  )
     throw Error("Invalid SQLite migration sequence");
 }
 
@@ -133,7 +113,7 @@ function readHistory(db, steps) {
   const marker = db.prepare("PRAGMA application_id").get().application_id;
   const history = db.prepare("SELECT sql FROM sqlite_schema WHERE name='schema_migrations'").get();
   if (version < 0) throw Error("Invalid schema version");
-  if (!marker && !history) return { version, legacy: true, physicalVersion: 1 };
+  if (!marker && !history) return { version, legacy: true, physicalVersion: 2 };
   if (marker !== applicationId || history?.sql !== historySql) throw Error("Invalid SQLite migration history");
   if (version > steps.length) throw Error("Database requires a newer church store");
   const applied = db.prepare("SELECT version,name FROM schema_migrations ORDER BY version").all();
@@ -146,7 +126,7 @@ function readHistory(db, steps) {
   return {
     version,
     legacy: false,
-    physicalVersion: applied.some((step) => step.name === prefixMigration) ? 2 : 1,
+    physicalVersion: version,
   };
 }
 
@@ -202,14 +182,14 @@ function validateLayout(layout, version = 2) {
 
 const indexKey = (i) => JSON.stringify([Boolean(i.unique), i.columns.map((c) => c.toLowerCase())]);
 
-function planUpgrade(church, current, desired, version = 2) {
-  validateLayout(current, version);
-  const tables = new Map(desired.map((t) => [key(t.module, t.name, version), t]));
+function planUpgrade(church, current, desired) {
+  validateLayout(current);
+  const tables = new Map(desired.map((t) => [key(t.module, t.name), t]));
   const layout = [];
   const additions = [];
   const alterations = [];
   for (const old of current) {
-    const name = key(old.module, old.name, version);
+    const name = key(old.module, old.name);
     const next = tables.get(name);
     if (!next || old.module !== next.module || old.name !== next.name) throw Error("Table removed or renamed: " + name);
     tables.delete(name);
@@ -244,13 +224,13 @@ function planUpgrade(church, current, desired, version = 2) {
   return { layout: [...layout, ...additions], additions, alterations };
 }
 
-function requireDataMigration(db, current, plan, version) {
+function requireDataMigration(db, current, plan) {
   if (!plan?.additions.some((t) => t.module === "membership" && /^(customFields|customFieldValues)$/.test(t.name)))
     return;
   for (const legacy of ["personFields", "personFieldValues"]) {
     if (
       current.some((t) => t.module === "membership" && t.name === legacy) &&
-      db.prepare("SELECT 1 FROM " + quote(physical("membership", legacy, version)) + " LIMIT 1").get()
+      db.prepare("SELECT 1 FROM " + quote(physical("membership", legacy)) + " LIMIT 1").get()
     )
       throw Error("Legacy person fields need conversion");
   }
@@ -294,13 +274,13 @@ function verify(db, church, steps = schemaMigrations) {
   return meta;
 }
 
-function applyAdditions(db, church, plan, version) {
+function applyAdditions(db, church, plan) {
   if (plan) {
-    createTables(db, church, plan.additions, version);
+    createTables(db, church, plan.additions);
     for (const { table, columns, indexes } of plan.alterations) {
-      const name = quote(physical(table.module, table.name, version));
-      for (const c of columns) db.exec("ALTER TABLE " + name + " ADD COLUMN " + column(c, church));
-      for (const [i, idx] of indexes.entries()) db.exec(createIndex(table, idx, table.indexes.length + i, version));
+      for (const c of columns)
+        db.exec("ALTER TABLE " + quote(physical(table.module, table.name)) + " ADD COLUMN " + column(c, church));
+      for (const [i, idx] of indexes.entries()) db.exec(createIndex(table, idx, table.indexes.length + i));
     }
     if (
       db.prepare("UPDATE manifest SET layout = ? WHERE church = ?").run(JSON.stringify(plan.layout), church).changes !==
@@ -389,32 +369,30 @@ function needsUpgrade(church, meta, desired, steps) {
   // Explicit migrations can reconcile a rename before the additive planner
   // checks the final layout. Never guess how to convert existing data.
   const version = meta.legacy ? 0 : meta.version;
+  if (!meta.legacy && steps.slice(version).some((s) => s.baseline))
+    throw Error("Snapshot predates the worker baseline");
   if (steps.slice(version).some((s) => s.up)) return true;
-  return Boolean(
-    planUpgrade(church, meta.layout, desired ?? meta.layout, meta.physicalVersion) || version < steps.length,
-  );
+  return Boolean(planUpgrade(church, meta.layout, desired ?? meta.layout) || version < steps.length);
 }
 
 function upgradeInTransaction(db, church, meta, desired, steps) {
   let current = meta.layout;
-  let version = meta.physicalVersion;
   if (meta.legacy) {
     db.exec(historySql);
     db.exec("PRAGMA application_id=" + applicationId);
   }
   for (const step of steps.slice(meta.legacy ? 0 : meta.version)) {
     const result = step.up?.({ db, church, layout: structuredClone(current) });
-    if (step.name === prefixMigration) version = 2;
     if (result !== undefined) {
-      current = validateLayout(result, version);
+      current = validateLayout(result);
       if (db.prepare("UPDATE manifest SET layout=? WHERE church=?").run(JSON.stringify(current), church).changes !== 1)
         throw Error("Manifest update failed");
     }
     recordStep(db, step);
   }
-  const plan = planUpgrade(church, current, desired ?? current, version);
-  requireDataMigration(db, current, plan, version);
-  applyAdditions(db, church, plan, version);
+  const plan = planUpgrade(church, current, desired ?? current);
+  requireDataMigration(db, current, plan);
+  applyAdditions(db, church, plan);
   verify(db, church, steps);
 }
 

@@ -132,28 +132,21 @@ test("worker SQL resolves logical names without changing columns, aliases, or SQ
   await assert.rejects(query("SELECT * FROM schema_migrations"), /prohibited|not authorized/);
 });
 
-test("the first query upgrades a v1 church without a configured layout", async () => {
-  const legacy = "PREFIX00002";
-  const file = path.join(root, legacy + ".sqlite");
-  const prior = new DatabaseSync(file);
+test("v1 snapshots are readable for recovery and never renamed on first access", async () => {
+  const tenant = "PREFIX00002";
+  const file = path.join(root, tenant + ".sqlite");
+  const db = new DatabaseSync(file);
   try {
-    prior.exec("CREATE TABLE manifest (church TEXT PRIMARY KEY, layout TEXT NOT NULL)");
-    prior.prepare("INSERT INTO manifest VALUES (?, ?)").run(legacy, JSON.stringify(layout));
-    createTables(prior, legacy, layout, 1);
-    initializeSchema(prior, schemaMigrations.slice(0, 1));
-    prior.prepare("INSERT INTO people (id, churchId, people) VALUES (?, ?, ?)").run("legacy", legacy, "preserved");
+    db.exec("CREATE TABLE manifest (church TEXT PRIMARY KEY, layout TEXT NOT NULL)");
+    db.prepare("INSERT INTO manifest VALUES (?, ?)").run(tenant, JSON.stringify(layout));
+    createTables(db, tenant, layout, 1);
+    initializeSchema(db, schemaMigrations.slice(0, 1));
+    db.prepare("INSERT INTO people (id, churchId) VALUES (?, ?)").run("legacy", tenant);
+    await assert.rejects(query("SELECT * FROM people", [], "membership", undefined, tenant), /baseline/);
+    assert.equal(require("./lifecycle.cjs").verify(db, tenant).version, 1);
+    assert.equal(db.prepare("SELECT id FROM people").get().id, "legacy");
+    assert(!fs.existsSync(path.join(root, "backups", tenant)));
   } finally {
-    prior.close();
-  }
-  assert.equal(
-    (await query("SELECT people.people FROM people", [], "membership", undefined, legacy)).rows[0].people,
-    "preserved",
-  );
-  const upgraded = new DatabaseSync(file, { readOnly: true });
-  try {
-    assert.equal(upgraded.prepare("SELECT id FROM membership_people").get().id, "legacy");
-    assert.equal(upgraded.prepare("SELECT max(version) AS version FROM schema_migrations").get().version, 2);
-  } finally {
-    upgraded.close();
+    db.close();
   }
 });

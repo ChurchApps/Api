@@ -53,7 +53,7 @@ function fixture(t, pilot) {
     const db = new DatabaseSync(filename(church));
     db.exec("CREATE TABLE manifest (church TEXT PRIMARY KEY, layout TEXT NOT NULL)");
     db.prepare("INSERT INTO manifest VALUES (?, ?)").run(church, JSON.stringify(layout));
-    createTables(db, church, layout, 1);
+    createTables(db, church, layout);
     db.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0");
     return db;
   };
