@@ -55,7 +55,10 @@ export async function handler(event) {
       hosts = new Set(),
       tables = {},
       special = new Set();
-    const exceptions = [];
+    const exceptions = [],
+      published = new Set(),
+      leftover = {};
+    let paused = 0;
     let invalid = 0,
       exact = 0;
     const shapes = {},
@@ -71,21 +74,38 @@ export async function handler(event) {
         if (module === "membership") {
           const ids = await candidates(db);
           exact = ids.length;
-          // Include only church IDs and collision counts in the encrypted tail report.
+          const [moved] = await db.query(
+            "SELECT r.churchId FROM demoOwnedRoutes r JOIN demoChurchStorage s ON s.churchId=r.churchId WHERE r.kind='transfer' AND s.engine='sqlite2'"
+          );
+          for (const row of moved) {
+            assert(valid(row.churchId) && !published.has(row.churchId));
+            published.add(row.churchId);
+          }
+          const [waiting] = await db.query("SELECT COUNT(*) n FROM demoChurchStorage WHERE engine='moving'");
+          paused = Number(waiting[0].n);
+          // Compare the normalized host to the original lookup without reporting any host names.
           if (exact <= 100)
             for (const id of ids.filter(valid)) {
-              const [domains] = await db.query(
-                "SELECT d.id,COUNT(x.id) AS matchesCount, SUM(x.churchId<>d.churchId) AS foreignCount, SUM(NOT(x.siteId <=> d.siteId)) AS siteDifferences FROM domains d INNER JOIN domains x ON LOWER(TRIM(x.domainName))=LOWER(TRIM(d.domainName)) WHERE d.churchId=? AND TRIM(d.domainName)<>'' GROUP BY d.id HAVING COUNT(x.id)>1",
-                [id]
-              );
-              exceptions.push({
-                id,
-                collisions: domains.map(({ matchesCount, foreignCount, siteDifferences }) => [
-                  Number(matchesCount),
-                  Number(foreignCount),
-                  Number(siteDifferences),
-                ]),
-              });
+              const [rows] = await db.query("SELECT domainName, siteId FROM domains WHERE churchId=?", [id]);
+              const hosts = new Set(rows.map((row) => row.domainName?.trim().toLowerCase()).filter(Boolean));
+              const collisions = [];
+              for (const host of hosts) {
+                const own = rows.filter((row) => row.domainName?.trim().toLowerCase() === host);
+                const [matches] = await db.query(
+                  "SELECT d.churchId, c.archivedDate FROM domains d LEFT JOIN churches c ON c.id=d.churchId WHERE d.domainName=?",
+                  [host]
+                );
+                collisions.push({
+                  own: own.length,
+                  padded: own.filter((row) => row.domainName.trim() !== row.domainName).length,
+                  targets: new Set(own.map((row) => row.siteId)).size,
+                  matches: matches.filter((row) => row.churchId === id).length,
+                  other: matches
+                    .filter((row) => row.churchId !== id)
+                    .map((row) => ({ inCohort: ids.includes(row.churchId), archived: !!row.archivedDate })),
+                });
+              }
+              exceptions.push({ id, collisions });
             }
           for (const name of modules) {
             try {
@@ -118,6 +138,8 @@ export async function handler(event) {
         for (const t of names) {
           phase = module + "." + t.name;
           const [rows] = await db.query("SELECT churchId,COUNT(*) n FROM " + ident(t.name) + " GROUP BY churchId");
+          const retained = rows.filter((r) => published.has(r.churchId));
+          if (retained.length) leftover[phase] = [retained.length, retained.reduce((sum, r) => sum + Number(r.n), 0)];
           let count = 0,
             n = 0,
             max = 0;
@@ -141,7 +163,12 @@ export async function handler(event) {
     const sizes = [...totals.values()];
     return {
       ok: true,
+      published: [...published],
       report: {
+        transferred: published.size,
+        shortIds: [...published].filter((id) => id.length === 8).length,
+        leftover,
+        paused,
         exact,
         exceptions,
         invalid,
