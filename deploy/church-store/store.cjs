@@ -301,7 +301,8 @@ async function execute(input, mtls = false) {
       schemaVersion: schemaMigrations.at(-1).version,
       engine: "sqlite",
       release: process.env.STORE_RELEASE,
-      offsite: Boolean(process.env.STORE_S3_BUCKET),
+      offsite: Boolean(process.env.STORE_S3_BUCKET || process.env.STORE_ROLLING_BUCKET),
+      rollingBackups: Boolean(process.env.STORE_ROLLING_BUCKET),
       mtls: Boolean(process.env.STORE_TLS_DIR),
       boot: fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(),
     };
@@ -446,7 +447,7 @@ async function executeChurch(input) {
 function startMaintenance() {
   if (maintenanceLock) throw Error("Church store maintenance has already started");
   process.umask(0o077);
-  const interval = duration("STORE_BACKUP_INTERVAL_MS", 3600000);
+  const interval = duration("STORE_BACKUP_INTERVAL_MS", 900000);
   const keep = Number(process.env.STORE_BACKUP_KEEP ?? 3);
   const lock = lockStore(root);
   let timer;

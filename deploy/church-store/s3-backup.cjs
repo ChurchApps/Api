@@ -7,6 +7,8 @@ const pilot = process.env.STORE_SINGLE_PILOT;
 const ironwood = pilot === "Hchi650pfrH";
 const prefix = pilot === "2ZSd14aDYE4" ? "staging/pilot/churches/" : "churches/";
 const receiptPath = (file) => path.join(path.dirname(file), "." + path.basename(file) + ".s3-uploaded");
+const rollingReceiptPath = (dir) => path.join(dir, ".rolling.json");
+const shaPattern = /^[a-f0-9]{64}$/;
 const pending = new Map();
 const awsEnvironment = {
   PATH: "/usr/bin:/bin",
@@ -32,7 +34,7 @@ function retryKey(key, uuid) {
 function receipt(file, bucket, key) {
   try {
     const saved = JSON.parse(fs.readFileSync(receiptPath(file), "utf8"));
-    if (saved?.bucket !== bucket || saved.originalKey !== key || !/^[a-f0-9]{64}$/.test(saved.sha256)) return;
+    if (saved?.bucket !== bucket || saved.originalKey !== key || !shaPattern.test(saved.sha256)) return;
     if (saved.key === key) return saved;
     const retry = typeof saved.key === "string" && /-retry-([a-f0-9-]{36})/.exec(saved.key);
     if (retry && saved.key === retryKey(key, retry[1])) return saved;
@@ -41,7 +43,7 @@ function receipt(file, bucket, key) {
   }
 }
 
-async function request(file, key, bucket, checksum) {
+async function request(file, key, bucket, checksum, appendOnly) {
   const args = [
     "s3api",
     "put-object",
@@ -52,7 +54,7 @@ async function request(file, key, bucket, checksum) {
     key,
     "--body",
     file,
-    "--if-none-match=*",
+    ...(appendOnly ? ["--if-none-match=*"] : []),
     "--checksum-algorithm=SHA256",
     "--checksum-sha256",
     checksum,
@@ -81,31 +83,21 @@ async function request(file, key, bucket, checksum) {
   if (result?.ChecksumSHA256 !== checksum) throw Error("S3 did not confirm the snapshot checksum");
 }
 
-async function put(file, originalKey, bucket) {
+async function snapshotDigest(file) {
   const hash = createHash("sha256");
   for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
-  const digest = hash.digest();
-  const checksum = digest.toString("base64");
-  const sha256 = digest.toString("hex");
-  let key = originalKey;
-  try {
-    await request(file, key, bucket, checksum);
-  } catch (err) {
-    if (err.code !== "S3_PRECONDITION_FAILED") throw err;
-    // A previous PutObject may have completed before its receipt could be persisted.
-    // A fresh key lets this write-only role confirm an upload without replacing the original.
-    key = retryKey(originalKey, randomUUID());
-    await request(file, key, bucket, checksum);
-  }
+  return hash.digest("hex");
+}
 
-  const temp = receiptPath(file) + "." + randomUUID();
+function writeReceipt(file, data) {
+  const temp = file + "." + randomUUID();
   try {
-    fs.writeFileSync(temp, JSON.stringify({ bucket, key, originalKey, sha256 }), {
+    fs.writeFileSync(temp, JSON.stringify(data), {
       mode: 0o600,
       flag: "wx",
       flush: true,
     });
-    fs.renameSync(temp, receiptPath(file));
+    fs.renameSync(temp, file);
     const dir = fs.openSync(path.dirname(file), "r");
     try {
       fs.fsyncSync(dir);
@@ -115,6 +107,23 @@ async function put(file, originalKey, bucket) {
   } finally {
     fs.rmSync(temp, { force: true });
   }
+}
+
+async function put(file, originalKey, bucket) {
+  const sha256 = await snapshotDigest(file);
+  const checksum = Buffer.from(sha256, "hex").toString("base64");
+  let key = originalKey;
+  try {
+    await request(file, key, bucket, checksum, true);
+  } catch (err) {
+    if (err.code !== "S3_PRECONDITION_FAILED") throw err;
+    // A previous PutObject may have completed before its receipt could be persisted.
+    // A fresh key lets this write-only role confirm an upload without replacing the original.
+    key = retryKey(originalKey, randomUUID());
+    await request(file, key, bucket, checksum, true);
+  }
+
+  writeReceipt(receiptPath(file), { bucket, key, originalKey, sha256 });
   return { key, sha256 };
 }
 
@@ -153,4 +162,65 @@ function uploaded(file) {
   return Boolean(bucket && receipt(file, bucket, key));
 }
 
-module.exports = { upload, uploaded, receiptPath };
+function rollingDestination() {
+  const bucket = process.env.STORE_ROLLING_BUCKET;
+  if (!bucket) return;
+  if (bucket === process.env.STORE_S3_BUCKET) throw Error("STORE_ROLLING_BUCKET must be separate from STORE_S3_BUCKET");
+  const stage = process.env.STORE_BACKUP_STAGE;
+  if (stage !== "production" && stage !== "demo") throw Error("Invalid STORE_BACKUP_STAGE");
+  return { bucket, stage };
+}
+
+function rollingReceipt(dir, destination) {
+  let saved;
+  try {
+    saved = JSON.parse(fs.readFileSync(rollingReceiptPath(dir), "utf8"));
+  } catch (err) {
+    if (err.code !== "ENOENT" && !(err instanceof SyntaxError)) throw err;
+  }
+  if (saved?.bucket !== destination.bucket || saved.stage !== destination.stage) return { ...destination };
+
+  for (const slot of ["current", "weekly"]) {
+    const record = saved[slot];
+    if (
+      typeof record?.sha256 !== "string" ||
+      !shaPattern.test(record.sha256) ||
+      typeof record.uploadedAt !== "string" ||
+      !Number.isFinite(Date.parse(record.uploadedAt))
+    )
+      delete saved[slot];
+  }
+  return saved;
+}
+
+async function uploadRolling(file, church, destination, slot, sha256) {
+  const pilot = process.env.STORE_SINGLE_PILOT;
+  const dir = path.dirname(file);
+  if (
+    !path.isAbsolute(file) ||
+    typeof church !== "string" ||
+    !/^[a-zA-Z0-9_-]{11}$/.test(church) ||
+    path.basename(dir) !== church ||
+    (pilot && church !== pilot) ||
+    !["current", "weekly"].includes(slot) ||
+    typeof sha256 !== "string" ||
+    !shaPattern.test(sha256) ||
+    !fs.lstatSync(file).isFile()
+  )
+    throw Error("Invalid rolling church snapshot");
+
+  const receiptFile = rollingReceiptPath(dir);
+  const saved = rollingReceipt(dir, destination);
+  // A lost response or failed receipt write can leave the stable key replaced.
+  // Invalidate its previous checksum durably before attempting the overwrite.
+  if (saved[slot]) {
+    delete saved[slot];
+    writeReceipt(receiptFile, saved);
+  }
+  const prefix = slot === "current" ? "churches" : "weekly";
+  const key = destination.stage + "/" + prefix + "/" + church + ".sqlite";
+  await request(file, key, destination.bucket, Buffer.from(sha256, "hex").toString("base64"), false);
+  writeReceipt(receiptFile, { ...saved, [slot]: { sha256, uploadedAt: new Date(Date.now()).toISOString() } });
+}
+
+module.exports = { upload, uploaded, receiptPath, rollingDestination, rollingReceipt, snapshotDigest, uploadRolling };

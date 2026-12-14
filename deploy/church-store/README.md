@@ -211,7 +211,7 @@ active snapshot to a temporary directory and checks it against the target
 layout without changing the remote file.
 
 One worker owns the directory. The worker snapshots committed data including
-WAL changes at startup and checks for changes hourly. It keeps three periodic
+WAL changes at startup and checks for changes every 15 minutes. It keeps three periodic
 snapshots per church by default. STORE_BACKUP_INTERVAL_MS and STORE_BACKUP_KEEP
 control these settings. Pre-upgrade and pre-restore copies require separate
 retention review. The default backup directory is on the same volume. Keep a
@@ -258,9 +258,10 @@ reindex a specific assigned church on the demo runner with
 
 ## Roll out the demo worker
 
-Run **Roll out demo worker and confirm S3 backups** from main. It provisions a
-dedicated versioned, encrypted S3 bucket with 30-day expiration and attaches a
-conditional PutObject-only profile to the demo worker. The installer prepares
+Run **Roll out demo worker and confirm S3 backups** from main. It provisions
+the private, encrypted, unversioned demo recovery bucket. The existing versioned
+bucket retains operational snapshots and routing exports for 30 days. The
+demo worker profile grants only uploads to the two backup buckets. The installer prepares
 an encrypted clone of the OS disk. It stops demo SQLite briefly, snapshots
 the retained data volume and swaps only the OS disk. If the new worker fails
 its boot checks the cleanup step reinstalls the original boot disk. Keep the
@@ -269,11 +270,13 @@ and review retention after each rollout. A failed API smoke test after a
 successful boot needs operator review. Do not restore an older data disk over
 newer writes.
 
-The worker uploads verified standalone snapshots at startup and after changes
-on hourly scans, and refreshes idle copies at least weekly when healthy.
-A failed upload keeps the local copy for retry. Monitor for missing off-host
-copies and disk pressure. Back up the directory, shared routes, and uploads
-separately. The worker cannot list, read or delete objects in S3.
+The worker checks for committed changes at startup and every 15 minutes. Each
+church gets a verified current copy at `demo/churches/<id>.sqlite` and a weekly
+copy at `demo/weekly/<id>.sqlite`. The first sweep seeds both copies, then the
+current copy tracks changes and the weekly copy advances on its own schedule.
+Unchanged files can keep their existing S3 timestamps. Monitor for missing
+off-host copies and disk pressure. Back up the directory, shared routes, and
+uploads separately.
 
 ## Live migration drill
 
@@ -313,7 +316,7 @@ Use **Select storage for new demo churches**, selecting `mysql` to pause
 SQLite admissions. Set `sqlite` for the original pilot. To start v2, deploy
 the guarded API, roll out the worker with the expanded layout, run the live
 drill, then choose `sqlite2` and run **Verify mixed demo churches**. Run the
-backup audit after the next hourly scan. If the check fails, switch admissions
+backup audit after the next 15-minute scan. If the check fails, switch admissions
 back to `mysql` and keep the v2-capable API and worker serving active files. All choices keep existing
 assignments and public routing intact. The registration transaction checks
 the setting again before publishing the directory entry, owner roles, and
@@ -322,13 +325,13 @@ retry. A failed attempt can leave an unreferenced file. Never disable routing
 to pause admissions.
 
 **Audit demo SQLite backups and preserve routing** exports a consistent
-snapshot of the assignment and public owner tables to the private demo
-bucket. It verifies checksums and opens the latest periodic snapshots for
-active churches read-only. It allows 90 minutes for the first scheduled
-backup and flags snapshots older than eight days, including idle tenants.
-It cannot detect every missed hourly write. Keep separate MySQL recovery for
-the directory, accounts and legacy grants. Neither the routing snapshot nor SQLite
-contains external uploads.
+snapshot of the assignment and public owner tables to the versioned demo
+bucket. For active churches it verifies the checksums and SQLite integrity of
+both fixed-key recovery copies. It allows 90 minutes for a new assignment to
+receive its first backups and checks presence and integrity for idle tenants
+regardless of object age. A manual audit also performs isolated schema restores
+of both copies. Keep separate recovery for the MySQL directory, accounts,
+legacy grants and uploaded objects.
 
 Demo timers run tenant-scoped work against MySQL once and against active
 SQLite assignments with at most three churches at a time. The shared queue
@@ -355,6 +358,6 @@ S3 privacy settings and readback. Rotate certificates with a new worker
 release before the 30-day warning. The validity period is one year. A repeat
 rollout of the same release skips installation. A failed audit needs immediate
 operator review. Set retention for release EBS snapshots separately from
-the 30-day S3 policy. Neither delete nor rewind a live volume for a test.
+the 30-day operational S3 policy. Neither delete nor rewind a live volume for a test.
 The drill verifies tenant SQL only. Rebuilding the global directory, user
 identities, shared catalog and uploaded media requires separate backups.

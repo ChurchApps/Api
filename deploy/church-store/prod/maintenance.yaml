@@ -1,0 +1,42 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Temporary private connection for the SQLite worker update
+Parameters:
+  Network: {Type: 'AWS::EC2::VPC::Id'}
+  Private: {Type: 'AWS::EC2::Subnet::Id'}
+  Target: {Type: 'AWS::EC2::SecurityGroup::Id'}
+  Pilot: {Type: 'AWS::EC2::SecurityGroup::Id'}
+Resources:
+  Client:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      VpcId: !Ref Network
+      GroupDescription: Temporary private connection to the private storage workers
+      SecurityGroupEgress:
+        - {IpProtocol: tcp, FromPort: 22, ToPort: 22, DestinationSecurityGroupId: !Ref Target}
+        - {IpProtocol: tcp, FromPort: 22, ToPort: 22, DestinationSecurityGroupId: !Ref Pilot}
+  Connect:
+    Type: AWS::EC2::InstanceConnectEndpoint
+    Properties:
+      SubnetId: !Ref Private
+      PreserveClientIp: false
+      SecurityGroupIds: [!Ref Client]
+  Access:
+    Type: AWS::EC2::SecurityGroupIngress
+    DependsOn: Connect
+    Properties:
+      GroupId: !Ref Target
+      IpProtocol: tcp
+      FromPort: 22
+      ToPort: 22
+      SourceSecurityGroupId: !Ref Client
+  PilotAccess:
+    Type: AWS::EC2::SecurityGroupIngress
+    DependsOn: Connect
+    Properties:
+      GroupId: !Ref Pilot
+      IpProtocol: tcp
+      FromPort: 22
+      ToPort: 22
+      SourceSecurityGroupId: !Ref Client
+Outputs:
+  Endpoint: {Value: !Ref Connect}

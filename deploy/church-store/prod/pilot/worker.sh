@@ -102,7 +102,8 @@ fi
 aws lambda get-function-configuration --function-name "$fn" --qualifier 1 \
   --query '{ip:Environment.Variables.WORKER_IP,network:VpcConfig,role:Role}' |
   jq -e --arg ip "$ip" --arg sg "$source" --arg subnet "$subnet" '.ip==$ip and .network.SecurityGroupIds==[$sg] and .network.SubnetIds==[$subnet] and .role=="arn:aws:iam::428019619026:role/ChurchAppsRole"' >/dev/null
-node "$base/check.mjs" "$dir" "$bucket" "$ACTION"
+rolling=api-prod-church-rolling-428019619026-us-east-2
+node "$base/check.mjs" "$dir" "$rolling" "$ACTION"
 if [[ $ACTION == activate || $ACTION == verify ]];then
   # Confirm the actual web package has both guards before publishing any identity.
   aws lambda get-function --function-name api-Prod-web --query '{url:Code.Location,hash:Configuration.CodeSha256,status:Configuration.LastUpdateStatus}' >"$dir/code"
@@ -140,5 +141,5 @@ JS
   aws ssm get-parameter --name /prod/churchPilot/password --with-decryption --query Parameter.Value --output text >"$dir/password"
   node -e 'const fs=require("node:fs");const password=fs.readFileSync(process.argv[1],"utf8").trim();if(!/^[a-f0-9]{64}$/.test(password))process.exit(1);process.stdout.write(require("bcryptjs").hashSync(password,12))' "$dir/password" >"$dir/hash"
   bash "$base/directory.sh" "$dir"
-  node "$base/live.mjs" "$dir" "$bucket" "$ACTION"
+  node "$base/live.mjs" "$dir" "$rolling" "$ACTION"
 fi

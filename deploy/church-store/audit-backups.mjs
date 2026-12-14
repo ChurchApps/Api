@@ -7,14 +7,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createConnection } from "mysql2/promise";
-import { S3Client, GetObjectCommand, ListObjectsV2Command, PutObjectCommand } from "@aws-sdk/client-s3";
+import { S3Client, GetObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
 import lifecycle from "./lifecycle.cjs";
 
 assert.equal(process.env.GITHUB_ACTIONS, "true");
 assert.equal(process.env.GITHUB_REF, "refs/heads/main");
 assert.equal(process.env.AWS_REGION, "us-east-2");
 const Bucket = process.env.STORE_S3_BUCKET;
+const rollingBucket = process.env.STORE_ROLLING_BUCKET;
 assert.match(Bucket || "", /^api-demo-church-backups-[a-z0-9-]+$/);
+assert.match(rollingBucket || "", /^api-demo-church-rolling-[0-9]{12}-us-east-2$/);
 const s3 = new S3Client({ region: "us-east-2" });
 const temp = mkdtempSync(join(tmpdir(), "demo-dr-"));
 const digest = (data) => createHash("sha256").update(data).digest("base64");
@@ -47,8 +49,7 @@ async function routing() {
     await db.end();
   }
 }
-async function run() {
-  const directory = await routing();
+async function saveRouting(directory) {
   const Body = Buffer.from(JSON.stringify(directory));
   const Key = "routing/" + new Date().toISOString() + "-" + process.env.GITHUB_RUN_ID + ".json";
   const saved = await s3.send(
@@ -69,81 +70,102 @@ async function run() {
     directory.assignments.length,
     directory.owners.length,
   );
-  const latest = new Map();
-  let ContinuationToken;
-  do {
-    const page = await s3.send(new ListObjectsV2Command({ Bucket, Prefix: "churches/", ContinuationToken }));
-    for (const item of page.Contents || []) {
-      const id = /^churches\/([a-zA-Z0-9_-]{11})\/[^/]+-periodic-[^/]+\.sqlite$/.exec(item.Key)?.[1];
-      if (id && !(latest.get(id)?.LastModified >= item.LastModified)) latest.set(id, item);
+}
+
+async function getRecoveryCopy(church, prefix) {
+  assert.match(church, lifecycle.idPattern);
+  try {
+    return await s3.send(new GetObjectCommand({
+      Bucket: rollingBucket,
+      Key: `demo/${prefix}/${church}.sqlite`,
+      ChecksumMode: "ENABLED",
+    }));
+  } catch (err) {
+    if (err.name !== "NoSuchKey") throw err;
+    return null;
+  }
+}
+
+async function verifyRecoveryCopy(result, church, desired) {
+  assert.equal(result.ServerSideEncryption, "AES256");
+  const bytes = await result.Body.transformToByteArray();
+  assert.equal(digest(bytes), result.ChecksumSHA256);
+  const work = mkdtempSync(join(temp, "recovery-"));
+  try {
+    const file = join(work, "recovery.sqlite");
+    writeFileSync(file, bytes, { flag: "wx", mode: 0o600 });
+    const db = new DatabaseSync(file, { readOnly: true });
+    let original;
+    try {
+      original = lifecycle.verify(db, church);
+    } finally {
+      db.close();
     }
-    ContinuationToken = page.NextContinuationToken;
-  } while (ContinuationToken);
+    if (!desired) return false;
+    const root = mkdtempSync(join(work, "restored-"));
+    await lifecycle.restore(root, join(root, "backups"), desired, church, file);
+    const copy = new DatabaseSync(join(root, church + ".sqlite"), { readOnly: true });
+    try {
+      const current = lifecycle.verify(copy, church);
+      assert(!current.legacy && current.version === lifecycle.schemaMigrations.length);
+      assert.equal(lifecycle.planUpgrade(church, current.layout, desired), null);
+      return original.legacy || original.version !== current.version;
+    } finally {
+      copy.close();
+    }
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}
+
+async function run() {
+  const directory = await routing();
+  await saveRouting(directory);
   // A manual audit also proves that the next worker can open every active
   // recovery copy. Never alter the downloaded snapshot or a deployed file.
   let desired;
-  let upgraded = 0;
   if (process.env.GITHUB_EVENT_NAME === "workflow_dispatch") {
     const path = join(temp, "layout.json");
     execFileSync(process.execPath, ["--import", "tsx", "tools/church-store/demo-layout.ts", path], { stdio: "pipe" });
     desired = lifecycle.configuredLayout(path);
   }
-  let verified = 0,
-    waiting = 0,
-    failed = 0;
-  for (const row of directory.assignments.filter((r) => r.active)) {
-    const item = latest.get(row.churchId);
-    if (!item && Number(row.since) > Date.now() - 90 * 60 * 1000) {
-      waiting++;
-      continue;
-    }
-    if (!item || item.LastModified.getTime() < Date.now() - 8 * 86400000) {
-      failed++;
-      continue;
-    }
-    const result = await s3.send(new GetObjectCommand({ Bucket, Key: item.Key, ChecksumMode: "ENABLED" }));
-    assert.equal(result.ServerSideEncryption, "AES256");
-    const bytes = await result.Body.transformToByteArray();
-    assert.equal(digest(bytes), result.ChecksumSHA256);
-    const file = join(temp, "recovery.sqlite");
-    writeFileSync(file, bytes, { flag: "wx", mode: 0o600 });
-    const db = new DatabaseSync(file, { readOnly: true });
-    try {
-      db.exec("PRAGMA trusted_schema=OFF");
-      const original = lifecycle.verify(db, row.churchId);
-      if (desired) {
-        const root = mkdtempSync(join(temp, "restored-"));
-        await lifecycle.restore(root, join(root, "backups"), desired, row.churchId, file);
-        const copy = new DatabaseSync(join(root, row.churchId + ".sqlite"), { readOnly: true });
-        try {
-          const current = lifecycle.verify(copy, row.churchId);
-          assert(!current.legacy && current.version === lifecycle.schemaMigrations.length);
-          assert.equal(lifecycle.planUpgrade(row.churchId, current.layout, desired), null);
-          if (original.legacy || original.version !== current.version) upgraded++;
-        } finally {
-          copy.close();
-        }
+  const active = directory.assignments.filter((row) => row.active);
+  const graceStart = Date.now() - 90 * 60 * 1000;
+  let failed = 0;
+  for (const [label, prefix] of [["current", "churches"], ["weekly", "weekly"]]) {
+    let verified = 0;
+    let waiting = 0;
+    let missing = 0;
+    let upgraded = 0;
+    // S3 timestamps can stay old when a church's database has not changed.
+    for (const { churchId, since } of active) {
+      const result = await getRecoveryCopy(churchId, prefix);
+      if (!result) {
+        if (Number(since) > graceStart) waiting++;
+        else missing++;
+        continue;
       }
+      if (await verifyRecoveryCopy(result, churchId, desired)) upgraded++;
       verified++;
-    } finally {
-      db.close();
-      rmSync(file);
     }
-  }
-  console.log(
-    "Active demo SQLite backups verified %d, within first 90 minutes %d, missing or stale %d",
-    verified,
-    waiting,
-    failed,
-  );
-  if (desired)
+    failed += missing;
     console.log(
-      "Verified isolated restores at schema version %d for %d churches, %d with older version metadata",
-      lifecycle.schemaMigrations.length,
+      "Active demo SQLite %s backups verified %d, within first 90 minutes %d, missing %d",
+      label,
       verified,
-      upgraded,
+      waiting,
+      missing,
     );
-  assert.equal(failed, 0, "Missing or stale demo church backups");
+    if (desired)
+      console.log(
+        "Verified isolated %s restores at schema version %d for %d churches, %d with older version metadata",
+        label,
+        lifecycle.schemaMigrations.length,
+        verified,
+        upgraded,
+      );
+  }
+  assert.equal(failed, 0, "Missing demo church backups");
 }
 try {
   await run();

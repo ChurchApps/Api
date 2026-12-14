@@ -3,11 +3,18 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { createHmac, randomBytes, createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import assert from "node:assert/strict";
-import { S3Client, GetObjectCommand, HeadObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
+import {
+  S3Client,
+  GetBucketVersioningCommand,
+  GetObjectCommand,
+  HeadObjectCommand,
+  PutObjectCommand,
+} from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 const [dir, Bucket, fn, action] = process.argv.slice(2);
 const church = "Hchi650pfrH",
   worker = "api-Prod-ironwood-store";
+const rollingBucket = "api-prod-church-rolling-428019619026-us-east-2";
 const read = (name) => readFileSync(dir + "/" + name, "utf8").trim();
 const write = (name, value) => writeFileSync(dir + "/" + name, JSON.stringify(value), { mode: 0o600 });
 const aws = (...args) =>
@@ -91,7 +98,7 @@ async function source(receipt, workerSnapshot = true) {
       ? workerKey(Key)
       : /^staging\/[a-f0-9]{32}\/source\.sqlite$/.test(Key),
   );
-  if (action === "verify" && workerSnapshot) {
+  if (action === "preflight" && workerSnapshot) {
     assert(direct.test(Key), "Worker is still using the previous upload path");
     console.log("Confirmed direct worker receipt", Key);
   }
@@ -126,6 +133,10 @@ async function publicTree() {
 async function audit() {
   const snapshot = await source(control("ironBackup"));
   assert(remote("audit", snapshot).engine === "sqlite2");
+  webRead();
+  console.log("Verified active SQLite placement, web credential read and restored a fresh encrypted worker snapshot");
+}
+function webRead() {
   const payload = JSON.stringify({
     input: {
       op: "query",
@@ -138,23 +149,47 @@ async function audit() {
   });
   const people = invoke(worker, sign("auth", payload));
   assert(people.church === church && Number(people.rows?.[0]?.n) > 0);
-  console.log("Verified active SQLite placement, web credential read and restored a fresh encrypted worker snapshot");
+}
+async function auditRolling() {
+  phase = "rolling backup configuration";
+  const { Status } = await s3.send(new GetBucketVersioningCommand({ Bucket: rollingBucket }));
+  assert(Status === undefined, "Rolling backup bucket must be unversioned");
+  for (const kind of ["churches", "weekly"]) {
+    phase = "rolling backup " + kind;
+    const Key = "production/" + kind + "/" + church + ".sqlite";
+    const get = new GetObjectCommand({ Bucket: rollingBucket, Key, ChecksumMode: "ENABLED" });
+    const url = await getSignedUrl(s3, get, {
+      expiresIn: 1200,
+      unhoistableHeaders: new Set(["x-amz-checksum-mode"]),
+    });
+    const restored = remote("auditRolling", { url, kind });
+    assert(restored.engine === "sqlite2" && Number.isSafeInteger(restored.bytes) && restored.bytes > 0);
+    console.log("Verified encrypted rolling snapshot", Key, restored.bytes, "bytes");
+  }
 }
 let phase = "preflight";
 async function run() {
   assert(
     process.env.GITHUB_REF === "refs/heads/main" &&
       process.env.GITHUB_REPOSITORY === "ChurchApps/Api" &&
-      /^api-prod-church-storage-bucket-[a-z0-9]+$/.test(Bucket),
+      (action === "verify" ? Bucket === rollingBucket : /^api-prod-church-storage-bucket-[a-z0-9]+$/.test(Bucket)),
   );
-  const state = JSON.parse(read("state"));
-  const { engine } = remote("state");
   if (action === "verify") {
+    await auditRolling();
+    phase = "live checks";
+    webRead();
+    await publicTree();
+    console.log("Verified active SQLite placement, web credential read and public service tree");
+    return;
+  }
+  const { engine } = remote("state");
+  if (action === "preflight") {
     assert(engine === "sqlite2");
     await audit();
     await publicTree();
     return;
   }
+  const state = JSON.parse(read("state"));
   if (action === "rollback") {
     assert(engine === "sqlite2" || (engine === "paused" && state.rollback));
     const before = state.rollback || (await publicTree());

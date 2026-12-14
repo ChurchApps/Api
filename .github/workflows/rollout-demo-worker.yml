@@ -41,13 +41,14 @@ jobs:
         run: node deploy/church-store/check.mjs
       - name: Verify deployed privacy controls
         run: bash deploy/church-store/check-privacy.sh
-      - name: Confirm off-host backups from the new worker
+      - name: Confirm fixed-key demo backups
         run: |
-          if [[ ! -f "$RUNNER_TEMP/worker-release/restarted" ]]; then exit 0; fi
-          since=$(cat "$RUNNER_TEMP/worker-release/restarted")
           for attempt in {1..30}; do
-            count=$(aws s3api list-objects-v2 --bucket "$STORE_S3_BUCKET" --prefix churches/ --query 'Contents' --output json | jq --arg since "$since" '[.[]? | select((.Key|contains("-periodic-")) and (.LastModified >= $since))] | length')
-            if (( count > 0 )); then echo "Found $count new periodic demo backups"; exit 0; fi
+            count=$(aws s3api list-objects-v2 --bucket "$STORE_ROLLING_BUCKET" --prefix demo/ --query 'Contents' --output json |
+              jq '[.[]? | select(.Size > 0) | .Key | capture("^demo/(churches|weekly)/(?<id>[a-zA-Z0-9_-]{11})\\.sqlite$")] |
+                group_by(.id) | map(select(length == 2)) | length')
+            if (( count > 0 )); then echo "Found current and weekly demo backups for $count churches"; exit 0; fi
             sleep 5
           done
+          echo "No complete pair of fixed-key demo backups found" >&2
           exit 1

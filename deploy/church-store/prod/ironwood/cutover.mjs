@@ -19,15 +19,17 @@ async function placement(url, step) {
     connectTimeout: 5000,
   });
   try {
-    await db.beginTransaction();
-    const [target] = await db.execute("SELECT id,name,archivedDate FROM churches WHERE id=? FOR UPDATE", [church]);
+    const lock = step === "auditRolling" ? "" : " FOR UPDATE";
+    if (lock) await db.beginTransaction();
+    else await db.query("START TRANSACTION READ ONLY");
+    const [target] = await db.execute("SELECT id,name,archivedDate FROM churches WHERE id=?" + lock, [church]);
     assert(
       target.length === 1 &&
         target[0].id === church &&
         target[0].name.trim() === "Ironwood Church" &&
         !target[0].archivedDate,
     );
-    const [rows] = await db.execute("SELECT churchId,engine FROM demoChurchStorage WHERE churchId=? FOR UPDATE", [
+    const [rows] = await db.execute("SELECT churchId,engine FROM demoChurchStorage WHERE churchId=?" + lock, [
       church,
     ]);
     assert(!rows.length || (rows.length === 1 && rows[0].churchId === church));
@@ -60,6 +62,17 @@ function signedObject(url) {
   );
   return url;
 }
+function signedRollingObject(url, kind) {
+  const u = new URL(url);
+  assert(
+    ["churches", "weekly"].includes(kind) &&
+      u.origin === "https://api-prod-church-rolling-428019619026-us-east-2.s3.us-east-2.amazonaws.com" &&
+      u.pathname === "/production/" + kind + "/" + church + ".sqlite" &&
+      !u.searchParams.has("versionId") &&
+      u.searchParams.has("X-Amz-Signature"),
+  );
+  return url;
+}
 export async function handler(event) {
   let phase = "challenge";
   const dir = mkdtempSync("/tmp/ironwood-");
@@ -68,7 +81,7 @@ export async function handler(event) {
     assert(
       timingSafeEqual(createHmac("sha256", process.env.KEY).update(event.body).digest(), Buffer.from(event.mac, "hex")),
     );
-    const { urls, layout, step, url, sha256 } = JSON.parse(event.body);
+    const { urls, layout, step, url, sha256, kind } = JSON.parse(event.body);
     assert(layout.length === 134 && church === "Hchi650pfrH");
     phase = "placement";
     const engine = await placement(urls.membership, step);
@@ -95,17 +108,26 @@ export async function handler(event) {
       assert(response.ok && response.headers.get("x-amz-version-id"), "Source upload failed");
       return { ok: true, ...report, sha256: digest(bytes) };
     }
-    assert(["verify", "retire", "restore", "audit"].includes(step));
-    assert(engine === (step === "audit" ? "sqlite2" : "paused"));
+    assert(["verify", "retire", "restore", "audit", "auditRolling"].includes(step));
+    const rolling = step === "auditRolling";
+    const audit = step === "audit" || rolling;
+    assert(engine === (audit ? "sqlite2" : "paused"));
     phase = "download";
-    const response = await fetch(signedObject(url), { redirect: "error", signal: AbortSignal.timeout(60000) });
+    const response = await fetch(rolling ? signedRollingObject(url, kind) : signedObject(url), {
+      redirect: "error",
+      signal: AbortSignal.timeout(60000),
+      ...(rolling ? { headers: { "x-amz-checksum-mode": "ENABLED" } } : {}),
+    });
     assert(
       response.ok &&
         response.headers.get("x-amz-server-side-encryption") === "AES256" &&
-        response.headers.get("x-amz-version-id"),
+        (rolling ? !response.headers.has("x-amz-version-id") : response.headers.get("x-amz-version-id")),
     );
     const bytes = Buffer.from(await response.arrayBuffer());
-    assert(digest(bytes) === sha256);
+    if (rolling) {
+      assert(bytes.length > 0 && Number(response.headers.get("content-length")) === bytes.length);
+      assert(createHash("sha256").update(bytes).digest("base64") === response.headers.get("x-amz-checksum-sha256"));
+    } else assert(digest(bytes) === sha256);
     writeFileSync(path, bytes, { flag: "wx", mode: 0o600 });
     phase = "integrity";
     const db = new DatabaseSync(path, { readOnly: true });
@@ -116,7 +138,7 @@ export async function handler(event) {
     } finally {
       db.close();
     }
-    if (step === "audit") return { ok: true, engine };
+    if (audit) return { ok: true, engine, ...(rolling ? { bytes: bytes.length } : {}) };
     phase = "namespace";
     await checkConflicts(urls, path);
     phase = step;

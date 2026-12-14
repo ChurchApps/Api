@@ -104,6 +104,10 @@ fi
 attached
 health
 [[ $(aws lambda get-function-configuration --function-name api-demo-web --query Environment.Variables.STAGE --output text) == demo ]]
+aws cloudformation deploy --stack-name api-demo-church-rolling --template-file deploy/church-store/rolling.yaml \
+  --parameter-overrides Stage=demo --no-fail-on-empty-changeset
+rolling=$(outputs api-demo-church-rolling | jq -er .Bucket)
+[[ $rolling =~ ^api-demo-church-rolling-[0-9]{12}-us-east-2$ ]]
 aws cloudformation deploy --stack-name api-demo-church-backups --template-file deploy/church-store/backups.yaml \
   --capabilities CAPABILITY_IAM --no-fail-on-empty-changeset --tags Environment=demo
 config=$(outputs api-demo-church-backups)
@@ -111,12 +115,13 @@ backups=$(jq -er .Bucket <<<"$config")
 profile=$(jq -er .Profile <<<"$config")
 [[ $backups == api-demo-church-backups-* ]]
 echo "STORE_S3_BUCKET=$backups" >> "$GITHUB_ENV"
+echo "STORE_ROLLING_BUCKET=$rolling" >> "$GITHUB_ENV"
 if [[ $(jq -r '.IamInstanceProfile.Arn // ""' <<<"$original") == "" ]]; then
   aws ec2 associate-iam-instance-profile --instance-id "$worker" --iam-instance-profile "Arn=$profile" >/dev/null
 else
   [[ $(jq -er .IamInstanceProfile.Arn <<<"$original") == "$profile" ]]
 fi
-if jq -e --arg sha "$GITHUB_SHA" '.release==$sha and .offsite and .mtls' "$dir/check" >/dev/null; then
+if jq -e --arg sha "$GITHUB_SHA" '.release==$sha and .offsite and .rollingBackups and .mtls' "$dir/check" >/dev/null; then
   echo 'Demo worker already current'
   exit 0
 fi
@@ -159,7 +164,8 @@ new=$(cat "$dir/new")
 aws ec2 wait volume-available --volume-ids "$new"
 {
   echo '#!/bin/bash'
-  printf 'url=%q\nsha=%q\nstatus_url=%q\nbackups=%q\nrelease=%q\nserial=%q\n' "$url" "$sha" "$report" "$backups" "$GITHUB_SHA" "${new//-/}"
+  printf 'url=%q\nsha=%q\nstatus_url=%q\nbackups=%q\nrolling=%q\nrelease=%q\nserial=%q\n' \
+    "$url" "$sha" "$report" "$backups" "$rolling" "$GITHUB_SHA" "${new//-/}"
   cat deploy/church-store/install-worker.sh
 } >"$dir/boot"
 aws ec2 run-instances --image-id "$(jq -er .ImageId <<<"$original")" --instance-type t3.micro \
@@ -190,8 +196,7 @@ detach_root "$old"
 attach_root "$new"
 touch "$dir/router-change"
 update_bridge private
-date -u +%Y-%m-%dT%H:%M:%S >"$dir/restarted"
 start_worker
-jq -e --arg sha "$GITHUB_SHA" '.release==$sha and .offsite and .mtls' "$dir/check"
+jq -e --arg sha "$GITHUB_SHA" '.release==$sha and .offsite and .rollingBackups and .mtls' "$dir/check"
 touch "$dir/online"
 echo "Upgraded demo worker. Previous boot disk $old retained for rollback."
