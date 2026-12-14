@@ -132,7 +132,10 @@ describe("WorkflowHelper on-enter actions", () => {
 
     assert.equal(task.assignedToId, "p9");
     assert.equal(notifyMock.mock.callCount(), 1);
-    assertCalledWith(notifyMock, ["p9"], "c1", "task", "t1", "You have been assigned a card: Pat");
+    const args = notifyMock.mock.calls[0].arguments;
+    assert.deepEqual(args.slice(0, 5), [["p9"], "c1", "task", "t1", "You have been assigned a card: Pat"]);
+    // The new assignee is emailed at once, with the card details and a link to it.
+    assert.equal((args[7] as { emailImmediate?: boolean })?.emailImmediate, true);
   });
 
   it("does not re-notify when the card already has an assignee", async () => {
