@@ -55,5 +55,19 @@ if ! jq -e '.ok==true' "$dir/result" >/dev/null;then
   jq -r '[.phase,.code]|join(" ")' "$dir/result"|grep -E '^[A-Za-z0-9_. ]{1,110}$' || true
   exit 1
 fi
-sealed=$(jq -ec '.report' "$dir/result" | openssl cms -encrypt -binary -aes-256-cbc -outform DER "$dir/recipient.pem" | base64 -w0)
+for slot in churches weekly; do
+  aws s3api list-objects-v2 --bucket api-prod-church-rolling-428019619026-us-east-2 --prefix "production/$slot/" --query "Contents[].{key:Key,size:Size}" --output json >"$dir/$slot"
+done
+node --input-type=module - "$dir" <<'JS'
+import { readFileSync, writeFileSync } from "node:fs";
+const dir=process.argv[2];
+const read=name=>JSON.parse(readFileSync(dir+"/"+name));
+const {published,report}=read("result");
+for (const slot of ["churches","weekly"]) {
+  const keys=new Set(read(slot).filter(obj=>obj.size>0).map(obj=>obj.key));
+  report[slot+"Backups"]=published.filter(id=>keys.has("production/"+slot+"/"+id+".sqlite")).length;
+}
+writeFileSync(dir+"/report",JSON.stringify(report));
+JS
+sealed=$(openssl cms -encrypt -in "$dir/report" -binary -aes-256-cbc -outform DER "$dir/recipient.pem" | base64 -w0)
 echo "Activity report $sealed"
