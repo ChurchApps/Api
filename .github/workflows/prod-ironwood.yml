@@ -5,7 +5,7 @@ on:
       action:
         type: choice
         description: "Hchi650pfrH only"
-        options: [inspect, provision, audit, dryrun, cutover, verify, rollback, groups, backups]
+        options: [inspect, provision, audit, dryrun, cutover, verify, rollback, groups, backups, prepare]
         default: inspect
 permissions:
   contents: read
@@ -138,6 +138,12 @@ jobs:
       - name: Rehearse exact read-only transfer inside temporary private Lambda
         if: inputs.action == 'dryrun'
         run: bash deploy/church-store/prod/ironwood/inspect.sh dry
+
+      - name: Prepare direct uploads for this worker only
+        if: inputs.action == 'prepare'
+        run: |
+          ACTION=audit bash deploy/church-store/prod/ironwood/worker.sh
+          bash deploy/church-store/prod/ironwood/direct.sh prepare
 
       - name: Publish production snapshots under the immutable church ID
         if: inputs.action == 'backups'

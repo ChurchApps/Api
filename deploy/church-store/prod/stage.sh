@@ -54,7 +54,7 @@ if ! describe >"$dir/stack" 2>"$dir/error"; then
   fi
   describe >"$dir/stack"
 fi
-outputs=$(jq -ec 'select(.StackStatus=="CREATE_COMPLETE" and .EnableTerminationProtection and
+outputs=$(jq -ec 'select((.StackStatus=="CREATE_COMPLETE" or .StackStatus=="UPDATE_COMPLETE") and .EnableTerminationProtection and
   (.Tags|any(.Key=="Purpose" and .Value=="ChurchStoreStaging"))) | .Outputs | map({key:.OutputKey,value:.OutputValue})|from_entries' "$dir/stack")
 bucket=$(jq -er .Bucket <<<"$outputs")
 subnet=$(jq -er .Private <<<"$outputs")

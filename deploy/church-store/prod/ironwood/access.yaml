@@ -30,7 +30,7 @@ Resources:
             Statement:
               - Effect: Allow
                 Action: s3:PutObject
-                Resource: !Sub 'arn:aws:s3:::${Bucket}/staging/ironwood/churches/Hchi650pfrH/*.sqlite'
+                Resource: !Sub 'arn:aws:s3:::${Bucket}/production/churches/Hchi650pfrH/*/Hchi650pfrH.sqlite'
   Profile:
     Type: AWS::IAM::InstanceProfile
     Properties:
