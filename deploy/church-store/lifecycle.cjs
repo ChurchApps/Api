@@ -3,7 +3,15 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 const { Worker, isMainThread, parentPort, workerData } = require("node:worker_threads");
-const { upload, uploaded, receiptPath } = require("./s3-backup.cjs");
+const {
+  upload,
+  uploaded,
+  receiptPath,
+  rollingDestination,
+  rollingReceipt,
+  snapshotDigest,
+  uploadRolling,
+} = require("./s3-backup.cjs");
 
 const idPattern = /^[a-zA-Z0-9_-]{11}$/;
 const filenamePattern = /^([a-zA-Z0-9_-]{11})\.sqlite$/;
@@ -311,7 +319,7 @@ async function snapshot(target, church, backups, reason, steps = schemaMigration
     syncPath(backups);
     return dest;
   } finally {
-    fs.rmSync(temp, { force: true });
+    for (const suffix of ["", "-wal", "-shm", "-journal"]) fs.rmSync(temp + suffix, { force: true });
   }
 }
 
@@ -411,10 +419,41 @@ function revision(target) {
     .join(" ");
 }
 
+async function rollBackups(target, church, backups, before, destination, saved) {
+  const dir = path.join(backups, church);
+  const receipt = rollingReceipt(dir, destination);
+  const weeklyDue = !receipt.weekly || Date.now() - Date.parse(receipt.weekly.uploadedAt) >= offHostRefreshMs;
+  let copy = saved.get(church);
+  if (copy?.revision === before && copy.sha256 === receipt.current?.sha256 && !weeklyDue) return false;
+
+  if (copy?.revision !== before || !regular(copy.file)) {
+    const file = await runInBackground("snapshot", target, church, backups, "periodic");
+    copy = { file, sha256: await snapshotDigest(file) };
+    // The snapshot pins a committed WAL view. Recheck next time if a write
+    // may have committed between sampling the revision and finishing the copy.
+    if (revision(target) === before) copy.revision = before;
+    saved.set(church, copy);
+  }
+
+  for (const slot of ["current", "weekly"]) {
+    const due = slot === "current" ? copy.sha256 !== receipt.current?.sha256 : weeklyDue;
+    if (!due) continue;
+    try {
+      await uploadRolling(copy.file, church, destination, slot, copy.sha256);
+    } catch (err) {
+      console.error("Church S3 %s backup failed for %s: %s", slot, church, err.message);
+    }
+  }
+  return true;
+}
+
 function scheduleBackups(root, backups, interval, keep, { paused = new Set(), inProgress = new Set() } = {}) {
   if (!Number.isSafeInteger(interval) || interval < 1 || interval > 2 ** 31 - 1)
     throw Error("Invalid STORE_BACKUP_INTERVAL_MS");
   if (!Number.isSafeInteger(keep) || keep < 0) throw Error("Invalid STORE_BACKUP_KEEP");
+  const destination = rollingDestination();
+  const legacyOffHost = !destination && Boolean(process.env.STORE_S3_BUCKET);
+  const pilot = process.env.STORE_SINGLE_PILOT;
   let active = false;
   const saved = new Map();
   const sweep = async () => {
@@ -423,18 +462,21 @@ function scheduleBackups(root, backups, interval, keep, { paused = new Set(), in
     try {
       for (const file of fs.readdirSync(root, { withFileTypes: true })) {
         const church = filenamePattern.exec(file.name)?.[1];
-        if (!church || !file.isFile() || paused.has(church)) continue;
+        if (!church || (pilot && church !== pilot) || !file.isFile() || paused.has(church)) continue;
         inProgress.add(church);
         try {
           const target = path.join(root, file.name);
           const before = revision(target);
-          const last = saved.get(church);
-          const offHost = Boolean(process.env.STORE_S3_BUCKET);
-          if (last?.revision !== before || (offHost && Date.now() - last.time >= offHostRefreshMs)) {
-            await runInBackground("snapshot", target, church, backups, "periodic");
-            if (revision(target) === before) saved.set(church, { revision: before, time: Date.now() });
-          } else if (!offHost) {
-            continue;
+          if (destination) {
+            if (!(await rollBackups(target, church, backups, before, destination, saved))) continue;
+          } else {
+            const last = saved.get(church);
+            if (last?.revision !== before || (legacyOffHost && Date.now() - last.time >= offHostRefreshMs)) {
+              await runInBackground("snapshot", target, church, backups, "periodic");
+              if (revision(target) === before) saved.set(church, { revision: before, time: Date.now() });
+            } else if (!legacyOffHost) {
+              continue;
+            }
           }
 
           const dir = path.join(backups, church);
@@ -443,7 +485,7 @@ function scheduleBackups(root, backups, interval, keep, { paused = new Set(), in
             .filter((entry) => entry.isFile() && backupPattern.test(entry.name))
             .map((entry) => entry.name)
             .sort();
-          if (offHost) {
+          if (legacyOffHost) {
             for (const name of snapshots) {
               const file = path.join(dir, name);
               try {
@@ -457,7 +499,7 @@ function scheduleBackups(root, backups, interval, keep, { paused = new Set(), in
             const expired = snapshots.filter((name) => backupPattern.exec(name)[1] === "periodic").slice(0, -keep);
             for (const old of expired) {
               const file = path.join(dir, old);
-              if (offHost && !uploaded(file)) continue;
+              if (legacyOffHost && !uploaded(file)) continue;
               fs.unlinkSync(file);
               fs.rmSync(receiptPath(file), { force: true });
             }

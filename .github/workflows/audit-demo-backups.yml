@@ -34,13 +34,16 @@ jobs:
           aws-access-key-id: ${{ secrets.STAGING_AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.STAGING_AWS_SECRET_ACCESS_KEY }}
           aws-region: us-east-2
-      - name: Verify demo worker and select its private backup bucket
+      - name: Verify demo worker and select its private backup buckets
         run: |
           aws lambda invoke --function-name api-demo-church-store --cli-binary-format raw-in-base64-out --payload '{"op":"health"}' "$RUNNER_TEMP/health" >/dev/null
-          jq -e '.ok and .engine=="sqlite" and .offsite' "$RUNNER_TEMP/health"
+          jq -e '.ok and .engine=="sqlite" and .offsite and .rollingBackups' "$RUNNER_TEMP/health"
           bucket=$(aws cloudformation describe-stacks --stack-name api-demo-church-backups --query 'Stacks[0].Outputs[?OutputKey==`Bucket`].OutputValue | [0]' --output text)
+          rolling=$(aws cloudformation describe-stacks --stack-name api-demo-church-rolling --query 'Stacks[0].Outputs[?OutputKey==`Bucket`].OutputValue | [0]' --output text)
           [[ $bucket == api-demo-church-backups-* ]]
+          [[ $rolling =~ ^api-demo-church-rolling-[0-9]{12}-us-east-2$ ]]
           echo "STORE_S3_BUCKET=$bucket" >> "$GITHUB_ENV"
+          echo "STORE_ROLLING_BUCKET=$rolling" >> "$GITHUB_ENV"
       - name: Verify the registry and restore active demo backups read-only
         run: node deploy/church-store/audit-backups.mjs
       - name: Verify live EC2, backup privacy controls and certificate expiry

@@ -12,7 +12,7 @@ roles remain unchanged by this staging workflow. See the production trial below.
 The CloudFormation stack `api-prod-church-storage` contains a
 separate versioned S3 bucket and an isolated VPC. The worker has no inbound
 rules, public IP, instance profile or path to another VPC. A gateway endpoint
-allows access to staging and conditional production uploads for the trial ID. The shared application
+allows access to staging and scoped production backup uploads. The shared application
 role is explicitly denied access. Four signed URLs expire after 30 minutes.
 One downloads the code bundle, and the other three are encrypted conditional
 writes of the synthetic backup, checksum receipt and reboot result.
@@ -73,30 +73,34 @@ cleanup deletes the temporary Lambda, instance and its security group.
 Check for leftover church-store-canary resources after forced cancellation.
 The private test does not enable public registration or ongoing backups.
 
-## Production backups for Hchi650pfrH
+## Scheduled SQLite backups
 
-Use the production bucket output of `api-prod-church-storage`. Open
-`production/churches/Hchi650pfrH/<UTC timestamp>-<unique suffix>/Hchi650pfrH.sqlite`.
-Choose by the snapshot timestamp. Publication time can reflect a historical backfill.
-The immutable church ID determines both the folder and the downloaded filename.
-Treat all copies as sensitive.
+Use the Bucket output of `api-prod-church-rolling` in us-east-2.
+Each SQLite church has two encrypted, unversioned S3 objects.
 
-The installed worker checks for changes once per minute, including writes still
-in the SQLite WAL. It creates a consistent snapshot, uploads it directly to
-the private production bucket, and verifies the SHA-256 checksum returned by S3.
-Its instance role permits uploads for this ID only. The worker cannot list,
-read, replace or delete backups. If the object already exists, a retry adds a
-unique suffix to the snapshot directory. The filename stays the same.
+| Key | Contents |
+| --- | --- |
+| `production/churches/<churchId>.sqlite` | Latest committed snapshot, checked every 15 minutes and uploaded when changed |
+| `production/weekly/<churchId>.sqlite` | A single recovery point replaced seven days after the previous successful weekly upload |
 
-Retention is 30 days. Earlier copies in staging expire under that policy.
-The temporary publisher has been removed. Synthetic rehearsals, initial
-transfer exports and deployment assets still use staging. Preserve the
-original transfer state and its receipts for recovery.
+Both copies are seeded on the first sweep. Subsequent sweeps include committed
+WAL data. The worker verifies the SHA-256 returned by S3 and persists independent
+upload receipts in the church's local backup directory. Restarting a worker
+does not reset the weekly schedule. An idle church may have an old current
+object. Neither key expires while idle. Include both keys when intentionally
+retiring a church under the data retention policy.
 
-Run **Ironwood production storage** on main with **verify** to take a fresh
-backup and verify its location, encryption, version, checksum, SQLite integrity,
-schema, church identity and live service data. The workflow uses a private
-function to read the backup and leaves the live database in place. For a return
-to MySQL, **rollback** pauses requests, drains existing work, freezes writes,
-uploads a final snapshot and checks the restored records before routing back.
-The worker must be reachable for this procedure. There is no automatic failover.
+The worker can replace its two objects. Its role does not grant reads, lists
+or deletes. These copies do not protect against compromise of the worker's
+write credentials. Preserve protected recovery points separately for transfers.
+The prior timestamped uploads in `api-prod-church-storage`, synthetic tests,
+and operation-specific migration and rollback snapshots keep their 30-day
+expiration. Do not disable versioning on that bucket.
+
+Run **Ironwood production storage** or **Production SQLite pilot** on main
+with **verify**. Verification checks both rolling copies, their SHA-256
+checksums, encryption, database integrity and church identity. It leaves
+the live file in place. To return Ironwood to MySQL, **rollback** pauses
+requests, drains existing work, freezes writes, saves a separate final snapshot
+and checks restored records before routing back. The worker must be reachable
+for this procedure. There is no automatic failover.

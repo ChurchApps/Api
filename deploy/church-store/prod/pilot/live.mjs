@@ -7,4 +7,4 @@ const serviceId = await exercise(
   readFileSync(dir + "/password", "utf8").trim(),
   action === "activate",
 );
-await checkSnapshot(bucket, dir, serviceId);
+await checkSnapshot(bucket, dir, serviceId, action === "activate");

@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Description: Private, write-only off-host backups for the demo SQLite worker
+Description: Private operational snapshots and write-only access for the demo SQLite worker
 Resources:
   Bucket:
     Type: AWS::S3::Bucket
@@ -73,6 +73,18 @@ Resources:
                 Condition:
                   StringEquals:
                     s3:if-none-match: '*'
+                    s3:x-amz-server-side-encryption: AES256
+        - PolicyName: WriteRollingChurchSnapshots
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:s3:::api-demo-church-rolling-${AWS::AccountId}-${AWS::Region}/demo/churches/???????????.sqlite'
+                  - !Sub 'arn:${AWS::Partition}:s3:::api-demo-church-rolling-${AWS::AccountId}-${AWS::Region}/demo/weekly/???????????.sqlite'
+                Condition:
+                  StringEquals:
                     s3:x-amz-server-side-encryption: AES256
   Profile:
     Type: AWS::IAM::InstanceProfile
