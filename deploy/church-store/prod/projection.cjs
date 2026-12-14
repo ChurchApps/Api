@@ -1,13 +1,10 @@
-// Only for a NEW canary with no legacy records. Never use this exclusion
-// list as evidence that existing churches have no data in those tables.
 const assert = require("node:assert/strict");
-const excluded = new Set([
+const retainedBackups = new Set([
   "doing.backup_actions",
   "doing.backup_automations",
   "doing.backup_conditions",
   "doing.backup_conjunctions",
   "doing.backup_tasks",
-  "doing.notes",
   "giving.customers_backup_20260125",
   "giving.donationsBackup",
   "giving.donationsBackup2",
@@ -25,15 +22,24 @@ const excluded = new Set([
   "content.songs_20260806",
   "content.songs_backup",
 ]);
+const liveNotes = "doing.notes";
+const key = (t) => t.module + "." + t.name;
+
+// A new canary has no legacy records. Existing tenants require a live notes check.
 function project(definitions, expected) {
-  const key = (t) => t.module + "." + t.name;
   const active = new Set(expected.map(key));
   const result = definitions.filter((t) => {
     if (active.has(key(t))) return true;
-    assert(excluded.has(key(t)), "Unreviewed production table");
+    assert(retainedBackups.has(key(t)) || key(t) === liveNotes, "Unreviewed production table");
     return false;
   });
   assert.deepEqual(result.map(key).sort(), expected.map(key).sort());
   return result;
 }
-module.exports = { project };
+function projectIronwood(definitions, expected) {
+  assert(expected.every((t) => !retainedBackups.has(key(t)) && key(t) !== liveNotes), "Invalid Ironwood layout");
+  const tables = project(definitions, expected);
+  const notes = definitions.find((t) => key(t) === liveNotes);
+  return { tables, notes };
+}
+module.exports = { project, projectIronwood };
