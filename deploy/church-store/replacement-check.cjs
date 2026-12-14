@@ -39,10 +39,10 @@ function orderedRows(rows, table) {
   }).sort();
 }
 
-function snapshotRows(snapshot, layout, church, version) {
+function snapshotRows(snapshot, layout, church) {
   const rows = new Map();
   for (const table of layout) {
-    const data = snapshot.prepare("SELECT * FROM " + quoted(physical(table.module, table.name, version))).all();
+    const data = snapshot.prepare("SELECT * FROM " + quoted(physical(table.module, table.name))).all();
     assert(data.every((row) => row.churchId === church), "Snapshot contains another church");
     rows.set(table, data);
   }
@@ -152,9 +152,8 @@ async function run(receipt, source, root, release) {
   const snapshot = new DatabaseSync(source, { readOnly: true, enableDoubleQuotedStringLiterals: false });
   let layout, rows;
   try {
-    const meta = verify(snapshot, receipt.church);
-    layout = meta.layout;
-    rows = snapshotRows(snapshot, layout, receipt.church, meta.physicalVersion);
+    ({ layout } = verify(snapshot, receipt.church));
+    rows = snapshotRows(snapshot, layout, receipt.church);
   } finally {
     snapshot.close();
   }

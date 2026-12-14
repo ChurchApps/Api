@@ -6,7 +6,7 @@ umask 077
 [[ $(aws sts get-caller-identity --query Account --output text) == 428019619026 ]]
 dir=$(mktemp -d)
 trap 'rm -rf -- "$dir"' EXIT
-trap 'echo "Ironwood schema migration stopped at line $LINENO" >&2' ERR
+trap 'echo "Ironwood worker update stopped at line $LINENO" >&2' ERR
 base=deploy/church-store/prod/ironwood
 store=api-prod-church-storage
 access=api-prod-ironwood-access
@@ -60,8 +60,8 @@ upgrade(){
   aws ec2-instance-connect send-ssh-public-key --instance-id "$id" --instance-os-user ec2-user \
     --ssh-public-key "file://$dir/key.pub" --query Success --output json |jq -e '.==true' >/dev/null
   {
-    printf 'expected=%q\narchive=%q\nbucket=%q\nrelease=%q\n' "$(sha256sum "$dir/app.tgz"|cut -d' ' -f1)" "$(base64 -w0 "$dir/app.tgz")" "$bucket" "$GITHUB_SHA"
-    cat "$base/install-prefix.sh"
+    printf 'expected=%q\narchive=%q\nbucket=%q\nrelease=%q\n' "$(sha256sum "$base/../../lifecycle.cjs"|cut -d' ' -f1)" "$(base64 -w0 "$base/../../lifecycle.cjs")" "$bucket" "$GITHUB_SHA"
+    cat "$base/install-baseline.sh"
   } | ssh -F /dev/null -T -i "$dir/key" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
       -o "UserKnownHostsFile=$dir/known_hosts" -o GlobalKnownHostsFile=/dev/null -o HostKeyAlgorithms=ssh-ed25519 \
       -o "ProxyCommand=aws ec2-instance-connect open-tunnel --instance-id $id --instance-connect-endpoint-id $endpoint --max-tunnel-duration 240" \
@@ -81,5 +81,4 @@ finishMaintenance(){
   exit "$status"
 }
 
-tar czf "$dir/app.tgz" -C deploy/church-store store.cjs lifecycle.cjs s3-backup.cjs ironwood.cjs -C prod/ironwood prefix.cjs
 upgrade

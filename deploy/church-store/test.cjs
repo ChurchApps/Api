@@ -78,7 +78,7 @@ test("offline customization upgrade is additive, scoped and idempotent", (t) => 
   db.exec("create table manifest(church text,layout text)");
   const before = [...layout, ...["people", "questions"].map((name) => ({ ...layout[0], name }))];
   db.prepare("insert into manifest values (?,?)").run(a, JSON.stringify(before));
-  createTables(db, a, before, 1);
+  createTables(db, a, before);
   db.prepare("insert into attendance_campuses(id,churchId) values(?,?)").run("original", a);
   db.close();
   const additions = ["churchCustomizations", "customFieldValues", "customFields"].map((name) => ({
@@ -94,8 +94,8 @@ test("offline customization upgrade is additive, scoped and idempotent", (t) => 
   try {
     assert.equal(check.prepare("select id from attendance_campuses").get().id, "original");
     assert.equal(JSON.parse(check.prepare("select layout from manifest").get().layout).length, 7);
-    check.prepare("select disablePrivateMessages,showIf from people,questions").all();
-    assert.throws(() => check.prepare("insert into customFields(id,churchId) values(?,?)").run("wrong", b));
+    check.prepare("select disablePrivateMessages,showIf from membership_people,membership_questions").all();
+    assert.throws(() => check.prepare("insert into membership_customFields(id,churchId) values(?,?)").run("wrong", b));
   } finally {
     check.close();
   }
@@ -110,7 +110,7 @@ function lifecycleFixture(t) {
     const db = new DatabaseSync(file(church));
     db.exec("CREATE TABLE manifest (church TEXT PRIMARY KEY, layout TEXT NOT NULL)");
     db.prepare("INSERT INTO manifest VALUES (?, ?)").run(church, JSON.stringify(layout));
-    createTables(db, church, layout, 1);
+    createTables(db, church, layout);
     db.exec("PRAGMA journal_mode=WAL");
     db.prepare("INSERT INTO attendance_campuses (id, churchId) VALUES (?, ?)").run("first", church);
     db.close();
@@ -209,8 +209,7 @@ test("refused migrations preserve data, schema and version on disk", async (t) =
   const { backups, file, list, read } = lifecycleFixture(t);
   const dropped = [layout[1]];
   await assert.rejects(migrate(file(), a, dropped, backups), /Table removed/);
-  // The numbered rename runs under a backup before the final layout is checked.
-  assert.equal(list("pre-upgrade").length, 1);
+  assert.equal(list("pre-upgrade").length, 0);
   const duplicate = new DatabaseSync(file());
   duplicate.prepare("INSERT INTO attendance_campuses (id, churchId) VALUES (?, ?)").run("second", a);
   duplicate.close();
@@ -227,10 +226,10 @@ test("refused migrations preserve data, schema and version on disk", async (t) =
     2,
   );
   assert.throws(() => read((db) => db.prepare("SELECT * FROM attendance_newTable")));
-  assert.equal(list("pre-upgrade").length, 2);
+  assert.equal(list("pre-upgrade").length, 1);
   assert.equal(await migrate(file(), a, upgraded, backups), true);
   assert.equal(await migrate(file(), a, upgraded, backups), false);
-  assert.equal(list("pre-upgrade").length, 3);
+  assert.equal(list("pre-upgrade").length, 2);
 });
 
 test("a live WAL backup excludes uncommitted writes and restores exactly one church", async (t) => {

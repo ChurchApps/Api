@@ -56,8 +56,8 @@ function fixture(id) {
   try {
     db.exec("BEGIN; CREATE TABLE manifest (church TEXT PRIMARY KEY, layout TEXT NOT NULL)");
     db.prepare("INSERT INTO manifest VALUES (?,?)").run(id, JSON.stringify(layout));
-    createTables(db, id, layout, 1);
-    db.prepare("INSERT INTO people (id,churchId) VALUES (?,?)").run("PERSAMPLE01", id);
+    createTables(db, id, layout);
+    db.prepare("INSERT INTO membership_people (id,churchId) VALUES (?,?)").run("PERSAMPLE01", id);
     db.exec("COMMIT");
   } finally {
     db.close();
@@ -75,7 +75,7 @@ async function main() {
   const before = read(file(church), (db) => {
     const meta = verify(db, church);
     assert(!meta.layout.some((t) => t.name === "customFields"));
-    return db.prepare(people).all();
+    return db.prepare("SELECT id FROM membership_people ORDER BY id").all();
   });
   assert(before.length > 0);
   startMaintenance();

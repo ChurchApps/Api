@@ -75,11 +75,13 @@ async function saveRouting(directory) {
 async function getRecoveryCopy(church, prefix) {
   assert.match(church, lifecycle.idPattern);
   try {
-    return await s3.send(new GetObjectCommand({
-      Bucket: rollingBucket,
-      Key: `demo/${prefix}/${church}.sqlite`,
-      ChecksumMode: "ENABLED",
-    }));
+    return await s3.send(
+      new GetObjectCommand({
+        Bucket: rollingBucket,
+        Key: `demo/${prefix}/${church}.sqlite`,
+        ChecksumMode: "ENABLED",
+      }),
+    );
   } catch (err) {
     if (err.name !== "NoSuchKey") throw err;
     return null;
@@ -104,13 +106,16 @@ async function verifyRecoveryCopy(result, church, desired) {
     }
     if (!desired) return false;
     const root = mkdtempSync(join(work, "restored-"));
-    await lifecycle.restore(root, join(root, "backups"), desired, church, file);
+    // Restore archived v1 backups against their own baseline in isolation.
+    const steps =
+      original.version === 1 && !original.legacy ? lifecycle.schemaMigrations.slice(0, 1) : lifecycle.schemaMigrations;
+    await lifecycle.restore(root, join(root, "backups"), desired, church, file, steps);
     const copy = new DatabaseSync(join(root, church + ".sqlite"), { readOnly: true });
     try {
       const current = lifecycle.verify(copy, church);
-      assert(!current.legacy && current.version === lifecycle.schemaMigrations.length);
+      assert(!current.legacy && current.version === steps.length);
       assert.equal(lifecycle.planUpgrade(church, current.layout, desired), null);
-      return original.legacy || original.version !== current.version;
+      return current.version < lifecycle.schemaMigrations.length;
     } finally {
       copy.close();
     }
@@ -122,7 +127,7 @@ async function verifyRecoveryCopy(result, church, desired) {
 // A manual audit verifies every file, including inactive churches and
 // retained test fixtures. Never register, reopen or remove an unassigned file.
 async function inventory(assignments) {
-  const assigned = new Map(assignments.map(row => [row.churchId, row]));
+  const assigned = new Map(assignments.map((row) => [row.churchId, row]));
   const ids = new Set();
   for await (const page of paginateListObjectsV2({ client: s3 }, { Bucket: rollingBucket, Prefix: "demo/" })) {
     for (const item of page.Contents ?? []) {
@@ -131,10 +136,15 @@ async function inventory(assignments) {
       ids.add(match[1]);
     }
   }
-  const additional = [...ids].filter(id => !assigned.get(id)?.active);
-  const inactive = additional.filter(id => assigned.has(id)).length;
-  console.log("Demo inventory covers %d IDs, including %d inactive and %d outside the directory", ids.size, inactive, additional.length - inactive);
-  return additional.map(churchId => assigned.get(churchId) ?? { churchId, since: 0 });
+  const additional = [...ids].filter((id) => !assigned.get(id)?.active);
+  const inactive = additional.filter((id) => assigned.has(id)).length;
+  console.log(
+    "Demo inventory covers %d IDs, including %d inactive and %d outside the directory",
+    ids.size,
+    inactive,
+    additional.length - inactive,
+  );
+  return additional.map((churchId) => assigned.get(churchId) ?? { churchId, since: 0 });
 }
 
 async function run() {
@@ -152,12 +162,15 @@ async function run() {
   const additional = desired ? await inventory(directory.assignments) : [];
   const graceStart = Date.now() - 90 * 60 * 1000;
   let failed = 0;
-  for (const [label, prefix] of [["current", "churches"], ["weekly", "weekly"]]) {
+  for (const [label, prefix] of [
+    ["current", "churches"],
+    ["weekly", "weekly"],
+  ]) {
     let verified = 0;
     let activeVerified = 0;
     let waiting = 0;
     let missing = 0;
-    let upgraded = 0;
+    let archived = 0;
     // S3 timestamps can stay old when a church's database has not changed.
     for (const { churchId, since, active: isActive } of [...active, ...additional]) {
       const result = await getRecoveryCopy(churchId, prefix);
@@ -166,7 +179,7 @@ async function run() {
         else missing++;
         continue;
       }
-      if (await verifyRecoveryCopy(result, churchId, desired)) upgraded++;
+      if (await verifyRecoveryCopy(result, churchId, desired)) archived++;
       verified++;
       if (isActive) activeVerified++;
     }
@@ -180,13 +193,7 @@ async function run() {
       missing,
     );
     if (desired)
-      console.log(
-        "Verified isolated %s restores at schema version %d for %d files, %d with older version metadata",
-        label,
-        lifecycle.schemaMigrations.length,
-        verified,
-        upgraded,
-      );
+      console.log("Verified isolated %s restores for %d files, %d on the archived baseline", label, verified, archived);
   }
   assert.equal(failed, 0, "Missing demo church backups");
 }

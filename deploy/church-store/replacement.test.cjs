@@ -33,11 +33,11 @@ function makeSnapshot(path, roleAction = "View") {
   try {
     sqlite.exec("CREATE TABLE manifest (church TEXT PRIMARY KEY, layout TEXT NOT NULL)");
     sqlite.prepare("INSERT INTO manifest VALUES (?,?)").run(church, JSON.stringify(layout));
-    createTables(sqlite, church, layout, 1);
+    createTables(sqlite, church, layout);
     sqlite.exec("PRAGMA user_version=1");
     const insert = (i, ...values) => {
       sqlite.prepare(
-        "INSERT INTO " + physical(layout[i].module, layout[i].name, 1) + " VALUES (" + values.map(() => "?").join(",") + ")",
+        "INSERT INTO " + physical(layout[i].module, layout[i].name) + " VALUES (" + values.map(() => "?").join(",") + ")",
       ).run(...values);
     };
     insert(0, timeId, church, "Sunday 9 AM (SQLite update)");

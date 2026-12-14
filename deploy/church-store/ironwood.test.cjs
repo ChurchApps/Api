@@ -65,10 +65,10 @@ function source(dir, { tenant = church, tables = layout, legacy, corrupt } = {})
   try {
     db.exec("CREATE TABLE manifest (church TEXT PRIMARY KEY, layout TEXT NOT NULL)");
     db.prepare("INSERT INTO manifest VALUES (?, ?)").run(tenant, JSON.stringify(tables));
-    createTables(db, tenant, tables, legacy ? 1 : 2);
+    createTables(db, tenant, tables);
     if (!legacy) initializeSchema(db);
     if (corrupt) db.exec("PRAGMA ignore_check_constraints=ON");
-    const insert = db.prepare("INSERT INTO " + (legacy ? "people" : "membership_people") + " VALUES (?, ?, ?, ?)");
+    const insert = db.prepare("INSERT INTO membership_people VALUES (?, ?, ?, ?)");
     insert.run("first", corrupt ? other : tenant, "áßβ", Buffer.from([0, 255, 17]));
     insert.run("second", tenant, null, Buffer.from("embedded\u0000byte"));
   } finally {
