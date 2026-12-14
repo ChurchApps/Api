@@ -202,7 +202,7 @@ export async function execute({ dbs, layout, items, step, token, upload, downloa
       }
       let dir;
       try {
-        dir = directoryData(file, id);
+        dir = directoryData(file, id, { equivalentDomains: true });
         for (const mod of ["membership", "content", "doing", "messaging"]) await checkModule(dbs[mod], dir, mod, id);
       } catch (error) {
         // Leave ambiguous routes on MySQL. Never bypass a check during publication.

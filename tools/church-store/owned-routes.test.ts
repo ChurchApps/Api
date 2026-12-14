@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { Kysely } from "kysely";
+import { Kysely, sql } from "kysely";
 import { createPool } from "mysql2";
 import { createConnection, type RowDataPacket } from "mysql2/promise";
 import { KyselyPool } from "../../src/shared/infrastructure/KyselyPool.js";
@@ -112,7 +112,21 @@ test("owned public lookups, webhook claims and screen re-pairing use the owning 
       assert.equal((await domains.loadByName("example.org")).subDomain, "renewed");
       await sites.save({ id: site.id, churchId: a, name: "Updated name" });
       assert.equal((await sites.loadBySubDomain("renewed")).name, "Updated name");
-      await domains.delete(a, domain.id);
+      await store.run(a, async () => {
+        const other = { id: "OLD00000001", churchId: a, domainName: "example.org", siteId: site.id };
+        await sql`insert into domains(id, churchId, domainName, siteId) values (${other.id}, ${a}, ${other.domainName}, ${site.id})`.execute(membership);
+        await domains.save({ ...other, isStale: true, lastChecked: new Date() });
+        assert((await domains.load(a, other.id)).isStale);
+        assert.equal((await domains.loadByName("example.org")).id, domain.id);
+        assert.equal((await domains.loadPairs()).length, 1);
+        await assert.rejects(domains.save({ churchId: b, domainName: "example.org" }), /already in use/);
+        await assert.rejects(domains.save({ ...domain, siteId: "different" }), /duplicate domain/);
+        await domains.delete(a, domain.id);
+        assert.equal((await domains.loadByName("example.org")).id, other.id);
+        await domains.save({ ...other, domainName: "moved.example.org" });
+        assert.equal(await domains.loadByName("example.org"), null);
+        await domains.delete(a, other.id);
+      });
 
       const hooks = new WebhookRepo();
       const deliveries = new WebhookDeliveryRepo();

@@ -26,7 +26,7 @@ const entityIdPattern = /^[\x20-\x7e]{1,11}$/;
 const manifestSql = "CREATE TABLE manifest (church TEXT PRIMARY KEY, layout TEXT NOT NULL)";
 const churchArgs = [church, church];
 
-export function directoryData(path, church = ironwoodId) {
+export function directoryData(path, church = ironwoodId, { equivalentDomains = false } = {}) {
   const snapshot = readSqlite(path);
   try {
     const manifest = snapshot.prepare("SELECT sql FROM sqlite_schema WHERE type='table' AND name='manifest'").get();
@@ -43,11 +43,12 @@ export function directoryData(path, church = ironwoodId) {
     };
     const routeGroups = routeKinds.map(({ kind, module, table, column }) => {
       const keys = new Map();
+      const sites = new Map();
       // Devices with a secret are the FreePlay screens managed by the route registry.
       for (const row of read(
         module,
         table,
-        "id," + column + " AS value",
+        "id," + column + " AS value" + (kind === "domain" && equivalentDomains ? ",siteId" : ""),
         table === "devices" ? " WHERE secret IS NOT NULL" : "",
       )) {
         requireCondition(row.churchId === church, "Unexpected church in Ironwood snapshot");
@@ -64,6 +65,15 @@ export function directoryData(path, church = ironwoodId) {
             !key.includes("\0"),
           "Invalid Ironwood routing record in " + kind,
         );
+        // Preserve every imported row. Only a proven single destination may share
+        // one directory entry. checkModule still rejects all cross-church claims.
+        if (kind === "domain" && equivalentDomains) {
+          if (keys.has(key) && sites.get(key) === row.siteId && row.value.trim() === row.value) {
+            if (row.id < keys.get(key)) keys.set(key, row.id);
+            continue;
+          }
+          if (row.value.trim() === row.value) sites.set(key, row.siteId);
+        }
         requireCondition(!keys.has(key), "Duplicate Ironwood routing key in " + kind);
         keys.set(key, row.id);
       }

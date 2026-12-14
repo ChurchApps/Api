@@ -60,8 +60,16 @@ try {
   assert.equal(files.has(id), false);
   assert.equal((await m.query("SELECT * FROM demoChurchStorage WHERE churchId=?", [id]))[0].length, 0);
   await m.query("DELETE FROM domains WHERE churchId IN (?) AND domainName=?", [[id, neighbor], host]);
+  await m.query("INSERT INTO domains(id,churchId,domainName,siteId) VALUES ?", [
+    [
+      [random(), id, host, "one"],
+      [random(), id, host, "two"],
+    ],
+  ]);
+  assert.deepEqual((await run("stage")).records, [{ id, hold: "domain" }]);
+  await m.query("UPDATE domains SET siteId='one' WHERE churchId=? AND domainName=?", [id, host]);
   const { records } = await run("stage");
-  assert.equal(records[0].rows, 4);
+  assert.equal(records[0].rows, 6);
   const prior = [{ id, reuse: records[0].packed }];
   assert.deepEqual((await run("stage", prior)).records, records);
   await m.query("INSERT INTO accessLogs(id,churchId,loginTime) VALUES (?,?,NOW())", [random(), neighbor]);
@@ -79,6 +87,15 @@ try {
   await assert.rejects(run("publish", [{ ...staged.records[0], packed: "bad" }]));
   assert.equal((await run("publish", staged.records)).published, 1);
   assert.equal((await run("verify")).verified, 1);
+  assert.equal(
+    (
+      await m.query("SELECT 1 FROM demoOwnedRoutes WHERE kind='domain' AND churchId=? AND routeKey=?", [
+        id,
+        host.toLowerCase(),
+      ])
+    )[0].length,
+    1
+  );
   assert.equal((await m.query("SELECT id FROM people WHERE churchId=?", [neighbor]))[0].length, 1);
   assert.equal(
     (await m.query("SELECT churchId FROM demoPublicOwners WHERE churchId=? AND kind='planType'", [id]))[0].length,
