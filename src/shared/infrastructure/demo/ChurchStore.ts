@@ -257,7 +257,7 @@ class ProductionChurchStore extends ChurchStore {
       select s.churchId from demoChurchStorage s join churches c on c.id=s.churchId
       where s.engine='sqlite2' ${includeArchived ? sql`` : sql`and c.archivedDate is null`}
         and (not exists(select 1 from demoOwnedRoutes i where i.kind='inactive' and i.routeKey=s.churchId)
-          or exists(select 1 from demoOwnedRoutes a where a.kind='scan' and a.routeKey=concat(s.churchId,'/',${scan})))
+          or exists(select 1 from demoOwnedRoutes a where a.kind='scan' and a.routeKey=concat(convert(s.churchId using utf8mb4) collate utf8mb4_bin,'/',${scan})))
       order by s.churchId`.execute(this.directory());
     return rows.map(row => row.churchId).filter(church => !reservedPilot(church));
   }
