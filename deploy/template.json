@@ -414,6 +414,9 @@
     }
   },
   "Conditions": {
+    "ProductionRegistrations": {
+      "Fn::Equals": [{ "Ref": "Stage" }, "Prod"]
+    },
     "HasVpc": {
       "Fn::Equals": [
         {
@@ -614,6 +617,9 @@
         "Timeout": 30,
         "Environment": {
           "Variables": {
+            "CHURCH_STORE_REGISTRATIONS": {
+              "Fn::If": ["ProductionRegistrations", "1", { "Ref": "AWS::NoValue" }]
+            },
             "STAGE": {
               "Ref": "Stage"
             },
@@ -953,6 +959,9 @@
         "Timeout": 30,
         "Environment": {
           "Variables": {
+            "CHURCH_STORE_REGISTRATIONS": {
+              "Fn::If": ["ProductionRegistrations", "1", { "Ref": "AWS::NoValue" }]
+            },
             "STAGE": {
               "Ref": "Stage"
             },
@@ -1131,6 +1140,9 @@
         "Timeout": 300,
         "Environment": {
           "Variables": {
+            "CHURCH_STORE_REGISTRATIONS": {
+              "Fn::If": ["ProductionRegistrations", "1", { "Ref": "AWS::NoValue" }]
+            },
             "STAGE": {
               "Ref": "Stage"
             },
@@ -1309,6 +1321,9 @@
         "Timeout": 300,
         "Environment": {
           "Variables": {
+            "CHURCH_STORE_REGISTRATIONS": {
+              "Fn::If": ["ProductionRegistrations", "1", { "Ref": "AWS::NoValue" }]
+            },
             "STAGE": {
               "Ref": "Stage"
             },
@@ -1487,6 +1502,9 @@
         "Timeout": 300,
         "Environment": {
           "Variables": {
+            "CHURCH_STORE_REGISTRATIONS": {
+              "Fn::If": ["ProductionRegistrations", "1", { "Ref": "AWS::NoValue" }]
+            },
             "STAGE": {
               "Ref": "Stage"
             },
@@ -1665,6 +1683,9 @@
         "Timeout": 120,
         "Environment": {
           "Variables": {
+            "CHURCH_STORE_REGISTRATIONS": {
+              "Fn::If": ["ProductionRegistrations", "1", { "Ref": "AWS::NoValue" }]
+            },
             "STAGE": {
               "Ref": "Stage"
             },
@@ -2021,6 +2042,9 @@
         "Timeout": 60,
         "Environment": {
           "Variables": {
+            "CHURCH_STORE_REGISTRATIONS": {
+              "Fn::If": ["ProductionRegistrations", "1", { "Ref": "AWS::NoValue" }]
+            },
             "STAGE": {
               "Ref": "Stage"
             },

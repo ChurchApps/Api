@@ -1,5 +1,3 @@
-import { inIronwoodScope } from "./ironwood.js";
-import { sql } from "kysely";
 import { demoStore, withDemoChurch } from "./ChurchStore.js";
 import { withActiveOwnedChurch } from "./ownedRoutes.js";
 
@@ -21,20 +19,9 @@ export async function runTenantJob<T>(action: () => Promise<T>, ownedOnly = fals
     errors.push(new Error("Tenant job failed in MySQL", { cause }));
   }
 
-  let churches: { churchId: string }[] = [];
+  let churches: string[] = [];
   try {
-    if (ownedOnly || inIronwoodScope()) {
-      churches = (await store.ownedChurches()).map((churchId) => ({ churchId }));
-    } else {
-      const { rows } = await sql<{ churchId: string }>`
-        SELECT s.churchId
-        FROM demoChurchStorage s
-        JOIN churches c ON c.id = s.churchId
-        WHERE s.engine IN ('sqlite','sqlite2') AND c.archivedDate IS NULL
-        ORDER BY s.churchId
-      `.execute(store.directory());
-      churches = rows;
-    }
+    churches = await store.sqliteChurches(ownedOnly);
   } catch (cause) {
     errors.push(new Error("Tenant job could not list active demo churches", { cause }));
   }
@@ -42,7 +29,7 @@ export async function runTenantJob<T>(action: () => Promise<T>, ownedOnly = fals
   let next = 0;
   const runChurches = async () => {
     while (next < churches.length) {
-      const { churchId } = churches[next++];
+      const churchId = churches[next++];
       try {
         if (ownedOnly) {
           await withActiveOwnedChurch(churchId, action);

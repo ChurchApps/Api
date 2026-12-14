@@ -1,24 +1,33 @@
 // No credentials or live services. Check the actual deployment names and
 // compile a new registration against an in-memory MySQL driver.
 import "reflect-metadata";
+import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Kysely, MysqlDialect } from "kysely";
+import { Kysely, MysqlDialect, sql } from "kysely";
 import { KyselyPool } from "../../src/shared/infrastructure/KyselyPool.js";
-import { demoStore, registerLocalWorker } from "../../src/shared/infrastructure/demo/ChurchStore.js";
-import { runTenantJob } from "../../src/shared/infrastructure/demo/tenantJobs.js";
+import { demoStore, readAcrossChurches, registerLocalWorker, withDemoChurch } from "../../src/shared/infrastructure/demo/ChurchStore.js";
+import { DemoDialect } from "../../src/shared/infrastructure/demo/DemoDialect.js";
+import { discoverIronwood, ironwoodId, ironwoodRuntime } from "../../src/shared/infrastructure/demo/ironwood.js";
+import { findOwnedRoute } from "../../src/shared/infrastructure/demo/ownedRoutes.js";
+import { productionChurchEnvelope, productionChurchStorageEnabled } from "../../src/shared/infrastructure/demo/productionChurchStorage.js";
+import { inPilot, withPilotIdentity, pilotChurch, pilotEnvelope, pilotUser } from "../../src/shared/infrastructure/demo/productionPilot.js";
+import { withDemoOwner } from "../../src/shared/infrastructure/demo/PublicRouting.js";
+import { runOwnedTenantJob, runTenantJob } from "../../src/shared/infrastructure/demo/tenantJobs.js";
 import { ChurchRepo } from "../../src/modules/membership/repositories/ChurchRepo.js";
+import { loadOwnedRoleChurches } from "../../src/modules/membership/repositories/RoleMemberRepo.js";
 
 test("production Lambda names cannot opt in to demo storage even with demo stage variables", async (t) => {
   const template = JSON.parse(readFileSync(new URL("../../deploy/template.json", import.meta.url), "utf8"));
   const env = { ...process.env };
   t.after(() => {
-    for (const key of ["AWS_LAMBDA_FUNCTION_NAME", "STAGE", "ENVIRONMENT", "AWS_REGION"]) {
+    for (const key of ["AWS_LAMBDA_FUNCTION_NAME", "STAGE", "ENVIRONMENT", "AWS_REGION", "CHURCH_STORE_REGISTRATIONS"]) {
       if (env[key] === undefined) delete process.env[key];
       else process.env[key] = env[key];
     }
   });
+  delete process.env.CHURCH_STORE_REGISTRATIONS;
   process.env.AWS_REGION = "us-east-2";
   let checks = 0;
   for (const key of Object.keys(template.Resources)) {
@@ -77,9 +86,6 @@ test("production Lambda names cannot opt in to demo storage even with demo stage
   }
 });
 
-import { inPilot, withPilotIdentity, pilotChurch, pilotEnvelope, pilotUser } from "../../src/shared/infrastructure/demo/productionPilot.js";
-import { withDemoChurch } from "../../src/shared/infrastructure/demo/ChurchStore.js";
-
 test("only the verified pilot identity on the production web handler can use the one church", async (t) => {
   const original = process.env;
   process.env = { ...original, AWS_REGION: "us-east-2", STAGE: "Prod", ENVIRONMENT: "Prod", JWT_SECRET: "test-only" };
@@ -110,4 +116,135 @@ test("only the verified pilot identity on the production web handler can use the
     })
   ]);
   assert.equal(demoStore(), undefined);
+});
+
+test("production registration and routing use the assignment directory and isolate the pilot", async (t) => {
+  const original = process.env;
+  process.env = { ...original, AWS_REGION: "us-east-2", STAGE: "Prod", ENVIRONMENT: "Prod", JWT_SECRET: "test-only", CHURCH_STORE_REGISTRATIONS: "1" };
+  t.after(() => { process.env = original; });
+
+  const template = JSON.parse(readFileSync(new URL("../../deploy/template.json", import.meta.url), "utf8"));
+  let allowed = 0;
+  for (const resource of Object.values(template.Resources) as { Type: string; Properties: { FunctionName: { "Fn::Sub": string } } }[]) {
+    if (resource.Type !== "AWS::Lambda::Function") continue;
+    process.env.AWS_LAMBDA_FUNCTION_NAME = resource.Properties.FunctionName["Fn::Sub"].replace("${Stage}", "Prod");
+    assert.equal(productionChurchStorageEnabled(), ironwoodRuntime());
+    if (productionChurchStorageEnabled()) allowed++;
+    process.env.AWS_REGION = "us-east-1";
+    assert.equal(productionChurchStorageEnabled(), false);
+    process.env.AWS_REGION = "us-east-2";
+  }
+  assert.equal(allowed, 7);
+  process.env.AWS_LAMBDA_FUNCTION_NAME = "api-Prod-web";
+  const store = demoStore()!;
+  assert.equal(discoverIronwood(demoStore), store);
+  await withPilotIdentity(pilotUser, async () => {
+    assert.notEqual(demoStore(), store);
+    assert.equal(await demoStore()!.owns(pilotChurch), true);
+    assert.equal(productionChurchStorageEnabled(), false);
+  });
+  const live = "Sqlite00001";
+  const paused = "Sqlite00002";
+  const legacy = "Mysql000001";
+  const assignment = new Map([[live, "sqlite2"], [paused, "paused"], [ironwoodId, "sqlite2"], [pilotChurch, "sqlite2"]]);
+  const operations: string[] = [];
+  let policy = "mysql";
+  const pool = {
+    getConnection(done: Function) {
+      done(null, {
+        query(statement: string, args: string[], cb: Function) {
+          if (statement.includes("demoStorageSettings")) return cb(null, [{ newChurchEngine: policy }]);
+          if (statement.includes("demoPublicOwners")) return cb(null, [{ churchId: args[1] === "pilot" ? pilotChurch : live, engine: "sqlite2" }]);
+          if (statement.includes("FROM demoOwnedRoutes r")) return cb(null, [live, pilotChurch].map(churchId => ({ churchId })));
+          if (statement.includes("FROM demoOwnedRoutes WHERE")) return cb(null, [{ churchId: pilotChurch, entityId: "test" }]);
+          if (statement.includes("COLLATE ascii_general_ci")) {
+            const rows = [...assignment].filter(([church]) => church.toLowerCase() === args[0].toLowerCase());
+            return cb(null, rows.map(([churchId, engine]) => ({ churchId, engine })));
+          }
+          if (statement.includes("from demoChurchStorage")) {
+            return cb(null, [...assignment].filter(([, engine]) => engine === "sqlite2").map(([churchId]) => ({ churchId })));
+          }
+          if (statement.includes("insert into demoChurchStorage")) {
+            operations.push("publish assignment");
+            assignment.set(args[0], args[1]);
+          } else if (statement.includes("insert into `churches`")) operations.push("publish church");
+          else if (statement.includes("from people")) return cb(null, [{ id: "mysql" }]);
+          cb(null, { affectedRows: 1, insertId: 0 });
+        },
+        release() {}
+      });
+    },
+    end(done: Function) { done(); }
+  };
+  const db = new Kysely({ dialect: new DemoDialect({ pool } as unknown as ConstructorParameters<typeof MysqlDialect>[0], store, "membership") });
+  t.after(() => db.destroy());
+  const call = t.mock.method(store, "call", async (input) => {
+    operations.push(input.op);
+    return { church: input.church, ok: true, id: "transaction", rows: [{ id: input.church }] };
+  });
+
+  await KyselyPool.withDatabases(new Map([["membership", db]]), async () => {
+    assert.equal(await store.owns(legacy), false);
+    assert.equal(await store.owns(live), true);
+    assert.equal(await store.owns(ironwoodId), true);
+    await assert.rejects(store.owns(paused), { statusCode: 503 });
+    await assert.rejects(store.owns(live.toLowerCase()), /Noncanonical/);
+    await assert.rejects(store.owns(` ${live}`), /Noncanonical/);
+    await assert.rejects(store.owns(pilotChurch), /Internal church/);
+    await assert.rejects(findOwnedRoute("apiKey", "pilot"), /Internal church/);
+    assert.deepEqual(await loadOwnedRoleChurches("USR00000001"), [live]);
+    const query = (church: string) => sql`select id from people where churchId=${church}`.execute(db);
+    assert.deepEqual((await query(legacy)).rows, [{ id: "mysql" }]);
+    assert.deepEqual((await query(live)).rows, [{ id: live }]);
+    await assert.rejects(store.run("0", () => query(pilotChurch)), /Internal church/);
+    await assert.rejects(withDemoOwner("form", "pilot", async () => null), /Internal church/);
+    await withDemoOwner("form", "public", async (church) => {
+      assert.equal(church, live);
+      assert.equal(store.current()?.owned, true);
+    });
+    await assert.rejects(withDemoChurch(live, () => query(legacy)), /differs/);
+    const current = async () => store.current()?.church;
+    assert.deepEqual(await readAcrossChurches(current), ["0", live, ironwoodId]);
+    for (const run of [runTenantJob, runOwnedTenantJob]) {
+      const visited: string[] = [];
+      await run(async () => { visited.push(store.current()?.church || "0"); });
+      assert.deepEqual(visited.sort(), ["0", live, ironwoodId].sort());
+    }
+    operations.length = 0;
+    call.mock.resetCalls();
+    const existing = await new ChurchRepo().save({ name: "MySQL" });
+    assert.equal(await store.assigned(existing.id), false);
+    assert.deepEqual(operations, ["publish church"]);
+    assert.equal(call.mock.callCount(), 0);
+    policy = "sqlite";
+    await assert.rejects(new ChurchRepo().save({ name: "Invalid" }), /registration policy/);
+    policy = "sqlite2";
+    operations.length = 0;
+    const created = await new ChurchRepo().save({ name: "SQLite" }, async (church) => {
+      assert.equal(store.current()?.church, church);
+      assert.equal(store.current()?.owned, true);
+      assert.equal(assignment.has(church), false);
+      operations.push("seed owner");
+    });
+    assert.deepEqual(operations, ["create", "begin", "seed owner", "commit", "publish church", "publish assignment"]);
+    assert.deepEqual(call.mock.calls[0].arguments[0], { op: "create", church: created.id });
+    assert.equal(await store.owns(created.id), true);
+    operations.length = 0;
+    call.mock.mockImplementationOnce(async (request) => {
+      assert.equal(request.op, "create");
+      policy = "mysql";
+      return { ok: true, church: request.church, id: "transaction", rows: [] };
+    });
+    await assert.rejects(new ChurchRepo().save({ name: "Paused during provisioning" }), /policy changed/);
+    assert.deepEqual(operations, []);
+  });
+
+  const input = { church: live, op: "create" };
+  const { body, mac } = productionChurchEnvelope(input);
+  assert.deepEqual(JSON.parse(body).input, input);
+  assert(JSON.parse(body).until > Date.now());
+  const key = createHmac("sha256", "test-only").update("api-Prod-church-store/v1").digest("hex");
+  assert.equal(mac, createHmac("sha256", key).update(body).digest("hex"));
+  for (const church of [pilotChurch, ironwoodId]) assert.throws(() => productionChurchEnvelope({ ...input, church }), /Outside production/);
+  assert.throws(() => productionChurchEnvelope({ ...input, layout: [] }), /Outside production/);
 });

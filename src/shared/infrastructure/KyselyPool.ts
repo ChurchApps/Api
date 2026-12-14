@@ -1,5 +1,6 @@
 import { inIronwoodScope } from "./demo/ironwood.js";
 import { inPilot } from "./demo/productionPilot.js";
+import { productionChurchStorageEnabled } from "./demo/productionChurchStorage.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { Kysely, MysqlDialect } from "kysely";
 import { createPool, TypeCastField } from "mysql2";
@@ -35,8 +36,9 @@ export class KyselyPool {
       if (!db) throw new Error("Missing database scope for " + moduleName);
       return db as Kysely<T>;
     }
-    // Never reuse a pilot dialect for another request in the same warm Lambda.
-    const cacheKey = inIronwoodScope() ? "ironwood:" + moduleName : inPilot() ? "pilot:" + moduleName : moduleName;
+    // Scope-specific dialects must stay isolated in the same warm Lambda.
+    const backend = productionChurchStorageEnabled() ? "production" : inIronwoodScope() ? "ironwood" : inPilot() ? "pilot" : "default";
+    const cacheKey = backend + ":" + moduleName;
     let instance = this.instances.get(cacheKey) as Kysely<T> | undefined;
 
     if (!instance) {

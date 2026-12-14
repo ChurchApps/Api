@@ -1,5 +1,6 @@
 import { sql } from "kysely";
 import { demoStore } from "./ChurchStore.js";
+import { inPilot, reservedPilot } from "./productionPilot.js";
 
 export type OwnedRouteKind = "apiKey" | "site" | "domain" | "device" | "pairing";
 export type OwnedRoute = { churchId: string; entityId: string };
@@ -12,7 +13,8 @@ export async function findOwnedRoute(kind: OwnedRouteKind, value: string): Promi
   if (!store || !routeKey) return;
   const { rows } = await sql<OwnedRoute>`
     SELECT churchId, entityId FROM demoOwnedRoutes WHERE kind = ${kind} AND routeKey = ${routeKey}
-  `.execute(demoStore().directory());
+  `.execute(store.directory());
+  if (reservedPilot(rows[0]?.churchId) && !inPilot()) throw Error("Internal church");
   return rows[0];
 }
 

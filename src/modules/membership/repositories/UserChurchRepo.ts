@@ -1,4 +1,4 @@
-import { pilotUser, reservedPilot } from "../../../shared/infrastructure/demo/productionPilot.js";
+import { inPilot, pilotUser, reservedPilot } from "../../../shared/infrastructure/demo/productionPilot.js";
 import { injectable } from "inversify";
 import { sql } from "kysely";
 import { getDb } from "../db/index.js";
@@ -99,7 +99,8 @@ export class UserChurchRepo {
       .where("uc.userId", "=", userId)
       .execute();
     const store = demoStore();
-    return Promise.all(rows.map(async (row) => {
+    const visibleRows = rows.filter((row) => !reservedPilot(row.churchId) || inPilot());
+    return Promise.all(visibleRows.map(async (row) => {
       if (await store?.assigned(row.churchId)) {
         const person = await loadDemoLinkedPerson(row.churchId, row.personId);
         row.activePersonId = person?.id ?? null;

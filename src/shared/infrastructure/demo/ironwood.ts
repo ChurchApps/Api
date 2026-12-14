@@ -1,14 +1,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHmac } from "node:crypto";
-import { inPilot } from "./productionPilot.js";
+import { inPilot, productionChurchRuntime } from "./productionPilot.js";
 
 export const ironwoodId = "Hchi650pfrH";
 const context = new AsyncLocalStorage<boolean>();
 
 export function ironwoodRuntime() {
-  return process.env.AWS_REGION === "us-east-2" && process.env.STAGE === "Prod" && process.env.ENVIRONMENT === "Prod"
-    && /^api-Prod-(web|socket|timer15Min|timerMidnight|timerScheduledTasks|timerWebhooks|sesFeedback)$/.test(process.env.AWS_LAMBDA_FUNCTION_NAME || "")
-    && !inPilot();
+  return productionChurchRuntime() && !inPilot();
 }
 
 export function isIronwood(church: unknown) {

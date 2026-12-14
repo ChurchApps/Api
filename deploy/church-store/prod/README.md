@@ -1,3 +1,25 @@
+# New church registrations
+
+Use **Production church registrations** from main to manage the default for
+future registrations. Use **status** to check the policy and directory.
+A missing storage assignment keeps an existing church on MySQL. Ironwood
+and the internal pilot retain their dedicated workers. Shared records stay
+on MySQL. Each new SQLite church gets its own file on the registrations
+worker, with changed files backed up every 15 minutes and one weekly copy.
+
+1. Run **prepare** once to provision the private worker and initialize the
+   directory with MySQL as the default. Deploy the production API with
+   registration routing enabled in all seven functions.
+2. Run **exercise** to test the live relay, a new file and both S3 copies
+   using synthetic users and a disposable local directory. This leaves a
+   synthetic file without a production account or directory entry.
+3. Run **enable** to verify the deployment and set the default to `sqlite2`.
+   Use **pause** to send future registrations back to MySQL. Both actions
+   check that the existing assignments stay unchanged. Keep routing deployed
+   after pausing so earlier SQLite registrations remain accessible.
+
+Demo has a separate **demo-admissions.yml** workflow and storage directory.
+
 # Production storage staging
 
 Use **Stage private production SQLite storage** manually from main. Leave

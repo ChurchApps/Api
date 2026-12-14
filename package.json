@@ -92,6 +92,7 @@
     "youtube-captions-scraper": "^2.0.3"
   },
   "devDependencies": {
+    "@aws-sdk/client-lambda": "3.1057.0",
     "@types/aws-lambda": "^8.10.145",
     "@types/bcryptjs": "^2.4.6",
     "@types/cors": "^2.8.17",
