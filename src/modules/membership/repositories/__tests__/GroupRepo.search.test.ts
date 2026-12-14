@@ -21,6 +21,17 @@ const { GroupRepo } = await import("../GroupRepo.js");
 
 const CHURCH_ID = "tstgsrch";
 
+it("matches MySQL for nullable SQLite group flags and leaves omitted flags unset", () => {
+  const repo = new GroupRepo();
+  const fields = ["trackAttendance", "attendanceReminders", "parentPickup", "printNametag"] as const;
+  for (const value of [null, true, false]) {
+    const group = repo.convertToModel(CHURCH_ID, Object.fromEntries(fields.map(field => [field, value])));
+    for (const field of fields) assert.equal(group[field], value ?? false);
+  }
+  const partial = repo.convertToModel(CHURCH_ID, { id: "partial" });
+  for (const field of fields) assert.equal(partial[field], undefined);
+});
+
 describe("GroupRepo.search", () => {
   before(async () => {
     await cleanup();
