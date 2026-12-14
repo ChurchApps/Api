@@ -64,7 +64,7 @@ export class GatewayRepo {
   }
 
   public async loadByProvider(provider: string): Promise<Gateway[]> {
-    const results = await readAcrossChurches(() => sql<GatewayRow>`SELECT * FROM gateways WHERE LOWER(provider) = LOWER(${provider})`.execute(getDb()));
+    const results = await readAcrossChurches(() => sql<GatewayRow>`SELECT * FROM gateways WHERE LOWER(provider) = LOWER(${provider})`.execute(getDb()), false, "gateway");
     return results.flatMap(result => result.rows.map((r) => this.rowToModel(r)));
   }
 

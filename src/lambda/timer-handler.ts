@@ -16,7 +16,7 @@ import type { Repos as MembershipRepos } from "../modules/membership/repositorie
 // Only jobs whose discovery query starts with tenant tables belong here.
 // Keep global maintenance, shared directories and cross-church joins single-run.
 const runChurchJob = (name: string, action: () => Promise<unknown>) =>
-  JobRunHelper.run(name, () => runTenantJob(action));
+  JobRunHelper.run(name, () => runTenantJob(action, false, name));
 
 const initEnv = async () => {
   console.debug("[initEnv] Starting environment initialization...");

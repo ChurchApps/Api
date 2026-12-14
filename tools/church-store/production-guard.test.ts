@@ -143,6 +143,7 @@ test("production registration and routing use the assignment directory and isola
     assert.equal(await demoStore()!.owns(pilotChurch), true);
     assert.equal(productionChurchStorageEnabled(), false);
   });
+  let sleeping = false;
   const live = "Sqlite00001";
   const paused = "Sqlite00002";
   const legacy = "Mysql000001";
@@ -159,9 +160,15 @@ test("production registration and routing use the assignment directory and isola
           if (statement.includes("FROM demoOwnedRoutes WHERE")) return cb(null, [{ churchId: pilotChurch, entityId: "test" }]);
           if (statement.includes("COLLATE ascii_general_ci")) {
             const rows = [...assignment].filter(([church]) => church.toLowerCase() === args[0].toLowerCase());
-            return cb(null, rows.map(([churchId, engine]) => ({ churchId, engine })));
+            return cb(null, rows.map(([churchId, engine]) => ({ churchId, engine, inactive: sleeping && churchId === live })));
+          }
+          if (statement.includes("delete from demoOwnedRoutes")) {
+            assert.equal(args[0], live);
+            sleeping = false;
+            return cb(null, { affectedRows: 1 });
           }
           if (statement.includes("from demoChurchStorage")) {
+            if (sleeping && statement.includes("a.kind='scan'")) return cb(null, [{ churchId: ironwoodId }]);
             return cb(null, [...assignment].filter(([, engine]) => engine === "sqlite2").map(([churchId]) => ({ churchId })));
           }
           if (statement.includes("insert into demoChurchStorage")) {
@@ -210,6 +217,16 @@ test("production registration and routing use the assignment directory and isola
       await run(async () => { visited.push(store.current()?.church || "0"); });
       assert.deepEqual(visited.sort(), ["0", live, ironwoodId].sort());
     }
+    operations.length = 0;
+    call.mock.resetCalls();
+    sleeping = true;
+    await withDemoChurch(live, () => query(live));
+    assert.equal(sleeping, true);
+    assert.deepEqual(await store.sqliteChurches(false, false, "dailyEmails"), [ironwoodId]);
+    assert.deepEqual(await store.sqliteChurches(false, false, "futureJob"), [live, ironwoodId]);
+    await withDemoChurch(live, () => sql`update people set removed=0 where churchId=${live}`.execute(db));
+    assert.equal(sleeping, false);
+    assert.deepEqual(await store.sqliteChurches(false, false, "dailyEmails"), [live, ironwoodId]);
     operations.length = 0;
     call.mock.resetCalls();
     const existing = await new ChurchRepo().save({ name: "MySQL" });
