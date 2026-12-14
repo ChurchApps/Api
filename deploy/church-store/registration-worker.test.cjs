@@ -55,6 +55,7 @@ for (const mode of ["production", "demo"])
             await write();
             assert.equal(db.prepare("SELECT churchId FROM "+(id===old?"people":"membership_people")).get().churchId,id);
           }
+          assert.equal(db.prepare("PRAGMA page_size").get().page_size,id===old?4096:2048);
           assert.equal(life.verify(db,id).version,id===old?1:2);
           db.close();
         }

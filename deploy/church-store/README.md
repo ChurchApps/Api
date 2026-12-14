@@ -279,6 +279,16 @@ and review retention after each rollout. A failed API smoke test after a
 successful boot needs operator review. Do not restore an older data disk over
 newer writes.
 
+New registrations and MySQL imports use 2,048-byte SQLite pages.
+Existing databases and restored snapshots retain their page size.
+
+Scheduled backup objects contain gzip data under the original IAM-scoped
+`.sqlite` keys. The suggested download filename ends in `.sqlite.gz`.
+Verify S3's SHA-256 against the compressed bytes before decompressing, then
+pass the extracted SQLite file to the restore command. The audit performs
+both checks automatically. Local snapshots and the separately versioned
+transfer and rollback files remain ordinary SQLite.
+
 The worker checks for committed changes at startup and every 15 minutes. Each
 church gets a verified current copy at `demo/churches/<id>.sqlite` and a weekly
 copy at `demo/weekly/<id>.sqlite`. The first sweep seeds both copies, then the

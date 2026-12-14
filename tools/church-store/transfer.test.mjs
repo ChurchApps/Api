@@ -137,6 +137,7 @@ test(
 
       const sqlite = new DatabaseSync(file);
       try {
+        assert.equal(sqlite.prepare("PRAGMA page_size").get().page_size, 2048);
         assert.equal(sqlite.prepare("PRAGMA user_version").get().user_version, lifecycle.schemaMigrations.length);
         assert.equal(lifecycle.verify(sqlite, church).physicalVersion, 2);
         assert.equal(

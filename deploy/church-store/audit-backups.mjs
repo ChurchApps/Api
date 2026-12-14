@@ -2,13 +2,14 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createConnection } from "mysql2/promise";
 import { S3Client, GetObjectCommand, PutObjectCommand, paginateListObjectsV2 } from "@aws-sdk/client-s3";
 import lifecycle from "./lifecycle.cjs";
+import { unpackRolling } from "./s3-backup.cjs";
 
 assert.equal(process.env.GITHUB_ACTIONS, "true");
 assert.equal(process.env.GITHUB_REF, "refs/heads/main");
@@ -90,11 +91,10 @@ async function verifyRecoveryCopy(result, church, desired) {
   assert.equal(result.ServerSideEncryption, "AES256");
   assert.equal(result.VersionId, undefined);
   const bytes = await result.Body.transformToByteArray();
-  assert.equal(digest(bytes), result.ChecksumSHA256);
   const work = mkdtempSync(join(temp, "recovery-"));
   try {
     const file = join(work, "recovery.sqlite");
-    writeFileSync(file, bytes, { flag: "wx", mode: 0o600 });
+    await unpackRolling(file, bytes, result.ChecksumSHA256);
     const db = new DatabaseSync(file, { readOnly: true });
     let steps, original;
     try {
