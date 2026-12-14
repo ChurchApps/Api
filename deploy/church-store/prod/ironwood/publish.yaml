@@ -1,0 +1,62 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Publish versioned SQLite backups for Hchi650pfrH during the trial
+Parameters:
+  Bucket: {Type: String, AllowedPattern: 'api-prod-church-storage-bucket-[a-z0-9]+'}
+Resources:
+  Access:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: PublishOneChurch
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub 'arn:aws:s3:::${Bucket}'
+                Condition:
+                  StringEquals:
+                    s3:prefix: [staging/ironwood/churches/Hchi650pfrH/, production/churches/Hchi650pfrH/]
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub 'arn:aws:s3:::${Bucket}/staging/ironwood/churches/Hchi650pfrH/*.sqlite'
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub 'arn:aws:s3:::${Bucket}/production/churches/Hchi650pfrH/*/Hchi650pfrH.sqlite'
+                Condition:
+                  StringEquals: {'s3:if-none-match': '*', 's3:x-amz-server-side-encryption': AES256}
+  Publisher:
+    Type: AWS::Lambda::Function
+    Properties:
+      Code:
+        ZipFile: |
+          # INSERT_PUBLISHER
+      Handler: index.handler
+      Runtime: nodejs24.x
+      Timeout: 55
+      MemorySize: 1024
+      Role: !GetAtt Access.Arn
+      Environment:
+        Variables: {BUCKET: !Ref Bucket}
+  Schedule:
+    Type: AWS::Events::Rule
+    Properties:
+      ScheduleExpression: rate(1 minute)
+      Targets:
+        - Id: Publish
+          Arn: !GetAtt Publisher.Arn
+  Permission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref Publisher
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt Schedule.Arn
+Outputs:
+  Publisher: {Value: !Ref Publisher}

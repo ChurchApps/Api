@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { createHmac, randomBytes, createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import assert from "node:assert/strict";
+import publisher from "./publish.cjs";
 import { S3Client, GetObjectCommand, HeadObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 const [dir, Bucket, fn, action] = process.argv.slice(2);
@@ -88,10 +89,27 @@ async function source(receipt, workerSnapshot = true) {
       ? /^staging\/ironwood\/churches\/Hchi650pfrH\/[a-zA-Z0-9_.-]+\.sqlite$/.test(Key)
       : /^staging\/[a-f0-9]{32}\/source\.sqlite$/.test(Key),
   );
-  const head = await s3.send(new HeadObjectCommand({ Bucket, Key: Key, ChecksumMode: "ENABLED" }));
+  // Verify the automatic publication path separately. Never delay an emergency
+  // rollback or a migration on asynchronous publication of its worker receipt.
+  let selected = Key;
+  if (action === "verify" && workerSnapshot) {
+    selected = publisher.destination(Key);
+    const deadline = Date.now() + 210000;
+    for (;;) {
+      try {
+        await s3.send(new HeadObjectCommand({ Bucket, Key: selected }));
+        break;
+      } catch (err) {
+        if (err.$metadata?.httpStatusCode !== 404 || Date.now() >= deadline) throw err;
+        await delay(5000);
+      }
+    }
+    console.log("Found automatically published snapshot", selected);
+  }
+  const head = await s3.send(new HeadObjectCommand({ Bucket, Key: selected, ChecksumMode: "ENABLED" }));
   assert(head.ServerSideEncryption === "AES256" && head.VersionId && head.ContentLength > 0);
   if (workerSnapshot) assert(head.ChecksumSHA256 === Buffer.from(sha256, "hex").toString("base64"));
-  return { url: await link(Key), sha256 };
+  return { url: await link(selected), sha256 };
 }
 async function publicTree() {
   const res = await fetch("https://api.churchapps.org/attendance/servicetimes/public/" + church, {
