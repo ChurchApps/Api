@@ -6,6 +6,7 @@ const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 const { setTimeout: delay } = require("node:timers/promises");
 const {
+  beginNewChurch,
   configuredLayout,
   createTables,
   idPattern,
@@ -186,7 +187,8 @@ function provision(target, church, layout) {
   const temp = target + "." + randomUUID();
   const db = new DatabaseSync(temp);
   try {
-    db.exec("BEGIN; CREATE TABLE manifest (church TEXT PRIMARY KEY, layout TEXT NOT NULL)");
+    beginNewChurch(db);
+    db.exec("CREATE TABLE manifest (church TEXT PRIMARY KEY, layout TEXT NOT NULL)");
     db.prepare("INSERT INTO manifest VALUES (?, ?)").run(church, JSON.stringify(layout));
     createTables(db, church, layout);
     initializeSchema(db);

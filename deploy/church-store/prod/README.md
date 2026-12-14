@@ -105,6 +105,12 @@ Each SQLite church has two encrypted, unversioned S3 objects.
 | `production/churches/<churchId>.sqlite` | Latest committed snapshot, checked every 15 minutes and uploaded when changed |
 | `production/weekly/<churchId>.sqlite` | A single recovery point replaced seven days after the previous successful weekly upload |
 
+Both keys store gzip objects with a `.sqlite.gz` download filename. Verify
+the S3 SHA-256 on the compressed bytes, then decompress before opening the
+SQLite file. The local receipt tracks the original SQLite digest to avoid
+uploading unchanged files. Registration and MySQL imports create 2,048-byte
+pages. Restoring a backup preserves the source database's page size.
+
 Both copies are seeded on the first sweep. Subsequent sweeps include committed
 WAL data. The worker verifies the SHA-256 returned by S3 and persists independent
 upload receipts in the church's local backup directory. Restarting a worker

@@ -7,7 +7,7 @@ const { DatabaseSync } = require("node:sqlite");
 const { test } = require("node:test");
 const { setTimeout: wait } = require("node:timers/promises");
 const { createTables, scheduleBackups, snapshot } = require("./lifecycle.cjs");
-const { upload } = require("./s3-backup.cjs");
+const { unpackRolling, upload } = require("./s3-backup.cjs");
 
 const a = "LAB00000001";
 const b = "LAB00000002";
@@ -90,10 +90,19 @@ function fixture(t, pilot) {
     const key = option("--key");
     const bucket = option("--bucket");
     const file = option("--body");
-    const copy = new DatabaseSync(file, { readOnly: true });
+    const bytes = fs.readFileSync(file);
+    const rolling = bucket === "rolling-backup-test";
+    if (rolling) {
+      assert(args.includes("--content-type=application/gzip"));
+      assert(args.includes("--content-disposition=attachment; filename=" + path.basename(key) + ".gz"));
+      assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+    } else assert(!args.includes("--content-type=application/gzip"));
+    const copy = new DatabaseSync(":memory:");
+    const raw = rolling ? require("node:zlib").gunzipSync(bytes) : bytes;
+    copy.deserialize(raw);
     const rows = copy.prepare("SELECT id FROM attendance_campuses ORDER BY id").all().map((row) => row.id);
     copy.close();
-    const hash = createHash("sha256").update(fs.readFileSync(file)).digest();
+    const hash = createHash("sha256").update(bytes).digest();
     const sha256 = hash.toString("hex");
     const checksum = hash.toString("base64");
     assert.ok(["rolling-backup-test", "operational-backup-test"].includes(bucket));
@@ -101,7 +110,7 @@ function fixture(t, pilot) {
     assert.ok(args.includes("--server-side-encryption=AES256"));
     assert.ok(args.includes("--checksum-algorithm=SHA256"));
     assert.equal(option("--checksum-sha256"), checksum);
-    const call = { key, bucket, rows, sha256 };
+    const call = { key, bucket, rows, sha256, bytes, raw };
     calls.push(call);
     done(null, JSON.stringify({ ChecksumSHA256: respond?.(call) ?? checksum }));
   });
@@ -227,4 +236,30 @@ test("checksum and receipt failures retry current and weekly independently with 
   assert.deepEqual(store.calls.slice(attempts).map((call) => call.key), [weekly(a)]);
   assert.deepEqual(store.receipt(a).current, recoveredCurrent);
   assert.equal(store.receipt(a).weekly.sha256, recoveredCurrent.sha256);
+});
+
+test("download checks the gzip object and restores the original SQLite bytes, including WAL commits", async (t) => {
+  const store = fixture(t, a);
+  store.insert("before");
+  store.start();
+  await until(() => store.receipt(a)?.weekly);
+  store.insert("after");
+  await until(() => store.calls.length === 3);
+  await store.stop();
+  const dir = path.join(store.backups, a);
+  const output = path.join(dir, "restore.sqlite");
+  const digest = (bytes) => createHash("sha256").update(bytes).digest("base64");
+  for (const [slot, i] of [["weekly", 1], ["current", 2]]) {
+    const { bytes, raw } = store.calls[i];
+    assert(bytes.length < raw.length);
+    assert.equal(store.receipt(a)[slot].sha256, createHash("sha256").update(raw).digest("hex"));
+    await unpackRolling(output, bytes, digest(bytes));
+    assert.deepEqual(fs.readFileSync(output), raw);
+    assert.equal(fs.statSync(output).mode & 0o777, 0o600);
+  }
+  const { bytes, raw } = store.calls[2];
+  await assert.rejects(unpackRolling(output, bytes, digest(raw)), /checksum mismatch/);
+  for (const bad of [raw, bytes.subarray(0, -1)]) await assert.rejects(unpackRolling(output, bad, digest(bad)));
+  assert.deepEqual(fs.readFileSync(output), raw);
+  assert(!fs.readdirSync(dir).some((name) => name.endsWith(".gz") || name.startsWith("restore.sqlite.")));
 });

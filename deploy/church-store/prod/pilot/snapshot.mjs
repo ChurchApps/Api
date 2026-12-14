@@ -1,10 +1,9 @@
 import { DatabaseSync } from "node:sqlite";
-import { createHash } from "node:crypto";
-import { writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import assert from "node:assert/strict";
 import { S3Client, GetBucketVersioningCommand, GetObjectCommand } from "@aws-sdk/client-s3";
 import lifecycle from "../../lifecycle.cjs";
+import { unpackRolling } from "../../s3-backup.cjs";
 import identity from "./identity.cjs";
 const { church, person, user } = identity;
 async function restore(s3, Bucket, Key, path, serviceId) {
@@ -20,12 +19,11 @@ async function restore(s3, Bucket, Key, path, serviceId) {
     response.ServerSideEncryption === "AES256" &&
       response.VersionId === undefined &&
       response.ContentLength === bytes.length &&
-      bytes.length > 0 &&
-      response.ChecksumSHA256 === createHash("sha256").update(bytes).digest("base64"),
+      bytes.length > 0,
     "Unexpected snapshot metadata for " + Key,
   );
 
-  writeFileSync(path, bytes, { mode: 0o600 });
+  await unpackRolling(path, bytes, response.ChecksumSHA256);
   const restored = new DatabaseSync(path, { readOnly: true });
   try {
     const meta = lifecycle.verify(restored, church);

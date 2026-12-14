@@ -65,6 +65,11 @@ function createIndex(t, idx, i, version) {
   );
 }
 
+// Set this before the first write. Never resize an existing church or recovery copy.
+function beginNewChurch(db) {
+  db.exec("PRAGMA page_size=2048; BEGIN");
+}
+
 function createTables(db, church, layout, version = 2) {
   for (const t of layout) {
     db.exec(createTable(t, church, version));
@@ -646,6 +651,7 @@ if (!isMainThread && require.main === module) {
 }
 
 module.exports = {
+  beginNewChurch,
   configuredLayout,
   createTables,
   idPattern,

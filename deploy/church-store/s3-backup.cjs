@@ -2,6 +2,8 @@ const childProcess = require("node:child_process");
 const { createHash, randomUUID } = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
+const { pipeline } = require("node:stream/promises");
+const { createGzip, createGunzip } = require("node:zlib");
 
 const pilot = process.env.STORE_SINGLE_PILOT;
 const ironwood = pilot === "Hchi650pfrH";
@@ -55,7 +57,11 @@ async function request(file, key, bucket, checksum, appendOnly) {
     key,
     "--body",
     file,
-    ...(appendOnly ? ["--if-none-match=*"] : []),
+    // Stable keys are pinned by each worker's IAM policy. Serve the gzip file as
+    // a download without automatic HTTP decompression before checksum validation.
+    ...(appendOnly
+      ? ["--if-none-match=*"]
+      : ["--content-type=application/gzip", "--content-disposition=attachment; filename=" + path.basename(key) + ".gz"]),
     "--checksum-algorithm=SHA256",
     "--checksum-sha256",
     checksum,
@@ -220,8 +226,33 @@ async function uploadRolling(file, church, destination, slot, sha256) {
   }
   const prefix = slot === "current" ? "churches" : "weekly";
   const key = destination.stage + "/" + prefix + "/" + church + ".sqlite";
-  await request(file, key, destination.bucket, Buffer.from(sha256, "hex").toString("base64"), false);
+  // Deduplicate by SQLite contents. S3 checks the exact compressed bytes.
+  const compressed = path.join(dir, "." + randomUUID() + ".gz");
+  try {
+    await pipeline(
+      fs.createReadStream(file),
+      createGzip(),
+      fs.createWriteStream(compressed, { flags: "wx", mode: 0o600 }),
+    );
+    const checksum = Buffer.from(await snapshotDigest(compressed), "hex").toString("base64");
+    await request(compressed, key, destination.bucket, checksum, false);
+  } finally {
+    fs.rmSync(compressed, { force: true });
+  }
   writeReceipt(receiptFile, { ...saved, [slot]: { sha256, uploadedAt: new Date(Date.now()).toISOString() } });
 }
 
-module.exports = { upload, uploaded, receiptPath, rollingDestination, rollingReceipt, snapshotDigest, uploadRolling };
+// Rolling backups are always gzip. Operational snapshots use separate keys
+// and travel directly between SQLite workers and transfer tools.
+async function unpackRolling(file, bytes, checksum) {
+  if (createHash("sha256").update(bytes).digest("base64") !== checksum) throw Error("Rolling backup checksum mismatch");
+  const temp = file + "." + randomUUID();
+  try {
+    await pipeline([bytes], createGunzip(), fs.createWriteStream(temp, { flags: "wx", mode: 0o600 }));
+    fs.renameSync(temp, file);
+  } finally {
+    fs.rmSync(temp, { force: true });
+  }
+}
+
+module.exports = { upload, uploaded, receiptPath, rollingDestination, rollingReceipt, snapshotDigest, uploadRolling, unpackRolling };

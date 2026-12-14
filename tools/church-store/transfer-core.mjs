@@ -445,7 +445,8 @@ export function createTransfer({ modules, sharedTable, parseConnectionString }) 
       writeFileSync(file, "", { flag: "wx", mode: 0o600 });
       const sqlite = new DatabaseSync(file);
       try {
-        sqlite.exec("PRAGMA journal_mode=DELETE; BEGIN");
+        sqlite.exec("PRAGMA journal_mode=DELETE");
+        lifecycle.beginNewChurch(sqlite);
         initializeSqlite(sqlite, church, layout);
         for (const table of layout) {
           const placeholders = table.columns.map(() => "?").join(", ");

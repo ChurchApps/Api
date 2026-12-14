@@ -2,15 +2,16 @@
 // The parent can create exactly one new file. No message can select an existing tenant.
 import assert from "node:assert/strict";
 import { execFileSync, fork } from "node:child_process";
-import { createHash, createHmac, randomBytes } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdtempDisposableSync, writeFileSync } from "node:fs";
+import { mkdtempDisposableSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
 import { InvokeCommand, LambdaClient } from "@aws-sdk/client-lambda";
 import { GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import lifecycle from "../../lifecycle.cjs";
+import { unpackRolling } from "../../s3-backup.cjs";
 
 const region = "us-east-2";
 assert(
@@ -100,11 +101,11 @@ async function verifyBackup(slot) {
     if (obj) {
       const bytes = await obj.Body.transformToByteArray();
       assert(obj.ServerSideEncryption === "AES256" && !obj.VersionId);
-      assert.equal(createHash("sha256").update(bytes).digest("base64"), obj.ChecksumSHA256);
       const file = join(dir.path, slot + ".sqlite");
-      writeFileSync(file, bytes, { mode: 0o600 });
+      await unpackRolling(file, bytes, obj.ChecksumSHA256);
       const db = new DatabaseSync(file, { readOnly: true });
       try {
+        assert.equal(db.prepare("PRAGMA page_size").get().page_size, 2048);
         const meta = lifecycle.verify(db, church);
         assert(!meta.legacy && meta.version === 2 && meta.layout.length === 134);
         const ready = ["membership_people", "membership_roleMembers", "attendance_services"].every((name) =>

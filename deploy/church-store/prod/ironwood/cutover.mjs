@@ -10,6 +10,7 @@ import { church, exportIronwood, verifyIronwood, retireIronwood, restoreIronwood
 import { publish, checkConflicts } from "./directory.mjs";
 import { failure } from "./dry.mjs";
 import lifecycle from "../../lifecycle.cjs";
+import { unpackRolling } from "../../s3-backup.cjs";
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 async function placement(url, step) {
   const db = await mysql.createConnection({
@@ -128,9 +129,11 @@ export async function handler(event) {
     const bytes = Buffer.from(await response.arrayBuffer());
     if (rolling) {
       assert(bytes.length > 0 && Number(response.headers.get("content-length")) === bytes.length);
-      assert(createHash("sha256").update(bytes).digest("base64") === response.headers.get("x-amz-checksum-sha256"));
-    } else assert(digest(bytes) === sha256);
-    writeFileSync(path, bytes, { flag: "wx", mode: 0o600 });
+      await unpackRolling(path, bytes, response.headers.get("x-amz-checksum-sha256"));
+    } else {
+      assert(digest(bytes) === sha256);
+      writeFileSync(path, bytes, { flag: "wx", mode: 0o600 });
+    }
     phase = "integrity";
     const db = new DatabaseSync(path, { readOnly: true });
     try {
