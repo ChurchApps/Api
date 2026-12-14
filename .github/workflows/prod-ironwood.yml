@@ -5,7 +5,7 @@ on:
       action:
         type: choice
         description: "Hchi650pfrH only"
-        options: [inspect, provision, audit, dryrun, cutover, verify, rollback, groups, direct, prepare]
+        options: [inspect, provision, audit, dryrun, cutover, verify, rollback, groups]
         default: inspect
 permissions:
   contents: read
@@ -96,7 +96,7 @@ jobs:
           (cd "$dir" && node -e 'require("./index.js").handler(null).then(r=>require("node:assert").equal(r.phase,"challenge"))' && zip -q "$RUNNER_TEMP/dry.zip" index.js)
 
       - name: Bundle private transfer operations
-        if: inputs.action == 'cutover' || inputs.action == 'direct' || inputs.action == 'verify' || inputs.action == 'rollback'
+        if: inputs.action == 'cutover' || inputs.action == 'verify' || inputs.action == 'rollback'
         run: |
           dir=$(mktemp -d)
           node_modules/.bin/esbuild deploy/church-store/prod/ironwood/cutover.mjs --bundle --platform=node --target=node24 --format=cjs --define:import.meta.url=undefined --outfile="$dir/index.js"
@@ -139,30 +139,11 @@ jobs:
         if: inputs.action == 'dryrun'
         run: bash deploy/church-store/prod/ironwood/inspect.sh dry
 
-      - name: Prepare direct uploads for this worker only
-        if: inputs.action == 'prepare'
-        run: |
-          ACTION=audit bash deploy/church-store/prod/ironwood/worker.sh
-          bash deploy/church-store/prod/ironwood/direct.sh prepare
-
-      - name: Verify a recovery point and update the production uploader
-        if: inputs.action == 'direct'
-        run: |
-          ACTION=audit bash deploy/church-store/prod/ironwood/worker.sh
-          ACTION=preflight bash deploy/church-store/prod/ironwood/cutover.sh
-          bash deploy/church-store/prod/ironwood/direct.sh upgrade
-
       - name: Check the dedicated worker and perform only the selected Ironwood operation
-        if: inputs.action == 'cutover' || inputs.action == 'direct' || inputs.action == 'verify' || inputs.action == 'rollback'
+        if: inputs.action == 'cutover' || inputs.action == 'verify' || inputs.action == 'rollback'
         env:
           ACTION: ${{ inputs.action }}
         run: |
+          if [[ $ACTION == verify ]]; then export CHECK_BACKUP_SCOPE=true; fi
           ACTION=audit bash deploy/church-store/prod/ironwood/worker.sh
-          if [[ $ACTION == direct ]]; then export ACTION=verify; fi
           bash deploy/church-store/prod/ironwood/cutover.sh
-
-      - name: Retire the temporary publisher after a verified direct restore
-        if: inputs.action == 'direct'
-        run: |
-          bash deploy/church-store/prod/ironwood/direct.sh retire
-          ACTION=verify bash deploy/church-store/prod/ironwood/cutover.sh

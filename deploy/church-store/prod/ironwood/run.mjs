@@ -149,7 +149,7 @@ async function run() {
   );
   const state = JSON.parse(read("state"));
   const { engine } = remote("state");
-  if (action === "verify" || action === "preflight") {
+  if (action === "verify") {
     assert(engine === "sqlite2");
     await audit();
     await publicTree();

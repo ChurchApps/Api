@@ -272,3 +272,13 @@ test("direct periodic retries keep the immutable filename and verify the saved r
   await assert.rejects(upload(file, other), /Invalid church snapshot path/);
   assert.equal(attempts.length, 2);
 });
+
+test("the worker role and private S3 endpoint permit the same ID-based production upload", () => {
+  const destination = "/production/churches/" + church + "/*/" + church + ".sqlite";
+  const role = fs.readFileSync(path.join(__dirname, "prod/ironwood/access.yaml"), "utf8");
+  const network = fs.readFileSync(path.join(__dirname, "prod/storage.yaml"), "utf8");
+  assert.ok(role.includes("arn:aws:s3:::${Bucket}" + destination + "'"));
+  assert.ok(network.includes("${Bucket.Arn}" + destination + "'"));
+  assert.doesNotMatch(role, /staging\/|s3:(?:Get|List|Delete)/);
+  assert.deepEqual(role.match(/s3:[A-Za-z]+/g), ["s3:PutObject"]);
+});

@@ -111,3 +111,17 @@ if [[ $ACTION == provision ]] && ! aws lambda get-policy --function-name "$fn" -
     --principal arn:aws:iam::428019619026:role/ChurchAppsRole --action lambda:InvokeFunction >/dev/null
 fi
 node "$base/check.mjs" "$dir"
+
+if [[ ${CHECK_BACKUP_SCOPE:-false} == true ]];then
+  aws ec2 describe-security-groups --group-ids "$group" --query 'SecurityGroups[0].IpPermissions' |
+    jq -e --arg source "$source" 'length==1 and all(.IpProtocol=="tcp" and .FromPort==443 and .ToPort==443 and
+      [.UserIdGroupPairs[].GroupId]==[$source] and (.IpRanges|length)==0 and (.Ipv6Ranges|length)==0 and (.PrefixListIds|length)==0)' >/dev/null
+  role=$(aws iam get-instance-profile --instance-profile-name "${profile##*/}" --query InstanceProfile |
+    jq -er --arg profile "$profile" 'select(.Arn==$profile and (.Roles|length)==1)|.Roles[0].RoleName')
+  aws iam list-attached-role-policies --role-name "$role" --query AttachedPolicies |jq -e 'length==0' >/dev/null
+  aws iam list-role-policies --role-name "$role" --query PolicyNames |jq -e '.==["AppendOneChurch"]' >/dev/null
+  aws iam get-role-policy --role-name "$role" --policy-name AppendOneChurch --query PolicyDocument |
+    jq -e --arg resource "arn:aws:s3:::$bucket/production/churches/Hchi650pfrH/*/Hchi650pfrH.sqlite" '
+      .Statement | length==1 and all(.Effect=="Allow" and ([.Action]|flatten)==["s3:PutObject"] and ([.Resource]|flatten)==[$resource])' >/dev/null
+  echo "Verified relay-only ingress and write-only production backups for Hchi650pfrH"
+fi

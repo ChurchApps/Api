@@ -7,12 +7,12 @@ the six schemas from repository migrations in a disposable local MySQL
 service before loading AWS credentials. It checks the production Lambda
 revision, without opening a production database connection. No church
 records or production secrets are bundled. The production API, admission settings, directory and IAM
-roles remain unchanged. All production churches continue to use MySQL.
+roles remain unchanged by this staging workflow. See the production trial below.
 
-The create-only CloudFormation stack `api-prod-church-storage` contains a
+The CloudFormation stack `api-prod-church-storage` contains a
 separate versioned S3 bucket and an isolated VPC. The worker has no inbound
 rules, public IP, instance profile or path to another VPC. A gateway endpoint
-allows access only to the staging prefix in this bucket. The shared application
+allows access to staging and conditional production uploads for the trial ID. The shared application
 role is explicitly denied access. Four signed URLs expire after 30 minutes.
 One downloads the code bundle, and the other three are encrypted conditional
 writes of the synthetic backup, checksum receipt and reboot result.
@@ -81,21 +81,22 @@ Choose by the snapshot timestamp. Publication time can reflect a historical back
 The immutable church ID determines both the folder and the downloaded filename.
 Treat all copies as sensitive.
 
-The current worker is restricted to appending to its original staging folder.
-The `api-prod-backups-Hchi650pfrH` stack checks that folder once a minute and
-copies missing snapshots under the ID. Its dedicated role can only list the
-two prefixes, read this worker's uploads and conditionally create encrypted
-copies for this ID. There is no delete permission. Both copies use the bucket's
-30-day retention. Temporary migration exports and synthetic tests stay in staging.
+The installed worker checks for changes once per minute, including writes still
+in the SQLite WAL. It creates a consistent snapshot, uploads it directly to
+the private production bucket, and verifies the SHA-256 checksum returned by S3.
+Its instance role permits uploads for this ID only. The worker cannot list,
+read, replace or delete backups. If the object already exists, a retry adds a
+unique suffix to the snapshot directory. The filename stays the same.
 
-Run **Ironwood production storage** on main with **backups** to install or
-update the publisher and check a live backup. Use **verify** for repeat checks.
-Verification asks the worker for a fresh snapshot, waits for its production
-copy, compares the S3 checksum with the worker receipt, and validates the restored
-SQLite file in a private function. Rollback uses the worker's final frozen
-receipt directly, so it can proceed during a publisher outage.
+Retention is 30 days. Earlier copies in staging expire under that policy.
+The temporary publisher has been removed. Synthetic rehearsals, initial
+transfer exports and deployment assets still use staging. Preserve the
+original transfer state and its receipts for recovery.
 
-This bridge keeps the installed worker online for the trial. On replacement,
-give its uploader and private S3 endpoint access to the ID-based destination
-directly. Test automatic uploads, restore, and frozen receipts before removing
-the publisher. The trial publisher is limited to 128 MiB per snapshot.
+Run **Ironwood production storage** on main with **verify** to take a fresh
+backup and verify its location, encryption, version, checksum, SQLite integrity,
+schema, church identity and live service data. The workflow uses a private
+function to read the backup and leaves the live database in place. For a return
+to MySQL, **rollback** pauses requests, drains existing work, freezes writes,
+uploads a final snapshot and checks the restored records before routing back.
+The worker must be reachable for this procedure. There is no automatic failover.
