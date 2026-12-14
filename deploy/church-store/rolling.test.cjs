@@ -285,7 +285,7 @@ test("a verified import skips its first copy but a WAL-only write reactivates ba
   await until(() => store.receipt(b)?.weekly);
   assert.equal(store.list(a).length, 0);
   store.insert("after-import");
-  await until(() => store.receipt(a)?.current.sha256 !== stamp.sha256);
+  await until(() => store.receipt(a)?.current && store.receipt(a).current.sha256 !== stamp.sha256);
   await store.stop();
   assert.deepEqual(store.receipt(a).weekly, stamp);
   assert.deepEqual(store.calls.filter((c) => c.key === periodic(a)).map((c) => c.rows), [["after-import"]]);
