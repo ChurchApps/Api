@@ -206,8 +206,8 @@ backup writer is configured. Data, schema, history and version commit together.
 A failed restore leaves the previous file in place. Upgrade readers, backup
 tools and recovery workers together. Older software may reject the history
 table. To downgrade, recover the pre-upgrade snapshot and reconcile later
-writes before routing traffic. A manual demo backup audit now restores each
-active snapshot to a temporary directory and checks it against the target
+writes before routing traffic. A manual demo backup audit restores each
+stored snapshot, including inactive and unassigned files, to a temporary directory and checks it against the target
 layout without changing the remote file.
 
 One worker owns the directory. The worker snapshots committed data including

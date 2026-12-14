@@ -5,7 +5,7 @@ umask 077
 [[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_REF:-} == refs/heads/main && ${AWS_REGION:-} == us-east-2 ]]
 [[ ${GITHUB_REPOSITORY:-} == ChurchApps/Api && $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
 [[ $(aws sts get-caller-identity --query Account --output text) == 428019619026 ]]
-[[ $ACTION =~ ^(cutover|preflight|verify|rollback)$ && ! -e .env ]]
+[[ $ACTION =~ ^(cutover|verify|rollback)$ && ! -e .env ]]
 base=deploy/church-store/prod/ironwood
 dir=$(mktemp -d)
 id=$(openssl rand -hex 16)
@@ -39,7 +39,7 @@ else
   token=$(aws ec2 describe-instances --filters "Name=tag:Name,Values=$worker" "Name=instance-state-name,Values=running" --query 'Reservations[].Instances[].ClientToken' --output text)
   [[ $token =~ ^[a-f0-9]{32}$ ]]
   aws ssm get-parameter --name "/prod/ironwood/manager-$token" --with-decryption --query Parameter.Value --output text >"$dir/manager"
-  if [[ $ACTION != preflight ]] && ! aws ssm get-parameter --name /prod/ironwood/transfer --query Parameter.Value --output text >"$dir/state" 2>"$dir/notfound";then
+  if ! aws ssm get-parameter --name /prod/ironwood/transfer --query Parameter.Value --output text >"$dir/state" 2>"$dir/notfound";then
     grep -q ParameterNotFound "$dir/notfound"
     [[ $ACTION == cutover ]]
     echo '{}' >"$dir/state"

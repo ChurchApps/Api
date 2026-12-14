@@ -98,10 +98,6 @@ async function source(receipt, workerSnapshot = true) {
       ? workerKey(Key)
       : /^staging\/[a-f0-9]{32}\/source\.sqlite$/.test(Key),
   );
-  if (action === "preflight" && workerSnapshot) {
-    assert(direct.test(Key), "Worker is still using the previous upload path");
-    console.log("Confirmed direct worker receipt", Key);
-  }
   const head = await s3.send(new HeadObjectCommand({ Bucket, Key, ChecksumMode: "ENABLED" }));
   assert(head.ServerSideEncryption === "AES256" && head.VersionId && head.ContentLength > 0);
   if (workerSnapshot) assert(head.ChecksumSHA256 === Buffer.from(sha256, "hex").toString("base64"));
@@ -183,12 +179,6 @@ async function run() {
     return;
   }
   const { engine } = remote("state");
-  if (action === "preflight") {
-    assert(engine === "sqlite2");
-    await audit();
-    await publicTree();
-    return;
-  }
   const state = JSON.parse(read("state"));
   if (action === "rollback") {
     assert(engine === "sqlite2" || (engine === "paused" && state.rollback));
