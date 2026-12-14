@@ -1,7 +1,8 @@
 import { DateHelper } from "@churchapps/apihelper";
 import { Repos } from "../repositories/index.js";
 import { RepoManager } from "../../../shared/infrastructure/index.js";
-import { NotificationService } from "../../../shared/helpers/NotificationService.js";
+import { NotificationService, NotificationServiceOptions } from "../../../shared/helpers/NotificationService.js";
+import { ScreenScheduleHelper } from "./ScreenScheduleHelper.js";
 import { Task, Workflow, WorkflowStep, WorkflowStepAction, WorkflowStepRoute } from "../models/index.js";
 import { ConjunctionHelper } from "./ConjunctionHelper.js";
 import { AssignmentWorkflowHelper } from "./AssignmentWorkflowHelper.js";
@@ -148,7 +149,7 @@ export class WorkflowHelper {
       task.assignedToType = step.defaultAssignToType;
       task.assignedToId = step.defaultAssignToId;
       task.assignedToLabel = step.defaultAssignToLabel;
-      await this.notifyAssignee(task, `You have been assigned a card: ${task.title || task.associatedWithLabel || ""}`);
+      await this.notifyAssignee(task, `You have been assigned a card: ${task.title || task.associatedWithLabel || ""}`, await this.assignedEmailOptions(task, repos, step));
     }
 
     if (!step.id || suppressRoutes || depth >= WorkflowHelper.MAX_STEP_DEPTH) {
@@ -261,13 +262,14 @@ export class WorkflowHelper {
 
   public static async reassign(task: Task, target: AssignTarget, repositories?: Repos, actorPersonId?: string): Promise<Task> {
     const repos = await this.getRepos(repositories);
-    if (target.id !== task.assignedToId) StepActionHelper.appendHistory(task, `Reassigned from ${task.assignedToLabel || "unassigned"} to ${target.label || "unassigned"}`);
+    const changed = target.id !== task.assignedToId;
+    if (changed) StepActionHelper.appendHistory(task, `Reassigned from ${task.assignedToLabel || "unassigned"} to ${target.label || "unassigned"}`);
     task.assignedToType = target.type;
     task.assignedToId = target.id;
     task.assignedToLabel = target.label;
     const saved = await repos.task.save(task);
     const selfAssigned = target.type === "person" && !!actorPersonId && target.id === actorPersonId;
-    if (!selfAssigned) await this.notifyAssignee(saved, `You have been assigned a card: ${saved.title || ""}`);
+    if (!selfAssigned) await this.notifyAssignee(saved, `You have been assigned a card: ${saved.title || ""}`, changed ? await this.assignedEmailOptions(saved, repos) : undefined);
     return saved;
   }
 
@@ -430,12 +432,57 @@ export class WorkflowHelper {
     return cards.length;
   }
 
-  private static async notifyAssignee(task: Task, message: string): Promise<void> {
+  private static async notifyAssignee(task: Task, message: string, options?: NotificationServiceOptions): Promise<void> {
     if (task.assignedToType !== "person" || !task.assignedToId) return;
     try {
-      await NotificationService.createNotifications([task.assignedToId], task.churchId || "", "task", task.id || "", message);
+      if (options) await NotificationService.createNotifications([task.assignedToId], task.churchId || "", "task", task.id || "", message, undefined, undefined, options);
+      else await NotificationService.createNotifications([task.assignedToId], task.churchId || "", "task", task.id || "", message);
     } catch (err) {
       console.warn(`[WorkflowHelper] notifyAssignee skipped for task ${task.id || "?"}:`, (err as Error)?.message || err);
     }
+  }
+
+  // A newly assigned card is emailed to the assignee at once (still subject to their tasks email preference).
+  // Any lookup failure falls back to the plain notice, which reaches email only through the digest.
+  private static async assignedEmailOptions(task: Task, repos: Repos, step?: WorkflowStep): Promise<NotificationServiceOptions | undefined> {
+    if (!task.id || task.assignedToType !== "person" || !task.assignedToId) return undefined;
+    try {
+      const email = await this.buildAssignedEmail(task, repos, step);
+      return { emailImmediate: true, emailByPerson: { [task.assignedToId]: email }, deliveryTitle: email.subject };
+    } catch (err) {
+      console.warn(`[WorkflowHelper] assignment email skipped for task ${task.id}:`, (err as Error)?.message || err);
+      return undefined;
+    }
+  }
+
+  private static async buildAssignedEmail(task: Task, repos: Repos, step?: WorkflowStep): Promise<{ subject: string; html: string }> {
+    const churchId = task.churchId || "";
+    // Loaded lazily so the workflow engine does not pull the module gateways in at import time.
+    const { getMembershipModuleGateway } = await import("../../../shared/modules/index.js");
+    const { AppUrlHelper } = await import("../../../shared/helpers/AppUrlHelper.js");
+    const church = await getMembershipModuleGateway().loadChurch(churchId);
+    const workflow = task.workflowId ? await repos.workflow.load(churchId, task.workflowId) : null;
+    const stepRow = step?.name ? step : task.stepId ? await repos.workflowStep.load(churchId, task.stepId) : null;
+    const timeZone = ScreenScheduleHelper.validTimeZone(church?.timeZone);
+    const formatDate = (d?: Date) => (d ? new Date(d).toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric", timeZone }) : "");
+    const esc = (v: unknown) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+    const cardName = task.associatedWithLabel || task.title || "Card";
+    const link = AppUrlHelper.b1AppUrl(church?.subDomain || "app") + "/mobile/myTasks?task=" + encodeURIComponent(task.id || "");
+    const rows: [string, string][] = [
+      ["Workflow", workflow?.name || ""],
+      ["Step", stepRow?.name || ""],
+      ["Created", formatDate(task.dateCreated)],
+      ["Due", formatDate(task.dueDate)],
+      ["Assigned to", task.assignedToLabel || ""]
+    ];
+    const table = rows
+      .filter(([, value]) => value)
+      .map(([label, value]) => `<tr><td style="padding:4px 12px 4px 0;color:#666;">${label}</td><td style="padding:4px 0;">${esc(value)}</td></tr>`)
+      .join("");
+    const html = `<h2>${esc(cardName)}</h2>`
+      + "<p>You have been assigned a card.</p>"
+      + `<table style="border-collapse:collapse;margin-bottom:16px;">${table}</table>`
+      + `<p><a href="${esc(link)}" style="background:#1565c0;color:#fff;padding:10px 18px;border-radius:4px;text-decoration:none;">Open card</a></p>`;
+    return { subject: `Card assigned: ${cardName}`, html };
   }
 }
