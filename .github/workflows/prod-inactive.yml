@@ -5,7 +5,7 @@ on:
       action:
         description: Read-only rehearsal or bounded migration of the December 14 cohort
         type: choice
-        options: [rehearse, upgrade, first, pilot, expand, remaining]
+        options: [rehearse, upgrade, first, pilot, expand, remaining, reconcile]
         default: rehearse
 permissions:
   contents: read

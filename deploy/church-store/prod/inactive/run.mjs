@@ -13,7 +13,7 @@ assert(
     process.env.GITHUB_REF === "refs/heads/main" &&
     process.env.AWS_REGION === region
 );
-const limits = { rehearse: 8, first: 1, pilot: 24, expand: 400, remaining: 9212 };
+const limits = { rehearse: 8, first: 1, pilot: 24, expand: 400, remaining: 9212, reconcile: 0 };
 assert(Object.hasOwn(limits, action));
 const data = (name) => JSON.parse(readFileSync(dir + "/" + name));
 const config = data("input"),
@@ -237,6 +237,22 @@ async function finish(batch) {
   console.log("Verified published files, directory assignments and zero remaining projected MySQL rows", count, rows);
 }
 async function main() {
+  if (action === "reconcile") {
+    const result = await question("reconcile");
+    const plan = await question("plan");
+    console.log(
+      "Verified interrupted transfer",
+      result.verified,
+      "published,",
+      result.released,
+      "unpublished released,",
+      plan.done,
+      "total published,",
+      plan.eligible,
+      "eligible"
+    );
+    return;
+  }
   const initial = await question("plan");
   const { ids, done } = initial;
   assert(ids.length + done <= 9212 && ids.every((id) => /^[a-zA-Z0-9_-]{8}(?:[a-zA-Z0-9_-]{3})?$/.test(id)));
