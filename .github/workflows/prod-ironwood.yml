@@ -5,7 +5,7 @@ on:
       action:
         type: choice
         description: "Hchi650pfrH only"
-        options: [inspect, provision, audit, dryrun]
+        options: [inspect, provision, audit, dryrun, cutover, verify, rollback]
         default: inspect
 permissions:
   contents: read
@@ -16,7 +16,7 @@ jobs:
   stage:
     if: github.ref == 'refs/heads/main' && github.repository == 'ChurchApps/Api'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     services:
       mysql:
         image: mysql:8.4
@@ -95,6 +95,13 @@ jobs:
           node_modules/.bin/esbuild deploy/church-store/prod/ironwood/dry.mjs --bundle --platform=node --target=node24 --format=cjs --define:import.meta.url=undefined --outfile="$dir/index.js"
           (cd "$dir" && node -e 'require("./index.js").handler(null).then(r=>require("node:assert").equal(r.phase,"challenge"))' && zip -q "$RUNNER_TEMP/dry.zip" index.js)
 
+      - name: Bundle private transfer operations
+        if: inputs.action == 'cutover' || inputs.action == 'verify' || inputs.action == 'rollback'
+        run: |
+          dir=$(mktemp -d)
+          node_modules/.bin/esbuild deploy/church-store/prod/ironwood/cutover.mjs --bundle --platform=node --target=node24 --format=cjs --define:import.meta.url=undefined --outfile="$dir/index.js"
+          (cd "$dir" && node -e 'require("./index.js").handler(null).then(r=>require("node:assert").equal(r.phase,"challenge"))' && zip -q "$RUNNER_TEMP/cutover.zip" index.js)
+
       - name: Configure AWS Credentials
         uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
@@ -129,3 +136,11 @@ jobs:
       - name: Rehearse exact read-only transfer inside temporary private Lambda
         if: inputs.action == 'dryrun'
         run: bash deploy/church-store/prod/ironwood/inspect.sh dry
+
+      - name: Check the dedicated worker and perform only the selected Ironwood operation
+        if: inputs.action == 'cutover' || inputs.action == 'verify' || inputs.action == 'rollback'
+        env:
+          ACTION: ${{ inputs.action }}
+        run: |
+          ACTION=audit bash deploy/church-store/prod/ironwood/worker.sh
+          bash deploy/church-store/prod/ironwood/cutover.sh
