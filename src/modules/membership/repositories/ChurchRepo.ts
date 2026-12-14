@@ -1,6 +1,6 @@
-import { inIronwoodScope } from "../../../shared/infrastructure/demo/ironwood.js";
-import { inPilot } from "../../../shared/infrastructure/demo/productionPilot.js";
-import { demoStore } from "../../../shared/infrastructure/demo/ChurchStore.js";
+import { inPilot, reservedPilot } from "../../../shared/infrastructure/demo/productionPilot.js";
+import { productionChurchStorageEnabled } from "../../../shared/infrastructure/demo/productionChurchStorage.js";
+import { demoStore, registrationStore } from "../../../shared/infrastructure/demo/ChurchStore.js";
 import { injectable } from "inversify";
 import { sql } from "kysely";
 import { withMembershipTransaction } from "../db/transaction.js";
@@ -35,7 +35,7 @@ export class ChurchRepo {
       timeZone: church.timeZone,
       firstDayOfWeek: church.firstDayOfWeek
     };
-    const store = inIronwoodScope() ? undefined : demoStore();
+    const store = registrationStore();
     if (store) {
       const churchId = church.id;
       // Provision before taking directory locks. Recheck the policy at commit so
@@ -43,7 +43,7 @@ export class ChurchRepo {
       const admissions = async (lock: boolean) => {
         const { rows } = await sql<{ newChurchEngine: string }>`select newChurchEngine from demoStorageSettings where id=1 ${lock ? sql`for update` : sql``}`.execute(getDb());
         const engine = rows[0]?.newChurchEngine;
-        if (engine !== "mysql" && engine !== "sqlite" && engine !== "sqlite2") throw new Error("Missing demo storage registration policy");
+        if (rows.length !== 1 || !store.allowsRegistrationEngine(engine)) throw new Error("Invalid church storage registration policy");
         return engine;
       };
       await store.run("", async () => {
@@ -54,7 +54,7 @@ export class ChurchRepo {
           await store.runOwned(churchId, () => withMembershipTransaction(() => initializeDirectory(churchId)));
         }
         await withMembershipTransaction(async () => {
-          if (await admissions(true) !== engine) throw new Error("Demo registration policy changed, retry registration");
+          if (await admissions(true) !== engine) throw new Error("Church storage registration policy changed, retry registration");
           await getDb().insertInto("churches").values(values).execute();
           if (engine !== "mysql") await sql`insert into demoChurchStorage (churchId, engine) values (${churchId}, ${engine})`.execute(getDb());
           if (engine !== "sqlite2") await initializeDirectory?.(churchId);
@@ -148,6 +148,7 @@ export class ChurchRepo {
 
   public async loadForUser(userId: string, hydratePeople = true) {
     const store = demoStore();
+    const personEngine = productionChurchStorageEnabled() ? sql`` : sql`AND s.engine IN ('sqlite', 'sqlite2')`;
     const rows = await getDb()
       .selectFrom("userChurches as uc")
       .innerJoin("churches as c", (join) =>
@@ -155,7 +156,7 @@ export class ChurchRepo {
       .leftJoin("people as p", (join) => {
         const people = join.onRef("p.id", "=", "uc.personId").onRef("p.churchId", "=", "uc.churchId").on((eb) =>
           eb.or([eb("p.removed", "=", false), eb("p.removed", "is", null)]));
-        return store ? people.on(sql<boolean>`NOT EXISTS (SELECT 1 FROM demoChurchStorage s WHERE s.churchId=uc.churchId AND s.engine IN ('sqlite', 'sqlite2'))`) : people;
+        return store ? people.on(sql<boolean>`NOT EXISTS (SELECT 1 FROM demoChurchStorage s WHERE s.churchId=uc.churchId ${personEngine})`) : people;
       })
       .select([
         "c.id",
@@ -178,7 +179,8 @@ export class ChurchRepo {
       ])
       .where("uc.userId", "=", userId)
       .execute();
-    return Promise.all(rows.map(async (row) => {
+    const visibleRows = rows.filter((row) => !reservedPilot(row.id) || inPilot());
+    return Promise.all(visibleRows.map(async (row) => {
       const apis: Api[] = [];
       if (hydratePeople && await store?.assigned(row.id)) {
         const person = await loadDemoLinkedPerson(row.id, row.linkedPersonId);

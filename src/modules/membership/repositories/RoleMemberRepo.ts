@@ -4,6 +4,7 @@ import { getDb } from "../db/index.js";
 import { UniqueIdHelper } from "@churchapps/apihelper";
 import { RoleMember } from "../models/index.js";
 import { demoStore, withDemoChurch } from "../../../shared/infrastructure/demo/ChurchStore.js";
+import { inPilot, reservedPilot } from "../../../shared/infrastructure/demo/productionPilot.js";
 
 export async function loadOwnedRoleChurches(userId: string, includeArchived = false): Promise<string[]> {
   const store = demoStore();
@@ -16,7 +17,7 @@ export async function loadOwnedRoleChurches(userId: string, includeArchived = fa
     ${includeArchived ? sql`` : sql`AND c.archivedDate IS NULL`}
     ORDER BY r.churchId
   `.execute(store.directory());
-  return rows.map(({ churchId }) => churchId);
+  return rows.map(({ churchId }) => churchId).filter((churchId) => reservedPilot(churchId) === inPilot());
 }
 
 @injectable()
@@ -152,7 +153,7 @@ export class RoleMemberRepo {
     const rows = await (store ? store.run("", shared) : shared());
     if (!store) return !!rows.length;
     const owned = new Set(await store.ownedChurches(true));
-    if (rows.some((row) => !owned.has(row.churchId))) return true;
+    if (rows.some((row) => !owned.has(row.churchId) && (!reservedPilot(row.churchId) || inPilot()))) return true;
     for (const churchId of await loadOwnedRoleChurches(userId, true)) {
       const exists = await store.run(churchId, () => {
         if (!store.current()?.owned) throw new Error("Demo church ownership assignment changed");

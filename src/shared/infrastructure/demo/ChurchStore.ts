@@ -1,4 +1,5 @@
 import { discoverIronwood, inIronwoodScope, ironwoodEnvelope, ironwoodId, ironwoodRuntime, isIronwood } from "./ironwood.js";
+import { productionChurchEnvelope, productionChurchStorageEnabled } from "./productionChurchStorage.js";
 import { inPilot, pilotChurch, pilotEnvelope, reservedPilot } from "./productionPilot.js";
 import { sqliteSql } from "./sqliteSql.js";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -66,15 +67,28 @@ interface Reply {
 }
 export type Request = { op: string; church: string; tx?: string; layout?: unknown[]; module?: string; sql?: string; args?: unknown[] };
 let client: Connection;
-async function invoke(input: Request, production: "pilot" | "ironwood" | undefined = undefined): Promise<Reply> {
-  if (production === "ironwood" ? !inIronwoodScope() : production ? !inPilot() : !demoStorageEnabled()) throw Error("Invalid remote storage context");
+const transports = {
+  demo: {
+    name: "api-demo-church-store",
+    envelope: (input: Request) => {
+      if (!demoStorageEnabled()) throw Error("Invalid remote storage context");
+      return input;
+    }
+  },
+  production: { name: "api-Prod-church-store:1", envelope: productionChurchEnvelope },
+  ironwood: { name: "api-Prod-ironwood-store:1", envelope: ironwoodEnvelope },
+  pilot: { name: "api-Prod-church-pilot:1", envelope: pilotEnvelope }
+};
+async function invoke(input: Request, target: keyof typeof transports = "demo"): Promise<Reply> {
+  const { name, envelope } = transports[target];
+  const payload = Buffer.from(JSON.stringify(envelope(input)));
   // Load the Node Lambda runtime's SDK only for requests using remote storage. Never replay a write on transport failure.
   const sdk = createRequire(import.meta.url)("@aws-sdk/client-lambda") as Lambda;
   client ??= new sdk.LambdaClient({ region: "us-east-2", maxAttempts: 1 });
   const result = await client.send(
     new sdk.InvokeCommand({
-      FunctionName: production === "ironwood" ? "api-Prod-ironwood-store:1" : production ? "api-Prod-church-pilot:1" : "api-demo-church-store",
-      Payload: Buffer.from(JSON.stringify(production === "ironwood" ? ironwoodEnvelope(input) : production ? pilotEnvelope(input) : input))
+      FunctionName: name,
+      Payload: payload
     }),
     { abortSignal: AbortSignal.timeout(12000) }
   );
@@ -116,6 +130,10 @@ export class ChurchStore {
 
   async owns(church: string) {
     return (await this.placement(church)).owned;
+  }
+
+  allowsRegistrationEngine(engine: string) {
+    return ["mysql", "sqlite", "sqlite2"].includes(engine);
   }
 
   async ownedChurches(includeArchived = false) {
@@ -206,6 +224,49 @@ let store: ChurchStore | undefined;
 let local: ChurchStore | undefined;
 let pilot: ChurchStore | undefined;
 let ironwood: ChurchStore | undefined;
+let production: ChurchStore | undefined;
+
+class ProductionChurchStore extends ChurchStore {
+  async placement(church: string) {
+    if (reservedPilot(church)) throw Error("Internal church");
+    if (isIronwood(church) && church !== ironwoodId) throw Error("Noncanonical Ironwood ID");
+    const current = this.current();
+    if (current?.church === church) return current;
+    const mysql = { church, sqlite: false, owned: false };
+    if (!church || church === "0") return mysql;
+    const { rows } = await sql<{ churchId: string; engine: string }>`select churchId, engine from demoChurchStorage
+      where churchId COLLATE ascii_general_ci=${church.trim()}`.execute(this.directory());
+    if (!rows.length) return mysql;
+    if (rows.length !== 1 || rows[0].churchId !== church || !/^[A-Za-z0-9_-]{11}$/.test(church)) {
+      throw Error("Noncanonical production church storage assignment");
+    }
+    if (rows[0].engine !== "sqlite2") {
+      const name = isIronwood(church) ? "Ironwood Church" : "Church";
+      throw Object.assign(Error(name + " storage is temporarily paused"), { statusCode: 503 });
+    }
+    return { church, sqlite: true, owned: true };
+  }
+
+  async sqliteChurches(_ownedOnly = false, includeArchived = false) {
+    return (await super.sqliteChurches(true, includeArchived)).filter((church) => !reservedPilot(church));
+  }
+
+  allowsRegistrationEngine(engine: string) {
+    return engine === "mysql" || engine === "sqlite2";
+  }
+
+  async provision(church: string, owned = true) {
+    if (!owned || !/^[A-Za-z0-9_-]{11}$/.test(church) || isIronwood(church) || reservedPilot(church)) {
+      throw Error("Invalid production church provisioning request");
+    }
+    await this.call({ op: "create", church });
+  }
+
+  async runOwned<T>(church: string, fn: () => Promise<T>) {
+    if (isIronwood(church) || reservedPilot(church)) throw Error("Internal church");
+    return super.runOwned(church, fn);
+  }
+}
 
 class IronwoodStore extends ChurchStore {
   async placement(church: string) {
@@ -235,7 +296,7 @@ class IronwoodStore extends ChurchStore {
 // Check the verified user after normal credential and MFA validation. An
 // operator can belong to both MySQL and SQLite churches in the same login.
 export async function withIronwoodLogin<T>(user: string, action: () => Promise<T>) {
-  if (!user || !ironwoodRuntime()) return action();
+  if (!user || !ironwoodRuntime() || productionChurchStorageEnabled()) return action();
   const { rows } = await sql`select 1 from demoChurchStorage s where s.churchId=${ironwoodId}
     and (exists(select 1 from userChurches u where u.churchId=s.churchId and u.userId=${user})
       or exists(select 1 from demoOwnedRoutes r where r.kind='roleUser' and r.churchId=s.churchId and r.entityId=${user}))`.execute(pool("membership"));
@@ -266,18 +327,25 @@ export function registerLocalWorker(transport: (request: Request) => Promise<Rep
   local = new ChurchStore((module) => pool(module), transport);
 }
 export function demoStore() {
-  if (inIronwoodScope()) return (ironwood ??= new IronwoodStore((module) => pool(module), (input) => invoke(input, "ironwood")));
   if (inPilot()) return (pilot ??= new ProductionPilot((module) => pool(module), (input) => invoke(input, "pilot")));
+  if (productionChurchStorageEnabled()) {
+    return (production ??= new ProductionChurchStore((module) => pool(module), (input) =>
+      isIronwood(input.church) ? discoverIronwood(() => invoke(input, "ironwood")) : invoke(input, "production")));
+  }
+  if (inIronwoodScope()) return (ironwood ??= new IronwoodStore((module) => pool(module), (input) => invoke(input, "ironwood")));
   if (local && process.env.ENVIRONMENT === "dev" && !process.env.AWS_LAMBDA_FUNCTION_NAME) return local;
   if (!demoStorageEnabled()) return undefined;
   return (store ??= new ChurchStore((module) => pool(module)));
+}
+export function registrationStore() {
+  return inIronwoodScope() && !productionChurchStorageEnabled() ? undefined : demoStore();
 }
 let pool: (module: string) => Db;
 export function registerDemoPool(getDatabase: (module: string) => Db) {
   pool = getDatabase;
 }
 export function withDemoChurch<T>(church: string, action: () => Promise<T>) {
-  if (isIronwood(church) && ironwoodRuntime() && !inIronwoodScope()) {
+  if (isIronwood(church) && ironwoodRuntime() && !inIronwoodScope() && !productionChurchStorageEnabled()) {
     return discoverIronwood(() => demoStore().run(church, action));
   }
   const store = demoStore();
@@ -288,7 +356,7 @@ export function withDemoChurch<T>(church: string, action: () => Promise<T>) {
 // For read-only queries that have no church ID (global reference checks,
 // email feedback). Fail the entire lookup if a file cannot be verified.
 export async function readAcrossChurches<T>(read: () => Promise<T>, includeArchived = false): Promise<T[]> {
-  if (ironwoodRuntime() && !inIronwoodScope()) return discoverIronwood(() => readAcrossChurches(read, includeArchived));
+  if (ironwoodRuntime() && !inIronwoodScope() && !productionChurchStorageEnabled()) return discoverIronwood(() => readAcrossChurches(read, includeArchived));
   const store = demoStore();
   if (!store) return [await read()];
   const results = [await store.run("0", read)];

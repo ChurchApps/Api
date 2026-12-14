@@ -1,6 +1,5 @@
-import { inIronwoodScope } from "../../../shared/infrastructure/demo/ironwood.js";
 import { inPilot, reservedPilot } from "../../../shared/infrastructure/demo/productionPilot.js";
-import { withDemoChurch, demoStore } from "../../../shared/infrastructure/demo/ChurchStore.js";
+import { withDemoChurch, demoStore, registrationStore } from "../../../shared/infrastructure/demo/ChurchStore.js";
 import { controller, httpPost, httpGet, requestParam, httpDelete } from "inversify-express-utils";
 import { RegistrationRequest, Church, RegisterChurchRequest, LoginUserChurch, Group, RoleMember, User, Person } from "../models/index.js";
 import express from "express";
@@ -334,7 +333,7 @@ export class ChurchController extends MembershipBaseController {
       const appName = church.appName;
 
       // Idempotency guard: double-submits sail past subdomain validation because selectSubDomain auto-increments (issue #957)
-      const store = inIronwoodScope() ? undefined : demoStore();
+      const store = registrationStore();
       const existing = store ? await this.repos.church.loadForUser(au.id, false) : await this.repos.church.loadForUser(au.id);
       const sameName = (existing || []).find((uc) => uc.church?.name === church.name);
       if (sameName) {
@@ -362,7 +361,7 @@ export class ChurchController extends MembershipBaseController {
         if (process.env.SELF_HOSTED || process.env.RAILWAY_ENVIRONMENT) await this.repos.church.setEmailApproved(savedChurch.id, true);
 
         await withDemoChurch(savedChurch.id, async () => {
-          // Demo initializes owner roles before publishing the directory entry and assignment.
+          // The store initializes owner roles before publishing the directory entry and assignment.
           if (!store) await initializeRoles(savedChurch.id);
 
           // Start giving on the country's currency instead of usd (#1483); a failed seed must not fail registration

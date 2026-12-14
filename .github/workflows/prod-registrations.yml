@@ -5,7 +5,7 @@ on:
       action:
         description: Storage for new registrations only
         type: choice
-        options: [status, prepare, pause]
+        options: [status, prepare, exercise, enable, pause]
         default: status
       test_church:
         description: Optional recent registration ID to check with status
@@ -14,7 +14,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: deploy-prod
+  group: ${{ inputs.action == 'exercise' && 'prod-church-registration-exercise' || 'deploy-prod' }}
   cancel-in-progress: false
 jobs:
   stage:
@@ -79,7 +79,7 @@ jobs:
           for script in deploy/church-store/prod/registrations/*.sh; do bash -n "$script"; done
 
       - name: Build only the synthetic layout on a disposable local MySQL service
-        if: inputs.action == 'prepare'
+        if: inputs.action == 'prepare' || inputs.action == 'exercise'
         run: |
           set -euo pipefail
           test ! -e .env
@@ -91,7 +91,7 @@ jobs:
           node --import tsx deploy/church-store/prod/metadata.ts "$RUNNER_TEMP/synthetic-layout.json"
 
       - name: Bundle fixed metadata reader without credentials
-        if: inputs.action == 'prepare'
+        if: inputs.action == 'prepare' || inputs.action == 'exercise'
         run: |
           bash deploy/church-store/prod/build-compare.sh
       - name: Configure AWS Credentials
@@ -102,13 +102,13 @@ jobs:
           aws-region: us-east-2
 
       - name: Compare production metadata and remove temporary reader
-        if: inputs.action == 'prepare'
+        if: inputs.action == 'prepare' || inputs.action == 'exercise'
         env:
           PRIVATE_CANARY: "true"
         run: bash deploy/church-store/prod/compare.sh
 
       - name: Mirror the selected live definitions only on loopback and seed disposable fixtures
-        if: inputs.action == 'prepare'
+        if: inputs.action == 'prepare' || inputs.action == 'exercise'
         run: |
           env -i PATH="$PATH" ENVIRONMENT=dev bash -euc '
             test ! -e .env
@@ -116,7 +116,8 @@ jobs:
               export "${module^^}_CONNECTION_STRING=mysql://root:scratch@127.0.0.1:13306/${module}_sqvalprodprep"
             done
             node --import tsx deploy/church-store/prod/mirror.mjs "$1"
-          ' mirror "$RUNNER_TEMP"
+            if [[ $2 == exercise ]]; then node --import tsx tools/initdb.ts --demo-only; fi
+          ' mirror "$RUNNER_TEMP" "$ACTION"
 
       - name: Prepare the directory without enabling registrations
         if: inputs.action == 'prepare'
@@ -128,6 +129,14 @@ jobs:
           REGISTRATIONS_ONLY=true bash deploy/church-store/prod/rolling-access.sh
           ACTION=provision bash deploy/church-store/prod/registrations/worker.sh
 
+      - name: Verify the deployed worker and private relay
+        if: inputs.action == 'enable' || inputs.action == 'exercise'
+        run: ACTION=audit bash deploy/church-store/prod/registrations/worker.sh
+
+      - name: Exercise a new synthetic file with a loopback directory
+        if: inputs.action == 'exercise'
+        run: node deploy/church-store/prod/registrations/exercise.mjs
+
       - name: Check or change the future registration policy
-        if: inputs.action == 'status' || inputs.action == 'pause'
+        if: inputs.action == 'status' || inputs.action == 'enable' || inputs.action == 'pause'
         run: bash deploy/church-store/prod/registrations/policy.sh

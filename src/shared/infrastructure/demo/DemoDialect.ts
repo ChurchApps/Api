@@ -1,5 +1,6 @@
 import { MysqlDialect, type MysqlDialectConfig, type Driver, type CompiledQuery, type DatabaseConnection, type TransactionSettings } from "kysely";
 import { sharedTable, type ChurchStore } from "./ChurchStore.js";
+import { inPilot, reservedPilot } from "./productionPilot.js";
 
 // Registered controllers use the authenticated church. For public lookups and jobs
 // without a principal, read only the server's bound churchId, never a church header.
@@ -35,6 +36,7 @@ class DemoConnection implements DatabaseConnection {
   async executeQuery<R>(q: CompiledQuery) {
     const { table, church } = target(q);
     if (table && !sharedTable(this.module, table)) {
+      if (reservedPilot(church) && !inPilot()) throw Error("Internal church");
       const active = this.store.current();
       // "0" is the explicit shared-directory scope. Callers operating on
       // another church must switch scopes before selecting a tenant table.

@@ -42,7 +42,7 @@ node_modules/.bin/esbuild "$base/policy.cjs" --bundle --platform=node --target=n
 )
 role=arn:aws:iam::$account:role/ChurchAppsRole
 web_config() {
-  aws lambda get-function-configuration --region "$region" --function-name api-Prod-web \
+  aws lambda get-function-configuration --region "$region" --function-name api-Prod-web --output json \
     --query '{stage:Environment.Variables.STAGE,environment:Environment.Variables.ENVIRONMENT,revision:RevisionId,state:State,status:LastUpdateStatus,role:Role,hash:CodeSha256,flag:Environment.Variables.CHURCH_STORE_REGISTRATIONS,network:VpcConfig.{SubnetIds:SubnetIds,SecurityGroupIds:SecurityGroupIds},url:Environment.Variables.MEMBERSHIP_CONNECTION_STRING}'
 }
 web_config >"$dir/web"
@@ -54,12 +54,12 @@ jq -e --arg role "$role" '
 
 check_runtime_flags() {
   for name in web socket timer15Min timerMidnight timerScheduledTasks timerWebhooks sesFeedback; do
-    aws lambda get-function-configuration --region "$region" --function-name "api-Prod-$name" \
+    aws lambda get-function-configuration --region "$region" --function-name "api-Prod-$name" --output json \
       --query '{stage:Environment.Variables.STAGE,environment:Environment.Variables.ENVIRONMENT,state:State,status:LastUpdateStatus,flag:Environment.Variables.CHURCH_STORE_REGISTRATIONS}' |
       jq -e '.stage=="Prod" and .environment=="Prod" and .state=="Active" and .status=="Successful" and .flag=="1"' >/dev/null ||
       { echo "Registration support is missing from api-Prod-$name" >&2; return 1; }
   done
-  aws lambda get-function-configuration --region "$region" --function-name api-Prod-church-store --qualifier 1 \
+  aws lambda get-function-configuration --region "$region" --function-name api-Prod-church-store --qualifier 1 --output json \
     --query '{arn:FunctionArn,state:State,version:Version}' |
     jq -e --arg arn "arn:aws:lambda:$region:$account:function:api-Prod-church-store:1" \
       '.arn==$arn and .state=="Active" and .version=="1"' >/dev/null
@@ -67,7 +67,7 @@ check_runtime_flags() {
 
 if [[ $ACTION == enable ]]; then
   check_runtime_flags
-  aws lambda get-function --region "$region" --function-name api-Prod-web \
+  aws lambda get-function --region "$region" --function-name api-Prod-web --output json \
     --query '{url:Code.Location,hash:Configuration.CodeSha256,revision:Configuration.RevisionId}' >"$dir/package"
   node --input-type=module - "$dir" <<'JS'
 import { readFileSync, writeFileSync } from "node:fs";
@@ -104,13 +104,13 @@ aws lambda create-function --region "$region" --function-name "$fn" --role "$rol
   --handler index.handler --timeout 120 --memory-size 512 --zip-file "fileb://$dir/policy.zip" \
   --vpc-config "$(jq -c .network "$dir/web")" --tags "Purpose=ChurchRegistrationPolicy,Run=$nonce" \
   --environment "Variables={CHALLENGE=$challenge,EXPIRES=$((($(date +%s)+420)*1000))}" \
-  --publish --query '{hash:CodeSha256,version:Version}' >"$dir/created"
+  --publish --output json --query '{hash:CodeSha256,version:Version}' >"$dir/created"
 jq -e --arg hash "$hash" '.hash==$hash and .version=="1"' "$dir/created" >/dev/null
 aws lambda wait function-active-v2 --region "$region" --function-name "$fn"
 web_config | jq -e --slurpfile before "$dir/web" '.==$before[0]' >/dev/null
 if [[ $ACTION == enable ]]; then check_runtime_flags; fi
 AWS_MAX_ATTEMPTS=1 aws lambda invoke --region "$region" --cli-read-timeout 135 --function-name "$fn" \
-  --qualifier 1 --payload "fileb://$dir/request" "$dir/result" |
+  --qualifier 1 --output json --payload "fileb://$dir/request" "$dir/result" |
   jq -e '.StatusCode==200 and .FunctionError==null and .ExecutedVersion=="1"' >/dev/null
 
 if ! jq -e '.ok==true' "$dir/result" >/dev/null; then

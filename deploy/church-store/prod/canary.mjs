@@ -7,12 +7,13 @@ import { execFileSync } from "node:child_process";
 import { createConnection } from "mysql2/promise";
 import { ensurePublicRegistry } from "../registry.mjs";
 import { databaseConfig } from "../../../tools/church-store/transfer.mjs";
-import { registerLocalWorker } from "../../../src/shared/infrastructure/demo/ChurchStore.ts";
+import { demoStore, registerLocalWorker } from "../../../src/shared/infrastructure/demo/ChurchStore.ts";
 import { createApp } from "../../../src/app.ts";
 import lifecycle from "../lifecycle.cjs";
 import { DatabaseSync } from "node:sqlite";
 
-const suffix = "sqvalprodprep";
+const registrations = process.argv.includes("--registrations");
+const suffix = registrations && process.argv.includes("--local") ? "sqvalnewchurch" : "sqvalprodprep";
 const { schemas } = databaseConfig(suffix);
 assert(process.env.ENVIRONMENT === "dev" && process.env.EMAIL_ON_REGISTRATION === "false");
 assert(!process.env.AWS_ACCESS_KEY_ID && !process.env.AWS_SECRET_ACCESS_KEY && !process.env.AWS_LAMBDA_FUNCTION_NAME);
@@ -40,7 +41,7 @@ function send(input) {
     process.send({ id, input });
   });
 }
-registerLocalWorker(async (input) => {
+const transport = async (input) => {
   assert(!retired);
   if (input.op === "create") {
     assert(!church && /^[a-zA-Z0-9_-]{11}$/.test(input.church) && input.church !== "CHU00000001");
@@ -49,8 +50,9 @@ registerLocalWorker(async (input) => {
   assert(church && input.church === church);
   const json = JSON.parse(JSON.stringify(input));
   if (!local) return send(json);
-  return JSON.parse(JSON.stringify(await worker.execute(json)));
-});
+  return JSON.parse(JSON.stringify(await worker.execute(json, registrations)));
+};
+if (!registrations) registerLocalWorker(transport);
 async function main() {
   const conn = await createConnection(process.env.MEMBERSHIP_CONNECTION_STRING);
   const sql = async (q, args = []) => (await conn.execute(q, args))[0];
@@ -63,6 +65,16 @@ async function main() {
   const app = await createApp();
   const server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
+  if (registrations) {
+    Object.assign(process.env, {
+      ENVIRONMENT: "Prod",
+      STAGE: "Prod",
+      AWS_REGION: "us-east-2",
+      AWS_LAMBDA_FUNCTION_NAME: "api-Prod-web",
+      CHURCH_STORE_REGISTRATIONS: "1",
+    });
+    demoStore().transport = transport;
+  }
   const request = async (path, jwt, data) => {
     const response = await fetch("http://127.0.0.1:" + server.address().port + path, {
       method: data ? "POST" : "GET",
@@ -116,6 +128,26 @@ async function main() {
   phase = "write";
   const [service] = await request("/attendance/services", jwt, [{ name }]);
   assert(service.id);
+  if (registrations) {
+    const services = await request("/attendance/services", await checkLogin());
+    assert(services.some((row) => row.id === service.id && row.name === name));
+    assert.deepEqual(await request("/attendance/services", original.jwt), before);
+    for (const [module, table] of [
+      ["membership", "roles"],
+      ["membership", "roleMembers"],
+      ["membership", "people"],
+      ["attendance", "services"],
+    ]) {
+      assert.equal(
+        (await sql("SELECT count(*) n FROM " + schemas.get(module) + "." + table + " WHERE churchId=?", [church]))[0].n,
+        0,
+      );
+    }
+    console.log("Verified registration, SQLite-only writes, MySQL control and storage selection after a policy pause");
+    await conn.end();
+    server.close();
+    return;
+  }
   const snapshot = async (number) => {
     if (local)
       return (await import("../lifecycle.cjs")).default.snapshot(join(root, church + ".sqlite"), church, root, "drill");
