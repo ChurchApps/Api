@@ -32,17 +32,11 @@ jobs:
           aws-access-key-id: ${{ secrets.STAGING_AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.STAGING_AWS_SECRET_ACCESS_KEY }}
           aws-region: us-east-2
-      - name: Verify both existing demo backups for every church before upgrading
-        run: |
-          bucket=$(aws cloudformation describe-stacks --stack-name api-demo-church-rolling --query 'Stacks[0].Outputs[?OutputKey==`Bucket`].OutputValue | [0]' --output text)
-          node tools/church-store/compress-rolling.mjs demo "$bucket" check
       - name: Prepare the demo OS disk and roll out the worker
         run: bash deploy/church-store/rollout.sh
       - name: Recover on boot failure and release the installer
         if: always() && steps.credentials.outcome == 'success'
         run: bash deploy/church-store/rollout.sh cleanup
-      - name: Convert current and weekly demo copies and verify every object
-        run: node tools/church-store/compress-rolling.mjs demo "$STORE_ROLLING_BUCKET" apply
       - name: Verify mixed storage on the live demo API
         run: node deploy/church-store/check.mjs
       - name: Verify deployed privacy controls

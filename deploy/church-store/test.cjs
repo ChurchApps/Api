@@ -300,7 +300,8 @@ test("periodic backups skip unchanged files and detect WAL-only writes", async (
   const db = new DatabaseSync(file());
   db.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0");
   t.after(() => db.close());
-  const timer = scheduleBackups(root, backups, 30, 2);
+  const inProgress = new Set();
+  const timer = scheduleBackups(root, backups, 30, 2, { inProgress });
   t.after(() => clearInterval(timer));
   await until(() => list("periodic").length === 1 && list("periodic", b).length === 1);
   await wait(100);
@@ -310,6 +311,8 @@ test("periodic backups skip unchanged files and detect WAL-only writes", async (
   for (const id of ["next", "latest"]) {
     db.prepare("INSERT INTO attendance_campuses (id, churchId) VALUES (?, ?)").run(id, a);
     await until(() => {
+      // The snapshot becomes visible just before the sweep prunes expired copies.
+      if (inProgress.has(a)) return false;
       const last = list("periodic").at(-1);
       return last && read((backup) => backup.prepare("SELECT id FROM attendance_campuses WHERE id=?").get(id), last);
     });
