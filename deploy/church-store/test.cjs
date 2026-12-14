@@ -78,7 +78,7 @@ test("offline customization upgrade is additive, scoped and idempotent", (t) => 
   db.exec("create table manifest(church text,layout text)");
   const before = [...layout, ...["people", "questions"].map((name) => ({ ...layout[0], name }))];
   db.prepare("insert into manifest values (?,?)").run(a, JSON.stringify(before));
-  createTables(db, a, before);
+  createTables(db, a, before, 1);
   db.prepare("insert into attendance_campuses(id,churchId) values(?,?)").run("original", a);
   db.close();
   const additions = ["churchCustomizations", "customFieldValues", "customFields"].map((name) => ({
@@ -110,7 +110,7 @@ function lifecycleFixture(t) {
     const db = new DatabaseSync(file(church));
     db.exec("CREATE TABLE manifest (church TEXT PRIMARY KEY, layout TEXT NOT NULL)");
     db.prepare("INSERT INTO manifest VALUES (?, ?)").run(church, JSON.stringify(layout));
-    createTables(db, church, layout);
+    createTables(db, church, layout, 1);
     db.exec("PRAGMA journal_mode=WAL");
     db.prepare("INSERT INTO attendance_campuses (id, churchId) VALUES (?, ?)").run("first", church);
     db.close();
@@ -192,7 +192,7 @@ test("the worker upgrades a legacy file on first use and keeps the prior snapsho
   );
   assert.equal(
     read((db) => readManifest(db, a).version),
-    1,
+    2,
   );
   assert.equal(
     read((db) => readManifest(db, b).version, file(b)),
@@ -209,7 +209,8 @@ test("refused migrations preserve data, schema and version on disk", async (t) =
   const { backups, file, list, read } = lifecycleFixture(t);
   const dropped = [layout[1]];
   await assert.rejects(migrate(file(), a, dropped, backups), /Table removed/);
-  assert.equal(list("pre-upgrade").length, 0);
+  // The numbered rename runs under a backup before the final layout is checked.
+  assert.equal(list("pre-upgrade").length, 1);
   const duplicate = new DatabaseSync(file());
   duplicate.prepare("INSERT INTO attendance_campuses (id, churchId) VALUES (?, ?)").run("second", a);
   duplicate.close();
@@ -225,11 +226,11 @@ test("refused migrations preserve data, schema and version on disk", async (t) =
     read((db) => db.prepare("SELECT COUNT(*) AS count FROM attendance_campuses").get().count),
     2,
   );
-  assert.throws(() => read((db) => db.prepare("SELECT * FROM newTable")));
-  assert.equal(list("pre-upgrade").length, 1);
+  assert.throws(() => read((db) => db.prepare("SELECT * FROM attendance_newTable")));
+  assert.equal(list("pre-upgrade").length, 2);
   assert.equal(await migrate(file(), a, upgraded, backups), true);
   assert.equal(await migrate(file(), a, upgraded, backups), false);
-  assert.equal(list("pre-upgrade").length, 2);
+  assert.equal(list("pre-upgrade").length, 3);
 });
 
 test("a live WAL backup excludes uncommitted writes and restores exactly one church", async (t) => {
@@ -279,7 +280,7 @@ test("a live WAL backup excludes uncommitted writes and restores exactly one chu
   assert.deepEqual(read(rows, file(b)), ["first"]);
   assert.equal(
     read((db) => db.prepare("PRAGMA user_version").get().user_version),
-    1,
+    2,
   );
   assert.equal(
     read((db) => db.prepare("SELECT visible FROM attendance_campuses").get().visible),

@@ -39,11 +39,134 @@ function duration(name, fallback) {
   return value;
 }
 
+const sqlToken =
+  /--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|[\t-\r \ufeff]+|'(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|\[[^\]]*\]|[:@$][\w$\u0080-\uffff]+|[a-z_$\u0080-\uffff][\w$\u0080-\uffff]*|[^]/gi;
+const sourceEnd = new Set("where group having order limit union intersect except returning values set".split(" "));
+const afterSource = new Set([
+  ...sourceEnd,
+  ..."join on using inner cross left right full outer natural indexed not".split(" "),
+]);
+const selects = new Set(["select", "with", "values"]);
+const sqliteName = (name) => name.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+
+function rewriteTables(sql, names) {
+  if (!names?.size) return sql;
+  const tokens = [];
+  const parens = [];
+  for (const { 0: text, index } of sql.matchAll(sqlToken)) {
+    if (/^(?:[\t-\r \ufeff]|--|\/\*)/.test(text)) continue;
+    const token = { text, index };
+    if (/^[a-z_$\u0080-\uffff]/i.test(text)) token.word = token.name = sqliteName(text);
+    else if (text.length >= 2 && /^["'`\[]/.test(text)) {
+      const delimiter = text[0];
+      token.name = sqliteName(text.slice(1, -1).replaceAll(delimiter + delimiter, delimiter));
+      token.string = delimiter === "'";
+    }
+    if (text === "(") parens.push(token);
+    if (text === ")" && parens.length) parens.pop().close = tokens.length;
+    tokens.push(token);
+  }
+
+  const edits = [];
+  const word = (i) => tokens[i]?.word;
+  const at = (i, text) => tokens[i]?.text === text;
+  const windowClause = (i) => word(i) === "window" && tokens[i + 1]?.name && word(i + 2) === "as";
+  function tableAt(i, ctes, source) {
+    const qualified = at(i + 1, ".");
+    const schema = qualified ? tokens[i].name : null;
+    if (qualified) i += 2;
+    const logical = tokens[i]?.name;
+    const physical = names.get(logical);
+    const aliasAt = i + 1;
+    let next = aliasAt;
+    if (word(aliasAt) === "as") next += 2;
+    else if (source && tokens[aliasAt]?.name && !afterSource.has(word(aliasAt)) && !windowClause(aliasAt)) next++;
+    if (
+      !physical ||
+      (qualified && schema !== "main") ||
+      (source && (at(aliasAt, "(") || (!qualified && ctes.has(logical))))
+    )
+      return { next };
+
+    // Keep the implicit logical qualifier for callers such as SELECT people.id.
+    // Explicit main qualification also prevents a CTE shadowing a physical name.
+    const as = next === aliasAt ? " AS " + quote(logical) : "";
+    edits.push([i, (qualified ? "" : "main.") + quote(physical) + as]);
+    return { next, logical, physical };
+  }
+
+  function scan(start, end, ctes, fromList = false, returning) {
+    if (word(start) === "explain") start += word(start + 1) === "query" ? 3 : 1;
+    if (word(start) === "with") {
+      ctes = new Set(ctes);
+      const bodies = [];
+      start += word(start + 1) === "recursive" ? 2 : 1;
+      while (tokens[start]?.name && start < end) {
+        const name = tokens[start++].name;
+        if (at(start, "(")) start = tokens[start].close + 1;
+        if (word(start++) !== "as") break;
+        if (word(start) === "not") start++;
+        if (word(start) === "materialized") start++;
+        const close = tokens[start]?.close;
+        if (close === undefined) break;
+        ctes.add(name);
+        bodies.push([start + 1, close]);
+        start = close + 1;
+        if (!at(start, ",")) break;
+        start++;
+      }
+      for (const [first, last] of bodies) scan(first, last, ctes);
+    }
+
+    let write;
+    const command = word(start);
+    if (["update", "insert", "replace", "delete"].includes(command)) {
+      let target = start + (word(start + 1) === "or" ? 3 : 1);
+      if (command !== "update") target++;
+      write = tableAt(target, ctes, false);
+      start = write.next;
+    }
+
+    let source = fromList;
+    for (let i = start; i < end && !at(i, ";"); i++) {
+      const token = tokens[i];
+      if (token.close !== undefined) {
+        const statement = selects.has(word(i + 1));
+        scan(i + 1, token.close, ctes, source && !statement, statement ? undefined : returning);
+        i = token.close;
+        source = false;
+      } else if (source) {
+        i = tableAt(i, ctes, true).next - 1;
+        source = false;
+      } else if ((token.word === "from" && word(i - 1) !== "distinct") || token.word === "join") {
+        fromList = source = true;
+      } else if (fromList && token.text === ",") {
+        source = true;
+      } else if (sourceEnd.has(token.word) || windowClause(i)) {
+        fromList = false;
+        if (token.word === "returning" && write?.logical) returning = write;
+      } else if (returning && !token.string && token.name === returning.logical && at(i + 1, ".")) {
+        // SQLite resolves RETURNING against the base write table, even with AS.
+        edits.push([i, quote(returning.physical)]);
+      }
+    }
+  }
+
+  scan(0, tokens.length, new Set());
+  let offset = 0;
+  const parts = [];
+  for (const [i, replacement] of edits) {
+    const token = tokens[i];
+    parts.push(sql.slice(offset, token.index), replacement);
+    offset = token.index + token.text.length;
+  }
+  return parts.join("") + sql.slice(offset);
+}
+
 function provision(target, church, layout) {
   validateLayout(layout);
   if (desired) {
-    // During rollout an older Lambda can still register a v1 church. Permit
-    // exactly the known v1 -> v2 additions, never arbitrary schema drift.
+    // Older Lambdas can still provision churches without the ownership tables.
     const change = planUpgrade(church, layout, desired);
     const added = new Set(change?.additions.map((t) => t.module + "." + t.name.toLowerCase()));
     if (
@@ -80,9 +203,13 @@ function open(target, church) {
   try {
     db.exec("PRAGMA trusted_schema=OFF");
     const { layout, version, legacy } = readManifest(db, church);
-    if (!legacy && version !== schemaMigrations.length) throw Error("Pending church schema migrations");
-    if (legacy && !desired && schemaMigrations.length > 1) throw Error("Legacy file requires a configured layout");
+    if (legacy || version !== schemaMigrations.at(-1).version) throw Error("Pending church schema migrations");
     const tables = new Map(layout.map((t) => [key(t.module, t.name), t]));
+    const logicalNames = new Map();
+    for (const { module, name } of layout) {
+      if (!logicalNames.has(module)) logicalNames.set(module, new Map());
+      logicalNames.get(module).set(name.toLowerCase(), physical(module, name));
+    }
     db.exec("PRAGMA synchronous=FULL;");
     db.function("now", () => new Date().toISOString().slice(0, 19).replace("T", " "));
     db.function("curdate", () => new Date().toISOString().slice(0, 10));
@@ -135,7 +262,7 @@ function open(target, church) {
     const prepare = (sql, module) => {
       activeModule = module;
       writes = false;
-      const stmt = db.prepare(sql);
+      const stmt = db.prepare(rewriteTables(sql, logicalNames.get(module)));
       return { stmt, writes };
     };
     return { db, tables, authorize, prepare };
@@ -229,7 +356,7 @@ async function prepareFile(target, church) {
   } finally {
     db.close();
   }
-  if (desired) await migrate(target, church, desired, backups);
+  await migrate(target, church, desired, backups);
 }
 
 async function ensureCurrent(target, church) {
@@ -414,11 +541,7 @@ async function executeChurch(input) {
   }
   if (op !== "query" || !/^(membership|attendance|content|doing|giving|messaging)$/.test(module))
     throw Error("Invalid operation");
-  // Only these table names collide among the six module schemas.
-  const sql = input.sql.replace(
-    /(\b(?:from|join|into|update)\s+)(`?)(settings|campuses|playlists)\2(?=\s|$|[(),])/gi,
-    (_, prefix, tick, table) => prefix + quote(physical(module, table)),
-  );
+  const { sql } = input;
   if (transaction) {
     const { stmt, writes } = transaction.prepare(sql, module);
     if (ironwood && writes) transaction.writes = true;

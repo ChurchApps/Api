@@ -81,7 +81,7 @@ try {
   run([cli, "to-sqlite", ...args, "--layout", layout], source);
   const db = new DatabaseSync(file, { readOnly: true });
   try {
-    assert(Number(db.prepare("select count(*) n from people").get()!.n) > 0);
+    assert(Number(db.prepare("select count(*) n from membership_people").get()!.n) > 0);
   } finally {
     db.close();
   }

@@ -46,8 +46,8 @@ function label(table) {
   return table.module + "." + table.name;
 }
 
-function physical(table) {
-  return lifecycle.physical(table.module, table.name);
+function sqliteTable(db, table) {
+  return ident(lifecycle.physical(table.module, table.name, lifecycle.physicalVersion(db)));
 }
 
 function mysqlTable(table, schemas) {
@@ -183,7 +183,7 @@ async function mysqlRows(db, schemas, table, church, lockId) {
 }
 
 function sqliteRows(db, table, church) {
-  const stmt = db.prepare("SELECT " + columnsFor(table) + " FROM " + ident(physical(table)));
+  const stmt = db.prepare("SELECT " + columnsFor(table) + " FROM " + sqliteTable(db, table));
   stmt.setReadBigInts(true);
   stmt.setReturnArrays(true);
   const rows = stmt.all();
@@ -450,7 +450,7 @@ export function createTransfer({ modules, sharedTable, parseConnectionString }) 
         for (const table of layout) {
           const placeholders = table.columns.map(() => "?").join(", ");
           const stmt = sqlite.prepare(
-            "INSERT INTO " + ident(physical(table)) + " (" + columnsFor(table) + ") VALUES (" + placeholders + ")",
+            "INSERT INTO " + sqliteTable(sqlite, table) + " (" + columnsFor(table) + ") VALUES (" + placeholders + ")",
           );
           for (const row of await source.readRows(table)) {
             stmt.run(...row.map((value, index) => sqliteValue(value, table.columns[index])));

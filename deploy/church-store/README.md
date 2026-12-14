@@ -167,6 +167,14 @@ a layout that is inconsistent with the configured target.
 
 ### Dormant files and skipped releases
 
+Starting with schema version 2, application tables use the original module
+and table name separated by an underscore, such as `membership_people` and
+`attendance_services`. The two file-wide tables are `manifest` and
+`schema_migrations`. Queries sent to the worker still use logical table names
+within their module. The worker renames older tables in place and rebuilds
+their indexes in one transaction. Restore older backups with the current
+worker before opening them for writes.
+
 The file carries both the actual schema and the numbered conversion history.
 Inspect a **copy** with SQLite in read-only mode.
 

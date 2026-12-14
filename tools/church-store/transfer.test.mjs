@@ -28,6 +28,7 @@ test(
     const created = [];
     const env = { ...process.env };
     const file = join(directory, church + ".sqlite");
+    const legacyFile = join(directory, "legacy.sqlite");
     const table = (module, name = "settings") => module + "_" + scratch + "." + name;
     const layoutPath = join(directory, "layout.json");
     const upgradePath = join(directory, "upgrade.json");
@@ -44,9 +45,9 @@ test(
       return result.stdout;
     }
 
-    function transfer(direction, extra = [], failure) {
+    function transfer(direction, extra = [], failure, snapshot = file) {
       return run(
-        ["tools/church-store/transfer.mjs", direction, "--church", church, "--sqlite", file, ...extra],
+        ["tools/church-store/transfer.mjs", direction, "--church", church, "--sqlite", snapshot, ...extra],
         failure,
       );
     }
@@ -112,16 +113,38 @@ test(
       assert.equal(statSync(file).ino, inode);
       verify();
 
+      const legacy = new DatabaseSync(legacyFile);
+      try {
+        const layout = JSON.parse(readFileSync(layoutPath, "utf8"));
+        legacy.exec("CREATE TABLE manifest (church TEXT PRIMARY KEY, layout TEXT NOT NULL)");
+        legacy.prepare("INSERT INTO manifest VALUES (?,?)").run(church, JSON.stringify(layout));
+        lifecycle.createTables(legacy, church, layout, 1);
+        lifecycle.initializeSchema(legacy, lifecycle.schemaMigrations.slice(0, 1));
+        legacy.prepare("ATTACH DATABASE ? AS source").run(file);
+        for (const { module, name } of layout) {
+          const from = lifecycle.physical(module, name);
+          const to = lifecycle.physical(module, name, 1);
+          legacy.exec(`INSERT INTO "${to}" SELECT * FROM source."${from}"`);
+        }
+        assert.equal(lifecycle.verify(legacy, church).physicalVersion, 1);
+      } finally {
+        legacy.close();
+      }
+      assert.match(transfer("verify", [], undefined, legacyFile), /Verified 7 rows across 7 tables/);
+      await db.execute("DELETE FROM " + values + " WHERE id=?", [id]);
+      assert.match(transfer("to-mysql", restoreArgs, undefined, legacyFile), /Verified 7 rows across 7 tables/);
+      verify();
+
       const sqlite = new DatabaseSync(file);
       try {
         assert.equal(sqlite.prepare("PRAGMA user_version").get().user_version, lifecycle.schemaMigrations.length);
-        assert.equal(lifecycle.verify(sqlite, church).legacy, false);
+        assert.equal(lifecycle.verify(sqlite, church).physicalVersion, 2);
         assert.equal(
           sqlite.prepare("SELECT count(*) AS n FROM schema_migrations").get().n,
           lifecycle.schemaMigrations.length,
         );
         const stmt = sqlite.prepare(
-          "SELECT flags, enabled, disabled, wide, bytes, offsetTime, note FROM transferValues",
+          "SELECT flags, enabled, disabled, wide, bytes, offsetTime, note FROM membership_transferValues",
         );
         stmt.setReadBigInts(true);
         const row = stmt.get();
@@ -133,7 +156,7 @@ test(
         assert.equal(row.offsetTime, "-02:30:00.000001");
         assert.equal(row.note, "fixture\x00é😀");
         sqlite.prepare("UPDATE membership_settings SET name='updated'").run();
-        sqlite.exec("UPDATE transferValues SET offsetTime='21:40', eventDay='2026-12-13 14:00:00'");
+        sqlite.exec("UPDATE membership_transferValues SET offsetTime='21:40', eventDay='2026-12-13 14:00:00'");
       } finally {
         sqlite.close();
       }
@@ -153,11 +176,11 @@ test(
 
       const inaccurate = new DatabaseSync(file);
       try {
-        inaccurate.prepare("UPDATE transferValues SET cents=123.456").run();
+        inaccurate.prepare("UPDATE membership_transferValues SET cents=123.456").run();
         transfer("to-mysql", restoreArgs, /Row content mismatch in membership\.transferValues/);
         const [unrounded] = await db.execute("SELECT cents FROM " + values + " WHERE id=?", [id]);
         assert.equal(unrounded[0].cents, "12345678.90");
-        inaccurate.prepare("UPDATE transferValues SET cents=12345678.90").run();
+        inaccurate.prepare("UPDATE membership_transferValues SET cents=12345678.90").run();
       } finally {
         inaccurate.close();
       }

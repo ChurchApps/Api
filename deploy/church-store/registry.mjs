@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import lifecycle from "./lifecycle.cjs";
 
 export async function ensurePublicRegistry(db) {
   await db.query(`CREATE TABLE IF NOT EXISTS demoOwnedRoutes (
@@ -30,10 +31,12 @@ export async function ensurePublicRegistry(db) {
 // Any duplicate key aborts the surrounding transaction, including the deletion.
 export async function indexOwnedRoutes(db, church, snapshot) {
   assert.match(church, /^[a-zA-Z0-9_-]{11}$/);
+  const version = lifecycle.physicalVersion(snapshot);
+  const roleMembers = lifecycle.physical("membership", "roleMembers", version);
   await db.execute("DELETE FROM demoOwnedRoutes WHERE churchId=?", [church]);
   // This index is a discovery hint only. Authorization reads the SQLite grants.
   for (const row of snapshot
-    .prepare("SELECT DISTINCT userId FROM roleMembers WHERE churchId=? AND userId IS NOT NULL AND userId<>''")
+    .prepare(`SELECT DISTINCT userId FROM "${roleMembers}" WHERE churchId=? AND userId IS NOT NULL AND userId<>''`)
     .iterate(church)) {
     const [users] = await db.execute("SELECT id FROM users WHERE id=?", [row.userId]);
     if (!users.length) continue; // Deleted accounts have no login to route.
@@ -44,18 +47,16 @@ export async function indexOwnedRoutes(db, church, snapshot) {
       id,
     ]);
   }
-  for (const [kind, table, column] of [
-    ["site", "sites", "subDomain"],
-    ["domain", "domains", "domainName"],
-    ["apiKey", "apiKeys", "prefix"],
-    ["device", "devices", "deviceId"],
-    ["pairing", "devices", "pairingCode"],
+  for (const [kind, module, table, column] of [
+    ["site", "membership", "sites", "subDomain"],
+    ["domain", "membership", "domains", "domainName"],
+    ["apiKey", "membership", "apiKeys", "prefix"],
+    ["device", "messaging", "devices", "deviceId"],
+    ["pairing", "messaging", "devices", "pairingCode"],
   ]) {
+    const name = lifecycle.physical(module, table, version);
     const query =
-      "SELECT id,churchId," +
-      column +
-      " AS value FROM " +
-      table +
+      `SELECT id,churchId,${column} AS value FROM "${name}"` +
       (table === "devices" ? " WHERE secret IS NOT NULL" : "");
     for (const row of snapshot.prepare(query).iterate()) {
       assert.equal(row.churchId, church);

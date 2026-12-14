@@ -6,6 +6,7 @@ const { tmpdir } = require("node:os");
 const { DatabaseSync } = require("node:sqlite");
 const { migrate, restore, verify, createTables, initializeSchema, schemaMigrations } = require("./lifecycle.cjs");
 const church = "TST00000001";
+const baseline = schemaMigrations.slice(0, 1);
 const layout = [
   {
     module: "membership",
@@ -37,9 +38,9 @@ function fixture(t, legacy = false) {
   open((db) => {
     db.exec("CREATE TABLE manifest (church TEXT PRIMARY KEY, layout TEXT NOT NULL)");
     db.prepare("INSERT INTO manifest VALUES(?,?)").run(church, JSON.stringify(layout));
-    createTables(db, church, layout);
+    createTables(db, church, layout, 1);
     if (legacy) db.exec("PRAGMA user_version=17");
-    else initializeSchema(db);
+    else initializeSchema(db, baseline);
     db.prepare("INSERT INTO people VALUES('one',?,'test')").run(church);
   });
   const old = new Date("2021-01-01T00:00:00Z");
@@ -48,7 +49,7 @@ function fixture(t, legacy = false) {
 }
 
 const releases = [
-  ...schemaMigrations,
+  ...baseline,
   {
     version: 2,
     name: "test_backfill",
@@ -87,6 +88,7 @@ test("a dormant church catches up in order once, including data, rename, column,
       const meta = verify(db, church, releases);
       assert.equal(meta.version, 4);
       assert.equal(meta.legacy, false);
+      assert.equal(meta.physicalVersion, 1);
       assert.deepEqual(
         db
           .prepare("select displayName,visible from people")
@@ -140,7 +142,7 @@ test("legacy counters are never release IDs and a mid-upgrade failure preserves 
     assert.equal(db.prepare("pragma application_id").get().application_id, 0);
     assert.throws(() => db.prepare("select * from schema_migrations"));
   });
-  assert(await migrate(file, church, desired, backups));
+  assert(await migrate(file, church, desired, backups, baseline));
   open((db) => assert.equal(verify(db, church).version, 1));
   await assert.rejects(restore(root, backups, final, church, old, failed), /simulated interruption/);
   open((db) => assert.equal(db.prepare("select visible from people").get().visible, 1));
@@ -162,7 +164,7 @@ test("schema markers fail closed for gaps, edits, future versions and reserved a
     assert(!fs.existsSync(backups));
   }
   const { file, backups } = fixture(t);
-  await assert.rejects(migrate(file, church, layout, backups, [...schemaMigrations, releases[2]]), /sequence/);
+  await assert.rejects(migrate(file, church, layout, backups, [...schemaMigrations, releases[1]]), /sequence/);
   assert.throws(() => require("./lifecycle.cjs").validateLayout([{ ...layout[0], name: "schema_migrations" }]));
 });
 
@@ -199,7 +201,7 @@ test("a startup reader delays WAL activation without losing or replaying the fir
   await Promise.all([write(), write()]);
   open((db) => {
     assert.equal(db.prepare("PRAGMA journal_mode").get().journal_mode, "wal");
-    assert.equal(db.prepare("SELECT name FROM people").get().name, "test!!");
+    assert.equal(db.prepare("SELECT name FROM membership_people").get().name, "test!!");
     assert.equal(verify(db, church).layout[0].columns.at(-1).name, "visible");
   });
 });

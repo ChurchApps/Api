@@ -2,7 +2,7 @@ import mysql from "mysql2/promise";
 import sslProfiles from "aws-ssl-profiles";
 import { DatabaseUrlParser } from "../../../../src/shared/helpers/DatabaseUrlParser.ts";
 import { ownedRouteKey } from "../../../../src/shared/infrastructure/demo/ownedRoutes.ts";
-import { churchFilter, readSqlite, requireCondition } from "../../../../tools/church-store/transfer-core.mjs";
+import { churchFilter, ident, readSqlite, requireCondition } from "../../../../tools/church-store/transfer-core.mjs";
 import lifecycle from "../../lifecycle.cjs";
 import { church } from "./transfer.mjs";
 
@@ -34,17 +34,17 @@ function directoryData(path) {
       snapshot.prepare("PRAGMA journal_mode").get().journal_mode === "delete",
       "Expected a standalone Ironwood snapshot",
     );
-    const schema = lifecycle.verify(snapshot, church);
-    requireCondition(
-      !schema.legacy && schema.version === lifecycle.schemaMigrations.length,
-      "Invalid Ironwood schema version",
-    );
-    const read = (table, columns, where = "") =>
-      snapshot.prepare("SELECT churchId," + columns + " FROM " + table + where).all();
+    const { legacy, physicalVersion } = lifecycle.verify(snapshot, church);
+    requireCondition(!legacy, "Invalid Ironwood schema version");
+    const read = (module, table, columns, where = "") => {
+      const name = ident(lifecycle.physical(module, table, physicalVersion));
+      return snapshot.prepare("SELECT churchId," + columns + " FROM " + name + where).all();
+    };
     const routeGroups = routeKinds.map(({ kind, module, table, column }) => {
       const keys = new Map();
       // Devices with a secret are the FreePlay screens managed by the route registry.
       for (const row of read(
+        module,
         table,
         "id," + column + " AS value",
         table === "devices" ? " WHERE secret IS NOT NULL" : "",
@@ -70,7 +70,7 @@ function directoryData(path) {
     });
     const resourceGroups = resourceKinds.map(({ kind, module, table, column }) => {
       const keys = new Map();
-      for (const row of read(table, "id")) {
+      for (const row of read(module, table, "id")) {
         requireCondition(row.churchId === church, "Unexpected church in Ironwood snapshot");
         requireCondition(
           typeof row.id === "string" && resourceIdPattern.test(row.id),
@@ -82,7 +82,7 @@ function directoryData(path) {
       return { kind, module, table, column, keys };
     });
     const roleUsers = new Set();
-    for (const row of read("roleMembers", "userId")) {
+    for (const row of read("membership", "roleMembers", "userId")) {
       requireCondition(row.churchId === church, "Unexpected church in Ironwood snapshot");
       if (row.userId) roleUsers.add(row.userId);
     }

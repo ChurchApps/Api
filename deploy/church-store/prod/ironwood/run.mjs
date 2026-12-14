@@ -68,17 +68,15 @@ function invoke(target, payload) {
   return reply;
 }
 const remote = (step, extra = {}) => invoke(fn, sign("secret", JSON.stringify({ ...data, step, ...extra })));
-const direct = /^production\/churches\/Hchi650pfrH\/\d{8}T\d{6}\.\d{3}Z-[a-f0-9-]{36}(?:-retry-[a-f0-9-]{36})?\/Hchi650pfrH\.sqlite$/;
+const direct =
+  /^production\/churches\/Hchi650pfrH\/\d{8}T\d{6}\.\d{3}Z-[a-f0-9-]{36}(?:-retry-[a-f0-9-]{36})?\/Hchi650pfrH\.sqlite$/;
 // Existing imported and frozen receipts must remain usable during an upgrade.
-const workerKey = (key) => direct.test(key) || /^staging\/ironwood\/churches\/Hchi650pfrH\/[a-zA-Z0-9_.-]+\.sqlite$/.test(key);
+const workerKey = (key) =>
+  direct.test(key) || /^staging\/ironwood\/churches\/Hchi650pfrH\/[a-zA-Z0-9_.-]+\.sqlite$/.test(key);
 function control(op, extra = {}) {
   const input = { op, church, ...extra };
   const reply = invoke(worker, sign("manager", JSON.stringify({ input, until: Date.now() + 25000 })));
-  assert(
-    reply.church === church &&
-      /^[a-f0-9]{64}$/.test(reply.sha256) &&
-      workerKey(reply.key),
-  );
+  assert(reply.church === church && /^[a-f0-9]{64}$/.test(reply.sha256) && workerKey(reply.key));
   return { key: reply.key, sha256: reply.sha256 };
 }
 async function link(Key, put = false) {
@@ -93,11 +91,7 @@ async function link(Key, put = false) {
 async function source(receipt, workerSnapshot = true) {
   const { key: Key, sha256 } = receipt;
   assert(/^[a-f0-9]{64}$/.test(sha256));
-  assert(
-    workerSnapshot
-      ? workerKey(Key)
-      : /^staging\/[a-f0-9]{32}\/source\.sqlite$/.test(Key),
-  );
+  assert(workerSnapshot ? workerKey(Key) : /^staging\/[a-f0-9]{32}\/source\.sqlite$/.test(Key));
   const head = await s3.send(new HeadObjectCommand({ Bucket, Key, ChecksumMode: "ENABLED" }));
   assert(head.ServerSideEncryption === "AES256" && head.VersionId && head.ContentLength > 0);
   if (workerSnapshot) assert(head.ChecksumSHA256 === Buffer.from(sha256, "hex").toString("base64"));
@@ -160,7 +154,19 @@ async function auditRolling() {
     });
     const restored = remote("auditRolling", { url, kind });
     assert(restored.engine === "sqlite2" && Number.isSafeInteger(restored.bytes) && restored.bytes > 0);
-    console.log("Verified encrypted rolling snapshot", Key, restored.bytes, "bytes");
+    if (process.env.EXPECT_PREFIXES === "true" && kind === "churches") {
+      assert.equal(restored.schemaVersion, 2);
+      assert.equal(restored.tables, 134);
+    }
+    console.log(
+      "Verified encrypted rolling snapshot",
+      Key,
+      restored.bytes,
+      "bytes, schema",
+      restored.schemaVersion,
+      "tables",
+      restored.tables,
+    );
   }
 }
 let phase = "preflight";
