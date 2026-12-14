@@ -145,3 +145,25 @@ test("smoke status verifies SQLite placement and catches any MySQL role rows", a
 test("the Lambda rejects unbound payloads before it connects", async () => {
   assert.deepEqual(await handler('{"action":"enable"}'), { ok: false, phase: "challenge", code: "ERR_ASSERTION" });
 });
+
+test("activity uses only aggregate reads and rolls back even if the counts disagree", async () => {
+  const calls = [];
+  const counts = [{ churches: 3 }, { churches: 1 }];
+  let total = 4;
+  const db = {
+    async query(sql) {
+      calls.push(sql.trim().split(/\s+/)[0]);
+      if (sql === "START TRANSACTION READ ONLY") return [];
+      if (sql.startsWith("SELECT COUNT(*) AS total FROM churches")) return [[{ total }]];
+      assert.match(sql, /SELECT NOW\(\).*INTERVAL 180 DAY/);
+      return [counts];
+    },
+    async rollback() { calls.push("ROLLBACK"); },
+  };
+  assert.deepEqual(await runPolicy(db, "activity"), { total, counts });
+  assert.deepEqual(calls, ["START", "SELECT", "SELECT", "ROLLBACK"]);
+  total++;
+  await assert.rejects(runPolicy(db, "activity"), { code: "ERR_ASSERTION" });
+  assert.equal(calls.at(-1), "ROLLBACK");
+  await assert.rejects(runPolicy(db, "activity", sampleChurch), { code: "ERR_ASSERTION" });
+});

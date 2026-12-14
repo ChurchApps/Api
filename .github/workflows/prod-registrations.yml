@@ -3,10 +3,14 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: Storage for new registrations only
+        description: Registration policy or read-only directory reports
         type: choice
-        options: [status, prepare, exercise, enable, pause]
+        options: [status, activity, prepare, exercise, enable, pause]
         default: status
+      report_certificate:
+        description: Base64 PEM public certificate for the encrypted 180-day activity counts
+        type: string
+        required: false
       test_church:
         description: Optional recent registration ID to check with status
         type: string
@@ -137,6 +141,8 @@ jobs:
         if: inputs.action == 'exercise'
         run: node deploy/church-store/prod/registrations/exercise.mjs
 
-      - name: Check or change the future registration policy
-        if: inputs.action == 'status' || inputs.action == 'enable' || inputs.action == 'pause'
+      - name: Read directory counts or manage future registrations
+        if: inputs.action == 'status' || inputs.action == 'activity' || inputs.action == 'enable' || inputs.action == 'pause'
+        env:
+          REPORT_CERTIFICATE: ${{ inputs.report_certificate }}
         run: bash deploy/church-store/prod/registrations/policy.sh
