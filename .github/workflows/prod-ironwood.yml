@@ -5,7 +5,7 @@ on:
       action:
         type: choice
         description: "Hchi650pfrH only"
-        options: [inspect]
+        options: [inspect, provision, audit]
         default: inspect
 permissions:
   contents: read
@@ -112,3 +112,9 @@ jobs:
 
       - name: Verify the exact active church and count its rows without changing data
         run: bash deploy/church-store/prod/ironwood/inspect.sh
+
+      - name: Provision or audit private Ironwood storage
+        if: inputs.action == 'provision' || inputs.action == 'audit'
+        env:
+          ACTION: ${{ inputs.action }}
+        run: bash deploy/church-store/prod/ironwood/worker.sh
