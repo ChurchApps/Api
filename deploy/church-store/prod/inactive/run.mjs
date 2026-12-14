@@ -116,7 +116,7 @@ function install(items) {
       "-o",
       "ConnectTimeout=30",
       "ec2-user@" + instance,
-      "sudo -n -u church-store /opt/church-store/node -",
+      "cd /opt/church-store && sudo -n runuser -u church-store -- /opt/church-store/node --input-type=commonjs -",
     ],
     { input: source, timeout: 285000, stdio: ["pipe", "pipe", "pipe"] }
   );
@@ -223,7 +223,12 @@ try {
     error.$metadata?.httpStatusCode || "",
     error.code || "",
     error.stack?.match(/run.mjs:(\d+)/)?.[1],
-    error.stderr?.toString().match(/Private installation stopped [a-zA-Z0-9_]+ \d+/)?.[0] || ""
+    error.status || "",
+    error.stderr
+      ?.toString()
+      .match(
+        /Private installation stopped [a-zA-Z0-9_]+ (?:\d+|undefined)(?: [a-zA-Z0-9_.]+ \d+)?|Permission denied|password is required|not allowed to execute|Host key verification failed|Connection timed out|Connection closed|Cannot find module|command not found|SyntaxError|TypeError|EACCES|EPERM|ENOENT|ECONNRESET|\[stdin\]:\d+/
+      )?.[0] || ""
   );
   process.exitCode = 1;
 } finally {

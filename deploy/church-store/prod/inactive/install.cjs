@@ -7,7 +7,7 @@ const { gunzipSync } = require("node:zlib");
 const { DatabaseSync } = require("node:sqlite");
 const lifecycle = require("/opt/church-store/lifecycle.cjs");
 const root = "/var/lib/church-store";
-const desired = lifecycle.configuredLayout("/opt/church-store/layout.json");
+let desired;
 const sha = (b) => createHash("sha256").update(b).digest("hex");
 function sync(p) {
   const fd = fs.openSync(p, "r");
@@ -67,6 +67,7 @@ async function install(item) {
   }
 }
 async function main() {
+  desired = lifecycle.configuredLayout("/opt/church-store/layout.json");
   const space = fs.statfsSync(root);
   const available = space.bavail * space.bsize;
   assert(
@@ -91,6 +92,13 @@ async function main() {
   );
 }
 main().catch((e) => {
-  console.error("Private installation stopped", e.code || e.name, e.stack?.match(/\[stdin\]:(\d+)/)?.[1]);
+  const loc = e.stack?.match(/(lifecycle\.cjs|s3-backup\.cjs):(\d+)/);
+  console.error(
+    "Private installation stopped",
+    e.code || e.name,
+    e.stack?.match(/\[stdin\]:(\d+)/)?.[1] || 0,
+    loc?.[1] || "input",
+    loc?.[2] || 0
+  );
   process.exitCode = 1;
 });
