@@ -1,0 +1,240 @@
+import assert from "node:assert/strict";
+import { readFileSync, existsSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { createHmac, randomBytes, createHash } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
+import { S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand, CopyObjectCommand } from "@aws-sdk/client-s3";
+import { LambdaClient, InvokeCommand } from "@aws-sdk/client-lambda";
+import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+const [dir, fn, action] = process.argv.slice(2);
+const region = "us-east-2";
+assert(
+  process.env.GITHUB_ACTIONS === "true" &&
+    process.env.GITHUB_REF === "refs/heads/main" &&
+    process.env.AWS_REGION === region
+);
+const limits = { rehearse: 8, first: 1, pilot: 24, expand: 400, remaining: 9212 };
+assert(Object.hasOwn(limits, action));
+const data = (name) => JSON.parse(readFileSync(dir + "/" + name));
+const config = data("input"),
+  key = readFileSync(dir + "/secret");
+const token = randomBytes(16).toString("hex");
+const lambda = new LambdaClient({ region, maxAttempts: 1, requestHandler: { requestTimeout: 500000 } });
+const s3 = new S3Client({ region, requestChecksumCalculation: "WHEN_REQUIRED" });
+const worker = existsSync(dir + "/worker") ? data("worker") : null;
+let phase = "init";
+const question = async (step, items = []) => {
+  phase = step;
+  const body = JSON.stringify({ ...config, items, step, token, until: Date.now() + 60000 });
+  const mac = createHmac("sha256", key).update(body).digest("hex");
+  const result = await lambda.send(
+    new InvokeCommand({ FunctionName: fn + ":1", Payload: Buffer.from(JSON.stringify({ body, mac })) })
+  );
+  assert(!result.FunctionError && result.StatusCode === 200);
+  const answer = JSON.parse(Buffer.from(result.Payload).toString());
+  if (!answer.ok) {
+    console.error("Guard stopped", step, answer.phase, answer.why, answer.code, answer.line);
+    throw Error("guard");
+  }
+  return answer;
+};
+const incoming = (id) => ({ Bucket: worker.bucket, Key: "staging/inactive/" + token + "/" + id + ".sqlite.gz" });
+const getUrl = (id) => getSignedUrl(s3, new GetObjectCommand(incoming(id)), { expiresIn: 1200 });
+async function prepare(record) {
+  const { id, packed } = record;
+  const src = incoming(id);
+  const expected = Buffer.from(packed, "hex").toString("base64");
+  for (const slot of ["churches", "weekly"]) {
+    const dest = { Bucket: worker.rolling, Key: "production/" + slot + "/" + id + ".sqlite" };
+    try {
+      await s3.send(
+        new CopyObjectCommand({
+          ...dest,
+          IfNoneMatch: "*",
+          ServerSideEncryption: "AES256",
+          CopySource: src.Bucket + "/" + src.Key,
+          ChecksumAlgorithm: "SHA256",
+        })
+      );
+    } catch (error) {
+      if (error.$metadata?.httpStatusCode !== 412) throw error;
+    }
+    const check = await s3.send(new HeadObjectCommand({ ...dest, ChecksumMode: "ENABLED" }));
+    assert(!check.VersionId && check.ServerSideEncryption === "AES256" && check.ChecksumSHA256 === expected);
+  }
+  return { ...record, url: await getUrl(id) };
+}
+function install(items) {
+  const { instance, endpoint, rolling } = worker;
+  assert(/^i-[a-f0-9]+$/.test(instance) && /^eice-[a-f0-9]+$/.test(endpoint));
+  const source =
+    "const request=" +
+    JSON.stringify({ items, token, rolling }) +
+    ";\n" +
+    readFileSync(new URL("./install.cjs", import.meta.url), "utf8");
+  const ok = execFileSync("aws", [
+    "ec2-instance-connect",
+    "send-ssh-public-key",
+    "--instance-id",
+    instance,
+    "--instance-os-user",
+    "ec2-user",
+    "--ssh-public-key",
+    "file://" + dir + "/key.pub",
+    "--query",
+    "Success",
+    "--output",
+    "json",
+  ]);
+  assert(JSON.parse(ok) === true);
+  const out = execFileSync(
+    "ssh",
+    [
+      "-F",
+      "/dev/null",
+      "-T",
+      "-i",
+      dir + "/key",
+      "-o",
+      "IdentitiesOnly=yes",
+      "-o",
+      "BatchMode=yes",
+      "-o",
+      "StrictHostKeyChecking=yes",
+      "-o",
+      "UserKnownHostsFile=" + dir + "/known_hosts",
+      "-o",
+      "GlobalKnownHostsFile=/dev/null",
+      "-o",
+      "HostKeyAlgorithms=ssh-ed25519",
+      "-o",
+      "ProxyCommand=aws ec2-instance-connect open-tunnel --instance-id " +
+        instance +
+        " --instance-connect-endpoint-id " +
+        endpoint +
+        " --max-tunnel-duration 300",
+      "-o",
+      "ConnectTimeout=30",
+      "ec2-user@" + instance,
+      "sudo -n -u church-store /opt/church-store/node -",
+    ],
+    { input: source, timeout: 285000, stdio: ["pipe", "pipe", "pipe"] }
+  );
+  const result = JSON.parse(out);
+  assert(
+    result.installed === items.length &&
+      result.digest ===
+        createHash("sha256")
+          .update(JSON.stringify(items.map((x) => x.sha)))
+          .digest("hex")
+  );
+  console.log("Installed verified files on retained worker volume, free GiB", result.freeGiB);
+}
+async function stage(ids) {
+  const inputs = await Promise.all(
+    ids.map(async (id) => ({
+      id,
+      url: await getSignedUrl(
+        s3,
+        new PutObjectCommand({ ...incoming(id), IfNoneMatch: "*", ServerSideEncryption: "AES256" }),
+        { expiresIn: 1000 }
+      ),
+    }))
+  );
+  const { records } = await question("stage", inputs);
+  assert.deepEqual(
+    records.map((x) => x.id),
+    ids
+  );
+  phase = "backups";
+  const items = [];
+  for (let i = 0; i < records.length; i += 8) items.push(...(await Promise.all(records.slice(i, i + 8).map(prepare))));
+  console.log("Verified both encrypted gzip backup slots and SHA-256 digests");
+  phase = "install";
+  install(items);
+  return items;
+}
+const paused = new Map();
+let count = 0,
+  rows = 0;
+async function finish(batch) {
+  const { items, ready } = batch;
+  await sleep(Math.max(0, ready - Date.now()));
+  const result = await question("publish", items);
+  assert.equal(result.published, items.length);
+  for (const { id } of items) paused.delete(id);
+  const checked = await question(
+    "verify",
+    items.map(({ id }) => ({ id }))
+  );
+  assert.equal(checked.verified, items.length);
+  count += items.length;
+  rows += items.reduce((sum, r) => sum + r.rows, 0);
+  console.log("Verified published files, directory assignments and zero remaining projected MySQL rows", count, rows);
+}
+async function main() {
+  const initial = await question("plan");
+  const { ids, done } = initial;
+  assert(ids.length + done <= 9212 && ids.every((id) => /^[a-zA-Z0-9_-]{11}$/.test(id)));
+  const selected = ids.slice(0, limits[action]);
+  if (action === "rehearse") {
+    const { records } = await question(
+      "rehearse",
+      selected.map((id) => ({ id }))
+    );
+    assert.equal(records.length, selected.length);
+    console.log(
+      "Verified private read-only transfer rehearsal",
+      records.length,
+      "files",
+      records.reduce((s, x) => s + x.rows, 0),
+      "rows"
+    );
+    return;
+  }
+  assert(worker && selected.length > 0);
+  if (action === "first") assert.equal(done, 0);
+  if (action === "pilot") assert(done >= 1);
+  if (action === "expand") assert(done >= 25);
+  if (action === "remaining") assert(done >= 425);
+  const pending = [];
+  for (let i = 0; i < selected.length; i += 100) {
+    const items = await stage(selected.slice(i, i + 100));
+    if (pending.length && (pending[0].ready <= Date.now() || pending.length >= 3)) await finish(pending.shift());
+    for (const { id } of items) paused.set(id, { id });
+    await question(
+      "pause",
+      items.map(({ id }) => ({ id }))
+    );
+    pending.push({ items, ready: Date.now() + 95000 });
+  }
+  for (const batch of pending) await finish(batch);
+  const final = await question("plan");
+  assert(final.done === done + selected.length && count === selected.length);
+  console.log("Verified transfer complete", count, "files", rows, "rows");
+}
+try {
+  await main();
+} catch (error) {
+  console.error(
+    "Transfer stopped during",
+    phase,
+    error.name,
+    error.$metadata?.httpStatusCode || "",
+    error.code || "",
+    error.stack?.match(/run.mjs:(\d+)/)?.[1],
+    error.stderr?.toString().match(/Private installation stopped [a-zA-Z0-9_]+ \d+/)?.[0] || ""
+  );
+  process.exitCode = 1;
+} finally {
+  const ids = [...paused.values()];
+  for (let i = 0; i < ids.length; i += 100) {
+    try {
+      const r = await question("cancel", ids.slice(i, i + 100));
+      console.log("Released unpublished placements", r.released);
+    } catch {
+      console.error("Inspect paused placements immediately");
+      process.exitCode = 1;
+    }
+  }
+}

@@ -1,0 +1,79 @@
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
+import mysql from "mysql2/promise";
+import { execute } from "./batch.mjs";
+import { modules } from "./inventory.mjs";
+import { ensurePublicRegistry } from "../../registry.mjs";
+const dbs = {},
+  layout = JSON.parse(readFileSync(process.argv[2]));
+const random = () => randomBytes(8).toString("base64url");
+const id = random(),
+  neighbor = random(),
+  token = randomBytes(16).toString("hex");
+const files = new Map();
+const run = (step, items = [{ id }]) =>
+  execute({
+    dbs,
+    items,
+    token,
+    step,
+    layout,
+    drain: 0,
+    upload: async (item, bytes) => files.set(item.id, bytes),
+    download: async (item) => files.get(item.id),
+  });
+try {
+  for (const module of modules) {
+    const url = new URL(process.env[module.toUpperCase() + "_CONNECTION_STRING"]);
+    assert(
+      ["localhost", "127.0.0.1"].includes(url.hostname) &&
+        new RegExp("^/" + module + "_(sqvalnewchurch|sqvalprodprep)$").test(url.pathname)
+    );
+    dbs[module] = await mysql.createConnection({
+      uri: url.href,
+      dateStrings: true,
+      timezone: "Z",
+      jsonStrings: true,
+      supportBigNumbers: true,
+      bigNumberStrings: true,
+    });
+  }
+  const m = dbs.membership;
+  await m.query(
+    "CREATE TABLE IF NOT EXISTS demoChurchStorage(churchId varchar(11) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,engine varchar(8) NOT NULL,assignedAt timestamp DEFAULT CURRENT_TIMESTAMP)"
+  );
+  await ensurePublicRegistry(m);
+  for (const church of [id, neighbor]) {
+    await m.query("INSERT INTO churches(id,name,registrationDate) VALUES (?,'Transfer fixture','2020-01-01')", [
+      church,
+    ]);
+    await m.query("INSERT INTO roles(id,churchId,name) VALUES (?,?,'Fixture')", [random(), church]);
+    await m.query("INSERT INTO people(id,churchId,displayName) VALUES (?,?,'Fixture')", [random(), church]);
+    await dbs.attendance.query("INSERT INTO services(id,churchId,name) VALUES (?,?,'Fixture')", [random(), church]);
+    await dbs.doing.query("INSERT INTO planTypes(id,churchId,name) VALUES (?,?,'Fixture')", [random(), church]);
+  }
+  const { records } = await run("stage");
+  assert.equal(records[0].rows, 4);
+  await m.query("INSERT INTO accessLogs(id,churchId,loginTime) VALUES (?,?,NOW())", [random(), neighbor]);
+  await assert.rejects(run("pause", [{ id: neighbor }]), /recent/);
+  await run("pause");
+  await m.query("UPDATE people SET displayName='Changed' WHERE churchId=?", [id]);
+  await assert.rejects(run("publish", records), /source changed/);
+  await run("cancel");
+  const staged = await run("stage");
+  await run("pause");
+  await assert.rejects(run("publish", [{ ...staged.records[0], packed: "bad" }]));
+  assert.equal((await run("publish", staged.records)).published, 1);
+  assert.equal((await run("verify")).verified, 1);
+  assert.equal((await m.query("SELECT id FROM people WHERE churchId=?", [neighbor]))[0].length, 1);
+  assert.equal(
+    (await m.query("SELECT churchId FROM demoPublicOwners WHERE churchId=? AND kind='planType'", [id]))[0].length,
+    1
+  );
+  console.log(
+    "Verified snapshot, changed-source and login guards, cancellation, publication, routing and MySQL neighbor"
+  );
+} finally {
+  for (const db of Object.values(dbs)) db.destroy();
+}

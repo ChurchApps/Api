@@ -8,82 +8,138 @@ import { ident } from "../../../../tools/church-store/transfer-core.mjs";
 // Pin the population to the original report. A more recent sign-in disqualifies a church.
 export const cutoff = "2026-06-17 16:22:17";
 export const modules = ["membership", "attendance", "giving", "content", "messaging", "doing"];
-export const valid = (id) => typeof id === "string" && /^[a-zA-Z0-9_-]{11}$/.test(id) &&
+export const valid = (id) =>
+  typeof id === "string" &&
+  /^[a-zA-Z0-9_-]{11}$/.test(id) &&
   !/^(Hchi650pfrH|2ZSd14aDYE4|REGCHECK001|CHU00000001)$/i.test(id);
 export async function candidates(db) {
-  const [rows] = await db.execute(`SELECT c.id FROM churches c
+  const [rows] = await db.execute(
+    `SELECT c.id FROM churches c
     LEFT JOIN demoChurchStorage s ON s.churchId=c.id
     LEFT JOIN (SELECT DISTINCT churchId FROM accessLogs WHERE loginTime>=?) l ON l.churchId=c.id
     LEFT JOIN (SELECT DISTINCT churchId FROM userChurches WHERE lastAccessed>=?) u ON u.churchId=c.id
     WHERE c.archivedDate IS NULL AND c.registrationDate<? AND s.churchId IS NULL
-    AND l.churchId IS NULL AND u.churchId IS NULL ORDER BY BINARY c.id`,[cutoff,cutoff,cutoff]);
-  return rows.map(r=>r.id);
+    AND l.churchId IS NULL AND u.churchId IS NULL ORDER BY BINARY c.id`,
+    [cutoff, cutoff, cutoff]
+  );
+  return rows.map((r) => r.id);
 }
-export const connection = url => DatabaseUrlParser.parseConnectionString(url);
+export const connection = (url) => DatabaseUrlParser.parseConnectionString(url);
 export async function connect(url) {
-  const db = await mysql.createConnection({...connection(url), ssl:{ca:profiles.ca,rejectUnauthorized:true,verifyIdentity:true},
-    dateStrings:true, timezone:"Z", charset:"utf8mb4", jsonStrings:true, supportBigNumbers:true, bigNumberStrings:true,
-    multipleStatements:false,connectTimeout:5000});
+  const db = await mysql.createConnection({
+    ...connection(url),
+    ssl: { ca: profiles.ca, rejectUnauthorized: true, verifyIdentity: true },
+    dateStrings: true,
+    timezone: "Z",
+    charset: "utf8mb4",
+    jsonStrings: true,
+    supportBigNumbers: true,
+    bigNumberStrings: true,
+    multipleStatements: false,
+    connectTimeout: 5000,
+  });
   await db.query("SET time_zone='+00:00', SESSION MAX_EXECUTION_TIME=15000, SESSION innodb_lock_wait_timeout=4");
   return db;
 }
 export async function handler(event) {
-  let phase="challenge";
+  let phase = "challenge";
   try {
-    assert(Date.now()<Number(process.env.EXPIRES) && createHash("sha256").update(event).digest("hex")===process.env.CHALLENGE);
-    const {urls,layout}=JSON.parse(event);
-    assert(layout.length===134);
-    const totals=new Map(), groups=new Set(), hosts=new Set(), tables={}, special=new Set();
-    let invalid=0,exact=0;
-    const shapes={},grants={};
-    for(const module of modules) {
-      phase=module;
-      const {host,port,user,password}=connection(urls[module]);
-      groups.add(JSON.stringify([host,port,user,password]));
-      hosts.add(JSON.stringify([host,port]));
-      const db=await connect(urls[module]);
+    assert(
+      Date.now() < Number(process.env.EXPIRES) &&
+        createHash("sha256").update(event).digest("hex") === process.env.CHALLENGE
+    );
+    const { urls, layout } = JSON.parse(event);
+    assert(layout.length === 134);
+    const totals = new Map(),
+      groups = new Set(),
+      hosts = new Set(),
+      tables = {},
+      special = new Set();
+    let invalid = 0,
+      exact = 0;
+    const shapes = {},
+      grants = {};
+    for (const module of modules) {
+      phase = module;
+      const { host, port, user, password } = connection(urls[module]);
+      groups.add(JSON.stringify([host, port, user, password]));
+      hosts.add(JSON.stringify([host, port]));
+      const db = await connect(urls[module]);
       try {
         await db.query("START TRANSACTION READ ONLY");
-        if(module==="membership"){
-          const ids=await candidates(db);
-          exact=ids.length;
-          for(const name of modules) {
+        if (module === "membership") {
+          const ids = await candidates(db);
+          exact = ids.length;
+          for (const name of modules) {
             try {
-              const sample=layout.find(t=>t.module===name);
-              await db.query("SELECT id FROM "+ident(connection(urls[name]).database)+"."+ident(sample.name)+" LIMIT 0");
-              grants[name]=true;
-            } catch { grants[name]=false; }
+              const sample = layout.find((t) => t.module === name);
+              await db.query(
+                "SELECT id FROM " + ident(connection(urls[name]).database) + "." + ident(sample.name) + " LIMIT 0"
+              );
+              grants[name] = true;
+            } catch {
+              grants[name] = false;
+            }
           }
-          for(const id of ids) {
-            if(valid(id)) totals.set(id,0);
+          for (const id of ids) {
+            if (valid(id)) totals.set(id, 0);
             else {
               invalid++;
-              const shape=id.length+":"+[...new Set(id.replace(/[a-zA-Z0-9_-]/g,""))].map(c=>c.codePointAt(0)).sort().join(",");
-              shapes[shape]=(shapes[shape]||0)+1;
+              const shape =
+                id.length +
+                ":" +
+                [...new Set(id.replace(/[a-zA-Z0-9_-]/g, ""))]
+                  .map((c) => c.codePointAt(0))
+                  .sort()
+                  .join(",");
+              shapes[shape] = (shapes[shape] || 0) + 1;
             }
           }
         }
-        const names=layout.filter(t=>t.module===module);
-        if(module==="doing") names.push({name:"notes",indexes:[]});
-        for(const t of names){
-          phase=module+"."+t.name;
-          const [rows]=await db.query("SELECT churchId,COUNT(*) n FROM "+ident(t.name)+" GROUP BY churchId");
-          let count=0,n=0,max=0;
-          for(const r of rows) if(totals.has(r.churchId)){
-            const value=Number(r.n);
-            totals.set(r.churchId,totals.get(r.churchId)+value);
-            count++; n+=value; max=Math.max(max,value);
-            if(["gateways","subscriptions","webhooks","automations","reminders","executions"].includes(t.name)) special.add(r.churchId);
-          }
-          if(n) tables[phase]=[count,n,max,Number(t.indexes.some(i=>i.columns[0]==="churchId"))];
+        const names = layout.filter((t) => t.module === module);
+        if (module === "doing") names.push({ name: "notes", indexes: [] });
+        for (const t of names) {
+          phase = module + "." + t.name;
+          const [rows] = await db.query("SELECT churchId,COUNT(*) n FROM " + ident(t.name) + " GROUP BY churchId");
+          let count = 0,
+            n = 0,
+            max = 0;
+          for (const r of rows)
+            if (totals.has(r.churchId)) {
+              const value = Number(r.n);
+              totals.set(r.churchId, totals.get(r.churchId) + value);
+              count++;
+              n += value;
+              max = Math.max(max, value);
+              if (["gateways", "subscriptions", "webhooks", "automations", "reminders", "executions"].includes(t.name))
+                special.add(r.churchId);
+            }
+          if (n) tables[phase] = [count, n, max, Number(t.indexes.some((i) => i.columns[0] === "churchId"))];
         }
         await db.rollback();
-      }finally{db.destroy()}
+      } finally {
+        db.destroy();
+      }
     }
-    const sizes=[...totals.values()];
-    return {ok:true,report:{exact,invalid,shapes,grants,groups:groups.size,hosts:hosts.size,special:special.size,rows:sizes.reduce((a,b)=>a+b,0),
-      sizes:Object.fromEntries([0,10,100,500,1000,5000,10000,50000].map(n=>[n,sizes.filter(x=>x>n).length])),tables}};
-  }catch(error){
-    return {ok:false,phase,code:/^ER_[A-Z0-9_]+$/.test(error.code)?error.code:"CHECK_FAILED"};
+    const sizes = [...totals.values()];
+    return {
+      ok: true,
+      report: {
+        exact,
+        invalid,
+        shapes,
+        grants,
+        groups: groups.size,
+        hosts: hosts.size,
+        special: special.size,
+        rows: sizes.reduce((a, b) => a + b, 0),
+        sizes: Object.fromEntries(
+          [0, 10, 100, 500, 1000, 5000, 10000, 50000].map((n) => [n, sizes.filter((x) => x > n).length])
+        ),
+        tables,
+      },
+    };
+  } catch (error) {
+    return { ok: false, phase, code: /^ER_[A-Z0-9_]+$/.test(error.code) ? error.code : "CHECK_FAILED" };
   }
 }

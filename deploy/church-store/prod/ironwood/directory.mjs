@@ -4,7 +4,8 @@ import { DatabaseUrlParser } from "../../../../src/shared/helpers/DatabaseUrlPar
 import { ownedRouteKey } from "../../../../src/shared/infrastructure/demo/ownedRoutes.ts";
 import { churchFilter, ident, readSqlite, requireCondition } from "../../../../tools/church-store/transfer-core.mjs";
 import lifecycle from "../../lifecycle.cjs";
-import { church } from "./transfer.mjs";
+import { church as ironwoodId } from "./transfer.mjs";
+const church = ironwoodId;
 
 const routeKinds = [
   { kind: "site", module: "membership", table: "sites", column: "subDomain" },
@@ -25,7 +26,7 @@ const entityIdPattern = /^[\x20-\x7e]{1,11}$/;
 const manifestSql = "CREATE TABLE manifest (church TEXT PRIMARY KEY, layout TEXT NOT NULL)";
 const churchArgs = [church, church];
 
-function directoryData(path) {
+export function directoryData(path, church = ironwoodId) {
   const snapshot = readSqlite(path);
   try {
     const manifest = snapshot.prepare("SELECT sql FROM sqlite_schema WHERE type='table' AND name='manifest'").get();
@@ -111,7 +112,7 @@ async function availableTables(db) {
   return new Map(tables.map(({ name, storageEngine }) => [name.toLowerCase(), storageEngine]));
 }
 
-async function checkKeys(db, kind, table, column, keys, ownedRoute) {
+async function checkKeys(db, kind, table, column, keys, ownedRoute, church = ironwoodId) {
   keys = [...keys];
   for (let start = 0; start < keys.length; start += 100) {
     const group = keys.slice(start, start + 100);
@@ -132,12 +133,12 @@ async function checkKeys(db, kind, table, column, keys, ownedRoute) {
   }
 }
 
-async function checkModule(db, data, module) {
+export async function checkModule(db, data, module, church = ironwoodId) {
   for (const group of data.routeGroups.filter((group) => group.module === module)) {
-    await checkKeys(db, null, group.table, group.column, group.keys.keys(), true);
+    await checkKeys(db, null, group.table, group.column, group.keys.keys(), true, church);
   }
   for (const group of data.resourceGroups.filter((group) => group.module === module)) {
-    await checkKeys(db, null, group.table, group.column, group.keys.values(), false);
+    await checkKeys(db, null, group.table, group.column, group.keys.values(), false, church);
   }
 }
 
@@ -148,11 +149,11 @@ async function checkDirectories(db, data, tables) {
   }
   if (tables.has("demopublicowners")) {
     for (const group of data.resourceGroups)
-      await checkKeys(db, group.kind, "demoPublicOwners", "resourceId", group.keys.values(), false);
+      await checkKeys(db, group.kind, "demoPublicOwners", "resourceId", group.keys.values(), false, church);
   }
 }
 
-async function seedDirectories(db, data) {
+export async function seedDirectories(db, data, church = ironwoodId) {
   let ownedRoutes = 0;
   let publicOwners = 0;
   const users = new Set();
