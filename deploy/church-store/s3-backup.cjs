@@ -5,7 +5,7 @@ const path = require("node:path");
 
 const pilot = process.env.STORE_SINGLE_PILOT;
 const ironwood = pilot === "Hchi650pfrH";
-const prefix = ironwood ? "staging/ironwood/churches/" : pilot === "2ZSd14aDYE4" ? "staging/pilot/churches/" : "churches/";
+const prefix = pilot === "2ZSd14aDYE4" ? "staging/pilot/churches/" : "churches/";
 const receiptPath = (file) => path.join(path.dirname(file), "." + path.basename(file) + ".s3-uploaded");
 const pending = new Map();
 const awsEnvironment = {
@@ -17,18 +17,25 @@ const awsEnvironment = {
   AWS_IGNORE_CONFIGURED_ENDPOINT_URLS: "true",
 };
 
+function snapshotKey(church, name) {
+  if (!ironwood) return prefix + church + "/" + name;
+  const parts = /^(\d{8}T\d{6}\.\d{3}Z)-(?:iron-(?:import|backup|freeze)|periodic|pre-restore|pre-upgrade|drill)-([a-f0-9-]{36})\.sqlite$/.exec(name);
+  if (!parts || church !== pilot) throw Error("Invalid production snapshot");
+  return "production/churches/" + church + "/" + parts[1] + "-" + parts[2] + "/" + church + ".sqlite";
+}
+
+function retryKey(key, uuid) {
+  const suffix = ironwood ? "/" + pilot + ".sqlite" : ".sqlite";
+  return key.slice(0, -suffix.length) + "-retry-" + uuid + suffix;
+}
+
 function receipt(file, bucket, key) {
   try {
     const saved = JSON.parse(fs.readFileSync(receiptPath(file), "utf8"));
     if (saved?.bucket !== bucket || saved.originalKey !== key || !/^[a-f0-9]{64}$/.test(saved.sha256)) return;
     if (saved.key === key) return saved;
-    const retryPrefix = key.slice(0, -".sqlite".length) + "-retry-";
-    if (
-      typeof saved.key === "string" &&
-      saved.key.startsWith(retryPrefix) &&
-      /^[a-f0-9-]{36}\.sqlite$/.test(saved.key.slice(retryPrefix.length))
-    )
-      return saved;
+    const retry = typeof saved.key === "string" && /-retry-([a-f0-9-]{36})/.exec(saved.key);
+    if (retry && saved.key === retryKey(key, retry[1])) return saved;
   } catch (err) {
     if (err.code !== "ENOENT" && !(err instanceof SyntaxError)) throw err;
   }
@@ -87,7 +94,7 @@ async function put(file, originalKey, bucket) {
     if (err.code !== "S3_PRECONDITION_FAILED") throw err;
     // A previous PutObject may have completed before its receipt could be persisted.
     // A fresh key lets this write-only role confirm an upload without replacing the original.
-    key = originalKey.slice(0, -".sqlite".length) + "-retry-" + randomUUID() + ".sqlite";
+    key = retryKey(originalKey, randomUUID());
     await request(file, key, bucket, checksum);
   }
 
@@ -124,7 +131,7 @@ async function upload(file, church) {
   )
     throw Error("Invalid church snapshot path");
   if (!fs.lstatSync(file).isFile()) throw Error("Church snapshot must be a regular file");
-  const key = prefix + church + "/" + name;
+  const key = snapshotKey(church, name);
   const saved = receipt(file, bucket, key);
   if (saved) return { key: saved.key, sha256: saved.sha256 };
 
@@ -142,7 +149,7 @@ function uploaded(file) {
   const bucket = process.env.STORE_S3_BUCKET;
   const church = path.basename(path.dirname(file));
   if (ironwood && church !== pilot) return false;
-  const key = prefix + church + "/" + path.basename(file);
+  const key = snapshotKey(church, path.basename(file));
   return Boolean(bucket && receipt(file, bucket, key));
 }
 
