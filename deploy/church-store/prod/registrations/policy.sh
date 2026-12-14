@@ -8,7 +8,7 @@ account=428019619026
 region=us-east-2
 [[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_REF:-} == refs/heads/main && ${AWS_REGION:-} == "$region" ]]
 [[ ${GITHUB_REPOSITORY:-} == ChurchApps/Api && $(git rev-parse HEAD) == "$GITHUB_SHA" && ! -e .env ]]
-[[ ${ACTION:-} =~ ^(prepare|enable|pause|status)$ ]]
+[[ ${ACTION:-} =~ ^(prepare|enable|pause|status|activity)$ ]]
 test_church=${TEST_CHURCH:-}
 [[ -z $test_church || ($ACTION == status && $test_church =~ ^[A-Za-z0-9_-]{11}$) ]]
 [[ $(aws sts get-caller-identity --region "$region" --query Account --output text) == "$account" ]]
@@ -32,6 +32,11 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'echo "Registration policy stopped at line $LINENO" >&2' ERR
+
+if [[ $ACTION == activity ]]; then
+  printf %s "$REPORT_CERTIFICATE" | base64 -d | openssl x509 -out "$dir/recipient.pem"
+  openssl x509 -in "$dir/recipient.pem" -checkend 0 -noout
+fi
 
 base=deploy/church-store/prod/registrations
 node_modules/.bin/esbuild "$base/policy.cjs" --bundle --platform=node --target=node24 --outfile="$dir/index.js"
@@ -116,6 +121,12 @@ AWS_MAX_ATTEMPTS=1 aws lambda invoke --region "$region" --cli-read-timeout 135 -
 if ! jq -e '.ok==true' "$dir/result" >/dev/null; then
   jq -r 'select(.phase|IN("challenge","connect","policy")) | select(.code|test("^(ER_[A-Z_]+|ERR_ASSERTION|CHECK_FAILED)$")) | "Registration policy failed during \(.phase) (\(.code))"' "$dir/result" >&2
   exit 1
+fi
+if [[ $ACTION == activity ]]; then
+  # This repository is public. Only the requesting operator can read the aggregate report.
+  sealed=$(jq -ec '.report' "$dir/result" | openssl cms -encrypt -binary -aes-256-cbc -outform DER "$dir/recipient.pem" | base64 -w0)
+  echo "Activity report $sealed"
+  exit 0
 fi
 jq -ec '.report | {ready,previousPolicy,policy,assignments}
   + (if has("assignmentsUnchanged") then {assignmentsUnchanged} else {} end)

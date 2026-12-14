@@ -4,7 +4,7 @@ const { createConnection } = require("mysql2/promise");
 const { ca } = require("aws-ssl-profiles");
 const { DatabaseUrlParser } = require("../../../../src/shared/helpers/DatabaseUrlParser.ts");
 
-const actions = new Set(["prepare", "enable", "pause", "status"]);
+const actions = new Set(["prepare", "enable", "pause", "status", "activity"]);
 const policyEngines = new Set(["mysql", "sqlite", "sqlite2"]);
 const definitions = {
   demoChurchStorage: {
@@ -80,10 +80,41 @@ async function verifySmoke(db, church) {
   return { sqlite2: true, mysqlTenantTablesChecked: smokeTables.length, mysqlTenantRows: 0 };
 }
 
+// One row per combination of activity indicators. Aggregate each source first
+// so multiple users and logins cannot inflate church counts. Use the same
+// database clock as accessLogs.loginTime and retain churches with no history.
+async function activityCounts(db) {
+  await db.query("START TRANSACTION READ ONLY");
+  try {
+    const [counts] = await db.query(`
+      SELECT NOW() AS asOf, UTC_TIMESTAMP() AS utc, NOW() - INTERVAL 180 DAY AS cutoff,
+             COALESCE(s.engine, 'mysql') AS storage, c.archivedDate IS NOT NULL AS archived,
+             CASE WHEN c.registrationDate IS NULL THEN 'unknown'
+                  WHEN c.registrationDate < NOW() - INTERVAL 180 DAY THEN 'old' ELSE 'new' END AS ageBand,
+             CASE WHEN l.lastLogin IS NULL THEN 'none'
+                  WHEN l.lastLogin < NOW() - INTERVAL 180 DAY THEN 'old' ELSE 'recent' END AS loginBand,
+             CASE WHEN u.lastAccess IS NULL THEN 'none'
+                  WHEN u.lastAccess < NOW() - INTERVAL 180 DAY THEN 'old' ELSE 'recent' END AS accessBand,
+             COUNT(*) AS churches
+        FROM churches c
+        LEFT JOIN demoChurchStorage s ON s.churchId=c.id
+        LEFT JOIN (SELECT churchId, MAX(loginTime) AS lastLogin FROM accessLogs GROUP BY churchId) l ON l.churchId=c.id
+        LEFT JOIN (SELECT churchId, MAX(lastAccessed) AS lastAccess FROM userChurches GROUP BY churchId) u ON u.churchId=c.id
+       GROUP BY storage, archived, ageBand, loginBand, accessBand
+       ORDER BY storage, archived, ageBand, loginBand, accessBand`);
+    const [[{ total }]] = await db.query("SELECT COUNT(*) AS total FROM churches");
+    assert.equal(counts.reduce((sum, row) => sum + Number(row.churches), 0), Number(total));
+    return { total, counts };
+  } finally {
+    await db.rollback();
+  }
+}
+
 async function runPolicy(db, action, testChurch = "") {
   assert(actions.has(action));
   assert(testChurch === "" ||
     (action === "status" && /^[A-Za-z0-9_-]{11}$/.test(testChurch) && testChurch !== "Hchi650pfrH" && testChurch !== "2ZSd14aDYE4"));
+  if (action === "activity") return activityCounts(db);
   const readOnly = action === "status";
   const preparation = action === "prepare";
   let tables = await registryTables(db);
