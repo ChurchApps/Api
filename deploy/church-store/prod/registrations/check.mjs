@@ -15,7 +15,7 @@ function call(input, { key = auth, until = Date.now() + 25000 } = {}) {
   writeFileSync(dir + "/request", JSON.stringify({ body, mac }));
   const reply = JSON.parse(
     execFileSync("aws", [
-      "lambda", "invoke", "--function-name", "api-Prod-church-store", "--qualifier", "1",
+      "lambda", "invoke", "--function-name", "api-Prod-church-store", "--qualifier", "2",
       "--payload", "fileb://" + dir + "/request", dir + "/response",
     ]),
   );

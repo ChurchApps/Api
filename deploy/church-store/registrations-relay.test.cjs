@@ -52,3 +52,12 @@ test("signed envelopes must be fresh and authenticated over their exact bytes", 
   assert.throws(() => authorize({ ...valid, body: valid.body + " " }, env, now));
   assert.deepEqual(await handler(null), { ok: false, code: "STORE_REJECTED" });
 });
+
+test("existing eight-character churches can be accessed without accepting short new registrations", () => {
+  const church = "Old12345";
+  for (const op of ["begin", "commit", "rollback", "query"])
+    assert.deepEqual(authorize(sign({ op, church }), env, now), { op, church });
+  assert.throws(() => authorize(sign({ op: "create", church }), env, now));
+  for (const id of ["Old1234", "../12345", "Old123456", "Old1234567"])
+    assert.throws(() => authorize(sign({ op: "query", church: id }), env, now));
+});

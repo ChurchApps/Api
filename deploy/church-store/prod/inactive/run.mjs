@@ -208,7 +208,7 @@ async function finish(batch) {
 async function main() {
   const initial = await question("plan");
   const { ids, done } = initial;
-  assert(ids.length + done <= 9212 && ids.every((id) => /^[a-zA-Z0-9_-]{11}$/.test(id)));
+  assert(ids.length + done <= 9212 && ids.every((id) => /^[a-zA-Z0-9_-]{8}(?:[a-zA-Z0-9_-]{3})?$/.test(id)));
   const selected = ids.slice(0, limits[action]);
   if (action === "rehearse") {
     const { records } = await question(

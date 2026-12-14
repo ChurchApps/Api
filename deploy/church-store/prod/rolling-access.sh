@@ -52,7 +52,13 @@ aws s3api get-bucket-encryption --bucket "$bucket" | jq -e '.ServerSideEncryptio
 echo "Verified private encrypted bucket without versioning"
 update "$store" "$base/storage.yaml" Artifacts
 [[ $(outputs "$store" |jq -Sc .) == $(jq -Sc . <<<"$network") ]]
-if [[ ${REGISTRATIONS_ONLY:-false} == true ]]; then exit 0; fi
+if [[ ${REGISTRATIONS_ONLY:-false} == true ]]; then
+  if [[ ${UPDATE_REGISTRATION_WRITER:-false} == true ]];then
+    access=api-prod-registrations-access
+    writer "$base/registrations/access.yaml"
+  fi
+  exit 0
+fi
 access=api-prod-single-church-access
 writer "$base/pilot/access.yaml"
 access=api-prod-ironwood-access

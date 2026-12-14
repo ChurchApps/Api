@@ -14,10 +14,10 @@ function authorize({ body, mac }, env, now) {
   assert(timingSafeEqual(digest, Buffer.from(mac, "hex")));
   const { until, input } = JSON.parse(body);
   assert(Number.isSafeInteger(until) && until > now && until <= now + 30000);
-  assert(typeof input.church === "string" && /^[a-zA-Z0-9_-]{11}$/.test(input.church));
+  assert(typeof input.church === "string" && /^[a-zA-Z0-9_-]{8}(?:[a-zA-Z0-9_-]{3})?$/.test(input.church));
   assert(!dedicatedChurches.has(input.church.toLowerCase()) && operations.has(input.op));
   assert((input.op === "health") === (input.church === healthChurch));
-  if (input.op === "create") assert(Object.keys(input).length === 2);
+  if (input.op === "create") assert(input.church.length === 11 && Object.keys(input).length === 2);
   return input;
 }
 

@@ -13,8 +13,8 @@ const {
   uploadRolling,
 } = require("./s3-backup.cjs");
 
-const idPattern = /^[a-zA-Z0-9_-]{11}$/;
-const filenamePattern = /^([a-zA-Z0-9_-]{11})\.sqlite$/;
+const idPattern = /^[a-zA-Z0-9_-]{8}(?:[a-zA-Z0-9_-]{3})?$/;
+const filenamePattern = /^([a-zA-Z0-9_-]{8}(?:[a-zA-Z0-9_-]{3})?)\.sqlite$/;
 const offHostRefreshMs = 7 * 24 * 60 * 60 * 1000;
 const backupPattern = /^\d{8}T\d{6}\.\d{3}Z-(periodic|pre-upgrade|pre-restore)-[a-f0-9-]+\.sqlite$/;
 const duplicate = /^(campuses|settings|playlists)$/i;
@@ -463,6 +463,9 @@ async function rollBackups(target, church, backups, before, destination, saved) 
   const dir = path.join(backups, church);
   const receipt = rollingReceipt(dir, destination);
   const weeklyDue = !receipt.weekly || Date.now() - Date.parse(receipt.weekly.uploadedAt) >= offHostRefreshMs;
+  // Imports seed both verified slots before linking an untouched file. Any WAL,
+  // rollback journal or database revision change returns to normal snapshotting.
+  if (!weeklyDue && receipt.current?.revision === before) return false;
   let copy = saved.get(church);
   if (copy?.revision === before && copy.sha256 === receipt.current?.sha256 && !weeklyDue) return false;
 
@@ -667,6 +670,7 @@ module.exports = {
   readManifest,
   restore,
   restoreInBackground,
+  revision,
   scheduleBackups,
   snapshot,
   validateLayout,
