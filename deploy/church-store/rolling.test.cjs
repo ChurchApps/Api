@@ -6,7 +6,7 @@ const path = require("node:path");
 const { DatabaseSync } = require("node:sqlite");
 const { test } = require("node:test");
 const { setTimeout: wait } = require("node:timers/promises");
-const { createTables, scheduleBackups, snapshot } = require("./lifecycle.cjs");
+const { createTables, scheduleBackups, snapshot, revision } = require("./lifecycle.cjs");
 const { unpackRolling, upload } = require("./s3-backup.cjs");
 
 const a = "LAB00000001";
@@ -262,4 +262,31 @@ test("download checks the gzip object and restores the original SQLite bytes, in
   for (const bad of [raw, bytes.subarray(0, -1)]) await assert.rejects(unpackRolling(output, bad, digest(bad)));
   assert.deepEqual(fs.readFileSync(output), raw);
   assert(!fs.readdirSync(dir).some((name) => name.endsWith(".gz") || name.startsWith("restore.sqlite.")));
+});
+
+test("a verified import skips its first copy but a WAL-only write reactivates backups", async (t) => {
+  const store = fixture(t);
+  const dir = path.join(store.backups, a);
+  fs.mkdirSync(dir, { recursive: true });
+  const stamp = {
+    sha256: createHash("sha256").update(fs.readFileSync(store.filename(a))).digest("hex"),
+    uploadedAt: new Date(Date.now()).toISOString(),
+  };
+  fs.writeFileSync(
+    path.join(dir, ".rolling.json"),
+    JSON.stringify({
+      bucket: "rolling-backup-test",
+      stage: "demo",
+      current: { ...stamp, revision: revision(store.filename(a)) },
+      weekly: stamp,
+    }),
+  );
+  store.start();
+  await until(() => store.receipt(b)?.weekly);
+  assert.equal(store.list(a).length, 0);
+  store.insert("after-import");
+  await until(() => store.receipt(a)?.current.sha256 !== stamp.sha256);
+  await store.stop();
+  assert.deepEqual(store.receipt(a).weekly, stamp);
+  assert.deepEqual(store.calls.filter((c) => c.key === periodic(a)).map((c) => c.rows), [["after-import"]]);
 });

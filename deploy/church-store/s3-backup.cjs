@@ -141,7 +141,7 @@ async function upload(file, church) {
   if (
     !path.isAbsolute(file) ||
     typeof church !== "string" ||
-    !/^[a-zA-Z0-9_-]{11}$/.test(church) ||
+    !/^[a-zA-Z0-9_-]{8}(?:[a-zA-Z0-9_-]{3})?$/.test(church) ||
     (ironwood && church !== pilot) ||
     !/^[\w.-]+\.sqlite$/.test(name)
   )
@@ -206,7 +206,7 @@ async function uploadRolling(file, church, destination, slot, sha256) {
   if (
     !path.isAbsolute(file) ||
     typeof church !== "string" ||
-    !/^[a-zA-Z0-9_-]{11}$/.test(church) ||
+    !/^[a-zA-Z0-9_-]{8}(?:[a-zA-Z0-9_-]{3})?$/.test(church) ||
     path.basename(dir) !== church ||
     (pilot && church !== pilot) ||
     !["current", "weekly"].includes(slot) ||

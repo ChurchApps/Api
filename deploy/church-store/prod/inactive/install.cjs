@@ -19,7 +19,7 @@ function sync(p) {
 }
 async function install(item) {
   const { id, url, size, packed } = item;
-  assert(/^[a-zA-Z0-9_-]{11}$/.test(id) && !/^(Hchi650pfrH|2ZSd14aDYE4|REGCHECK001)$/i.test(id));
+  assert(/^[a-zA-Z0-9_-]{8}(?:[a-zA-Z0-9_-]{3})?$/.test(id) && !/^(Hchi650pfrH|2ZSd14aDYE4|REGCHECK001)$/i.test(id));
   const u = new URL(url);
   assert(/^https:\/\/api-prod-church-storage-bucket-[a-z0-9]+\.s3\.us-east-2\.amazonaws\.com$/.test(u.origin));
   assert(u.pathname === "/staging/inactive/" + request.token + "/" + id + ".sqlite.gz");
@@ -60,7 +60,18 @@ async function install(item) {
       sync(receipt);
       sync(dir);
     }
-    if (!fs.existsSync(dest)) fs.linkSync(temp, dest);
+    if (!fs.existsSync(dest)) {
+      fs.linkSync(temp, dest);
+      fs.unlinkSync(temp);
+      const saved = JSON.parse(fs.readFileSync(receipt, "utf8"));
+      assert.equal(saved.current.sha256, item.sha);
+      saved.current.revision = lifecycle.revision(dest);
+      const next = receipt + "." + randomUUID();
+      fs.writeFileSync(next, JSON.stringify(saved), { flag: "wx", mode: 0o600 });
+      sync(next);
+      fs.renameSync(next, receipt);
+      sync(dir);
+    }
     assert(fs.lstatSync(dest).isFile() && sha(fs.readFileSync(dest)) === item.sha);
   } finally {
     fs.rmSync(temp, { force: true });
