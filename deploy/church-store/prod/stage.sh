@@ -81,7 +81,7 @@ aws ec2 describe-security-groups --group-ids "$group" --query 'SecurityGroups[0]
   jq -e --arg vpc "$vpc" '.VpcId==$vpc and .IpPermissions==[] and
     (.IpPermissionsEgress|length==1 and all(.IpProtocol=="tcp" and .FromPort==443 and .ToPort==443))' >/dev/null
 echo "Verified separate production bucket, encryption, versioning, API role exclusion and private network"
-hosts=$(aws ec2 describe-instances --filters "Name=subnet-id,Values=$subnet" \
+hosts=$(aws ec2 describe-instances --filters "Name=tag:Name,Values=$stack" "Name=subnet-id,Values=$subnet" \
   'Name=instance-state-name,Values=pending,running,stopping,stopped' --query 'Reservations[].Instances[]')
 if [[ $(jq length <<<"$hosts") == 0 ]]; then
   [[ $AUDIT_ONLY == false ]] || { echo "No stopped host to audit"; exit 1; }

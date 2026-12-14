@@ -303,6 +303,7 @@ async function execute(input) {
       boot: fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(),
     };
   }
+  if (process.env.STORE_SINGLE_PILOT && church !== process.env.STORE_SINGLE_PILOT) throw Error("Wrong pilot");
   if (typeof church !== "string" || !idPattern.test(church)) throw Error("Invalid church");
   // Only fixtures explicitly created by this worker process may be fenced.
   if (op === "drillBackup" || op === "drillFreeze") {
@@ -438,6 +439,7 @@ function startMaintenance() {
 
 async function restoreChurch(church, source) {
   if (!maintenanceLock) throw Error("Church store maintenance is not running");
+  if (process.env.STORE_SINGLE_PILOT && church !== process.env.STORE_SINGLE_PILOT) throw Error("Wrong pilot");
   if (typeof church !== "string" || !idPattern.test(church)) throw Error("Invalid church");
   if (paused.has(church) || requests.has(church) || writers.has(church) || inProgress.has(church))
     throw Error("Church storage is busy");

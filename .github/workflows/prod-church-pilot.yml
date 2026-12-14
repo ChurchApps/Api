@@ -1,0 +1,113 @@
+name: Production SQLite pilot
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        type: choice
+        description: "Internal church 2ZSd14aDYE4 only"
+        options: [audit, provision]
+        default: audit
+permissions:
+  contents: read
+concurrency:
+  group: prod-church-store-staging
+  cancel-in-progress: false
+jobs:
+  stage:
+    if: github.ref == 'refs/heads/main' && github.repository == 'ChurchApps/Api'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: scratch
+          MYSQL_ROOT_HOST: "%"
+        ports:
+          - 127.0.0.1:13306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h localhost"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Checkout malware scanner
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          repository: ChurchApps/.github
+          ref: main
+          path: .polinrider
+          persist-credentials: false
+
+      # Step 1: the PolinRider malware scan. The scanner runs from outside the
+      # tree and is removed from it before scanning. A finding fails this step
+      # and nothing below it runs.
+      - name: Malware scan
+        run: |
+          cp .polinrider/scripts/polinrider_scan.py "$RUNNER_TEMP/polinrider_scan.py"
+          rm -rf .polinrider
+          python3 "$RUNNER_TEMP/polinrider_scan.py" --self-test
+          python3 "$RUNNER_TEMP/polinrider_scan.py" .
+
+      - name: Enable Corepack
+        run: corepack enable
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+          cache: "yarn"
+
+      - name: Test storage and check production defaults
+        run: |
+          yarn install --immutable
+          node --import tsx --test tools/church-store/production-guard.test.ts
+          node --test deploy/church-store/*test.cjs
+          for script in deploy/church-store/prod/*.sh deploy/church-store/prod/pilot/*.sh; do bash -n "$script"; done
+
+      - name: Build only the synthetic layout on a disposable local MySQL service
+        run: |
+          set -euo pipefail
+          test ! -e .env
+          for module in membership attendance content giving messaging doing; do
+            export "${module^^}_CONNECTION_STRING=mysql://root:scratch@127.0.0.1:13306/${module}_sqvalprodprep"
+          done
+          export ENVIRONMENT=dev
+          node --import tsx tools/initdb.ts --schema-only
+          node --import tsx deploy/church-store/prod/metadata.ts "$RUNNER_TEMP/synthetic-layout.json"
+
+      - name: Bundle fixed metadata reader without credentials
+        run: bash deploy/church-store/prod/build-compare.sh
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: us-east-2
+
+      - name: Compare production metadata and remove temporary reader
+        env:
+          PRIVATE_CANARY: "true"
+        run: bash deploy/church-store/prod/compare.sh
+
+      - name: Mirror the selected live definitions only on loopback and seed disposable fixtures
+        run: |
+          env -i PATH="$PATH" ENVIRONMENT=dev bash -euc '
+            test ! -e .env
+            for module in membership attendance content giving messaging doing; do
+              export "${module^^}_CONNECTION_STRING=mysql://root:scratch@127.0.0.1:13306/${module}_sqvalprodprep"
+            done
+            node --import tsx deploy/church-store/prod/mirror.mjs "$1"
+            node --import tsx tools/initdb.ts --demo-only
+          ' mirror "$RUNNER_TEMP"
+
+      - name: Check or provision the single pilot
+        env:
+          ACTION: ${{ inputs.action }}
+        run: bash deploy/church-store/prod/pilot/worker.sh
