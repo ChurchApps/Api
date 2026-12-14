@@ -4,7 +4,7 @@ import { getDb } from "../db/index.js";
 import { UniqueIdHelper } from "@churchapps/apihelper";
 import { Domain } from "../models/index.js";
 import { demoStore } from "../../../shared/infrastructure/demo/ChurchStore.js";
-import { findOwnedRoute, inDirectory, ownedRouteKey, releaseOwnedRoute, withActiveOwnedChurch, writeOwnedNamespace } from "../../../shared/infrastructure/demo/ownedRoutes.js";
+import { findOwnedRoute, inDirectory, ownedRouteKey, releaseOwnedRoute, replaceOwnedRoute, withActiveOwnedChurch, writeOwnedNamespace } from "../../../shared/infrastructure/demo/ownedRoutes.js";
 import { runOwnedTenantJob } from "../../../shared/infrastructure/demo/tenantJobs.js";
 
 @injectable()
@@ -32,6 +32,25 @@ export class DomainRepo {
     if (owned && !previous) return model;
     // ?? "" is deliberate: Kysely drops undefined keys and B1Admin always resends full rows.
     const domainName = model.domainName === undefined ? previous?.domainName : model.domainName;
+    if (previous && ownedRouteKey(previous.domainName) === ownedRouteKey(domainName) && (previous.siteId || "") !== (model.siteId || "")) {
+      const duplicate = (await this.loadAll(model.churchId)).some(row => row.id !== model.id && ownedRouteKey(row.domainName) === ownedRouteKey(domainName));
+      if (duplicate) throw Object.assign(new Error("Remove duplicate domain records before changing this domain's site"), { statusCode: 409 });
+    }
+    // Imported duplicate records can share a route to the same site. A health
+    // check only changes metadata and must never claim another row's route.
+    if (previous && previous.domainName === domainName && (previous.siteId || "") === (model.siteId || "")) {
+      const owner = await findOwnedRoute("domain", domainName);
+      if (owner?.churchId === model.churchId && owner.entityId !== model.id) {
+        const primary = await this.load(model.churchId, owner.entityId);
+        if (primary && ownedRouteKey(primary.domainName) === ownedRouteKey(domainName) && (primary.siteId || "") === (previous.siteId || "")) {
+          if (model.lastChecked !== undefined || model.isStale !== undefined) {
+            await getDb().updateTable("domains").set({ lastChecked: model.lastChecked, isStale: model.isStale })
+              .where("churchId", "=", model.churchId).where("id", "=", model.id).where("domainName", "=", domainName).execute();
+          }
+          return model;
+        }
+      }
+    }
     await this.writeNamespace({ ...model, domainName }, () => getDb().updateTable("domains").set({
       domainName: model.domainName,
       lastChecked: model.lastChecked,
@@ -39,7 +58,7 @@ export class DomainRepo {
       siteId: model.siteId ?? ""
     }).where("id", "=", model.id).where("churchId", "=", model.churchId).execute());
     if (previous && ownedRouteKey(previous.domainName) !== ownedRouteKey(domainName)) {
-      await releaseOwnedRoute("domain", previous.domainName, { churchId: model.churchId, entityId: model.id });
+      await this.releaseRoute(model.churchId, model.id, previous.domainName);
     }
     return model;
   }
@@ -47,7 +66,16 @@ export class DomainRepo {
   public async delete(churchId: string, id: string) {
     const existing = await demoStore()?.owns(churchId) ? await this.load(churchId, id) : null;
     await getDb().deleteFrom("domains").where("id", "=", id).where("churchId", "=", churchId).execute();
-    if (existing) await releaseOwnedRoute("domain", existing.domainName, { churchId, entityId: id });
+    if (existing) await this.releaseRoute(churchId, id, existing.domainName);
+  }
+
+  private async releaseRoute(churchId: string, entityId: string, name: string) {
+    const owner = await findOwnedRoute("domain", name);
+    if (owner?.churchId !== churchId || owner.entityId !== entityId) return;
+    const next = (await this.loadAll(churchId)).filter(row => ownedRouteKey(row.domainName) === ownedRouteKey(name))
+      .sort((a, b) => a.id.localeCompare(b.id))[0];
+    if (next) await replaceOwnedRoute("domain", name, owner, { churchId, entityId: next.id });
+    else await releaseOwnedRoute("domain", name, owner);
   }
 
   public async load(churchId: string, id: string) {
