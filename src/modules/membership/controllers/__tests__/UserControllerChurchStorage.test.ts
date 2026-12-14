@@ -29,7 +29,7 @@ mock.module("../MembershipBaseController.js", {
     }
   }
 });
-mock.module("../../../../shared/infrastructure/demo/ChurchStore.js", { exports: { demoStore: () => store } });
+mock.module("../../../../shared/infrastructure/demo/ChurchStore.js", { exports: { demoStore: () => store, withIronwoodLogin: (_user: string, run: () => unknown) => run() } });
 mock.module("../../auth/index.js", { exports: { AuthenticatedUser: { login: async (churches: LoginUserChurch[], user: User) => ({ user, userChurches: churches }) } } });
 mock.module("../../../../shared/helpers/TransactionalEmailHelper.js", { exports: { TransactionalEmailHelper: {} } });
 mock.module("../../models/index.js", { exports: {} });

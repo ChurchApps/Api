@@ -1,3 +1,4 @@
+import { inIronwoodScope } from "../../../shared/infrastructure/demo/ironwood.js";
 import { inPilot } from "../../../shared/infrastructure/demo/productionPilot.js";
 import { demoStore } from "../../../shared/infrastructure/demo/ChurchStore.js";
 import { injectable } from "inversify";
@@ -34,7 +35,7 @@ export class ChurchRepo {
       timeZone: church.timeZone,
       firstDayOfWeek: church.firstDayOfWeek
     };
-    const store = demoStore();
+    const store = inIronwoodScope() ? undefined : demoStore();
     if (store) {
       const churchId = church.id;
       // Provision before taking directory locks. Recheck the policy at commit so

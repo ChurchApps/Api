@@ -1,5 +1,5 @@
 import { inPilot, withPilotIdentity } from "../../../shared/infrastructure/demo/productionPilot.js";
-import { demoStore } from "../../../shared/infrastructure/demo/ChurchStore.js";
+import { demoStore, withIronwoodLogin } from "../../../shared/infrastructure/demo/ChurchStore.js";
 import { controller, httpDelete, httpGet, httpPost } from "inversify-express-utils";
 import express from "express";
 import bcrypt from "bcryptjs";
@@ -140,7 +140,7 @@ export class UserController extends MembershipBaseController {
 
   /** The response every successful sign-in returns, whichever credential proved it. */
   private async completeLogin(user: User, appName: string, ip: string, onSuccess: (() => Promise<void>) | null, auditDetails: object = {}): Promise<unknown> {
-    return withPilotIdentity(user.id, () => this.finishLogin(user, appName, ip, onSuccess, auditDetails));
+    return withPilotIdentity(user.id, () => withIronwoodLogin(user.id, () => this.finishLogin(user, appName, ip, onSuccess, auditDetails)));
   }
 
   private async finishLogin(user: User, appName: string, ip: string, onSuccess: (() => Promise<void>) | null, auditDetails: object): Promise<unknown> {

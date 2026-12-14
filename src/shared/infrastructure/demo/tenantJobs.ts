@@ -1,3 +1,4 @@
+import { inIronwoodScope } from "./ironwood.js";
 import { sql } from "kysely";
 import { demoStore, withDemoChurch } from "./ChurchStore.js";
 import { withActiveOwnedChurch } from "./ownedRoutes.js";
@@ -22,7 +23,7 @@ export async function runTenantJob<T>(action: () => Promise<T>, ownedOnly = fals
 
   let churches: { churchId: string }[] = [];
   try {
-    if (ownedOnly) {
+    if (ownedOnly || inIronwoodScope()) {
       churches = (await store.ownedChurches()).map((churchId) => ({ churchId }));
     } else {
       const { rows } = await sql<{ churchId: string }>`

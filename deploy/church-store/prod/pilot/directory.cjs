@@ -22,7 +22,7 @@ exports.publish = async function (db, hash, activate) {
     );
   }
   await db.beginTransaction();
-  const assignment = await rows("SELECT churchId,engine FROM demoChurchStorage LIMIT 2");
+  const assignment = await rows("SELECT churchId,engine FROM demoChurchStorage WHERE churchId=? LIMIT 2", [church]);
   if (!assignment.length && activate) {
     const tables = await rows(
       "SELECT table_name AS t FROM information_schema.tables WHERE table_schema=database() AND engine='InnoDB' AND table_name IN ('churches','userChurches','users','demoChurchStorage','demoOwnedRoutes')",
@@ -56,7 +56,7 @@ exports.publish = async function (db, hash, activate) {
       user,
     ]);
   }
-  const all = await rows("SELECT churchId,engine FROM demoChurchStorage LIMIT 2");
+  const all = await rows("SELECT churchId,engine FROM demoChurchStorage WHERE churchId=? LIMIT 2", [church]);
   assert(all.length === 1 && all[0].churchId === church && all[0].engine === "sqlite2");
   const owners = await rows(
     "SELECT u.id,u.email,uc.personId,c.subDomain FROM userChurches uc JOIN users u ON u.id=uc.userId JOIN churches c ON c.id=uc.churchId WHERE c.id=? AND c.archivedDate IS NULL LIMIT 2",

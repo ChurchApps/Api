@@ -1,3 +1,4 @@
+import { inIronwoodScope } from "../../../shared/infrastructure/demo/ironwood.js";
 import { inPilot, reservedPilot } from "../../../shared/infrastructure/demo/productionPilot.js";
 import { withDemoChurch, demoStore } from "../../../shared/infrastructure/demo/ChurchStore.js";
 import { controller, httpPost, httpGet, requestParam, httpDelete } from "inversify-express-utils";
@@ -333,7 +334,7 @@ export class ChurchController extends MembershipBaseController {
       const appName = church.appName;
 
       // Idempotency guard: double-submits sail past subdomain validation because selectSubDomain auto-increments (issue #957)
-      const store = demoStore();
+      const store = inIronwoodScope() ? undefined : demoStore();
       const existing = store ? await this.repos.church.loadForUser(au.id, false) : await this.repos.church.loadForUser(au.id);
       const sameName = (existing || []).find((uc) => uc.church?.name === church.name);
       if (sameName) {

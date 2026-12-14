@@ -1,3 +1,4 @@
+import { discoverIronwood } from "./dist/shared/infrastructure/demo/ironwood.js";
 import serverlessExpress from "@codegenie/serverless-express";
 import { drainDemoSessions } from "./dist/shared/infrastructure/demo/idleMysql.js";
 import { Environment } from "./dist/shared/helpers/Environment.js";
@@ -73,7 +74,7 @@ export const web = async function (event, context) {
 export const socket = async function (event, context) {
   try {
     await initializeEnvironment();
-    return await handleSocket(event, context);
+    return await discoverIronwood(() => handleSocket(event, context));
   } catch (error) {
     console.error("Error in socket handler:", error);
     return {
@@ -89,7 +90,7 @@ export const socket = async function (event, context) {
 export const timer15Min = async function (event, context) {
   try {
     await initializeEnvironment();
-    await handle30MinTimer(event, context);
+    await discoverIronwood(() => handle30MinTimer(event, context));
     return { statusCode: 200, body: "Timer executed successfully" };
   } catch (error) {
     console.error("Error in 30-minute timer:", error);
@@ -100,7 +101,7 @@ export const timer15Min = async function (event, context) {
 export const timerMidnight = async function (event, context) {
   try {
     await initializeEnvironment();
-    await handleMidnightTimer(event, context);
+    await discoverIronwood(() => handleMidnightTimer(event, context));
     return { statusCode: 200, body: "Timer executed successfully" };
   } catch (error) {
     console.error("Error in midnight timer:", error);
@@ -111,7 +112,7 @@ export const timerMidnight = async function (event, context) {
 export const timerScheduledTasks = async function (event, context) {
   try {
     await initializeEnvironment();
-    await handleScheduledTasks(event, context);
+    await discoverIronwood(() => handleScheduledTasks(event, context));
     return { statusCode: 200, body: "Scheduled tasks executed successfully" };
   } catch (error) {
     console.error("Error in scheduled tasks timer:", error);
@@ -122,7 +123,7 @@ export const timerScheduledTasks = async function (event, context) {
 export const sesFeedback = async function (event) {
   try {
     await initializeEnvironment();
-    await handleSesFeedback(event);
+    await discoverIronwood(() => handleSesFeedback(event));
     return { statusCode: 200, body: "SES feedback processed" };
   } catch (error) {
     console.error("Error in SES feedback handler:", error);
@@ -133,7 +134,7 @@ export const sesFeedback = async function (event) {
 export const timerWebhooks = async function (event, context) {
   try {
     await initializeEnvironment();
-    await handleWebhookTimer(event, context);
+    await discoverIronwood(() => handleWebhookTimer(event, context));
     return { statusCode: 200, body: "Webhook deliveries processed successfully" };
   } catch (error) {
     console.error("Error in webhook timer:", error);
