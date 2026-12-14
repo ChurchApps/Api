@@ -5,6 +5,7 @@ const path = require("node:path");
 
 const pilot = process.env.STORE_SINGLE_PILOT;
 const ironwood = pilot === "Hchi650pfrH";
+const productionKeys = ironwood || process.env.STORE_CANONICAL_CREATE === "true";
 const prefix = pilot === "2ZSd14aDYE4" ? "staging/pilot/churches/" : "churches/";
 const receiptPath = (file) => path.join(path.dirname(file), "." + path.basename(file) + ".s3-uploaded");
 const rollingReceiptPath = (dir) => path.join(dir, ".rolling.json");
@@ -20,14 +21,14 @@ const awsEnvironment = {
 };
 
 function snapshotKey(church, name) {
-  if (!ironwood) return prefix + church + "/" + name;
+  if (!productionKeys) return prefix + church + "/" + name;
   const parts = /^(\d{8}T\d{6}\.\d{3}Z)-(?:iron-(?:import|backup|freeze)|periodic|pre-restore|pre-upgrade|drill)-([a-f0-9-]{36})\.sqlite$/.exec(name);
-  if (!parts || church !== pilot) throw Error("Invalid production snapshot");
+  if (!parts || (ironwood && church !== pilot)) throw Error("Invalid production snapshot");
   return "production/churches/" + church + "/" + parts[1] + "-" + parts[2] + "/" + church + ".sqlite";
 }
 
 function retryKey(key, uuid) {
-  const suffix = ironwood ? "/" + pilot + ".sqlite" : ".sqlite";
+  const suffix = productionKeys ? key.slice(key.lastIndexOf("/")) : ".sqlite";
   return key.slice(0, -suffix.length) + "-retry-" + uuid + suffix;
 }
 

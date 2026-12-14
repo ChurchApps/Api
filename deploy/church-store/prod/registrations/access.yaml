@@ -1,0 +1,55 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Private storage access for new production church registrations
+Parameters:
+  Network: {Type: 'AWS::EC2::VPC::Id'}
+  Source: {Type: 'AWS::EC2::SecurityGroup::Id'}
+  Bucket: {Type: String, AllowedPattern: 'api-prod-church-storage-bucket-[a-z0-9]+'}
+Resources:
+  Worker:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      VpcId: !Ref Network
+      GroupDescription: Registrations worker mTLS from the private relay
+      SecurityGroupIngress:
+        - {IpProtocol: tcp, FromPort: 443, ToPort: 443, SourceSecurityGroupId: !Ref Source}
+      SecurityGroupEgress:
+        - {IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0}
+  Writer:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: ec2.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: RegistrationBackups
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: WriteRegistrationBackups
+                Effect: Allow
+                Action: s3:PutObject
+                Resource:
+                  - !Sub 'arn:aws:s3:::${Bucket}/production/churches/???????????/*/???????????.sqlite'
+                  - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/churches/???????????.sqlite'
+                  - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/weekly/???????????.sqlite'
+              - Sid: ExcludeDedicatedChurches
+                Effect: Deny
+                Action: s3:PutObject
+                Resource:
+                  - !Sub 'arn:aws:s3:::${Bucket}/production/churches/Hchi650pfrH/*'
+                  - !Sub 'arn:aws:s3:::${Bucket}/production/churches/2ZSd14aDYE4/*'
+                  - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/churches/Hchi650pfrH.sqlite'
+                  - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/weekly/Hchi650pfrH.sqlite'
+                  - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/churches/2ZSd14aDYE4.sqlite'
+                  - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/weekly/2ZSd14aDYE4.sqlite'
+  Profile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref Writer]
+Outputs:
+  Profile: {Value: !GetAtt Profile.Arn}
+  Group: {Value: !Ref Worker}
+  Role: {Value: !GetAtt Writer.Arn}

@@ -37,9 +37,11 @@ writer(){
     ParameterKey=Network,UsePreviousValue=true ParameterKey=Source,UsePreviousValue=true
 }
 
+if [[ ${REGISTRATIONS_ONLY:-false} != true ]]; then
 aws cloudformation deploy --stack-name api-prod-church-rolling --template-file "$base/../rolling.yaml" \
   --parameter-overrides Stage=prod --no-fail-on-empty-changeset
 aws cloudformation update-termination-protection --stack-name api-prod-church-rolling --enable-termination-protection >/dev/null
+fi
 bucket=$(outputs api-prod-church-rolling | jq -er .Bucket)
 [[ $bucket == api-prod-church-rolling-428019619026-us-east-2 ]]
 status=$(aws s3api get-bucket-versioning --bucket "$bucket" --query Status --output text)
@@ -50,6 +52,7 @@ aws s3api get-bucket-encryption --bucket "$bucket" | jq -e '.ServerSideEncryptio
 echo "Verified private encrypted bucket without versioning"
 update "$store" "$base/storage.yaml" Artifacts
 [[ $(outputs "$store" |jq -Sc .) == $(jq -Sc . <<<"$network") ]]
+if [[ ${REGISTRATIONS_ONLY:-false} == true ]]; then exit 0; fi
 access=api-prod-single-church-access
 writer "$base/pilot/access.yaml"
 access=api-prod-ironwood-access
