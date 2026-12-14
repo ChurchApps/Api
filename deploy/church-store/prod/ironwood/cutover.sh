@@ -5,7 +5,7 @@ umask 077
 [[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_REF:-} == refs/heads/main && ${AWS_REGION:-} == us-east-2 ]]
 [[ ${GITHUB_REPOSITORY:-} == ChurchApps/Api && $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
 [[ $(aws sts get-caller-identity --query Account --output text) == 428019619026 ]]
-[[ $ACTION =~ ^(cutover|verify|rollback)$ && ! -e .env ]]
+[[ $ACTION =~ ^(cutover|verify|rollback|preflight)$ && ! -e .env ]]
 base=deploy/church-store/prod/ironwood
 dir=$(mktemp -d)
 id=$(openssl rand -hex 16)

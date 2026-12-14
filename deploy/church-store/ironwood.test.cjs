@@ -93,9 +93,9 @@ function mockS3(t, fail = () => false) {
     const key = arg("--key");
     assert.equal(command, "/usr/bin/aws");
     assert.equal(arg("--bucket"), bucket);
-    assert.ok(key.startsWith(`staging/ironwood/churches/${church}/`));
+    assert.match(key, /^production\/churches\/Hchi650pfrH\/\d{8}T\d{6}\.\d{3}Z-[a-f0-9-]{36}(?:-retry-[a-f0-9-]{36})?\/Hchi650pfrH\.sqlite$/);
     assert.ok(!objects.has(key));
-    if (fail(key)) return callback(Error("S3 unavailable"));
+    if (fail(key, arg("--body"))) return callback(Error("S3 unavailable"));
     const bytes = fs.readFileSync(arg("--body"));
     assert.equal(arg("--checksum-sha256"), digest(bytes, "base64"));
     objects.set(key, bytes);
@@ -174,10 +174,10 @@ test("import resumes after an upload failure, backs up identical data, and seals
   const first = await upload();
   assert.equal(get.mock.callCount(), 1);
   assert.equal(first.sha256, digest(objects.get(first.key)));
-  assert.match(first.key, /-iron-import-/);
+  assert.ok(first.key.endsWith("/" + church + ".sqlite"));
   await query("SELECT * FROM people");
   const copy = await execute({ church, op: "ironBackup" }, true);
-  assert.match(copy.key, /-iron-backup-/);
+  assert.notEqual(first.key, copy.key);
   const downloaded = path.join(dir, "snapshot.sqlite");
   fs.writeFileSync(downloaded, objects.get(copy.key));
   assert.deepEqual(rows(downloaded), expectedRows);
@@ -225,7 +225,7 @@ test("freeze survives restart and retries return the confirmed snapshot receipt"
   const bytes = source(dir);
   t.mock.method(globalThis, "fetch", async () => new Response(bytes));
   let fail = true;
-  const objects = mockS3(t, (key) => fail && key.includes("-iron-freeze-"));
+  const objects = mockS3(t, (_, file) => fail && file.includes("-iron-freeze-"));
   await execute({ church, op: "ironImport", url, sha256: digest(bytes) }, true);
   const freeze = { church, op: "ironFreeze" };
   const tx = (await execute({ church, op: "begin" })).id;
@@ -236,7 +236,7 @@ test("freeze survives restart and retries return the confirmed snapshot receipt"
   await assert.rejects(execute({ church, op: "begin" }), { code: "STORE_PAUSED" });
   fail = false;
   const receipt = await execute(freeze, true);
-  assert.match(receipt.key, /-iron-freeze-/);
+  assert.ok(receipt.key.endsWith("/" + church + ".sqlite"));
   assert.equal(receipt.sha256, digest(objects.get(receipt.key)));
   const restarted = childProcess.spawnSync(process.execPath, ["-e", `
     const assert = require('node:assert/strict');
@@ -248,4 +248,27 @@ test("freeze survives restart and retries return the confirmed snapshot receipt"
   `], { cwd: __dirname, env: { ...process.env, ...env }, encoding: "utf8", timeout: 5000 });
   assert.equal(restarted.status, 0, restarted.error || restarted.stderr);
   assert.equal(objects.size, 2);
+});
+
+test("direct periodic retries keep the immutable filename and verify the saved receipt", async (t) => {
+  const { env } = setup(t);
+  loadWorker();
+  const { upload, uploaded } = require("./s3-backup.cjs");
+  const dir = path.join(env.STORE_BACKUPS, church);
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, "20261213T142000.123Z-periodic-4b95bde2-306b-4c0e-8f61-7e0c7b1b321f.sqlite");
+  fs.writeFileSync(file, "snapshot");
+  const attempts = [];
+  t.mock.method(childProcess, "execFile", (_command, args, _opts, callback) => {
+    attempts.push(args[args.indexOf("--key") + 1]);
+    if (attempts.length === 1) return callback(Error("(PreconditionFailed)"));
+    callback(null, JSON.stringify({ ChecksumSHA256: digest("snapshot", "base64") }));
+  });
+  const result = await upload(file, church);
+  assert.match(attempts[0], /^production\/churches\/Hchi650pfrH\/20261213T142000\.123Z-[a-f0-9-]{36}\/Hchi650pfrH\.sqlite$/);
+  assert.match(result.key, /-retry-[a-f0-9-]{36}\/Hchi650pfrH\.sqlite$/);
+  assert.equal(uploaded(file), true);
+  assert.deepEqual(await upload(file, church), result);
+  await assert.rejects(upload(file, other), /Invalid church snapshot path/);
+  assert.equal(attempts.length, 2);
 });
