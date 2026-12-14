@@ -54,8 +54,9 @@ python3 - <<'PY'
 import sqlite3
 source = sqlite3.connect('file:source.sqlite?mode=rw', uri=True)
 assert source.execute("select church from manifest").fetchall() == [('yLnZZtuftWI',)]
-assert source.execute("select count(*) from people").fetchone() == (1,)
-assert source.execute("select count(*) from customFields").fetchone() == (0,)
+prefix = 'membership_' if source.execute("select 1 from sqlite_schema where type='table' and name='membership_people'").fetchone() else ''
+assert source.execute(f"select count(*) from {prefix}people").fetchone() == (1,)
+assert source.execute(f"select count(*) from {prefix}customFields").fetchone() == (0,)
 # Produce a standalone file, including any committed WAL pages, omitting unused pages.
 source.execute("vacuum into 'fixture.sqlite'")
 source.close()

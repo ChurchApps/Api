@@ -144,11 +144,15 @@ async function exercise() {
         try {
           const meta = lifecycle.verify(db, church);
           assert(
-            !meta.legacy && meta.version === health.schemaVersion && meta.version === lifecycle.schemaMigrations.length,
+            !meta.legacy && meta.version === health.schemaVersion && meta.version <= lifecycle.schemaMigrations.length,
           );
           assert.equal(db.prepare("SELECT church FROM manifest").get().church, church);
           const count = db
-            .prepare("SELECT COUNT(*) AS n FROM services WHERE churchId=? AND name LIKE ?")
+            .prepare(
+              "SELECT COUNT(*) AS n FROM " +
+                lifecycle.physical("attendance", "services", meta.physicalVersion) +
+                " WHERE churchId=? AND name LIKE ?",
+            )
             .get(church, input.name + "%").n;
           if (count === input.number) {
             restored++;

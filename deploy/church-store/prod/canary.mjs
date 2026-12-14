@@ -9,6 +9,7 @@ import { ensurePublicRegistry } from "../registry.mjs";
 import { databaseConfig } from "../../../tools/church-store/transfer.mjs";
 import { registerLocalWorker } from "../../../src/shared/infrastructure/demo/ChurchStore.ts";
 import { createApp } from "../../../src/app.ts";
+import lifecycle from "../lifecycle.cjs";
 import { DatabaseSync } from "node:sqlite";
 
 const suffix = "sqvalprodprep";
@@ -123,12 +124,26 @@ async function main() {
   const verifySnapshot = (file, count) => {
     const db = new DatabaseSync(file, { readOnly: true });
     try {
-      assert.equal(db.prepare("select church from manifest").get().church, church);
+      const { physicalVersion } = lifecycle.verify(db, church);
       assert.equal(
-        db.prepare("select count(*) as n from services where churchId=? and name like ?").get(church, name + "%").n,
+        db
+          .prepare(
+            "select count(*) as n from " +
+              lifecycle.physical("attendance", "services", physicalVersion) +
+              " where churchId=? and name like ?",
+          )
+          .get(church, name + "%").n,
         count,
       );
-      assert(db.prepare("select count(*) as n from roleMembers where churchId=?").get(church).n > 0);
+      assert(
+        db
+          .prepare(
+            "select count(*) as n from " +
+              lifecycle.physical("membership", "roleMembers", physicalVersion) +
+              " where churchId=?",
+          )
+          .get(church).n > 0,
+      );
     } finally {
       db.close();
     }

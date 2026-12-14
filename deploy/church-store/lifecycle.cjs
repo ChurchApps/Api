@@ -18,8 +18,9 @@ const filenamePattern = /^([a-zA-Z0-9_-]{11})\.sqlite$/;
 const offHostRefreshMs = 7 * 24 * 60 * 60 * 1000;
 const backupPattern = /^\d{8}T\d{6}\.\d{3}Z-(periodic|pre-upgrade|pre-restore)-[a-f0-9-]+\.sqlite$/;
 const duplicate = /^(campuses|settings|playlists)$/i;
-const physical = (module, table) => (duplicate.test(table) ? module + "_" + table : table);
-const key = (module, table) => physical(module, table).toLowerCase();
+const physical = (module, table, version = 2) => (version > 1 || duplicate.test(table) ? module + "_" + table : table);
+const key = (module, table, version) => physical(module, table, version).toLowerCase();
+const indexName = (table, position) => table + "_idx" + position;
 const quote = (name) => {
   if (typeof name !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw Error("Identifier rejected");
   return '"' + name + '"';
@@ -43,20 +44,19 @@ function column(c, church) {
   return result;
 }
 
-function createTable(t, church) {
+function createTable(t, church, version) {
   if (!t.columns.some((c) => c.name === "churchId")) throw Error("Missing church column");
-  return (
-    "CREATE TABLE " + quote(physical(t.module, t.name)) + " (" + t.columns.map((c) => column(c, church)).join(",") + ")"
-  );
+  const name = quote(physical(t.module, t.name, version));
+  return "CREATE TABLE " + name + " (" + t.columns.map((c) => column(c, church)).join(",") + ")";
 }
 
-function createIndex(t, idx, i) {
-  const name = physical(t.module, t.name);
+function createIndex(t, idx, i, version) {
+  const name = physical(t.module, t.name, version);
   return (
     "CREATE " +
     (idx.unique ? "UNIQUE " : "") +
     "INDEX " +
-    quote(name + "_idx" + i) +
+    quote(indexName(name, i)) +
     " ON " +
     quote(name) +
     " (" +
@@ -65,10 +65,33 @@ function createIndex(t, idx, i) {
   );
 }
 
-function createTables(db, church, layout) {
+function createTables(db, church, layout, version = 2) {
   for (const t of layout) {
-    db.exec(createTable(t, church));
-    for (const [i, idx] of t.indexes.entries()) db.exec(createIndex(t, idx, i));
+    db.exec(createTable(t, church, version));
+    for (const [i, idx] of t.indexes.entries()) db.exec(createIndex(t, idx, i, version));
+  }
+}
+
+function prefixTables({ db, layout }) {
+  validateLayout(layout);
+  const renames = layout
+    .map((table) => ({
+      table,
+      from: physical(table.module, table.name, 1),
+      to: physical(table.module, table.name),
+    }))
+    .filter(({ from, to }) => from !== to);
+  // Index names share the table namespace and SQLite leaves explicit index
+  // names in place on ALTER TABLE. Recreate them after the tables are renamed.
+  for (const { table, from } of renames) {
+    for (const i of table.indexes.keys()) db.exec("DROP INDEX " + quote(indexName(from, i)));
+  }
+  // A destination can be another table's old name. Prefixing always lengthens
+  // a name, so moving the longer names first frees every such destination.
+  renames.sort((a, b) => b.from.length - a.from.length);
+  for (const { from, to } of renames) db.exec("ALTER TABLE " + quote(from) + " RENAME TO " + quote(to));
+  for (const { table } of renames) {
+    for (const [i, idx] of table.indexes.entries()) db.exec(createIndex(table, idx, i));
   }
 }
 
@@ -77,8 +100,10 @@ function createTables(db, church, layout) {
 const applicationId = 0x42315351; // B1SQ
 const historySql =
   "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, appliedAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)";
+const prefixMigration = "2026-12-14_module_table_prefixes";
 const schemaMigrations = [
   { version: 1, name: "2026-12-13_manifest_baseline" },
+  { version: 2, name: prefixMigration, up: prefixTables },
   // Append only. A synchronous up({ db, church, layout }) runs in the same
   // transaction as the marker. Return the revised layout when changing DDL.
 ];
@@ -102,16 +127,13 @@ function initializeSchema(db, steps = schemaMigrations) {
   for (const step of steps) recordStep(db, step);
 }
 
-function readManifest(db, church, steps = schemaMigrations) {
+function readHistory(db, steps) {
   checkSequence(steps);
-  const rows = db.prepare("SELECT church, layout FROM manifest").all();
-  if (rows.length !== 1 || rows[0].church !== church) throw Error("Church mismatch");
-  const layout = JSON.parse(rows[0].layout);
   const version = db.prepare("PRAGMA user_version").get().user_version;
   const marker = db.prepare("PRAGMA application_id").get().application_id;
   const history = db.prepare("SELECT sql FROM sqlite_schema WHERE name='schema_migrations'").get();
   if (version < 0) throw Error("Invalid schema version");
-  if (!marker && !history) return { layout, version, legacy: true };
+  if (!marker && !history) return { version, legacy: true, physicalVersion: 1 };
   if (marker !== applicationId || history?.sql !== historySql) throw Error("Invalid SQLite migration history");
   if (version > steps.length) throw Error("Database requires a newer church store");
   const applied = db.prepare("SELECT version,name FROM schema_migrations ORDER BY version").all();
@@ -121,18 +143,38 @@ function readManifest(db, church, steps = schemaMigrations) {
     applied.some((s, i) => s.version !== steps[i].version || s.name !== steps[i].name)
   )
     throw Error("Inconsistent SQLite migration history");
-  return { layout, version, legacy: false };
+  return {
+    version,
+    legacy: false,
+    physicalVersion: applied.some((step) => step.name === prefixMigration) ? 2 : 1,
+  };
 }
 
-function validateLayout(layout) {
+function physicalVersion(db, steps = schemaMigrations) {
+  return readHistory(db, steps).physicalVersion;
+}
+
+function readManifest(db, church, steps = schemaMigrations) {
+  const rows = db.prepare("SELECT church, layout FROM manifest").all();
+  if (rows.length !== 1 || rows[0].church !== church) throw Error("Church mismatch");
+  return { layout: JSON.parse(rows[0].layout), ...readHistory(db, steps) };
+}
+
+function validateLayout(layout, version = 2) {
   if (!Array.isArray(layout) || !layout.length) throw Error("Missing schema");
   const names = new Set();
   for (const t of layout) {
     quote(t.name);
     if (!/^(membership|attendance|content|doing|giving|messaging)$/.test(t.module))
       throw Error("Invalid schema module");
-    const name = key(t.module, t.name);
-    if (names.has(name) || name === "manifest" || name === "schema_migrations" || name.startsWith("sqlite_"))
+    const logicalName = t.name.toLowerCase();
+    const name = key(t.module, t.name, version);
+    if (
+      names.has(name) ||
+      logicalName === "manifest" ||
+      logicalName === "schema_migrations" ||
+      logicalName.startsWith("sqlite_")
+    )
       throw Error("Invalid schema table");
     names.add(name);
     const columns = new Set();
@@ -144,7 +186,10 @@ function validateLayout(layout) {
     }
     if (!t.columns.some((c) => c.name === "churchId")) throw Error("Missing church column");
     if (t.columns.filter((c) => c.pk).length > 1) throw Error("Composite primary keys require a migration");
-    for (const idx of t.indexes) {
+    for (const [i, idx] of t.indexes.entries()) {
+      const physicalIndex = indexName(name, i);
+      if (names.has(physicalIndex)) throw Error("Invalid schema index");
+      names.add(physicalIndex);
       if (!Array.isArray(idx.columns) || !idx.columns.length) throw Error("Missing index columns");
       for (const c of idx.columns) {
         quote(c);
@@ -157,14 +202,14 @@ function validateLayout(layout) {
 
 const indexKey = (i) => JSON.stringify([Boolean(i.unique), i.columns.map((c) => c.toLowerCase())]);
 
-function planUpgrade(church, current, desired) {
-  validateLayout(current);
-  const tables = new Map(desired.map((t) => [key(t.module, t.name), t]));
+function planUpgrade(church, current, desired, version = 2) {
+  validateLayout(current, version);
+  const tables = new Map(desired.map((t) => [key(t.module, t.name, version), t]));
   const layout = [];
   const additions = [];
   const alterations = [];
   for (const old of current) {
-    const name = key(old.module, old.name);
+    const name = key(old.module, old.name, version);
     const next = tables.get(name);
     if (!next || old.module !== next.module || old.name !== next.name) throw Error("Table removed or renamed: " + name);
     tables.delete(name);
@@ -199,13 +244,13 @@ function planUpgrade(church, current, desired) {
   return { layout: [...layout, ...additions], additions, alterations };
 }
 
-function requireDataMigration(db, current, plan) {
+function requireDataMigration(db, current, plan, version) {
   if (!plan?.additions.some((t) => t.module === "membership" && /^(customFields|customFieldValues)$/.test(t.name)))
     return;
   for (const legacy of ["personFields", "personFieldValues"]) {
     if (
       current.some((t) => t.module === "membership" && t.name === legacy) &&
-      db.prepare("SELECT 1 FROM " + quote(legacy) + " LIMIT 1").get()
+      db.prepare("SELECT 1 FROM " + quote(physical("membership", legacy, version)) + " LIMIT 1").get()
     )
       throw Error("Legacy person fields need conversion");
   }
@@ -216,11 +261,8 @@ function schemaTokens(sql) {
   return JSON.stringify(sql.match(/'(?:''|[^'])*'|"(?:""|[^"])*"|\w+|[^\s]/g));
 }
 
-function verify(db, church, steps = schemaMigrations) {
-  db.exec("PRAGMA trusted_schema=OFF");
-  const { layout, version, legacy } = readManifest(db, church, steps);
-  validateLayout(layout);
-  if (version < 0) throw Error("Invalid schema version");
+function verifySchema(db, church, { layout, legacy, physicalVersion: version }) {
+  validateLayout(layout, version);
   const actual = new Map(
     db
       .prepare("SELECT name, sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' AND name != 'manifest'")
@@ -229,10 +271,10 @@ function verify(db, church, steps = schemaMigrations) {
   );
   if (!legacy) actual.delete("schema_migrations");
   for (const t of layout) {
-    const name = physical(t.module, t.name);
+    const name = physical(t.module, t.name, version);
     const expected = [
-      [name, createTable(t, church)],
-      ...t.indexes.map((index, i) => [name + "_idx" + i, createIndex(t, index, i)]),
+      [name, createTable(t, church, version)],
+      ...t.indexes.map((index, i) => [indexName(name, i), createIndex(t, index, i, version)]),
     ];
     for (const [object, sql] of expected) {
       if (!actual.has(object) || schemaTokens(actual.get(object)) !== schemaTokens(sql))
@@ -241,18 +283,24 @@ function verify(db, church, steps = schemaMigrations) {
     }
   }
   if (actual.size) throw Error("Unexpected database objects");
-  const checks = db.prepare("PRAGMA integrity_check").all();
-  if (checks.length !== 1 || checks[0].integrity_check !== "ok") throw Error("Database integrity check failed");
-  return { layout, version, legacy };
 }
 
-function applyAdditions(db, church, plan) {
+function verify(db, church, steps = schemaMigrations) {
+  db.exec("PRAGMA trusted_schema=OFF");
+  const meta = readManifest(db, church, steps);
+  verifySchema(db, church, meta);
+  const checks = db.prepare("PRAGMA integrity_check").all();
+  if (checks.length !== 1 || checks[0].integrity_check !== "ok") throw Error("Database integrity check failed");
+  return meta;
+}
+
+function applyAdditions(db, church, plan, version) {
   if (plan) {
-    createTables(db, church, plan.additions);
+    createTables(db, church, plan.additions, version);
     for (const { table, columns, indexes } of plan.alterations) {
-      for (const c of columns)
-        db.exec("ALTER TABLE " + quote(physical(table.module, table.name)) + " ADD COLUMN " + column(c, church));
-      for (const [i, idx] of indexes.entries()) db.exec(createIndex(table, idx, table.indexes.length + i));
+      const name = quote(physical(table.module, table.name, version));
+      for (const c of columns) db.exec("ALTER TABLE " + name + " ADD COLUMN " + column(c, church));
+      for (const [i, idx] of indexes.entries()) db.exec(createIndex(table, idx, table.indexes.length + i, version));
     }
     if (
       db.prepare("UPDATE manifest SET layout = ? WHERE church = ?").run(JSON.stringify(plan.layout), church).changes !==
@@ -342,27 +390,31 @@ function needsUpgrade(church, meta, desired, steps) {
   // checks the final layout. Never guess how to convert existing data.
   const version = meta.legacy ? 0 : meta.version;
   if (steps.slice(version).some((s) => s.up)) return true;
-  return Boolean(planUpgrade(church, meta.layout, desired) || version < steps.length);
+  return Boolean(
+    planUpgrade(church, meta.layout, desired ?? meta.layout, meta.physicalVersion) || version < steps.length,
+  );
 }
 
 function upgradeInTransaction(db, church, meta, desired, steps) {
   let current = meta.layout;
+  let version = meta.physicalVersion;
   if (meta.legacy) {
     db.exec(historySql);
     db.exec("PRAGMA application_id=" + applicationId);
   }
   for (const step of steps.slice(meta.legacy ? 0 : meta.version)) {
     const result = step.up?.({ db, church, layout: structuredClone(current) });
+    if (step.name === prefixMigration) version = 2;
     if (result !== undefined) {
-      current = validateLayout(result);
+      current = validateLayout(result, version);
       if (db.prepare("UPDATE manifest SET layout=? WHERE church=?").run(JSON.stringify(current), church).changes !== 1)
         throw Error("Manifest update failed");
     }
     recordStep(db, step);
   }
-  const plan = planUpgrade(church, current, desired);
-  requireDataMigration(db, current, plan);
-  applyAdditions(db, church, plan);
+  const plan = planUpgrade(church, current, desired ?? current, version);
+  requireDataMigration(db, current, plan, version);
+  applyAdditions(db, church, plan, version);
   verify(db, church, steps);
 }
 
@@ -370,11 +422,14 @@ async function migrate(target, church, desired, backups, steps = schemaMigration
   if (!regular(target)) throw Error("Missing database");
   const db = new DatabaseSync(target);
   try {
-    db.exec("PRAGMA trusted_schema=OFF");
+    db.exec("PRAGMA trusted_schema=OFF; BEGIN");
     const meta = readManifest(db, church, steps);
-    if (!needsUpgrade(church, meta, desired, steps)) return false;
+    if (!needsUpgrade(church, meta, desired, steps)) {
+      verifySchema(db, church, meta);
+      return false;
+    }
     // Reserve the write lock before taking the SQLite snapshot from a separate reader.
-    db.exec("BEGIN IMMEDIATE");
+    db.exec("ROLLBACK; BEGIN IMMEDIATE");
     const locked = verify(db, church, steps);
     if (!needsUpgrade(church, locked, desired, steps)) return false;
     const previous = await snapshot(target, church, backups, "pre-upgrade", steps);
@@ -538,7 +593,7 @@ async function restoreLocked(root, backups, desired, church, source, steps = sch
     const db = new DatabaseSync(temp);
     try {
       const meta = verify(db, church, steps);
-      if (desired && needsUpgrade(church, meta, desired, steps)) {
+      if (needsUpgrade(church, meta, desired, steps)) {
         db.exec("BEGIN IMMEDIATE");
         upgradeInTransaction(db, church, meta, desired, steps);
         db.exec("COMMIT");
@@ -551,7 +606,7 @@ async function restoreLocked(root, backups, desired, church, source, steps = sch
     assertStandalone(temp);
     syncPath(temp);
     if (original) {
-      previous = await snapshot(target, church, backups, "pre-restore");
+      previous = await snapshot(target, church, backups, "pre-restore", steps);
       if (process.env.STORE_S3_BUCKET) await upload(previous, church);
       const live = new DatabaseSync(target);
       try {
@@ -620,6 +675,7 @@ module.exports = {
   lockStore,
   migrate,
   physical,
+  physicalVersion,
   planUpgrade,
   quote,
   readManifest,

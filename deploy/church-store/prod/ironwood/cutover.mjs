@@ -29,9 +29,7 @@ async function placement(url, step) {
         target[0].name.trim() === "Ironwood Church" &&
         !target[0].archivedDate,
     );
-    const [rows] = await db.execute("SELECT churchId,engine FROM demoChurchStorage WHERE churchId=?" + lock, [
-      church,
-    ]);
+    const [rows] = await db.execute("SELECT churchId,engine FROM demoChurchStorage WHERE churchId=?" + lock, [church]);
     assert(!rows.length || (rows.length === 1 && rows[0].churchId === church));
     const engine = rows[0]?.engine ?? "mysql";
     assert(["mysql", "paused", "sqlite2"].includes(engine));
@@ -56,8 +54,12 @@ function signedObject(url) {
   assert(
     u.protocol === "https:" &&
       /^api-prod-church-storage-bucket-[a-z0-9]+\.s3\.us-east-2\.amazonaws\.com$/.test(u.host) &&
-      (/^\/staging\/(?:[a-f0-9]{32}\/source|ironwood\/churches\/Hchi650pfrH\/[a-zA-Z0-9_.-]+)\.sqlite$/.test(u.pathname) ||
-        /^\/production\/churches\/Hchi650pfrH\/\d{8}T\d{6}\.\d{3}Z-[a-f0-9-]{36}(?:-retry-[a-f0-9-]{36})?\/Hchi650pfrH\.sqlite$/.test(u.pathname)) &&
+      (/^\/staging\/(?:[a-f0-9]{32}\/source|ironwood\/churches\/Hchi650pfrH\/[a-zA-Z0-9_.-]+)\.sqlite$/.test(
+        u.pathname,
+      ) ||
+        /^\/production\/churches\/Hchi650pfrH\/\d{8}T\d{6}\.\d{3}Z-[a-f0-9-]{36}(?:-retry-[a-f0-9-]{36})?\/Hchi650pfrH\.sqlite$/.test(
+          u.pathname,
+        )) &&
       u.searchParams.has("X-Amz-Signature"),
   );
   return url;
@@ -132,13 +134,24 @@ export async function handler(event) {
     phase = "integrity";
     const db = new DatabaseSync(path, { readOnly: true });
     try {
-      lifecycle.verify(db, church);
-      assert(db.prepare("SELECT COUNT(*) n FROM people WHERE churchId=?").get(church).n > 0);
-      assert(db.prepare("SELECT COUNT(*) n FROM roleMembers WHERE churchId=?").get(church).n > 0);
+      const meta = lifecycle.verify(db, church);
+      const table = (module, name) => lifecycle.physical(module, name, meta.physicalVersion);
+      assert(
+        db.prepare("SELECT COUNT(*) n FROM " + table("membership", "people") + " WHERE churchId=?").get(church).n > 0,
+      );
+      assert(
+        db.prepare("SELECT COUNT(*) n FROM " + table("membership", "roleMembers") + " WHERE churchId=?").get(church).n >
+          0,
+      );
+      if (audit)
+        return {
+          ok: true,
+          engine,
+          ...(rolling ? { bytes: bytes.length, schemaVersion: meta.version, tables: meta.layout.length } : {}),
+        };
     } finally {
       db.close();
     }
-    if (audit) return { ok: true, engine, ...(rolling ? { bytes: bytes.length } : {}) };
     phase = "namespace";
     await checkConflicts(urls, path);
     phase = step;

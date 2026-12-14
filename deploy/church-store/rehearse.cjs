@@ -56,7 +56,7 @@ function fixture(id) {
   try {
     db.exec("BEGIN; CREATE TABLE manifest (church TEXT PRIMARY KEY, layout TEXT NOT NULL)");
     db.prepare("INSERT INTO manifest VALUES (?,?)").run(id, JSON.stringify(layout));
-    createTables(db, id, layout);
+    createTables(db, id, layout, 1);
     db.prepare("INSERT INTO people (id,churchId) VALUES (?,?)").run("PERSAMPLE01", id);
     db.exec("COMMIT");
   } finally {

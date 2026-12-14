@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const { DatabaseSync } = require("node:sqlite");
 const fs = require("node:fs");
 const path = require("node:path");
-const { createTables } = require("./store.cjs");
+const { createTables, physical, physicalVersion } = require("./lifecycle.cjs");
 const names = ["churchCustomizations", "customFieldValues", "customFields"];
 
 function upgrade(file, layout) {
@@ -18,6 +18,8 @@ function upgrade(file, layout) {
     const manifest = db.prepare("select church, layout from manifest").all();
     assert.equal(manifest.length, 1);
     assert.equal(manifest[0].church, church);
+    const version = physicalVersion(db);
+    const membership = (name) => physical("membership", name, version);
     const current = JSON.parse(manifest[0].layout);
     const missing = layout.filter((t) => !current.some((c) => c.name === t.name && c.module === t.module));
     let changes = missing.length;
@@ -27,7 +29,7 @@ function upgrade(file, layout) {
     ]) {
       const t = current.find((c) => c.module === "membership" && c.name === table);
       if (t && !t.columns.some((c) => c.name === name)) {
-        db.exec('ALTER TABLE "' + table + '" ADD COLUMN "' + name + '" ' + type);
+        db.exec('ALTER TABLE "' + membership(table) + '" ADD COLUMN "' + name + '" ' + type);
         t.columns.push({ name, kind });
         changes++;
       }
@@ -37,12 +39,12 @@ function upgrade(file, layout) {
       // Do not mask any imported legacy definitions with empty replacements.
       if (missing.some((t) => t.name === "customFields") && current.some((t) => t.name === "personFields")) {
         assert.equal(
-          db.prepare("select count(*) n from personFields").get().n,
+          db.prepare("select count(*) n from " + membership("personFields")).get().n,
           0,
           "Legacy person fields need conversion",
         );
       }
-      createTables(db, church, missing);
+      createTables(db, church, missing, version);
     }
     if (changes) {
       assert.equal(
@@ -51,7 +53,7 @@ function upgrade(file, layout) {
         1,
       );
     }
-    for (const name of names) db.prepare('select churchId from "' + name + '" limit 0').all();
+    for (const name of names) db.prepare('select churchId from "' + membership(name) + '" limit 0').all();
     assert.equal(db.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
     db.exec("COMMIT");
     return changes;

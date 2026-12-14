@@ -28,12 +28,19 @@ async function restore(s3, Bucket, Key, path, serviceId) {
   writeFileSync(path, bytes, { mode: 0o600 });
   const restored = new DatabaseSync(path, { readOnly: true });
   try {
-    lifecycle.verify(restored, church);
+    const meta = lifecycle.verify(restored, church);
+    const table = (module, name) => lifecycle.physical(module, name, meta.physicalVersion);
     // The weekly snapshot can precede changes made during activation.
     if (serviceId) {
-      const personRow = restored.prepare("SELECT id FROM people WHERE churchId=? AND id=?").get(church, person);
-      const member = restored.prepare("SELECT userId FROM roleMembers WHERE churchId=? AND userId=?").get(church, user);
-      const service = restored.prepare("SELECT id FROM services WHERE churchId=? AND id=?").get(church, serviceId);
+      const personRow = restored
+        .prepare("SELECT id FROM " + table("membership", "people") + " WHERE churchId=? AND id=?")
+        .get(church, person);
+      const member = restored
+        .prepare("SELECT userId FROM " + table("membership", "roleMembers") + " WHERE churchId=? AND userId=?")
+        .get(church, user);
+      const service = restored
+        .prepare("SELECT id FROM " + table("attendance", "services") + " WHERE churchId=? AND id=?")
+        .get(church, serviceId);
       if (personRow?.id !== person || member?.userId !== user || service?.id !== serviceId) return false;
     }
     console.log("Verified encrypted rolling snapshot", Key, bytes.length, "bytes");

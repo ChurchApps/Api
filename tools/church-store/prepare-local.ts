@@ -6,6 +6,7 @@ import { writeFileSync, mkdirSync, existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createConnection } from "mysql2/promise";
+import lifecycle from "../../deploy/church-store/lifecycle.cjs";
 import { modules } from "../../src/shared/infrastructure/demo/ChurchStore.js";
 import { getLayout } from "./layout.js";
 import { ensurePublicRegistry, indexResources, indexOwnedRoutes } from "../../deploy/church-store/registry.mjs";
@@ -36,53 +37,32 @@ execFileSync(
 const db = await createConnection(process.env.MEMBERSHIP_CONNECTION_STRING!);
 const snapshot = new DatabaseSync(sqlite, { readOnly: true });
 try {
+  const version = lifecycle.physicalVersion(snapshot);
+  const readIds = (module: string, name: string) =>
+    snapshot
+      .prepare(`SELECT id FROM "${lifecycle.physical(module, name, version)}"`)
+      .all()
+      .map((row) => row.id as string);
   await db.query(
     "CREATE TABLE IF NOT EXISTS demoChurchStorage (churchId varchar(11) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY, engine varchar(8) NOT NULL, assignedAt timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB",
   );
   await ensurePublicRegistry(db);
   await db.beginTransaction();
   await db.execute("INSERT INTO demoChurchStorage(churchId,engine) VALUES (?, 'sqlite2')", [church]);
-  await indexResources(
-    db,
-    church,
-    snapshot
-      .prepare("SELECT id FROM forms")
-      .all()
-      .map((form) => form.id as string),
-  );
-  await indexResources(
-    db,
-    church,
-    snapshot
-      .prepare("SELECT id FROM planTypes")
-      .all()
-      .map((t) => t.id as string),
-    "planType",
-    db,
-    "doing_" + suffix,
-  );
+  await indexResources(db, church, readIds("membership", "forms"));
   for (const [kind, table, module] of [
+    ["planType", "planTypes", "doing"],
     ["file", "files", "content"],
     ["conversation", "conversations", "messaging"],
   ]) {
-    await indexResources(
-      db,
-      church,
-      snapshot
-        .prepare("SELECT id FROM " + table)
-        .all()
-        .map((row) => row.id as string),
-      kind,
-      db,
-      module + "_" + suffix,
-    );
+    await indexResources(db, church, readIds(module, table), kind, db, module + "_" + suffix);
   }
   await indexOwnedRoutes(db, church, snapshot);
   await db.execute("UPDATE demoStorageSettings SET newChurchEngine='sqlite2' WHERE id=1");
   let count = 0;
   for (const { module, name } of layout) {
     assert(modules.includes(module) && /^[a-zA-Z_]\w*$/.test(name));
-    const table = /^(settings|campuses|playlists)$/i.test(name) ? module + "_" + name : name;
+    const table = lifecycle.physical(module, name, version);
     const expected = snapshot.prepare('select count(*) as n from "' + table + '"').get()!.n;
     const [result] = await db.execute<import("mysql2").ResultSetHeader>(
       "delete from " + module + "_" + suffix + ".`" + name + "` where binary churchId=?",
