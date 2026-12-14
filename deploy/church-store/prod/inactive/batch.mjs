@@ -180,12 +180,13 @@ export async function execute({ dbs, layout, items, step, token, upload, downloa
       const fingerprint = digest(layout, data);
       const rows = [...data.values()].reduce((n, a) => n + a.length, 0);
       const current = source(data);
-      if (step === "publish") {
-        assert.equal(item.fingerprint, fingerprint, "source changed");
-        const bytes = await download(item);
-        assert.equal(sha(bytes), item.packed);
+      let seed;
+      if (step === "publish" || (step === "stage" && item.reuse)) {
+        if (step === "publish") assert.equal(item.fingerprint, fingerprint, "source changed");
+        const bytes = (seed = await download(item));
+        assert.equal(sha(bytes), step === "publish" ? item.packed : item.reuse);
         const sqlite = gunzipSync(bytes, { maxOutputLength: 200 * 1024 * 1024 });
-        assert.equal(sha(sqlite), item.sha);
+        if (step === "publish") assert.equal(sha(sqlite), item.sha);
         writeFileSync(file, sqlite, { flag: "wx", mode: 0o600 });
         assert.equal((await verifySnapshotFile(file, id, layout, current)).rows, rows);
       } else {
@@ -205,8 +206,8 @@ export async function execute({ dbs, layout, items, step, token, upload, downloa
         assert.equal(r.affectedRows, markers.length);
       } else {
         const bytes = readFileSync(file),
-          compressed = gzipSync(bytes, { level: 2 });
-        if (step === "stage") await upload(item, compressed);
+          compressed = seed ?? gzipSync(bytes, { level: 2 });
+        if (step === "stage" && !seed) await upload(item, compressed);
         records.push({ id, sha: sha(bytes), packed: sha(compressed), fingerprint, rows, size: bytes.length });
       }
       rmSync(file);
