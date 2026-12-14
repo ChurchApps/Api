@@ -120,6 +120,15 @@ jobs:
           REGISTRATIONS_ONLY=true UPDATE_REGISTRATION_WRITER=true bash deploy/church-store/prod/rolling-access.sh
           bash deploy/church-store/prod/inactive/upgrade.sh
           ACTION=provision bash deploy/church-store/prod/registrations/worker.sh
+      - name: Remove only the interrupted job's private access before checking worker isolation
+        if: inputs.action == 'reconcile'
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ $(aws sts get-caller-identity --query Account --output text) == 428019619026 && $AWS_REGION == us-east-2 ]]
+          dir=$(mktemp -d)
+          trap 'rm -rf -- "$dir"' EXIT
+          source deploy/church-store/prod/inactive/reconcile.sh
       - name: Audit current private production worker
         run: ACTION=audit bash deploy/church-store/prod/registrations/worker.sh
       - name: Run guarded production transfer and remove temporary resources
