@@ -1,3 +1,4 @@
+import { discoverIronwood, inIronwoodScope, ironwoodRuntime } from "./ironwood.js";
 import { sql } from "kysely";
 import { demoStore } from "./ChurchStore.js";
 
@@ -12,6 +13,7 @@ type Kind = keyof typeof resources;
 // These public URLs carry a resource ID and may be opened while signed into a
 // different church. A miss must look in the original, unscoped MySQL directory.
 export async function withDemoOwner<T>(kind: Kind, id: string, action: (owner?: string) => Promise<T>): Promise<T> {
+  if (ironwoodRuntime() && !inIronwoodScope()) return discoverIronwood(() => withDemoOwner(kind, id, action));
   const store = demoStore();
   if (!store) return action();
 

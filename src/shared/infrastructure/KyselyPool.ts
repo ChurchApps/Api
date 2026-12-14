@@ -1,3 +1,4 @@
+import { inIronwoodScope } from "./demo/ironwood.js";
 import { inPilot } from "./demo/productionPilot.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { Kysely, MysqlDialect } from "kysely";
@@ -35,7 +36,7 @@ export class KyselyPool {
       return db as Kysely<T>;
     }
     // Never reuse a pilot dialect for another request in the same warm Lambda.
-    const cacheKey = inPilot() ? "pilot:" + moduleName : moduleName;
+    const cacheKey = inIronwoodScope() ? "ironwood:" + moduleName : inPilot() ? "pilot:" + moduleName : moduleName;
     let instance = this.instances.get(cacheKey) as Kysely<T> | undefined;
 
     if (!instance) {

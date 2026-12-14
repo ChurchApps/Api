@@ -1,3 +1,4 @@
+import { discoverIronwood, isIronwood } from "./shared/infrastructure/demo/ironwood.js";
 import "reflect-metadata";
 import express from "express";
 import fs from "fs";
@@ -116,6 +117,17 @@ export const createApp = async () => {
         return servePublicContent(req, res, next);
       });
     }
+
+    app.use((req, _res, next) => {
+      // A URL can enable an owner lookup, never grant access or override the verified principal.
+      const path = req.path;
+      if (/^\/(membership\/(domains|sites)|messaging\/devices)(?:\/|$)/i.test(path)
+        || /^Bearer cak_/i.test(req.headers.authorization || "")
+        || path.split("/").some(isIronwood) || isIronwood(req.query?.churchId) || isIronwood(req.body?.churchId)) {
+        return discoverIronwood(next);
+      }
+      return next();
+    });
 
     app.use(moduleRoutingLogger);
 
