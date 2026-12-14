@@ -1,3 +1,4 @@
+import { inPilot } from "../../../shared/infrastructure/demo/productionPilot.js";
 import { demoStore } from "../../../shared/infrastructure/demo/ChurchStore.js";
 import { injectable } from "inversify";
 import { sql } from "kysely";
@@ -14,6 +15,7 @@ export class ChurchRepo {
   }
 
   private async create(church: Church, initializeDirectory?: (churchId: string) => Promise<void>): Promise<Church> {
+    if (inPilot()) throw Error("Registration is disabled for the internal pilot account");
     church.id = UniqueIdHelper.shortId();
     const values = {
       id: church.id,

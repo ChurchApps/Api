@@ -1,3 +1,4 @@
+import { inPilot } from "./demo/productionPilot.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { Kysely, MysqlDialect } from "kysely";
 import { createPool, TypeCastField } from "mysql2";
@@ -33,7 +34,9 @@ export class KyselyPool {
       if (!db) throw new Error("Missing database scope for " + moduleName);
       return db as Kysely<T>;
     }
-    let instance = this.instances.get(moduleName) as Kysely<T> | undefined;
+    // Never reuse a pilot dialect for another request in the same warm Lambda.
+    const cacheKey = inPilot() ? "pilot:" + moduleName : moduleName;
+    let instance = this.instances.get(cacheKey) as Kysely<T> | undefined;
 
     if (!instance) {
       const dbConfig = Environment.getDatabaseConfig(moduleName);
@@ -71,7 +74,7 @@ export class KyselyPool {
       const store = demoStore();
       instance = new Kysely<T>({ dialect: store && modules.includes(moduleName) ? new DemoDialect({ pool }, store, moduleName) : new MysqlDialect({ pool }) });
 
-      this.instances.set(moduleName, instance as Kysely<unknown>);
+      this.instances.set(cacheKey, instance as Kysely<unknown>);
     }
 
     return instance;

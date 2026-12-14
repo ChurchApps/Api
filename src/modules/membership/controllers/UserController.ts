@@ -1,3 +1,4 @@
+import { inPilot, withPilotIdentity } from "../../../shared/infrastructure/demo/productionPilot.js";
 import { demoStore } from "../../../shared/infrastructure/demo/ChurchStore.js";
 import { controller, httpDelete, httpGet, httpPost } from "inversify-express-utils";
 import express from "express";
@@ -139,6 +140,10 @@ export class UserController extends MembershipBaseController {
 
   /** The response every successful sign-in returns, whichever credential proved it. */
   private async completeLogin(user: User, appName: string, ip: string, onSuccess: (() => Promise<void>) | null, auditDetails: object = {}): Promise<unknown> {
+    return withPilotIdentity(user.id, () => this.finishLogin(user, appName, ip, onSuccess, auditDetails));
+  }
+
+  private async finishLogin(user: User, appName: string, ip: string, onSuccess: (() => Promise<void>) | null, auditDetails: object): Promise<unknown> {
     const unavailableChurchIds: string[] = [];
     const incompleteRoleLookups = new Set<string>();
     const userChurches = await this.getUserChurches(user.id, unavailableChurchIds, incompleteRoleLookups);
@@ -155,7 +160,7 @@ export class UserController extends MembershipBaseController {
     user.lastLogin = new Date();
     await this.repos.user.save(user);
     if (onSuccess) await onSuccess();
-    MauticHelper.trackLogin(user.email, appName).catch(() => {});
+    if (!inPilot()) MauticHelper.trackLogin(user.email, appName).catch(() => {});
     const selectedChurch = userChurches[0];
     if (selectedChurch) {
       AuditLogHelper.logLogin(this.repos, selectedChurch.church.id, user.id, true, ip, { email: user.email, ...auditDetails });

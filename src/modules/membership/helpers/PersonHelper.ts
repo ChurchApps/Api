@@ -1,3 +1,4 @@
+import { inPilot, reservedPilot } from "../../../shared/infrastructure/demo/productionPilot.js";
 import { Repos } from "../repositories/index.js";
 import { RepoManager } from "../../../shared/infrastructure/index.js";
 import { Household, Person, UserChurch } from "../models/index.js";
@@ -209,6 +210,7 @@ export class PersonHelper extends BasePersonHelper {
   }
 
   public static async claim(au: AuthenticatedUser, churchId: string) {
+    if (reservedPilot(churchId) !== inPilot()) throw Error("Internal pilot membership only");
     if (au?.email) {
       let person: Person = null;
       if (au.personId && au.churchId === churchId) {
