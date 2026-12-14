@@ -63,7 +63,7 @@ JS
   grep -q "api-Prod-church-store:1" "$dir/store"
   grep -q "api-Prod-church-store:2" "$dir/store"
   grep -q 'inactive' "$dir/store"
-  if [[ $ACTION == reconcile ]]; then source "$base/reconcile.sh"; else source "$base/access.sh"; fi
+  if [[ $ACTION != reconcile ]]; then source "$base/access.sh"; fi
   write=yes
 fi
 openssl rand -hex 32 | tr -d '\n' >"$dir/secret"
