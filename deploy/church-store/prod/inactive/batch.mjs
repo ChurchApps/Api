@@ -30,19 +30,46 @@ const elapsed = () => Math.floor(Date.now() / 1000);
 async function readBatch(dbs, layout, ids) {
   const all = new Map(ids.map((id) => [id, new Map()]));
   for (const t of layout) {
-    const [rows] = await dbs[t.module].query(
-      {
-        rowsAsArray: true,
-        sql: "SELECT " + mysqlSelectColumns(t) + " FROM " + ident(t.name) + " WHERE churchId IN (?) ORDER BY id",
-      },
-      [ids]
-    );
+    // Look up compact keys first. A global ORDER BY on the wide source
+    // can force a full primary-index scan even for a handful of churches.
+    const db = dbs[t.module];
+    const table = ident(t.name);
     const col = t.columns.findIndex((c) => c.name === "churchId");
-    assert(col >= 0);
+    const pk = t.columns.findIndex((c) => c.name === "id" && c.pk);
+    assert(col >= 0 && pk >= 0);
     for (const data of all.values()) data.set(label(t), []);
-    for (const row of rows) {
-      assert(all.has(row[col]), "noncanonical");
-      all.get(row[col]).get(label(t)).push(row);
+    try {
+      const [keys] = await db.query("SELECT id, churchId FROM " + table + " WHERE churchId IN (?)", [ids]);
+      assert(
+        keys.every((row) => all.has(row.churchId)),
+        "noncanonical"
+      );
+      keys.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+      for (let i = 0; i < keys.length; i += 400) {
+        const part = keys.slice(i, i + 400);
+        const [rows] = await db.query(
+          {
+            rowsAsArray: true,
+            sql:
+              "SELECT " +
+              mysqlSelectColumns(t) +
+              " FROM " +
+              table +
+              " FORCE INDEX (PRIMARY) WHERE id IN (?) AND BINARY churchId IN (?)",
+          },
+          [part.map((k) => k.id), ids]
+        );
+        const found = new Map(rows.map((r) => [r[pk], r]));
+        assert.equal(found.size, part.length, "source changed");
+        for (const key of part) {
+          const row = found.get(key.id);
+          assert(row && row[col] === key.churchId, "source changed");
+          all.get(row[col]).get(label(t)).push(row);
+        }
+      }
+    } catch (error) {
+      error.table = label(t);
+      throw error;
     }
   }
   return all;
@@ -291,7 +318,7 @@ export async function handler(event) {
     return {
       ok: false,
       phase,
-      why: why || "guard",
+      why: (why || "guard") + (e.table ? " " + e.table : ""),
       code: /^(ER_[A-Z0-9_]+|ERR_[A-Z0-9_]+|E[A-Z]+)$/.test(e.code) ? e.code : "CHECK",
       line: e.stack?.match(/index\.js:(\d+):/)?.[1],
     };
