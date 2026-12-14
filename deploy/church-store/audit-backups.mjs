@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createConnection } from "mysql2/promise";
-import { S3Client, GetObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
+import { S3Client, GetObjectCommand, PutObjectCommand, paginateListObjectsV2 } from "@aws-sdk/client-s3";
 import lifecycle from "./lifecycle.cjs";
 
 assert.equal(process.env.GITHUB_ACTIONS, "true");
@@ -88,6 +88,7 @@ async function getRecoveryCopy(church, prefix) {
 
 async function verifyRecoveryCopy(result, church, desired) {
   assert.equal(result.ServerSideEncryption, "AES256");
+  assert.equal(result.VersionId, undefined);
   const bytes = await result.Body.transformToByteArray();
   assert.equal(digest(bytes), result.ChecksumSHA256);
   const work = mkdtempSync(join(temp, "recovery-"));
@@ -118,10 +119,28 @@ async function verifyRecoveryCopy(result, church, desired) {
   }
 }
 
+// A manual audit verifies every file, including inactive churches and
+// retained test fixtures. Never register, reopen or remove an unassigned file.
+async function inventory(assignments) {
+  const assigned = new Map(assignments.map(row => [row.churchId, row]));
+  const ids = new Set();
+  for await (const page of paginateListObjectsV2({ client: s3 }, { Bucket: rollingBucket, Prefix: "demo/" })) {
+    for (const item of page.Contents ?? []) {
+      const match = /^demo\/(?:churches|weekly)\/([a-zA-Z0-9_-]{11})\.sqlite$/.exec(item.Key);
+      assert(match && item.Size > 0, "Unexpected demo backup key or size");
+      ids.add(match[1]);
+    }
+  }
+  const additional = [...ids].filter(id => !assigned.get(id)?.active);
+  const inactive = additional.filter(id => assigned.has(id)).length;
+  console.log("Demo inventory covers %d IDs, including %d inactive and %d outside the directory", ids.size, inactive, additional.length - inactive);
+  return additional.map(churchId => assigned.get(churchId) ?? { churchId, since: 0 });
+}
+
 async function run() {
   const directory = await routing();
   await saveRouting(directory);
-  // A manual audit also proves that the next worker can open every active
+  // A manual audit also proves that the next worker can open every stored
   // recovery copy. Never alter the downloaded snapshot or a deployed file.
   let desired;
   if (process.env.GITHUB_EVENT_NAME === "workflow_dispatch") {
@@ -130,15 +149,17 @@ async function run() {
     desired = lifecycle.configuredLayout(path);
   }
   const active = directory.assignments.filter((row) => row.active);
+  const additional = desired ? await inventory(directory.assignments) : [];
   const graceStart = Date.now() - 90 * 60 * 1000;
   let failed = 0;
   for (const [label, prefix] of [["current", "churches"], ["weekly", "weekly"]]) {
     let verified = 0;
+    let activeVerified = 0;
     let waiting = 0;
     let missing = 0;
     let upgraded = 0;
     // S3 timestamps can stay old when a church's database has not changed.
-    for (const { churchId, since } of active) {
+    for (const { churchId, since, active: isActive } of [...active, ...additional]) {
       const result = await getRecoveryCopy(churchId, prefix);
       if (!result) {
         if (Number(since) > graceStart) waiting++;
@@ -147,18 +168,20 @@ async function run() {
       }
       if (await verifyRecoveryCopy(result, churchId, desired)) upgraded++;
       verified++;
+      if (isActive) activeVerified++;
     }
     failed += missing;
     console.log(
-      "Active demo SQLite %s backups verified %d, within first 90 minutes %d, missing %d",
+      "Demo %s backups verified %d (%d active), within first 90 minutes %d, missing %d",
       label,
       verified,
+      activeVerified,
       waiting,
       missing,
     );
     if (desired)
       console.log(
-        "Verified isolated %s restores at schema version %d for %d churches, %d with older version metadata",
+        "Verified isolated %s restores at schema version %d for %d files, %d with older version metadata",
         label,
         lifecycle.schemaMigrations.length,
         verified,
