@@ -192,8 +192,21 @@ export async function execute({ dbs, layout, items, step, token, upload, downloa
       } else {
         assert.equal((await writeSnapshotFile(file, id, layout, current)).rows, rows);
       }
-      const dir = directoryData(file, id);
-      for (const mod of ["membership", "content", "doing", "messaging"]) await checkModule(dbs[mod], dir, mod, id);
+      let dir;
+      try {
+        dir = directoryData(file, id);
+        for (const mod of ["membership", "content", "doing", "messaging"]) await checkModule(dbs[mod], dir, mod, id);
+      } catch (error) {
+        // Leave ambiguous routes on MySQL. Never bypass a check during publication.
+        const conflict =
+          /^(?:Ironwood route conflicts|Duplicate Ironwood routing key|Invalid Ironwood routing record|Unroutable Ironwood public resource ID|Duplicate Ironwood public resource ID) in (sites\.subDomain|domains\.domainName|devices\.(?:pairingCode|deviceId)|apiKeys\.prefix|(?:forms|files|planTypes|conversations)\.id|site|domain|device|pairing|apiKey|form|file|planType|conversation)$/.exec(
+            error.message
+          );
+        if (step !== "stage" || !conflict) throw error;
+        records.push({ id, hold: conflict[1] });
+        rmSync(file);
+        continue;
+      }
       if (step === "publish") {
         await seedDirectories(db, dir, id);
         const scans = Object.entries(scanTables).filter(([, tables]) => tables.some((t) => data.get(t)?.length));
