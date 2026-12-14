@@ -196,6 +196,29 @@ test("import resumes after an upload failure, backs up identical data, and seals
   assert.equal(get.mock.callCount(), 1);
 });
 
+test("restart can finish an import interrupted before linking the validated database", async (t) => {
+  const { dir, target } = setup(t);
+  const { execute } = loadWorker();
+  const bytes = source(dir);
+  const get = t.mock.method(globalThis, "fetch", async () => new Response(bytes));
+  const objects = mockS3(t);
+  const realLink = fs.linkSync;
+  const link = t.mock.method(fs, "linkSync", (from, to) => {
+    if (to === target) throw Error("interrupted before link");
+    return realLink(from, to);
+  });
+  const request = { church, op: "ironImport", url, sha256: digest(bytes) };
+  await assert.rejects(execute(request, true), /interrupted before link/);
+  assert.ok(!fs.existsSync(target));
+  link.mock.restore();
+  const { execute: restarted } = loadWorker();
+  await assert.rejects(restarted({ ...request, sha256: "0".repeat(64) }, true), /already has an import/);
+  const receipt = await restarted(request, true);
+  assert.equal(digest(fs.readFileSync(target)), digest(bytes));
+  assert.equal(receipt.sha256, digest(objects.get(receipt.key)));
+  assert.equal(get.mock.callCount(), 1);
+});
+
 test("freeze survives restart and retries return the confirmed snapshot receipt", async (t) => {
   const { dir, env } = setup(t);
   let { execute } = loadWorker();

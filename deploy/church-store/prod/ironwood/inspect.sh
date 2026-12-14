@@ -36,6 +36,7 @@ aws lambda get-function-configuration --function-name api-Prod-web --query 'Envi
     | select(.layout|length>=134) | select(.urls|all(type=="string" and length>0)) | tojson' >"$dir/request"
 challenge=$(jq -jr . "$dir/request"|sha256sum|cut -d" " -f1)
 zip="$RUNNER_TEMP/inspect.zip"
+if [[ ${1:-} == dry ]];then zip="$RUNNER_TEMP/dry.zip";fi
 hash=$(openssl dgst -sha256 -binary "$zip" |openssl base64 -A)
 aws lambda create-function --function-name "$fn" --role "$role" --runtime nodejs24.x \
   --handler index.handler --timeout 150 --memory-size 512 --zip-file "fileb://$zip" \
@@ -44,8 +45,13 @@ aws lambda create-function --function-name "$fn" --role "$role" --runtime nodejs
   --publish --query '{hash:CodeSha256,version:Version}' >"$dir/created"
 jq -e --arg hash "$hash" '.hash==$hash and .version=="1"' "$dir/created" >/dev/null
 aws lambda wait function-active-v2 --function-name "$fn"
-aws lambda invoke --function-name "$fn" --qualifier 1 --payload "fileb://$dir/request" "$dir/result" |jq -e '.StatusCode==200 and .FunctionError==null' >/dev/null
+AWS_MAX_ATTEMPTS=1 aws lambda invoke --cli-read-timeout 175 --function-name "$fn" --qualifier 1 --payload "fileb://$dir/request" "$dir/result" |jq -e '.StatusCode==200 and .FunctionError==null' >/dev/null
 web |jq -e --slurpfile before "$dir/web" '.==$before[0]' >/dev/null
 jq -c 'if .ok then .report else {phase,code} end' "$dir/result"
+if [[ ${1:-} == dry ]];then
+  jq -e '.ok and .report.tables==134 and .report.rows>0' "$dir/result" >/dev/null
+  echo "Verified a full export and independent row comparison in read-only transactions"
+  exit 0
+fi
 jq -e '.ok and .report.matched and .report.misspelled==0' "$dir/result" >/dev/null
 echo 'Verified exact active Ironwood church and counted rows in read-only transactions'
