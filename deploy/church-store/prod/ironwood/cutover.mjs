@@ -54,9 +54,8 @@ function signedObject(url) {
   assert(
     u.protocol === "https:" &&
       /^api-prod-church-storage-bucket-[a-z0-9]+\.s3\.us-east-2\.amazonaws\.com$/.test(u.host) &&
-      /^\/staging\/(?:[a-f0-9]{32}\/source|ironwood\/churches\/Hchi650pfrH\/[a-zA-Z0-9_.-]+)\.sqlite$/.test(
-        u.pathname,
-      ) &&
+      (/^\/staging\/(?:[a-f0-9]{32}\/source|ironwood\/churches\/Hchi650pfrH\/[a-zA-Z0-9_.-]+)\.sqlite$/.test(u.pathname) ||
+        /^\/production\/churches\/Hchi650pfrH\/\d{8}T\d{6}\.\d{3}Z-[a-f0-9-]{36}(?:-retry-[a-f0-9-]{36})?\/Hchi650pfrH\.sqlite$/.test(u.pathname)) &&
       u.searchParams.has("X-Amz-Signature"),
   );
   return url;

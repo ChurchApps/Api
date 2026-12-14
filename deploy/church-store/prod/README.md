@@ -72,3 +72,30 @@ login, person identity, service writes and the MySQL control church. Normal
 cleanup deletes the temporary Lambda, instance and its security group.
 Check for leftover church-store-canary resources after forced cancellation.
 The private test does not enable public registration or ongoing backups.
+
+## Production backups for Hchi650pfrH
+
+Use the production bucket output of `api-prod-church-storage`. Open
+`production/churches/Hchi650pfrH/<UTC timestamp>-<unique suffix>/Hchi650pfrH.sqlite`.
+Choose by the snapshot timestamp. Publication time can reflect a historical backfill.
+The immutable church ID determines both the folder and the downloaded filename.
+Treat all copies as sensitive.
+
+The current worker is restricted to appending to its original staging folder.
+The `api-prod-backups-Hchi650pfrH` stack checks that folder once a minute and
+copies missing snapshots under the ID. Its dedicated role can only list the
+two prefixes, read this worker's uploads and conditionally create encrypted
+copies for this ID. There is no delete permission. Both copies use the bucket's
+30-day retention. Temporary migration exports and synthetic tests stay in staging.
+
+Run **Ironwood production storage** on main with **backups** to install or
+update the publisher and check a live backup. Use **verify** for repeat checks.
+Verification asks the worker for a fresh snapshot, waits for its production
+copy, compares the S3 checksum with the worker receipt, and validates the restored
+SQLite file in a private function. Rollback uses the worker's final frozen
+receipt directly, so it can proceed during a publisher outage.
+
+This bridge keeps the installed worker online for the trial. On replacement,
+give its uploader and private S3 endpoint access to the ID-based destination
+directly. Test automatic uploads, restore, and frozen receipts before removing
+the publisher. The trial publisher is limited to 128 MiB per snapshot.
