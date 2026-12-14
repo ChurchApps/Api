@@ -96,6 +96,12 @@ export async function handler(event) {
                   [host]
                 );
                 collisions.push({
+                  // Only the contested host is needed to resolve a shared claim.
+                  contestedHost:
+                    matches.some((row) => row.churchId !== id && ids.includes(row.churchId)) &&
+                    /^[a-z0-9.-]{1,253}$/.test(host)
+                      ? host
+                      : undefined,
                   own: own.length,
                   padded: own.filter((row) => row.domainName.trim() !== row.domainName).length,
                   targets: new Set(own.map((row) => row.siteId)).size,

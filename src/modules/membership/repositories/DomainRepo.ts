@@ -72,7 +72,7 @@ export class DomainRepo {
   private async releaseRoute(churchId: string, entityId: string, name: string) {
     const owner = await findOwnedRoute("domain", name);
     if (owner?.churchId !== churchId || owner.entityId !== entityId) return;
-    const next = (await this.loadAll(churchId)).filter(row => ownedRouteKey(row.domainName) === ownedRouteKey(name))
+    const next = (await this.loadAll(churchId)).filter(row => row.domainName?.trim() === row.domainName && ownedRouteKey(row.domainName) === ownedRouteKey(name))
       .sort((a, b) => a.id.localeCompare(b.id))[0];
     if (next) await replaceOwnedRoute("domain", name, owner, { churchId, entityId: next.id });
     else await releaseOwnedRoute("domain", name, owner);

@@ -121,8 +121,10 @@ test("owned public lookups, webhook claims and screen re-pairing use the owning 
         assert.equal((await domains.loadPairs()).length, 1);
         await assert.rejects(domains.save({ churchId: b, domainName: "example.org" }), /already in use/);
         await assert.rejects(domains.save({ ...domain, siteId: "different" }), /duplicate domain/);
+        await sql`insert into domains(id, churchId, domainName, siteId) values ('AAA00000001', ${a}, ' example.org', ${site.id})`.execute(membership);
         await domains.delete(a, domain.id);
         assert.equal((await domains.loadByName("example.org")).id, other.id);
+        await domains.delete(a, "AAA00000001");
         await domains.save({ ...other, domainName: "moved.example.org" });
         assert.equal(await domains.loadByName("example.org"), null);
         await domains.delete(a, other.id);
