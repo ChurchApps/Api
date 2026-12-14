@@ -70,7 +70,8 @@ try {
   await m.query("UPDATE people SET displayName='Changed' WHERE churchId=?", [id]);
   await assert.rejects(run("publish", records), /source changed/);
   await run("cancel");
-  await assert.rejects(run("stage", prior));
+  assert.deepEqual((await run("stage", prior)).records, [{ id, hold: "changed.membership.people" }]);
+  await assert.rejects(run("stage", [{ id, reuse: "bad" }]));
   const staged = await run("stage");
   await run("pause");
   await assert.rejects(run("publish", [{ ...staged.records[0], packed: "bad" }]));

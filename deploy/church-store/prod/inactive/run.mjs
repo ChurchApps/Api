@@ -185,7 +185,7 @@ async function stage(ids) {
       assert(action === "remaining" && /^[a-zA-Z.]+$/.test(hold) && !held.has(id));
       held.set(id, hold);
     }
-  if (records.length !== results.length) console.log("Held on MySQL for route review", JSON.stringify(summary()));
+  if (records.length !== results.length) console.log("Held on MySQL for review", JSON.stringify(summary()));
   if (!records.length) return [];
   phase = "backups";
   const items = [];
@@ -285,7 +285,7 @@ async function main() {
   for (const batch of pending) await finish(batch);
   const final = await question("plan");
   assert(final.done === done + count && count + held.size === selected.length);
-  if (held.size) console.log("Total held on MySQL for route review", held.size, JSON.stringify(summary()));
+  if (held.size) console.log("Total held on MySQL for review", held.size, JSON.stringify(summary()));
   console.log("Verified transfer complete", count, "files", rows, "rows");
 }
 try {

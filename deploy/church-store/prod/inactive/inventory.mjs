@@ -55,6 +55,7 @@ export async function handler(event) {
       hosts = new Set(),
       tables = {},
       special = new Set();
+    const exceptions = [];
     let invalid = 0,
       exact = 0;
     const shapes = {},
@@ -70,6 +71,22 @@ export async function handler(event) {
         if (module === "membership") {
           const ids = await candidates(db);
           exact = ids.length;
+          // Include only church IDs and collision counts in the encrypted tail report.
+          if (exact <= 100)
+            for (const id of ids.filter(valid)) {
+              const [domains] = await db.query(
+                "SELECT d.id,COUNT(x.id) AS matchesCount, SUM(x.churchId<>d.churchId) AS foreignCount, SUM(NOT(x.siteId <=> d.siteId)) AS siteDifferences FROM domains d INNER JOIN domains x ON LOWER(TRIM(x.domainName))=LOWER(TRIM(d.domainName)) WHERE d.churchId=? AND TRIM(d.domainName)<>'' GROUP BY d.id HAVING COUNT(x.id)>1",
+                [id]
+              );
+              exceptions.push({
+                id,
+                collisions: domains.map(({ matchesCount, foreignCount, siteDifferences }) => [
+                  Number(matchesCount),
+                  Number(foreignCount),
+                  Number(siteDifferences),
+                ]),
+              });
+            }
           for (const name of modules) {
             try {
               const sample = layout.find((t) => t.module === name);
@@ -126,6 +143,7 @@ export async function handler(event) {
       ok: true,
       report: {
         exact,
+        exceptions,
         invalid,
         shapes,
         grants,
