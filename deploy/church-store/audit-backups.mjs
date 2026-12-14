@@ -75,13 +75,11 @@ async function saveRouting(directory) {
 async function getRecoveryCopy(church, prefix) {
   assert.match(church, lifecycle.idPattern);
   try {
-    return await s3.send(
-      new GetObjectCommand({
-        Bucket: rollingBucket,
-        Key: `demo/${prefix}/${church}.sqlite`,
-        ChecksumMode: "ENABLED",
-      }),
-    );
+    return await s3.send(new GetObjectCommand({
+      Bucket: rollingBucket,
+      Key: `demo/${prefix}/${church}.sqlite`,
+      ChecksumMode: "ENABLED",
+    }));
   } catch (err) {
     if (err.name !== "NoSuchKey") throw err;
     return null;
@@ -98,24 +96,26 @@ async function verifyRecoveryCopy(result, church, desired) {
     const file = join(work, "recovery.sqlite");
     writeFileSync(file, bytes, { flag: "wx", mode: 0o600 });
     const db = new DatabaseSync(file, { readOnly: true });
-    let original;
+    let steps, original;
     try {
-      original = lifecycle.verify(db, church);
+      const meta = lifecycle.readManifest(db, church);
+      // Demo still uses v1, including fixtures that predate the history table.
+      steps = meta.legacy || meta.version === 1 ? lifecycle.schemaMigrations.slice(0, 1) : lifecycle.schemaMigrations;
+      original = lifecycle.verify(db, church, steps);
     } finally {
       db.close();
     }
     if (!desired) return false;
     const root = mkdtempSync(join(work, "restored-"));
-    // Restore archived v1 backups against their own baseline in isolation.
-    const steps =
-      original.version === 1 && !original.legacy ? lifecycle.schemaMigrations.slice(0, 1) : lifecycle.schemaMigrations;
-    await lifecycle.restore(root, join(root, "backups"), desired, church, file, steps);
+    const archived = steps.length === 1;
+    await lifecycle.restore(root, join(root, "backups"), archived ? original.layout : desired, church, file, steps);
     const copy = new DatabaseSync(join(root, church + ".sqlite"), { readOnly: true });
     try {
       const current = lifecycle.verify(copy, church);
       assert(!current.legacy && current.version === steps.length);
-      assert.equal(lifecycle.planUpgrade(church, current.layout, desired), null);
-      return current.version < lifecycle.schemaMigrations.length;
+      if (archived) assert.deepEqual(current.layout, original.layout);
+      else assert.equal(lifecycle.planUpgrade(church, current.layout, desired), null);
+      return archived;
     } finally {
       copy.close();
     }
@@ -127,7 +127,7 @@ async function verifyRecoveryCopy(result, church, desired) {
 // A manual audit verifies every file, including inactive churches and
 // retained test fixtures. Never register, reopen or remove an unassigned file.
 async function inventory(assignments) {
-  const assigned = new Map(assignments.map((row) => [row.churchId, row]));
+  const assigned = new Map(assignments.map(row => [row.churchId, row]));
   const ids = new Set();
   for await (const page of paginateListObjectsV2({ client: s3 }, { Bucket: rollingBucket, Prefix: "demo/" })) {
     for (const item of page.Contents ?? []) {
@@ -136,15 +136,10 @@ async function inventory(assignments) {
       ids.add(match[1]);
     }
   }
-  const additional = [...ids].filter((id) => !assigned.get(id)?.active);
-  const inactive = additional.filter((id) => assigned.has(id)).length;
-  console.log(
-    "Demo inventory covers %d IDs, including %d inactive and %d outside the directory",
-    ids.size,
-    inactive,
-    additional.length - inactive,
-  );
-  return additional.map((churchId) => assigned.get(churchId) ?? { churchId, since: 0 });
+  const additional = [...ids].filter(id => !assigned.get(id)?.active);
+  const inactive = additional.filter(id => assigned.has(id)).length;
+  console.log("Demo inventory covers %d IDs, including %d inactive and %d outside the directory", ids.size, inactive, additional.length - inactive);
+  return additional.map(churchId => assigned.get(churchId) ?? { churchId, since: 0 });
 }
 
 async function run() {
@@ -162,10 +157,7 @@ async function run() {
   const additional = desired ? await inventory(directory.assignments) : [];
   const graceStart = Date.now() - 90 * 60 * 1000;
   let failed = 0;
-  for (const [label, prefix] of [
-    ["current", "churches"],
-    ["weekly", "weekly"],
-  ]) {
+  for (const [label, prefix] of [["current", "churches"], ["weekly", "weekly"]]) {
     let verified = 0;
     let activeVerified = 0;
     let waiting = 0;

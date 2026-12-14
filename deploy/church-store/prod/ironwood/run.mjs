@@ -154,10 +154,7 @@ async function auditRolling() {
     });
     const restored = remote("auditRolling", { url, kind });
     assert(restored.engine === "sqlite2" && Number.isSafeInteger(restored.bytes) && restored.bytes > 0);
-    if (process.env.EXPECT_PREFIXES === "true" && kind === "churches") {
-      assert.equal(restored.schemaVersion, 2);
-      assert.equal(restored.tables, 134);
-    }
+    if (kind === "churches") assert(restored.schemaVersion >= 2 && restored.tables >= 134);
     console.log(
       "Verified encrypted rolling snapshot",
       Key,
