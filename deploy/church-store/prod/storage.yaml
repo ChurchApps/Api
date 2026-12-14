@@ -99,6 +99,14 @@ Resources:
             Principal: '*'
             Action: 's3:PutObject'
             Resource: !Sub '${Bucket.Arn}/production/churches/Hchi650pfrH/*/Hchi650pfrH.sqlite'
+          - Effect: Allow
+            Principal: '*'
+            Action: 's3:PutObject'
+            Resource:
+              - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/churches/Hchi650pfrH.sqlite'
+              - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/weekly/Hchi650pfrH.sqlite'
+              - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/churches/2ZSd14aDYE4.sqlite'
+              - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/weekly/2ZSd14aDYE4.sqlite'
   WorkerGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
