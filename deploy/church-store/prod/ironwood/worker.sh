@@ -121,7 +121,7 @@ if [[ ${CHECK_BACKUP_SCOPE:-false} == true ]];then
   aws iam list-attached-role-policies --role-name "$role" --query AttachedPolicies |jq -e 'length==0' >/dev/null
   aws iam list-role-policies --role-name "$role" --query PolicyNames |jq -e '.==["AppendOneChurch"]' >/dev/null
   aws iam get-role-policy --role-name "$role" --policy-name AppendOneChurch --query PolicyDocument |
-    jq -e --arg resource "arn:aws:s3:::$bucket/production/churches/Hchi650pfrH/*/Hchi650pfrH.sqlite" '
-      .Statement | length==1 and all(.Effect=="Allow" and ([.Action]|flatten)==["s3:PutObject"] and ([.Resource]|flatten)==[$resource])' >/dev/null
+    jq -e --arg rolling "arn:aws:s3:::api-prod-church-rolling-428019619026-us-east-2/production" --arg resource "arn:aws:s3:::$bucket/production/churches/Hchi650pfrH/*/Hchi650pfrH.sqlite" '
+      .Statement | length==1 and all(.Effect=="Allow" and ([.Action]|flatten)==["s3:PutObject"] and ([.Resource]|flatten|sort)==([$resource,($rolling+"/churches/Hchi650pfrH.sqlite"),($rolling+"/weekly/Hchi650pfrH.sqlite")]|sort))' >/dev/null
   echo "Verified relay-only ingress and write-only production backups for Hchi650pfrH"
 fi

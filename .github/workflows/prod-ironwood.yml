@@ -5,7 +5,7 @@ on:
       action:
         type: choice
         description: "Hchi650pfrH only"
-        options: [inspect, provision, audit, dryrun, cutover, verify, rollback, groups]
+        options: [inspect, provision, audit, dryrun, cutover, verify, rollback, groups, prepare-backups]
         default: inspect
 permissions:
   contents: read
@@ -123,6 +123,10 @@ jobs:
             done
             node --import tsx deploy/church-store/prod/mirror.mjs "$1"
           ' mirror "$RUNNER_TEMP"
+
+      - name: Prepare isolated storage for current and weekly backups
+        if: inputs.action == 'prepare-backups'
+        run: bash deploy/church-store/prod/rolling-access.sh
 
       - name: Verify the exact active church and count its rows without changing data
         env:

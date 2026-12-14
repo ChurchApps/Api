@@ -279,6 +279,10 @@ test("the worker role and private S3 endpoint permit the same ID-based productio
   const network = fs.readFileSync(path.join(__dirname, "prod/storage.yaml"), "utf8");
   assert.ok(role.includes("arn:aws:s3:::${Bucket}" + destination + "'"));
   assert.ok(network.includes("${Bucket.Arn}" + destination + "'"));
+  for (const folder of ["churches", "weekly"]) {
+    const key = "api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/" + folder + "/" + church + ".sqlite";
+    assert.ok(role.includes(key) && network.includes(key));
+  }
   assert.doesNotMatch(role, /staging\/|s3:(?:Get|List|Delete)/);
   assert.deepEqual(role.match(/s3:[A-Za-z]+/g), ["s3:PutObject"]);
 });
