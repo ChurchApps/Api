@@ -188,7 +188,15 @@ export async function execute({ dbs, layout, items, step, token, upload, downloa
         const sqlite = gunzipSync(bytes, { maxOutputLength: 200 * 1024 * 1024 });
         if (step === "publish") assert.equal(sha(sqlite), item.sha);
         writeFileSync(file, sqlite, { flag: "wx", mode: 0o600 });
-        assert.equal((await verifySnapshotFile(file, id, layout, current)).rows, rows);
+        try {
+          assert.equal((await verifySnapshotFile(file, id, layout, current)).rows, rows);
+        } catch (error) {
+          const changed = /^Row (?:count|content) mismatch in ([a-zA-Z]+\.[a-zA-Z]+)$/.exec(error.message);
+          if (step !== "stage" || !item.reuse || !changed || !layout.some((t) => label(t) === changed[1])) throw error;
+          records.push({ id, hold: "changed." + changed[1] });
+          rmSync(file);
+          continue;
+        }
       } else {
         assert.equal((await writeSnapshotFile(file, id, layout, current)).rows, rows);
       }
