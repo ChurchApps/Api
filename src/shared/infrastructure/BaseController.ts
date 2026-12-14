@@ -1,3 +1,4 @@
+import { withPilotIdentity } from "./demo/productionPilot.js";
 import { withDemoChurch } from "./demo/ChurchStore.js";
 import { AuthenticatedUser, CustomBaseController } from "@churchapps/apihelper";
 import { RepoManager } from "./RepoManager.js";
@@ -256,7 +257,7 @@ export class BaseController extends CustomBaseController {
 
   // Ensure repositories are hydrated per request without duplicating code in module controllers
   public actionWrapper(req: express.Request, res: express.Response, action: (au: AuthenticatedUser) => Promise<unknown>) {
-    return super.actionWrapper(req, res, (au) => withDemoChurch(au.churchId, async () => {
+    return super.actionWrapper(req, res, (au) => withPilotIdentity(au.id, () => withDemoChurch(au.churchId, async () => {
       (this as this & WithRepos<unknown>).repos = await this.getRepos<unknown>();
 
       const isMutation = MUTATING.has(req.method);
@@ -314,7 +315,7 @@ export class BaseController extends CustomBaseController {
 
       // Return empty object instead of null for single entity queries
       return result === null ? {} : result;
-    }));
+    })));
   }
 
   // A missing/invalid JWT still yields an AuthenticatedUser (built from an empty Principal), so

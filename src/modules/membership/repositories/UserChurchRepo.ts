@@ -1,3 +1,4 @@
+import { pilotUser, reservedPilot } from "../../../shared/infrastructure/demo/productionPilot.js";
 import { injectable } from "inversify";
 import { sql } from "kysely";
 import { getDb } from "../db/index.js";
@@ -30,6 +31,7 @@ export interface UserChurchSummary {
 @injectable()
 export class UserChurchRepo {
   public async save(model: UserChurch) {
+    if (reservedPilot(model.churchId) && model.userId !== pilotUser) throw Error("Internal pilot membership only");
     return model.id ? this.update(model) : this.create(model);
   }
 

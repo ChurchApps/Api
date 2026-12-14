@@ -1,3 +1,4 @@
+import { inPilot, pilotChurch, pilotEnvelope, reservedPilot } from "./productionPilot.js";
 import { sqliteSql } from "./sqliteSql.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createRequire } from "node:module";
@@ -64,14 +65,15 @@ interface Reply {
 }
 export type Request = { op: string; church: string; tx?: string; layout?: unknown[]; module?: string; sql?: string; args?: unknown[] };
 let client: Connection;
-async function invoke(input: Request): Promise<Reply> {
-  // Load the Node Lambda runtime's SDK only in the demo Lambda. Never replay a write on transport failure.
+async function invoke(input: Request, production = false): Promise<Reply> {
+  if (production ? !inPilot() : !demoStorageEnabled()) throw Error("Invalid remote storage context");
+  // Load the Node Lambda runtime's SDK only for requests using remote storage. Never replay a write on transport failure.
   const sdk = createRequire(import.meta.url)("@aws-sdk/client-lambda") as Lambda;
   client ??= new sdk.LambdaClient({ region: "us-east-2", maxAttempts: 1 });
   const result = await client.send(
     new sdk.InvokeCommand({
-      FunctionName: "api-demo-church-store",
-      Payload: Buffer.from(JSON.stringify(input))
+      FunctionName: production ? "api-Prod-church-pilot:1" : "api-demo-church-store",
+      Payload: Buffer.from(JSON.stringify(production ? pilotEnvelope(input) : input))
     }),
     { abortSignal: AbortSignal.timeout(12000) }
   );
@@ -201,6 +203,23 @@ export class ChurchStore {
 
 let store: ChurchStore | undefined;
 let local: ChurchStore | undefined;
+let pilot: ChurchStore | undefined;
+
+class ProductionPilot extends ChurchStore {
+  async placement(church: string) {
+    if (reservedPilot(church) && church !== pilotChurch) throw Error("Noncanonical pilot ID");
+    const sqlite = church === pilotChurch;
+    return { church, sqlite, owned: sqlite };
+  }
+
+  async sqliteChurches() {
+    return [pilotChurch];
+  }
+
+  async provision(): Promise<never> {
+    throw Error("Production pilot cannot provision churches");
+  }
+}
 
 // A local Playwright bootstrap injects the worker before creating the API. No
 // environment switch can activate a local transport in a deployed Lambda.
@@ -209,6 +228,7 @@ export function registerLocalWorker(transport: (request: Request) => Promise<Rep
   local = new ChurchStore((module) => pool(module), transport);
 }
 export function demoStore() {
+  if (inPilot()) return (pilot ??= new ProductionPilot((module) => pool(module), (input) => invoke(input, true)));
   if (local && process.env.ENVIRONMENT === "dev" && !process.env.AWS_LAMBDA_FUNCTION_NAME) return local;
   if (!demoStorageEnabled()) return undefined;
   return (store ??= new ChurchStore((module) => pool(module)));
@@ -219,6 +239,7 @@ export function registerDemoPool(getDatabase: (module: string) => Db) {
 }
 export function withDemoChurch<T>(church: string, action: () => Promise<T>) {
   const store = demoStore();
+  if (reservedPilot(church) && !inPilot()) throw Error("Internal church");
   return store && church ? store.run(church, action) : action();
 }
 
