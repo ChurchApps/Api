@@ -22,3 +22,19 @@ test("production bridge accepts only an authenticated, short lived operation on 
   ])
     assert.throws(() => authorize(event, env, 1000));
 });
+
+test("Ironwood has separate management and web keys and rejects other churches", () => {
+  const { authorize } = require("./prod/ironwood/relay.cjs");
+  const env = { AUTH: "web", MANAGE: "management" };
+  const sign = (op, key, church = "Hchi650pfrH") => {
+    const body = JSON.stringify({ input: { church, op }, until: 1100 });
+    return { body, mac: createHmac("sha256", key).update(body).digest("hex") };
+  };
+  for (const op of ["ironImport", "ironFreeze", "ironBackup"]) {
+    assert.throws(() => authorize(sign(op, env.AUTH), env, 1000));
+    assert.equal(authorize(sign(op, env.MANAGE), env, 1000).op, op);
+  }
+  assert.throws(() => authorize(sign("query", env.AUTH, "2ZSd14aDYE4"), env, 1000));
+  assert.throws(() => authorize(sign("create", env.AUTH), env, 1000));
+  assert.equal(authorize(sign("query", env.AUTH), env, 1000).op, "query");
+});

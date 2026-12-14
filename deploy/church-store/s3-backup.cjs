@@ -3,7 +3,9 @@ const { createHash, randomUUID } = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 
-const prefix = process.env.STORE_SINGLE_PILOT === "2ZSd14aDYE4" ? "staging/pilot/churches/" : "churches/";
+const pilot = process.env.STORE_SINGLE_PILOT;
+const ironwood = pilot === "Hchi650pfrH";
+const prefix = ironwood ? "staging/ironwood/churches/" : pilot === "2ZSd14aDYE4" ? "staging/pilot/churches/" : "churches/";
 const receiptPath = (file) => path.join(path.dirname(file), "." + path.basename(file) + ".s3-uploaded");
 const pending = new Map();
 const awsEnvironment = {
@@ -117,6 +119,7 @@ async function upload(file, church) {
     !path.isAbsolute(file) ||
     typeof church !== "string" ||
     !/^[a-zA-Z0-9_-]{11}$/.test(church) ||
+    (ironwood && church !== pilot) ||
     !/^[\w.-]+\.sqlite$/.test(name)
   )
     throw Error("Invalid church snapshot path");
@@ -137,7 +140,9 @@ async function upload(file, church) {
 
 function uploaded(file) {
   const bucket = process.env.STORE_S3_BUCKET;
-  const key = prefix + path.basename(path.dirname(file)) + "/" + path.basename(file);
+  const church = path.basename(path.dirname(file));
+  if (ironwood && church !== pilot) return false;
+  const key = prefix + church + "/" + path.basename(file);
   return Boolean(bucket && receipt(file, bucket, key));
 }
 

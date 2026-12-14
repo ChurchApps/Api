@@ -1,4 +1,4 @@
-// Runs locally or on the private demo instance, with an optional write-only S3 role.
+// Runs locally or on a private worker, with an optional write-only S3 role.
 const { DatabaseSync, constants: C } = require("node:sqlite");
 const fs = require("node:fs");
 const http = require("node:http");
@@ -27,6 +27,9 @@ const {
 const root = process.env.STORE_DIR || "/var/lib/church-store";
 const backups = process.env.STORE_BACKUPS || path.join(root, "backups");
 const desired = configuredLayout(process.env.STORE_LAYOUT);
+const pilot = process.env.STORE_SINGLE_PILOT;
+const ironwood = pilot === "Hchi650pfrH" ? require("./ironwood.cjs").create(root, backups, desired) : null;
+const ironOperations = new Set(["ironImport", "ironBackup", "ironFreeze"]);
 const writeWaitMs = duration("STORE_WRITE_WAIT_MS", 5000);
 const transactionMs = duration("STORE_TRANSACTION_MS", 20000);
 
@@ -288,7 +291,7 @@ function runQuery(church, stmt, args, tables) {
   return { ok: true, church, rows: stmt.all(...args), types };
 }
 
-async function execute(input) {
+async function execute(input, mtls = false) {
   const { church, op } = input;
   if (op === "health") {
     fs.accessSync(root, fs.constants.W_OK);
@@ -303,8 +306,22 @@ async function execute(input) {
       boot: fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(),
     };
   }
-  if (process.env.STORE_SINGLE_PILOT && church !== process.env.STORE_SINGLE_PILOT) throw Error("Wrong pilot");
+  if (pilot && church !== pilot) throw Error("Wrong pilot");
   if (typeof church !== "string" || !idPattern.test(church)) throw Error("Invalid church");
+  if (ironOperations.has(op)) {
+    if (!ironwood || !mtls) throw Error("Ironwood operations require its dedicated mTLS worker");
+    if (paused.has(church) || requests.has(church) || writers.has(church)) throw Error("Ironwood storage is busy");
+    paused.add(church);
+    try {
+      return { ok: true, church, ...(await ironwood.operate(input)) };
+    } finally {
+      paused.delete(church);
+    }
+  }
+  if (ironwood) {
+    if (op === "create" || op.startsWith("drill")) throw Error("Ironwood requires its dedicated import");
+    ironwood.assertAvailable();
+  }
   // Only fixtures explicitly created by this worker process may be fenced.
   if (op === "drillBackup" || op === "drillFreeze") {
     if (
@@ -389,6 +406,7 @@ async function executeChurch(input) {
     transaction = transactions.get(input.tx);
     if (!transaction || transaction.church !== church) throw Error("Invalid transaction");
     if (op === "commit" || op === "rollback") {
+      if (op === "commit" && transaction.writes) ironwood?.beforeWrite();
       endTransaction(input.tx, op === "commit");
       return { ok: true, church };
     }
@@ -400,16 +418,26 @@ async function executeChurch(input) {
     /(\b(?:from|join|into|update)\s+)(`?)(settings|campuses|playlists)\2(?=\s|$|[(),])/gi,
     (_, prefix, tick, table) => prefix + quote(physical(module, table)),
   );
-  if (transaction) return runQuery(church, transaction.prepare(sql, module).stmt, input.args, transaction.tables);
+  if (transaction) {
+    const { stmt, writes } = transaction.prepare(sql, module);
+    if (ironwood && writes) transaction.writes = true;
+    return runQuery(church, stmt, input.args, transaction.tables);
+  }
   await ensureCurrent(target, church);
   const entry = cachedConnection(target, church);
   let prepared = entry.prepare(sql, module);
-  if (!prepared.writes || !writers.has(church)) return runQuery(church, prepared.stmt, input.args, entry.tables);
+  if (!prepared.writes) return runQuery(church, prepared.stmt, input.args, entry.tables);
+  if (!writers.has(church)) {
+    ironwood?.beforeWrite();
+    return runQuery(church, prepared.stmt, input.args, entry.tables);
+  }
   prepared = null;
   const release = await claimWrite(church);
   try {
     const writer = cachedConnection(target, church);
-    return runQuery(church, writer.prepare(sql, module).stmt, input.args, writer.tables);
+    const { stmt } = writer.prepare(sql, module);
+    ironwood?.beforeWrite();
+    return runQuery(church, stmt, input.args, writer.tables);
   } finally {
     release();
   }
@@ -423,7 +451,8 @@ function startMaintenance() {
   const lock = lockStore(root);
   let timer;
   try {
-    timer = scheduleBackups(root, backups, interval, keep, { paused, inProgress });
+    const backupPause = ironwood ? { has: (church) => paused.has(church) || ironwood.skipBackup(church) } : paused;
+    timer = scheduleBackups(root, backups, interval, keep, { paused: backupPause, inProgress });
     if (process.env.STORE_CONTROL) require("./control.cjs").listen(process.env.STORE_CONTROL, backups, restoreChurch);
     maintenanceLock = lock;
   } catch (err) {
@@ -439,7 +468,8 @@ function startMaintenance() {
 
 async function restoreChurch(church, source) {
   if (!maintenanceLock) throw Error("Church store maintenance is not running");
-  if (process.env.STORE_SINGLE_PILOT && church !== process.env.STORE_SINGLE_PILOT) throw Error("Wrong pilot");
+  if (pilot && church !== pilot) throw Error("Wrong pilot");
+  if (ironwood) throw Error("Ironwood requires its dedicated import");
   if (typeof church !== "string" || !idPattern.test(church)) throw Error("Invalid church");
   if (paused.has(church) || requests.has(church) || writers.has(church) || inProgress.has(church))
     throw Error("Church storage is busy");
@@ -480,7 +510,7 @@ function serverForWorker(tlsDir) {
       }
       const input = JSON.parse(Buffer.concat(chunks).toString());
       if (!tlsDir && process.env.HOST !== "127.0.0.1" && input?.op !== "health") throw Error("TLS required");
-      res.end(JSON.stringify(await execute(input)));
+      res.end(JSON.stringify(await execute(input, Boolean(tlsDir && req.socket.authorized))));
     } catch (e) {
       const duplicate = e.errcode === 1555 || e.errcode === 2067;
       res.end(
