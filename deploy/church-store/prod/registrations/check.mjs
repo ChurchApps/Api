@@ -15,7 +15,7 @@ function call(input, { key = auth, until = Date.now() + 25000 } = {}) {
   writeFileSync(dir + "/request", JSON.stringify({ body, mac }));
   const reply = JSON.parse(
     execFileSync("aws", [
-      "lambda", "invoke", "--function-name", "api-Prod-church-store", "--qualifier", "2",
+      "lambda", "invoke", "--function-name", "api-Prod-church-store", "--qualifier", "3",
       "--payload", "fileb://" + dir + "/request", dir + "/response",
     ]),
   );
@@ -34,7 +34,7 @@ assert(result.ok && result.mtls && result.offsite && result.rollingBackups && re
 
 assert.deepEqual(call(health, { key: "invalid key" }), rejected);
 assert.deepEqual(call(health, { until: Date.now() - 60000 }), rejected);
-for (const church of ["Hchi650pfrH", "2ZSd14aDYE4"]) {
+for (const church of ["Hchi650pfrH", "2ZSd14aDYE4", "12", "Old12345"]) {
   assert.deepEqual(call({ op: "create", church }), rejected);
 }
 assert.deepEqual(call({ op: "ironBackup", church: "REGPROBE001" }), rejected);

@@ -61,3 +61,14 @@ test("existing eight-character churches can be accessed without accepting short 
   for (const id of ["Old1234", "../12345", "Old123456", "Old1234567"])
     assert.throws(() => authorize(sign({ op: "query", church: id }), env, now));
 });
+
+test("two-digit legacy church IDs are strings and never valid for new registrations", () => {
+  for (const op of ["query", "begin", "commit", "rollback"]) {
+    const input = { op, church: "12" };
+    assert.deepEqual(authorize(sign(input), env, now), input);
+    for (const church of [12, " 12", "12 ", "01", "0", "00", "12/", "ab", "..", "123"]) {
+      assert.throws(() => authorize(sign({op, church}), env, now));
+    }
+  }
+  assert.throws(() => authorize(sign({ ...create, church: "12" }), env, now));
+});

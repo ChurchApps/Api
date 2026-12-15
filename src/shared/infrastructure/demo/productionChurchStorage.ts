@@ -7,7 +7,7 @@ export function productionChurchStorageEnabled() {
 }
 
 export function productionChurchEnvelope(input: { church: string; op: string; layout?: unknown[] }) {
-  if (!productionChurchStorageEnabled() || !/^[A-Za-z0-9_-]{8}(?:[A-Za-z0-9_-]{3})?$/.test(input.church)
+  if (!productionChurchStorageEnabled() || typeof input.church !== "string" || !/^(?:[1-9][0-9]|[A-Za-z0-9_-]{8}(?:[A-Za-z0-9_-]{3})?)$/.test(input.church)
     || (input.op === "create" && input.church.length !== 11) || isIronwood(input.church) || reservedPilot(input.church) || input.layout !== undefined
     || !["create", "begin", "commit", "rollback", "query"].includes(input.op)) {
     throw Error("Outside production church storage");

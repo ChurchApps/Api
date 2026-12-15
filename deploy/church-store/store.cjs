@@ -510,7 +510,7 @@ async function executeChurch(input) {
     return { ok: true, church };
   }
   if (op === "create") {
-    if (canonicalCreate && Object.keys(input).length !== 2) throw Error("Registration uses the worker layout");
+    if (canonicalCreate && (church.length !== 11 || Object.keys(input).length !== 2)) throw Error("Registration uses the worker layout");
     provision(target, church, canonicalCreate ? desired : input.layout);
     return { ok: true, church };
   }

@@ -34,10 +34,13 @@ Resources:
                 Resource:
                   - !Sub 'arn:aws:s3:::${Bucket}/production/churches/???????????/*/???????????.sqlite'
                   - !Sub 'arn:aws:s3:::${Bucket}/production/churches/????????/*/????????.sqlite'
+                  - !Sub 'arn:aws:s3:::${Bucket}/production/churches/??/*/??.sqlite'
                   - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/churches/???????????.sqlite'
                   - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/churches/????????.sqlite'
+                  - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/churches/??.sqlite'
                   - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/weekly/???????????.sqlite'
                   - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/weekly/????????.sqlite'
+                  - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/weekly/??.sqlite'
               - Sid: ExcludeDedicatedChurches
                 Effect: Deny
                 Action: s3:PutObject

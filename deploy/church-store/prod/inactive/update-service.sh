@@ -47,6 +47,7 @@ const assert = require("node:assert/strict"), {DatabaseSync}=require("node:sqlit
 const {execute}=require(process.argv[2]+"/store.cjs"), life=require(process.argv[2]+"/lifecycle.cjs");
 const church="TST00000001";
 (async () => {
+  assert(life.idPattern.test("12") && !life.idPattern.test("01") && !life.idPattern.test(".."));
   assert(life.idPattern.test("Short001") && !life.idPattern.test("Short0001"));
   assert((await execute({op:"create",church},true)).ok);
   const db=new DatabaseSync(process.env.STORE_DIR+"/"+church+".sqlite",{readOnly:true});
@@ -62,8 +63,8 @@ if [[ $same == true ]]; then
 fi
 sha256sum -c --quiet <<HASHES
 295d81bafd039889829187827f9dba1b25a245dacae2ede4289e76959c01c972  store.cjs
-e2d105a49848cb1cfd0b72cd743d70873317201f5020ac06ffef63e5d68b4cdd  lifecycle.cjs
-8145147fcbb55410342e6c22f2dd0ac26adc5217058c4ccb3c90553f717e8053  s3-backup.cjs
+632a96d00cad5584186465f6d105383d3583d7fde22ec5b7bf458dab3281fed2  lifecycle.cjs
+7b7d4910f78da99ef6f4cf2b905c4ace907ba8156e6990402084c5b8fd603563  s3-backup.cjs
 HASHES
 mkdir "$tmp/previous"
 cp -p "${files[@]}" "$tmp/previous/"

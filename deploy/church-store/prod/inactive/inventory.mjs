@@ -11,7 +11,7 @@ export const cutoff = "2026-06-17 16:22:17";
 export const modules = ["membership", "attendance", "giving", "content", "messaging", "doing"];
 export const valid = (id) =>
   typeof id === "string" &&
-  /^[a-zA-Z0-9_-]{8}(?:[a-zA-Z0-9_-]{3})?$/.test(id) &&
+  /^(?:[1-9][0-9]|[a-zA-Z0-9_-]{8}(?:[a-zA-Z0-9_-]{3})?)$/.test(id) &&
   !/^(Hchi650pfrH|2ZSd14aDYE4|REGCHECK001|CHU00000001)$/i.test(id);
 export async function candidates(db, since = cutoff) {
   const [rows] = await db.execute(
