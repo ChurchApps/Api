@@ -23,9 +23,10 @@ const limits = {
   refresh: 100,
   month: monthLimit,
   "month-refresh": 100,
+  "resolve-pair": 2,
 };
 assert(Object.hasOwn(limits, action));
-const monthly = action === "month" || action === "month-refresh";
+const monthly = action === "resolve-pair" || action === "month" || action === "month-refresh";
 const refresh = action === "refresh" || action === "month-refresh";
 const data = (name) => JSON.parse(readFileSync(dir + "/" + name));
 const config = data("input"),
@@ -339,6 +340,15 @@ async function main() {
   if (action === "expand") assert(done >= 25);
   if (action === "remaining") assert(done >= 425);
   if (refresh) assert(done >= 9100 && ids.length <= limits.refresh);
+  if (action === "resolve-pair") {
+    assert(initial.eligible === 2 && done === 12557 && ids.length === 2);
+    const renamed = await question(
+      "rename",
+      ids.map((id) => ({ id }))
+    );
+    assert.equal(renamed.renamed, 1);
+    console.log("Verified one retired claim and one preserved route");
+  }
   const pending = [];
   // Allow time to release any unpublished placements and remove private access.
   const deadline = Date.now() + 290 * 60 * 1000;
@@ -346,6 +356,7 @@ async function main() {
   for (const group of batches(selected, refresh ? undefined : initial.sizes, pilot)) {
     if (Date.now() >= deadline) break;
     const items = await stage(group);
+    if (action === "resolve-pair") assert.equal(items.length, 2);
     if (!items.length) continue;
     phase = "public-before";
     const samples = new Map();
