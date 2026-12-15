@@ -1,3 +1,6 @@
+// Freeze the seven-day audit at December 15, 18:29:31 UTC.
+export const weekCutoff = "2026-12-08 18:29:31";
+
 // December 15, 16:28:01 UTC minus 30 days. Keep the same eligibility window
 // on retries. Any activity since this cutoff still disqualifies the church.
 export const monthCutoff = "2026-11-15 16:28:01";
