@@ -108,6 +108,7 @@ export async function runLoad(config) {
     await backup(db, single);
     for (const path of [file, single]) for (let i = 0; i < 4; i++) clients.push(await dispatch(path));
     const results = [];
+    const acknowledged = { mysql: [0, 0], sqlite: [0, 0], writer: [0, 0] };
     let key = 0;
     const sqlite = async (i, q, args) => clients[i % 4].run(q, args);
     const writer = async (i, q, args) => clients[q < 3 ? 4 + (i % 3) : 7].run(q, args);
@@ -144,6 +145,7 @@ export async function runLoad(config) {
               const t = performance.now();
               try {
                 assert.equal(await run(i, q, args), q < 3 ? id : 1);
+                if (q >= 3) acknowledged[engine][q - 3]++;
               } catch (e) {
                 errors++;
                 if (e.reason === 5) busy++;
@@ -177,25 +179,36 @@ export async function runLoad(config) {
     }
     const verify =
       "SELECT (SELECT COUNT(*) FROM accessLogs) logs,(SELECT SUM(attempts) FROM users WHERE id=0) increments";
-    const check = (r) => assert(Number(r.logs) === expected / 2 && Number(r.increments) === expected / 2);
-    if (pool) check((await pool.query(verify))[0][0]);
-    const dedicated = open(single);
-    try {
-      check(dedicated.prepare(verify).get());
-      assert.equal(dedicated.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
-    } finally {
-      dedicated.close();
+    const check = (engine, row) =>
+      assert.deepEqual(
+        [Number(row.logs), Number(row.increments)],
+        acknowledged[engine],
+        engine + " committed count differs from acknowledgements"
+      );
+    if (pool) check("mysql", (await pool.query(verify))[0][0]);
+    for (const engine of ["writer", "sqlite"]) {
+      const live = engine === "writer" ? open(single) : db;
+      try {
+        check(engine, live.prepare(verify).get());
+        const copy = join(dir, engine + "-backup.sqlite");
+        await backup(live, copy);
+        const recovered = new DatabaseSync(copy, { readOnly: true });
+        try {
+          check(engine, recovered.prepare(verify).get());
+          assert.equal(recovered.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
+        } finally {
+          recovered.close();
+        }
+      } finally {
+        if (live !== db) live.close();
+      }
     }
-    check(db.prepare(verify).get());
-    const copy = join(dir, "backup.sqlite");
-    await backup(db, copy);
-    const recovered = new DatabaseSync(copy, { readOnly: true });
-    try {
-      check(recovered.prepare(verify).get());
-      assert.equal(recovered.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
-    } finally {
-      recovered.close();
+    if (results.some((r) => r.errors)) {
+      console.error(JSON.stringify({ acknowledged, expected, results }));
+      throw new Error("Synthetic workload contained failed requests");
     }
+    for (const engine of pool ? ["mysql", "sqlite", "writer"] : ["sqlite", "writer"])
+      assert.deepEqual(acknowledged[engine], [expected / 2, expected / 2]);
     return { results, verifiedWrites: expected, churches: count };
   } finally {
     await Promise.all(clients.map((c) => c.stop()));

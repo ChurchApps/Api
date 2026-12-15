@@ -173,7 +173,22 @@ export async function copy(sqlite, demo, phase, layout) {
         if (!sharedTable(name, table)) {
           const cols = columns.filter((c) => c.t === table);
           const ix = indexes.filter((i) => i.t === table);
-          if (!cols.some((c) => c.c === "churchId")) continue;
+          ident(table);
+          if (!cols.some((c) => c.c === "churchId")) {
+            const [[{ n }]] = await db.query("SELECT COUNT(*) AS n FROM " + "\x60" + table + "\x60");
+            console.log("Review unclassified table", name, table, Number(n));
+            continue;
+          }
+          const sharedRoles = name === "membership" && ["roles", "roleMembers", "rolePermissions"].includes(table);
+          const [[{ n }]] = await db.query(
+            "SELECT COUNT(*) AS n FROM " +
+              "\x60" +
+              table +
+              "\x60" +
+              " WHERE churchId IS NULL OR churchId=''" +
+              (sharedRoles ? "" : " OR churchId='0'")
+          );
+          if (Number(n)) console.log("Review unscoped rows", name, table, Number(n));
           layout.push({
             module: name,
             name: table,
@@ -192,7 +207,7 @@ export async function copy(sqlite, demo, phase, layout) {
               })),
           });
           // Keep server-wide permissions in the directory. Never copy a tenant's grants.
-          if (name !== "membership" || !["roles", "roleMembers", "rolePermissions"].includes(table)) continue;
+          if (!sharedRoles) continue;
         }
         ident(table);
         phase(name + "." + table);

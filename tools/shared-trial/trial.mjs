@@ -37,6 +37,10 @@ try {
   assert.equal(db.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
   assert.equal(db.prepare("PRAGMA user_version").get().user_version, 1);
   console.log("Verified restored copy");
+  phase = "interruption";
+  await (await import("./recovery.mjs")).recovery(dir);
+  for (const key of Object.keys(process.env))
+    if (key.endsWith("_CONNECTION_STRING") || key.startsWith("AWS_")) delete process.env[key];
   phase = "exercise";
   await (await import("./exercise.mjs")).exercise(db, dir, (p) => (phase = p), layout);
 } catch (e) {
