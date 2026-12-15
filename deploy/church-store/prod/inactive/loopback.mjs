@@ -9,7 +9,7 @@ import { ensurePublicRegistry } from "../../registry.mjs";
 const dbs = {},
   layout = JSON.parse(readFileSync(process.argv[2]));
 const random = () => randomBytes(8).toString("base64url");
-const id = random().slice(0, 8),
+const id = process.argv[3] === "numeric" ? "12" : random().slice(0, 8),
   neighbor = random(),
   token = randomBytes(16).toString("hex");
 const files = new Map();

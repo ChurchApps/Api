@@ -19,7 +19,7 @@ function sync(p) {
 }
 async function install(item) {
   const { id, url, size, packed } = item;
-  assert(/^[a-zA-Z0-9_-]{8}(?:[a-zA-Z0-9_-]{3})?$/.test(id) && !/^(Hchi650pfrH|2ZSd14aDYE4|REGCHECK001)$/i.test(id));
+  assert(/^(?:[1-9][0-9]|[a-zA-Z0-9_-]{8}(?:[a-zA-Z0-9_-]{3})?)$/.test(id) && !/^(Hchi650pfrH|2ZSd14aDYE4|REGCHECK001)$/i.test(id));
   const dest = root + "/" + id + ".sqlite";
   const files = ["-wal", "-shm", "-journal"];
   const dir = root + "/backups/" + id;

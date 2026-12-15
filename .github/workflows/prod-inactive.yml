@@ -111,9 +111,10 @@ jobs:
             done
             node --import tsx deploy/church-store/prod/mirror.mjs "$1"
             node --import tsx deploy/church-store/prod/inactive/loopback.mjs "$1/mirror.json"
+            node --import tsx deploy/church-store/prod/inactive/loopback.mjs "$1/mirror.json" numeric
           ' mirror "$RUNNER_TEMP" "$ACTION"
 
-      - name: Extend the registration worker for eight-character IDs
+      - name: Extend the registration worker for older numeric IDs
         if: inputs.action == 'upgrade'
         run: |
           set -euo pipefail

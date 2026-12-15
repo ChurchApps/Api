@@ -13,8 +13,8 @@ const {
   uploadRolling,
 } = require("./s3-backup.cjs");
 
-const idPattern = /^[a-zA-Z0-9_-]{8}(?:[a-zA-Z0-9_-]{3})?$/;
-const filenamePattern = /^([a-zA-Z0-9_-]{8}(?:[a-zA-Z0-9_-]{3})?)\.sqlite$/;
+const idPattern = /^(?:[1-9][0-9]|[a-zA-Z0-9_-]{8}(?:[a-zA-Z0-9_-]{3})?)$/;
+const filenamePattern = /^([1-9][0-9]|[a-zA-Z0-9_-]{8}(?:[a-zA-Z0-9_-]{3})?)\.sqlite$/;
 const offHostRefreshMs = 7 * 24 * 60 * 60 * 1000;
 const backupPattern = /^\d{8}T\d{6}\.\d{3}Z-(periodic|pre-upgrade|pre-restore)-[a-f0-9-]+\.sqlite$/;
 const duplicate = /^(campuses|settings|playlists)$/i;

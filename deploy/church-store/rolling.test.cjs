@@ -34,7 +34,7 @@ async function until(predicate) {
   assert.fail("Timed out waiting for rolling backup");
 }
 
-function fixture(t, pilot) {
+function fixture(t, pilot, second = b) {
   const root = fs.mkdtempSync("/tmp/church-rolling-");
   const backups = path.join(root, "backups");
   const env = {
@@ -58,7 +58,7 @@ function fixture(t, pilot) {
     return db;
   };
   const db = open(a);
-  open(b).close();
+  open(second).close();
   let date = Date.now();
   t.mock.method(Date, "now", () => date);
 
@@ -289,4 +289,13 @@ test("a verified import skips its first copy but a WAL-only write reactivates ba
   await store.stop();
   assert.deepEqual(store.receipt(a).weekly, stamp);
   assert.deepEqual(store.calls.filter((c) => c.key === periodic(a)).map((c) => c.rows), [["after-import"]]);
+});
+
+test("legacy numeric files receive both rolling backups at their original ID", async (t) => {
+  const store = fixture(t, undefined, "12");
+  store.start();
+  await until(() => store.receipt("12")?.weekly);
+  await store.stop();
+  assert.equal(store.receipt("12").current.sha256,store.receipt("12").weekly.sha256);
+  assert.deepEqual(store.calls.filter(c=>c.key.endsWith("/12.sqlite")).map(c=>c.key),[periodic("12"),weekly("12")]);
 });

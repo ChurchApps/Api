@@ -117,10 +117,13 @@ Resources:
             Resource:
               - !Sub '${Bucket.Arn}/production/churches/???????????/*/???????????.sqlite'
               - !Sub '${Bucket.Arn}/production/churches/????????/*/????????.sqlite'
+              - !Sub '${Bucket.Arn}/production/churches/??/*/??.sqlite'
               - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/churches/???????????.sqlite'
               - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/churches/????????.sqlite'
+              - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/churches/??.sqlite'
               - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/weekly/???????????.sqlite'
               - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/weekly/????????.sqlite'
+              - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/weekly/??.sqlite'
   WorkerGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:

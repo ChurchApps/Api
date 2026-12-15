@@ -82,13 +82,17 @@ const transports = {
 };
 async function invoke(input: Request, target: keyof typeof transports = "demo"): Promise<Reply> {
   const { name, envelope } = transports[target];
+  // Keep existing callers on their pinned versions. Only a placed legacy
+  // numeric church needs the new relay.
+  const relay = target === "production" && input.church.length === 2 ? "api-Prod-church-store:3"
+    : target === "production" && input.church.length === 8 ? "api-Prod-church-store:2" : name;
   const payload = Buffer.from(JSON.stringify(envelope(input)));
   // Load the Node Lambda runtime's SDK only for requests using remote storage. Never replay a write on transport failure.
   const sdk = createRequire(import.meta.url)("@aws-sdk/client-lambda") as Lambda;
   client ??= new sdk.LambdaClient({ region: "us-east-2", maxAttempts: 1 });
   const result = await client.send(
     new sdk.InvokeCommand({
-      FunctionName: target === "production" && input.church.length === 8 ? "api-Prod-church-store:2" : name,
+      FunctionName: relay,
       Payload: payload
     }),
     { abortSignal: AbortSignal.timeout(12000) }
@@ -239,7 +243,7 @@ class ProductionChurchStore extends ChurchStore {
       exists(select 1 from demoOwnedRoutes i where i.kind='inactive' and i.routeKey=s.churchId) as inactive
       from demoChurchStorage s where s.churchId COLLATE ascii_general_ci=${church.trim()}`.execute(this.directory());
     if (!rows.length) return mysql;
-    if (rows.length !== 1 || rows[0].churchId !== church || !/^[A-Za-z0-9_-]{8}(?:[A-Za-z0-9_-]{3})?$/.test(church)) {
+    if (rows.length !== 1 || rows[0].churchId !== church || !/^(?:[1-9][0-9]|[A-Za-z0-9_-]{8}(?:[A-Za-z0-9_-]{3})?)$/.test(church)) {
       throw Error("Noncanonical production church storage assignment");
     }
     if (rows[0].engine !== "sqlite2") {
