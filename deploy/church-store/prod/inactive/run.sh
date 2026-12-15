@@ -40,7 +40,7 @@ aws lambda get-function-configuration --function-name api-Prod-web --query 'Envi
     . as $vars | {nonce:$nonce,layout:$layout[0],urls:(["membership","content","giving","doing","messaging","attendance"] |
       map({key:.,value:$vars[(ascii_upcase + "_CONNECTION_STRING")]})|from_entries)}
     | select(.layout|length>=134) | select(.urls|all(type=="string" and length>0)) ' >"$dir/input"
-[[ $ACTION =~ ^(rehearse|first|pilot|expand|remaining|refresh)$ && ! -e .env ]]
+[[ $ACTION =~ ^(rehearse|first|pilot|expand|remaining|refresh|month|month-refresh)$ && ! -e .env ]]
 base=deploy/church-store/prod/inactive
 store=api-prod-church-storage
 write=no
@@ -67,11 +67,13 @@ JS
   write=yes
 fi
 openssl rand -hex 32 | tr -d '\n' >"$dir/secret"
-jq -nc --rawfile key "$dir/secret" --arg write "$write" --arg expires "$((($(date +%s)+21200)*1000))" '{Variables:{KEY:$key,WRITE:$write,EXPIRES:$expires}}' >"$dir/env"
+cohort=original
+if [[ $ACTION == month || $ACTION == month-refresh ]];then cohort=month;fi
+jq -nc --arg cohort "$cohort" --rawfile key "$dir/secret" --arg write "$write" --arg expires "$((($(date +%s)+21200)*1000))" '{Variables:{COHORT:$cohort,KEY:$key,WRITE:$write,EXPIRES:$expires}}' >"$dir/env"
 zip="$RUNNER_TEMP/inactive.zip"
 hash=$(openssl dgst -sha256 -binary "$zip" |openssl base64 -A)
 aws lambda create-function --function-name "$fn" --role "$role" --runtime nodejs24.x \
-  --handler index.handler --timeout 440 --memory-size 3072 --zip-file "fileb://$zip" \
+  --handler index.handler --timeout 440 --memory-size 6144 --zip-file "fileb://$zip" \
   --vpc-config "$(jq -c .network "$dir/web")" --tags "Purpose=ChurchStoreTransfer,Run=$id" \
   --environment "file://$dir/env" --publish --query '{hash:CodeSha256,version:Version}' >"$dir/created"
 jq -e --arg hash "$hash" '.hash==$hash and .version=="1"' "$dir/created" >/dev/null

@@ -3,9 +3,9 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: Read-only rehearsal or bounded migration of the December 14 cohort
+        description: Read-only rehearsal or bounded December 14 transfer or December 15 month cohort
         type: choice
-        options: [rehearse, upgrade, first, pilot, expand, remaining, refresh]
+        options: [rehearse, upgrade, first, pilot, expand, remaining, refresh, month, month-refresh]
         default: rehearse
 permissions:
   contents: read

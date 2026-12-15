@@ -1,3 +1,4 @@
+import { monthCutoff, monthBaseline, monthLimit, batches } from "./cohort.mjs";
 import assert from "node:assert/strict";
 import { readFileSync, existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -13,8 +14,19 @@ assert(
     process.env.GITHUB_REF === "refs/heads/main" &&
     process.env.AWS_REGION === region
 );
-const limits = { rehearse: 8, first: 1, pilot: 24, expand: 400, remaining: 9212, refresh: 100 };
+const limits = {
+  rehearse: 8,
+  first: 1,
+  pilot: 24,
+  expand: 400,
+  remaining: 9212,
+  refresh: 100,
+  month: monthLimit,
+  "month-refresh": 100,
+};
 assert(Object.hasOwn(limits, action));
+const monthly = action === "month" || action === "month-refresh";
+const refresh = action === "refresh" || action === "month-refresh";
 const data = (name) => JSON.parse(readFileSync(dir + "/" + name));
 const config = data("input"),
   key = readFileSync(dir + "/secret");
@@ -46,7 +58,7 @@ async function prepare(record) {
   const expected = Buffer.from(packed, "hex").toString("base64");
   const conditions = {};
   if (record.previous) {
-    assert(action === "refresh");
+    assert(refresh);
     // Only replace identical, unpublished migration seeds. The immutable private
     // staging copy of the prior bytes was verified before restaging.
     for (const slot of ["churches", "weekly"]) {
@@ -206,7 +218,7 @@ async function stage(ids) {
     results.map((x) => x.id),
     ids
   );
-  if (action === "refresh") {
+  if (refresh) {
     assert(results.every((item) => item.hold));
     const stale = results.filter((item) => item.previous);
     assert(stale.length > 0 && stale.length <= 10);
@@ -237,12 +249,12 @@ async function stage(ids) {
   const records = results.filter((record) => !record.hold);
   for (const { id, hold } of results)
     if (hold) {
-      assert(["remaining", "refresh"].includes(action) && /^[a-zA-Z.]+$/.test(hold) && !held.has(id));
+      assert((monthly || ["remaining", "refresh"].includes(action)) && /^[a-zA-Z.]+$/.test(hold) && !held.has(id));
       held.set(id, hold);
     }
   if (records.length !== results.length) console.log("Held on MySQL for review", JSON.stringify(summary()));
   if (!records.length) return [];
-  if (action === "refresh") {
+  if (refresh) {
     phase = "inspect";
     install(records, true);
   }
@@ -298,7 +310,13 @@ async function finish(batch) {
 async function main() {
   const initial = await question("plan");
   const { ids, done } = initial;
-  assert(ids.length + done <= 9212 && ids.every((id) => /^[a-zA-Z0-9_-]{8}(?:[a-zA-Z0-9_-]{3})?$/.test(id)));
+  assert(ids.every((id) => /^[a-zA-Z0-9_-]{8}(?:[a-zA-Z0-9_-]{3})?$/.test(id)));
+  if (monthly) {
+    assert(
+      initial.cutoff === monthCutoff && done >= monthBaseline && done + initial.eligible <= monthBaseline + monthLimit
+    );
+    assert(ids.every((id) => Number.isSafeInteger(initial.sizes[id]) && initial.sizes[id] >= 0));
+  } else assert(ids.length + done <= 9212);
   const selected = ids.slice(0, limits[action]);
   if (action === "rehearse") {
     const { records } = await question(
@@ -320,13 +338,14 @@ async function main() {
   if (action === "pilot") assert(done >= 1);
   if (action === "expand") assert(done >= 25);
   if (action === "remaining") assert(done >= 425);
-  if (action === "refresh") assert(done >= 9100 && ids.length <= limits.refresh);
+  if (refresh) assert(done >= 9100 && ids.length <= limits.refresh);
   const pending = [];
   // Allow time to release any unpublished placements and remove private access.
   const deadline = Date.now() + 290 * 60 * 1000;
-  for (let i = 0; i < selected.length; i += 100) {
+  const pilot = monthly && done === monthBaseline && !refresh;
+  for (const group of batches(selected, refresh ? undefined : initial.sizes, pilot)) {
     if (Date.now() >= deadline) break;
-    const items = await stage(selected.slice(i, i + 100));
+    const items = await stage(group);
     if (!items.length) continue;
     phase = "public-before";
     const samples = new Map();
@@ -341,6 +360,7 @@ async function main() {
       items.map(({ id }) => ({ id }))
     );
     pending.push({ items, samples, ready: Date.now() + 95000 });
+    if (pilot && count === 0) await finish(pending.shift());
   }
   for (const batch of pending) await finish(batch);
   const final = await question("plan");
