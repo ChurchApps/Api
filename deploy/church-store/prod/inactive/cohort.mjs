@@ -1,11 +1,12 @@
 // Freeze the seven-day audit at December 15, 18:29:31 UTC.
 export const weekCutoff = "2026-12-08 18:29:31";
 
-// December 15, 16:28:01 UTC minus 30 days. Keep the same eligibility window
-// on retries. Any activity since this cutoff still disqualifies the church.
-export const monthCutoff = "2026-11-15 16:28:01";
-export const monthBaseline = 9209;
-export const monthLimit = 3350;
+// The baseline counts completed migrations only. Each limit comes from
+// the corresponding read-only audit and also applies on a retry.
+export const cohorts = {
+  month: { cutoff: "2026-11-15 16:28:01", baseline: 9209, limit: 3350 },
+  week: { cutoff: weekCutoff, baseline: 12559, limit: 863 },
+};
 
 // Keep a large church out of a batch of small churches. The estimates only
 // control scheduling. The transfer validates every table again before commit.

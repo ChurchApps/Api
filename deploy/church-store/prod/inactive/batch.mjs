@@ -1,4 +1,4 @@
-import { monthCutoff, monthLimit } from "./cohort.mjs";
+import { cohorts } from "./cohort.mjs";
 import assert from "node:assert/strict";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -123,7 +123,7 @@ export async function execute({
   drain = 90,
   cutoff = originalCutoff,
 }) {
-  assert(cutoff === originalCutoff || cutoff === monthCutoff);
+  assert(cutoff === originalCutoff || Object.values(cohorts).some((c) => c.cutoff === cutoff));
   const db = dbs.membership;
   const ids = items.map((item) => item.id);
   assert(ids.length > 0 && ids.length <= 200 && new Set(ids).size === ids.length && ids.every(valid));
@@ -294,13 +294,16 @@ export async function handler(event) {
         );
       }
     }
-    const cutoff = process.env.COHORT === "month" ? monthCutoff : originalCutoff;
+    const name = process.env.COHORT;
+    assert(name === "original" || Object.hasOwn(cohorts, name));
+    const cohort = cohorts[name];
+    const cutoff = cohort?.cutoff ?? originalCutoff;
     if (step === "plan") {
       phase = "eligibility";
       const db = dbs.membership;
       await db.query("START TRANSACTION READ ONLY");
       const eligible = await candidates(db, cutoff);
-      assert(eligible.length <= (cutoff === monthCutoff ? monthLimit : 9212));
+      assert(eligible.length <= (cohort?.limit ?? 9212));
       const [stuck] = await db.query("SELECT COUNT(*) n FROM demoChurchStorage WHERE engine='moving'");
       assert(Number(stuck[0].n) === 0, "pending transfer");
       const [done] = await db.query(
@@ -316,7 +319,7 @@ export async function handler(event) {
         ids.unshift(example);
       }
       let sizes;
-      if (cutoff === monthCutoff) {
+      if (cohort) {
         const totals = new Map(ids.map((id) => [id, 0]));
         for (const t of layout) {
           const [rows] = await dbs[t.module].query(
