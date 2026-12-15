@@ -62,9 +62,10 @@ node --input-type=module - "$dir" <<'JS'
 import { readFileSync, writeFileSync } from "node:fs";
 const dir=process.argv[2];
 const read=name=>JSON.parse(readFileSync(dir+"/"+name));
-const {published,report}=read("result");
+const {published,assigned,report}=read("result");
 for (const slot of ["churches","weekly"]) {
   const keys=new Set(read(slot).filter(obj=>obj.size>0).map(obj=>obj.key));
+  report[slot+"AssignedBackups"]=assigned.filter(id=>keys.has("production/"+slot+"/"+id+".sqlite")).length;
   report[slot+"Backups"]=published.filter(id=>keys.has("production/"+slot+"/"+id+".sqlite")).length;
 }
 writeFileSync(dir+"/report",JSON.stringify(report));
