@@ -1,4 +1,4 @@
-import { monthCutoff, monthBaseline, monthLimit, batches } from "./cohort.mjs";
+import { cohorts, batches } from "./cohort.mjs";
 import assert from "node:assert/strict";
 import { readFileSync, existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -21,12 +21,14 @@ const limits = {
   expand: 400,
   remaining: 9212,
   refresh: 100,
-  month: monthLimit,
+  month: cohorts.month.limit,
   "month-refresh": 100,
+  week: cohorts.week.limit,
+  "week-refresh": 100,
 };
 assert(Object.hasOwn(limits, action));
-const monthly = action === "month" || action === "month-refresh";
-const refresh = action === "refresh" || action === "month-refresh";
+const cohort = cohorts[action.replace(/-refresh$/, "")];
+const refresh = action === "refresh" || action.endsWith("-refresh");
 const data = (name) => JSON.parse(readFileSync(dir + "/" + name));
 const config = data("input"),
   key = readFileSync(dir + "/secret");
@@ -249,7 +251,7 @@ async function stage(ids) {
   const records = results.filter((record) => !record.hold);
   for (const { id, hold } of results)
     if (hold) {
-      assert((monthly || ["remaining", "refresh"].includes(action)) && /^[a-zA-Z.]+$/.test(hold) && !held.has(id));
+      assert((cohort || ["remaining", "refresh"].includes(action)) && /^[a-zA-Z.]+$/.test(hold) && !held.has(id));
       held.set(id, hold);
     }
   if (records.length !== results.length) console.log("Held on MySQL for review", JSON.stringify(summary()));
@@ -311,9 +313,11 @@ async function main() {
   const initial = await question("plan");
   const { ids, done } = initial;
   assert(ids.every((id) => /^(?:[1-9][0-9]|[a-zA-Z0-9_-]{8}(?:[a-zA-Z0-9_-]{3})?)$/.test(id)));
-  if (monthly) {
+  if (cohort) {
     assert(
-      initial.cutoff === monthCutoff && done >= monthBaseline && done + initial.eligible <= monthBaseline + monthLimit
+      initial.cutoff === cohort.cutoff &&
+        done >= cohort.baseline &&
+        done + initial.eligible <= cohort.baseline + cohort.limit
     );
     assert(ids.every((id) => Number.isSafeInteger(initial.sizes[id]) && initial.sizes[id] >= 0));
   } else assert(ids.length + done <= 9212);
@@ -342,7 +346,7 @@ async function main() {
   const pending = [];
   // Allow time to release any unpublished placements and remove private access.
   const deadline = Date.now() + 290 * 60 * 1000;
-  const pilot = monthly && done === monthBaseline && !refresh;
+  const pilot = cohort && done === cohort.baseline && !refresh;
   for (const group of batches(selected, refresh ? undefined : initial.sizes, pilot)) {
     if (Date.now() >= deadline) break;
     const items = await stage(group);

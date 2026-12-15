@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import mysql from "mysql2/promise";
 import { execute } from "./batch.mjs";
-import { monthCutoff, batches } from "./cohort.mjs";
+import { cohorts, batches } from "./cohort.mjs";
 import { modules, candidates } from "./inventory.mjs";
 import { ensurePublicRegistry } from "../../registry.mjs";
 const dbs = {},
@@ -12,6 +12,7 @@ const random = () => randomBytes(8).toString("base64url");
 const id = process.argv[3] === "numeric" ? "12" : random().slice(0, 8),
   neighbor = random(),
   token = randomBytes(16).toString("hex");
+const cutoff = process.argv[3] === "numeric" ? cohorts.month.cutoff : cohorts.week.cutoff;
 const files = new Map();
 const run = (step, items = [{ id }]) =>
   execute({
@@ -21,7 +22,7 @@ const run = (step, items = [{ id }]) =>
     step,
     layout,
     drain: 0,
-    cutoff: monthCutoff,
+    cutoff,
     upload: async (item, bytes) => files.set(item.id, bytes),
     download: async (item) => files.get(item.id),
   });
@@ -62,25 +63,24 @@ try {
   }
   // A registration or access at the boundary is recent. One second earlier
   // qualifies for the new cohort but must stay out of the original one.
-  const eligible = async () => (await candidates(m, monthCutoff)).includes(neighbor);
-  await m.query("UPDATE churches SET registrationDate=? WHERE id=?", [monthCutoff, neighbor]);
+  const eligible = async () => (await candidates(m, cutoff)).includes(neighbor);
+  await m.query("UPDATE churches SET registrationDate=? WHERE id=?", [cutoff, neighbor]);
   assert.equal(await eligible(), false);
   await assert.rejects(run("pause", [{ id: neighbor }]), /church changed/);
-  await m.query("UPDATE churches SET registrationDate=DATE_SUB(?, INTERVAL 1 SECOND) WHERE id=?", [
-    monthCutoff,
-    neighbor,
-  ]);
+  await m.query("UPDATE churches SET registrationDate=DATE_SUB(?, INTERVAL 1 SECOND) WHERE id=?", [cutoff, neighbor]);
   assert.equal((await candidates(m)).includes(neighbor), false);
+  if (cutoff === cohorts.week.cutoff)
+    assert.equal((await candidates(m, cohorts.month.cutoff)).includes(neighbor), false);
   assert.equal(await eligible(), true);
-  await m.query("INSERT INTO userChurches(id,churchId,lastAccessed) VALUES (?,?,?)", [random(), neighbor, monthCutoff]);
+  await m.query("INSERT INTO userChurches(id,churchId,lastAccessed) VALUES (?,?,?)", [random(), neighbor, cutoff]);
   assert.equal(await eligible(), false);
   await assert.rejects(run("pause", [{ id: neighbor }]), /recent/);
   await m.query("UPDATE userChurches SET lastAccessed=DATE_SUB(?, INTERVAL 1 SECOND) WHERE churchId=?", [
-    monthCutoff,
+    cutoff,
     neighbor,
   ]);
   assert.equal(await eligible(), true);
-  await m.query("INSERT INTO accessLogs(id,churchId,loginTime) VALUES (?,?,?)", [random(), neighbor, monthCutoff]);
+  await m.query("INSERT INTO accessLogs(id,churchId,loginTime) VALUES (?,?,?)", [random(), neighbor, cutoff]);
   assert.equal(await eligible(), false);
   await assert.rejects(run("pause", [{ id: neighbor }]), /recent/);
   const host = random() + ".example.invalid";
@@ -107,6 +107,11 @@ try {
   await m.query("INSERT INTO accessLogs(id,churchId,loginTime) VALUES (?,?,NOW())", [random(), neighbor]);
   await assert.rejects(run("pause", [{ id: neighbor }]), /recent/);
   await run("pause");
+  const lateLogin = random();
+  await m.query("INSERT INTO accessLogs(id,churchId,loginTime) VALUES (?,?,NOW())", [lateLogin, id]);
+  await assert.rejects(run("publish", records), /recent/);
+  assert.equal((await m.query("SELECT id FROM people WHERE churchId=?", [id]))[0].length, 1);
+  await m.query("DELETE FROM accessLogs WHERE id=? AND churchId=?", [lateLogin, id]);
   await m.query("UPDATE people SET displayName='Changed' WHERE churchId=?", [id]);
   await assert.rejects(run("publish", records), /source changed/);
   await run("cancel");
