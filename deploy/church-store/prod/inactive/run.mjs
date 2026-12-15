@@ -1,4 +1,4 @@
-import { cohorts, batches } from "./cohort.mjs";
+import { cohorts, batches, maxSnapshotBytes } from "./cohort.mjs";
 import assert from "node:assert/strict";
 import { readFileSync, existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -112,7 +112,7 @@ function install(items, inspect = false) {
   assert(/^i-[a-f0-9]+$/.test(instance) && /^eice-[a-f0-9]+$/.test(endpoint));
   const source =
     "const request=" +
-    JSON.stringify({ items, token, rolling, inspect }) +
+    JSON.stringify({ items, token, rolling, inspect, maxSnapshotBytes }) +
     ";\n" +
     readFileSync(new URL("./install.cjs", import.meta.url), "utf8");
   const ok = execFileSync("aws", [
@@ -253,6 +253,7 @@ async function stage(ids) {
     }
   }
   const records = results.filter((record) => !record.hold);
+  assert(records.every((r) => r.size > 0 && r.size <= maxSnapshotBytes));
   for (const { id, hold } of results)
     if (hold) {
       assert((cohort || ["remaining", "refresh"].includes(action)) && /^[a-zA-Z.]+$/.test(hold) && !held.has(id));
@@ -391,7 +392,7 @@ async function main() {
       totalBytes
     );
     if (held.size) console.log("Total held on MySQL for review", held.size, JSON.stringify(summary()));
-    assert(largest <= 200 * 1024 ** 2);
+    assert(largest <= maxSnapshotBytes);
     return;
   }
   if (action === "rehearse") {

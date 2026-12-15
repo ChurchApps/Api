@@ -79,7 +79,7 @@ jq -nc --arg cohort "$cohort" --rawfile key "$dir/secret" --arg write "$write" -
 zip="$RUNNER_TEMP/inactive.zip"
 hash=$(openssl dgst -sha256 -binary "$zip" |openssl base64 -A)
 aws lambda create-function --function-name "$fn" --role "$role" --runtime nodejs24.x \
-  --handler index.handler --timeout 440 --memory-size 6144 --zip-file "fileb://$zip" \
+  --handler index.handler --timeout 440 --memory-size 8192 --ephemeral-storage Size=1024 --zip-file "fileb://$zip" \
   --vpc-config "$(jq -c .network "$dir/web")" --tags "Purpose=ChurchStoreTransfer,Run=$id" \
   --environment "file://$dir/env" --publish --query '{hash:CodeSha256,version:Version}' >"$dir/created"
 jq -e --arg hash "$hash" '.hash==$hash and .version=="1"' "$dir/created" >/dev/null

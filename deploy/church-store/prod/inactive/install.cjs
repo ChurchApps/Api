@@ -43,7 +43,8 @@ async function install(item) {
     assert(r.ok && r.headers.get("x-amz-server-side-encryption") === "AES256" && r.headers.get("x-amz-version-id"));
     const bytes = Buffer.from(await r.arrayBuffer());
     assert.equal(sha(bytes), packed);
-    const plain = gunzipSync(bytes, { maxOutputLength: 200 * 1024 * 1024 });
+    assert(Number.isSafeInteger(size) && size > 0 && size <= request.maxSnapshotBytes);
+    const plain = gunzipSync(bytes, { maxOutputLength: size });
     assert(plain.length === size && sha(plain) === item.sha);
     fs.writeFileSync(temp, plain, { flag: "wx", mode: 0o600 });
     sync(temp);

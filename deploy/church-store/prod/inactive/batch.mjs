@@ -1,4 +1,4 @@
-import { cohorts } from "./cohort.mjs";
+import { cohorts, maxSnapshotBytes } from "./cohort.mjs";
 import assert from "node:assert/strict";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -213,7 +213,7 @@ export async function execute({
         if (step === "publish") assert.equal(item.fingerprint, fingerprint, "source changed");
         const bytes = (seed = await download(item));
         assert.equal(sha(bytes), step === "publish" ? item.packed : item.reuse);
-        const sqlite = gunzipSync(bytes, { maxOutputLength: 200 * 1024 * 1024 });
+        const sqlite = gunzipSync(bytes, { maxOutputLength: maxSnapshotBytes });
         if (step === "publish") assert.equal(sha(sqlite), item.sha);
         writeFileSync(file, sqlite, { flag: "wx", mode: 0o600 });
         try {

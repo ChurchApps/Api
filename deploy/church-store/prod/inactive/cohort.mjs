@@ -1,3 +1,6 @@
+// The full rehearsal found a 273 MiB church. Bound decompression below Lambda scratch capacity.
+export const maxSnapshotBytes = 320 * 1024 ** 2;
+
 // Freeze the seven-day audit at December 15, 18:29:31 UTC.
 export const weekCutoff = "2026-12-08 18:29:31";
 
