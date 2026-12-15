@@ -1,11 +1,11 @@
-name: Migrate inactive churches
+name: Migrate churches to SQLite
 on:
   workflow_dispatch:
     inputs:
       action:
-        description: Read-only rehearsal or bounded transfer for a previously audited inactivity window
+        description: Read-only rehearsal or bounded transfer for an audited church population
         type: choice
-        options: [rehearse, upgrade, first, pilot, expand, remaining, refresh, month, month-refresh, week, week-refresh]
+        options: [rehearse, upgrade, first, pilot, expand, remaining, refresh, month, month-refresh, week, week-refresh, all-check, all, all-refresh]
         default: rehearse
 permissions:
   contents: read

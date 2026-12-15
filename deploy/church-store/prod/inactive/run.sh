@@ -40,11 +40,11 @@ aws lambda get-function-configuration --function-name api-Prod-web --query 'Envi
     . as $vars | {nonce:$nonce,layout:$layout[0],urls:(["membership","content","giving","doing","messaging","attendance"] |
       map({key:.,value:$vars[(ascii_upcase + "_CONNECTION_STRING")]})|from_entries)}
     | select(.layout|length>=134) | select(.urls|all(type=="string" and length>0)) ' >"$dir/input"
-[[ $ACTION =~ ^(rehearse|first|pilot|expand|remaining|refresh|month|month-refresh|week|week-refresh)$ && ! -e .env ]]
+[[ $ACTION =~ ^(rehearse|first|pilot|expand|remaining|refresh|month|month-refresh|week|week-refresh|all-check|all|all-refresh)$ && ! -e .env ]]
 base=deploy/church-store/prod/inactive
 store=api-prod-church-storage
 write=no
-if [[ $ACTION != rehearse ]];then
+if [[ $ACTION != rehearse && $ACTION != all-check ]];then
   aws lambda get-function --function-name api-Prod-web --query '{url:Code.Location,hash:Configuration.CodeSha256,status:Configuration.LastUpdateStatus,flag:Configuration.Environment.Variables.CHURCH_STORE_REGISTRATIONS}' >"$dir/code"
   node --input-type=module - "$dir" <<'JS'
 import {readFileSync,writeFileSync} from "node:fs";
@@ -73,6 +73,7 @@ cohort=original
 case "$ACTION" in
   month|month-refresh) cohort=month ;;
   week|week-refresh) cohort=week ;;
+  all|all-check|all-refresh) cohort=all ;;
 esac
 jq -nc --arg cohort "$cohort" --rawfile key "$dir/secret" --arg write "$write" --arg expires "$((($(date +%s)+21200)*1000))" '{Variables:{COHORT:$cohort,KEY:$key,WRITE:$write,EXPIRES:$expires}}' >"$dir/env"
 zip="$RUNNER_TEMP/inactive.zip"

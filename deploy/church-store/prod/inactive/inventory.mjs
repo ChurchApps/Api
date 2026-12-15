@@ -1,4 +1,4 @@
-import { weekCutoff } from "./cohort.mjs";
+import { weekCutoff, cohorts } from "./cohort.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import mysql from "mysql2/promise";
@@ -14,6 +14,13 @@ export const valid = (id) =>
   /^(?:[1-9][0-9]{0,2}|[a-zA-Z0-9_-]{8}(?:[a-zA-Z0-9_-]{3})?)$/.test(id) &&
   !/^(Hchi650pfrH|2ZSd14aDYE4|REGCHECK001|CHU00000001)$/i.test(id);
 export async function candidates(db, since = cutoff) {
+  if (since === "all") {
+    // A storage move leaves the archive flag and shared directory records alone.
+    const [rows] = await db.query(
+      "SELECT c.id FROM churches c LEFT JOIN demoChurchStorage s ON s.churchId=c.id WHERE s.churchId IS NULL ORDER BY BINARY c.id"
+    );
+    return rows.map((r) => r.id);
+  }
   const [rows] = await db.execute(
     `SELECT c.id FROM churches c
     LEFT JOIN demoChurchStorage s ON s.churchId=c.id
@@ -21,7 +28,7 @@ export async function candidates(db, since = cutoff) {
     LEFT JOIN (SELECT DISTINCT churchId FROM userChurches WHERE lastAccessed>=?) u ON u.churchId=c.id
     WHERE c.archivedDate IS NULL AND c.registrationDate<? AND s.churchId IS NULL
     AND l.churchId IS NULL AND u.churchId IS NULL ORDER BY BINARY c.id`,
-    [since, since, since],
+    [since, since, since]
   );
   return rows.map((r) => r.id);
 }
@@ -47,7 +54,7 @@ export async function handler(event) {
   try {
     assert(
       Date.now() < Number(process.env.EXPIRES) &&
-        createHash("sha256").update(event).digest("hex") === process.env.CHALLENGE,
+        createHash("sha256").update(event).digest("hex") === process.env.CHALLENGE
     );
     const { urls, layout } = JSON.parse(event);
     assert(layout.length === 134);
@@ -81,7 +88,7 @@ export async function handler(event) {
         if (module === "membership") {
           // Include churches with no registration timestamp and count archives separately.
           const [directory] = await db.query(
-            "SELECT c.id, c.archivedDate IS NOT NULL AS archived, s.engine FROM churches c LEFT JOIN demoChurchStorage s ON s.churchId=c.id",
+            "SELECT c.id, c.archivedDate IS NOT NULL AS archived, s.engine FROM churches c LEFT JOIN demoChurchStorage s ON s.churchId=c.id"
           );
           for (const { id, archived, engine } of directory) {
             const category = (Number(archived) ? "archived." : "live.") + (engine ?? "mysql");
@@ -89,7 +96,7 @@ export async function handler(event) {
             if (!engine) remaining.set(id, { archived: Boolean(Number(archived)), rows: 0, tables: {} });
             if (engine === "sqlite2") assigned.push(id);
           }
-          const ids = await candidates(db, weekCutoff);
+          const ids = await candidates(db, cohorts.all.cutoff);
           const [[excluded]] = await db.execute(
             `SELECT COUNT(CASE WHEN c.registrationDate<? AND u.churchId IS NOT NULL THEN 1 END) AS recentAccessOnly,
                     COUNT(CASE WHEN c.registrationDate>=? THEN 1 END) AS newChurches
@@ -98,13 +105,13 @@ export async function handler(event) {
              LEFT JOIN (SELECT DISTINCT churchId FROM accessLogs WHERE loginTime>=?) l ON l.churchId=c.id
              LEFT JOIN (SELECT DISTINCT churchId FROM userChurches WHERE lastAccessed>=?) u ON u.churchId=c.id
              WHERE c.archivedDate IS NULL AND s.churchId IS NULL AND l.churchId IS NULL`,
-            [weekCutoff, weekCutoff, weekCutoff, weekCutoff],
+            [weekCutoff, weekCutoff, weekCutoff, weekCutoff]
           );
           recentAccessOnly = Number(excluded.recentAccessOnly);
           newChurches = Number(excluded.newChurches);
           exact = ids.length;
           const [moved] = await db.query(
-            "SELECT r.churchId FROM demoOwnedRoutes r JOIN demoChurchStorage s ON s.churchId=r.churchId WHERE r.kind='transfer' AND s.engine='sqlite2'",
+            "SELECT r.churchId FROM demoOwnedRoutes r JOIN demoChurchStorage s ON s.churchId=r.churchId WHERE r.kind='transfer' AND s.engine='sqlite2'"
           );
           for (const row of moved) {
             assert(valid(row.churchId) && !published.has(row.churchId));
@@ -122,7 +129,7 @@ export async function handler(event) {
                 const own = rows.filter((row) => row.domainName?.trim().toLowerCase() === host);
                 const [matches] = await db.query(
                   "SELECT d.churchId, c.archivedDate FROM domains d LEFT JOIN churches c ON c.id=d.churchId WHERE d.domainName=?",
-                  [host],
+                  [host]
                 );
                 collisions.push({
                   // Only the contested host is needed to resolve a shared claim.
@@ -146,7 +153,7 @@ export async function handler(event) {
             try {
               const sample = layout.find((t) => t.module === name);
               await db.query(
-                "SELECT id FROM " + ident(connection(urls[name]).database) + "." + ident(sample.name) + " LIMIT 0",
+                "SELECT id FROM " + ident(connection(urls[name]).database) + "." + ident(sample.name) + " LIMIT 0"
               );
               grants[name] = true;
             } catch {
@@ -226,8 +233,8 @@ export async function handler(event) {
             entries.reduce((totals, c) => {
               for (const [name, n] of Object.entries(c.tables)) totals[name] = Math.max(totals[name] ?? 0, n);
               return totals;
-            }, {}),
-          ).filter(([, n]) => n >= 25000),
+            }, {})
+          ).filter(([, n]) => n >= 25000)
         ),
       };
     });
@@ -236,7 +243,8 @@ export async function handler(event) {
       published: [...published],
       assigned,
       report: {
-        cutoff: weekCutoff,
+        cutoff: cohorts.all.cutoff,
+        activityCutoff: weekCutoff,
         engines,
         unassigned,
         pendingIds: [...remaining.keys()].reduce((counts, id) => {
@@ -264,7 +272,7 @@ export async function handler(event) {
         rows: sizes.reduce((a, b) => a + b, 0),
         largest: Math.max(0, ...sizes),
         sizes: Object.fromEntries(
-          [0, 10, 100, 500, 1000, 5000, 10000, 50000].map((n) => [n, sizes.filter((x) => x > n).length]),
+          [0, 10, 100, 500, 1000, 5000, 10000, 50000].map((n) => [n, sizes.filter((x) => x > n).length])
         ),
         tables,
       },

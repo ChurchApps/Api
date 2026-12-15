@@ -14,7 +14,7 @@ const id = process.argv[3] === "numeric" ? "12" : random().slice(0, 8),
   token = randomBytes(16).toString("hex");
 const cutoff = process.argv[3] === "numeric" ? cohorts.month.cutoff : cohorts.week.cutoff;
 const files = new Map();
-const run = (step, items = [{ id }]) =>
+const run = (step, items = [{ id }], scope = cutoff) =>
   execute({
     dbs,
     items,
@@ -22,7 +22,7 @@ const run = (step, items = [{ id }]) =>
     step,
     layout,
     drain: 0,
-    cutoff,
+    cutoff: scope,
     upload: async (item, bytes) => files.set(item.id, bytes),
     download: async (item) => files.get(item.id),
   });
@@ -139,8 +139,47 @@ try {
     (await m.query("SELECT churchId FROM demoPublicOwners WHERE churchId=? AND kind='planType'", [id]))[0].length,
     1
   );
+  // Recent access and archived status must survive a storage-only move.
+  const full = (step, items = [{ id: neighbor }]) => run(step, items, cohorts.all.cutoff);
+  const archived = process.argv[3] === "numeric";
+  await m.query("UPDATE churches SET registrationDate=NOW(), archivedDate=IF(?,NOW(),NULL) WHERE id=?", [
+    archived,
+    neighbor,
+  ]);
+  const [before] = await m.query("SELECT * FROM churches WHERE id=?", [neighbor]);
+  const sharedRows = async () =>
+    Promise.all(
+      ["userChurches", "accessLogs"].map(
+        async (table) => (await m.query("SELECT * FROM " + table + " WHERE churchId=? ORDER BY id", [neighbor]))[0]
+      )
+    );
+  const accessBefore = await sharedRows();
+  assert.deepEqual(
+    accessBefore.map((rows) => rows.length),
+    [1, 2]
+  );
+  const remaining = await candidates(m, cohorts.all.cutoff);
+  assert(!remaining.includes(id) && remaining.includes(neighbor));
+  await assert.rejects(run("pause", [{ id: neighbor }]), /church changed/);
+  const rehearsal = await full("rehearse");
+  assert(rehearsal.records[0].rows >= 4 && !files.has(neighbor));
+  const initial = await full("stage");
+  await assert.rejects(full("restage"), { code: "ERR_ASSERTION" });
+  await full("pause");
+  await m.query("UPDATE people SET displayName='Concurrent write' WHERE churchId=?", [neighbor]);
+  assert.deepEqual(await full("publish", initial.records), { published: 0, changed: [neighbor] });
+  const current = await full("restage");
+  assert.notEqual(current.records[0].fingerprint, initial.records[0].fingerprint);
+  assert.equal((await full("publish", current.records)).published, 1);
+  assert.equal((await full("verify")).verified, 1);
+  assert.deepEqual((await m.query("SELECT * FROM churches WHERE id=?", [neighbor]))[0], before);
+  assert.deepEqual(await sharedRows(), accessBefore);
+  assert(!(await candidates(m, cohorts.all.cutoff)).includes(neighbor));
   console.log(
-    "Verified snapshot, changed-source and login guards, cancellation, publication, routing and MySQL neighbor"
+    "Verified all-church rehearsal, concurrent write protection, shared login records and directory preservation"
+  );
+  console.log(
+    "Verified snapshot, changed-source and login guards, cancellation, publication, routing and neighbor isolation"
   );
 } finally {
   for (const db of Object.values(dbs)) db.destroy();

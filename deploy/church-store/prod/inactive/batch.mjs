@@ -102,6 +102,7 @@ async function retire(dbs, layout, all) {
 }
 
 function validateUrl(value, id, token) {
+  assert(/^[a-f0-9]{32}$/.test(token));
   const u = new URL(value);
   assert(
     u.protocol === "https:" && /^api-prod-church-storage-bucket-[a-z0-9]+\.s3\.us-east-2\.amazonaws\.com$/.test(u.host)
@@ -124,6 +125,7 @@ export async function execute({
   cutoff = originalCutoff,
 }) {
   assert(cutoff === originalCutoff || Object.values(cohorts).some((c) => c.cutoff === cutoff));
+  const allChurches = cutoff === cohorts.all.cutoff;
   const db = dbs.membership;
   const ids = items.map((item) => item.id);
   assert(ids.length > 0 && ids.length <= 200 && new Set(ids).size === ids.length && ids.every(valid));
@@ -132,7 +134,11 @@ export async function execute({
   const root = mkdtempSync(tmpdir() + "/inactive-");
   try {
     for (const conn of opened) {
-      await conn.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
+      // Keep the source keys and values consistent during staging. Publication
+      // re-reads and locks the live rows, including changes since this snapshot.
+      await conn.query(
+        writing ? "SET TRANSACTION ISOLATION LEVEL READ COMMITTED" : "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"
+      );
       await conn.query(writing ? "START TRANSACTION" : "START TRANSACTION READ ONLY");
     }
     if (step === "cancel") {
@@ -141,9 +147,10 @@ export async function execute({
       return { released: result.affectedRows };
     }
     const [churches] = await db.query(
-      "SELECT id FROM churches WHERE id IN (?) AND registrationDate<? AND archivedDate IS NULL" +
+      "SELECT id FROM churches WHERE id IN (?)" +
+        (allChurches ? "" : " AND registrationDate<? AND archivedDate IS NULL") +
         (writing ? " FOR UPDATE" : ""),
-      [ids, cutoff]
+      allChurches ? [ids] : [ids, cutoff]
     );
     assert.deepEqual(churches.map((c) => c.id).sort(), [...ids].sort(), "church changed");
     const [placed] = await db.query(
@@ -157,19 +164,21 @@ export async function execute({
       for (const data of remaining.values()) for (const rows of data.values()) assert.equal(rows.length, 0);
       return { verified: ids.length };
     }
-    if (step === "publish") {
+    if (step === "publish" || step === "restage") {
+      assert(step !== "restage" || allChurches);
       assert(placed.length === ids.length && placed.every((x) => x.engine === "moving" && Number(x.age) >= drain));
     } else assert.equal(placed.length, 0);
-    for (const [table, column] of [
-      ["accessLogs", "loginTime"],
-      ["userChurches", "lastAccessed"],
-    ]) {
-      const [recent] = await db.query(
-        "SELECT 1 FROM " + table + " WHERE churchId IN (?) AND " + column + ">=? LIMIT 1",
-        [ids, cutoff]
-      );
-      assert(!recent.length, "recent");
-    }
+    if (!allChurches)
+      for (const [table, column] of [
+        ["accessLogs", "loginTime"],
+        ["userChurches", "lastAccessed"],
+      ]) {
+        const [recent] = await db.query(
+          "SELECT 1 FROM " + table + " WHERE churchId IN (?) AND " + column + ">=? LIMIT 1",
+          [ids, cutoff]
+        );
+        assert(!recent.length, "recent");
+      }
     for (const table of ["demoOwnedRoutes", "demoPublicOwners"]) {
       const [routes] = await db.query("SELECT 1 FROM " + table + " WHERE churchId IN (?) LIMIT 1", [ids]);
       assert(!routes.length, "existing route");
@@ -182,14 +191,21 @@ export async function execute({
       await db.commit();
       return { paused: ids.length, at: elapsed() };
     }
-    assert(["stage", "publish", "rehearse"].includes(step));
+    assert(["stage", "restage", "publish", "rehearse"].includes(step));
     const all = await readBatch(dbs, layout, ids);
+    // Detect writes that completed during the drain, before touching any
+    // routes or source records. The runner may refresh those seeds once.
+    const fingerprints = new Map(ids.map((id) => [id, digest(layout, all.get(id))]));
+    if (allChurches && step === "publish") {
+      const changed = items.filter((item) => item.fingerprint !== fingerprints.get(item.id)).map((item) => item.id);
+      if (changed.length) return { published: 0, changed };
+    }
     const records = [];
     for (const item of items) {
       const { id } = item,
         data = all.get(id),
         file = root + "/" + id + ".sqlite";
-      const fingerprint = digest(layout, data);
+      const fingerprint = fingerprints.get(id);
       const rows = [...data.values()].reduce((n, a) => n + a.length, 0);
       const current = source(data);
       let seed;
@@ -222,7 +238,7 @@ export async function execute({
           /^(?:Ironwood route conflicts|Duplicate Ironwood routing key|Invalid Ironwood routing record|Unroutable Ironwood public resource ID|Duplicate Ironwood public resource ID) in (sites\.subDomain|domains\.domainName|devices\.(?:pairingCode|deviceId)|apiKeys\.prefix|(?:forms|files|planTypes|conversations)\.id|site|domain|device|pairing|apiKey|form|file|planType|conversation)$/.exec(
             error.message
           );
-        if (step !== "stage" || !conflict) throw error;
+        if (!(step === "stage" || (allChurches && step === "rehearse")) || !conflict) throw error;
         records.push({ id, hold: conflict[1] });
         rmSync(file);
         continue;
@@ -240,7 +256,7 @@ export async function execute({
       } else {
         const bytes = readFileSync(file),
           compressed = seed ?? gzipSync(bytes, { level: 2 });
-        if (step === "stage" && !seed) await upload(item, compressed);
+        if ((step === "stage" || step === "restage") && !seed) await upload(item, compressed);
         records.push({ id, sha: sha(bytes), packed: sha(compressed), fingerprint, rows, size: bytes.length });
       }
       rmSync(file);
@@ -273,7 +289,7 @@ export async function handler(event) {
     );
     const { urls, layout, items, step, token, until } = JSON.parse(event.body);
     assert(until >= Date.now() && until <= Date.now() + 90000 && /^[a-f0-9]{32}$/.test(token));
-    assert(["plan", "stage", "pause", "cancel", "publish", "verify", "rehearse"].includes(step));
+    assert(["plan", "stage", "restage", "pause", "cancel", "publish", "verify", "rehearse"].includes(step));
     assert(process.env.WRITE === "yes" || ["plan", "rehearse"].includes(step));
     phase = "layout";
     validateLayout(layout);
@@ -309,6 +325,14 @@ export async function handler(event) {
       const [done] = await db.query(
         "SELECT COUNT(*) n FROM demoOwnedRoutes r JOIN demoChurchStorage s ON s.churchId=r.churchId WHERE r.kind='transfer' AND s.engine='sqlite2'"
       );
+      if (name === "all") {
+        assert(eligible.every(valid), "unsupported church ID");
+        assert(
+          Number(done[0].n) >= cohort.baseline &&
+            Number(done[0].n) + eligible.length === cohort.baseline + cohort.limit,
+          "population"
+        );
+      }
       // Keep the earliest rehearsals small. File contents never leave the private network in responses.
       const [people] = await db.query("SELECT churchId,COUNT(*) n FROM people GROUP BY churchId");
       const counts = new Map(people.map((row) => [row.churchId, Number(row.n)]));
@@ -351,8 +375,11 @@ export async function handler(event) {
         });
         assert(r.ok && r.headers.get("x-amz-version-id"), "upload");
       },
-      async download({ id, url }) {
-        const r = await fetch(validateUrl(url, id, token), { redirect: "error", signal: AbortSignal.timeout(30000) });
+      async download({ id, url, seedToken }) {
+        const r = await fetch(validateUrl(url, id, seedToken ?? token), {
+          redirect: "error",
+          signal: AbortSignal.timeout(30000),
+        });
         assert(
           r.ok && r.headers.get("x-amz-server-side-encryption") === "AES256" && r.headers.get("x-amz-version-id"),
           "download"
