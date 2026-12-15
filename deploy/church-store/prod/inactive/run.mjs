@@ -23,11 +23,15 @@ const limits = {
   refresh: 100,
   month: cohorts.month.limit,
   "month-refresh": 100,
+  all: cohorts.all.limit,
+  "all-check": cohorts.all.limit,
+  "all-refresh": 100,
   week: cohorts.week.limit,
   "week-refresh": 100,
 };
 assert(Object.hasOwn(limits, action));
-const cohort = cohorts[action.replace(/-refresh$/, "")];
+const cohort = cohorts[action.replace(/-(refresh|check)$/, "")];
+const allChurches = cohort === cohorts.all;
 const refresh = action === "refresh" || action.endsWith("-refresh");
 const data = (name) => JSON.parse(readFileSync(dir + "/" + name));
 const config = data("input"),
@@ -60,7 +64,7 @@ async function prepare(record) {
   const expected = Buffer.from(packed, "hex").toString("base64");
   const conditions = {};
   if (record.previous) {
-    assert(refresh);
+    assert(refresh || allChurches);
     // Only replace identical, unpublished migration seeds. The immutable private
     // staging copy of the prior bytes was verified before restaging.
     for (const slot of ["churches", "weekly"]) {
@@ -101,7 +105,7 @@ async function prepare(record) {
     const check = await s3.send(new HeadObjectCommand({ ...dest, ChecksumMode: "ENABLED" }));
     assert(!check.VersionId && check.ServerSideEncryption === "AES256" && check.ChecksumSHA256 === expected);
   }
-  return { ...record, url: await getUrl(id) };
+  return { ...record, seedToken: token, url: await getUrl(id) };
 }
 function install(items, inspect = false) {
   const { instance, endpoint, rolling } = worker;
@@ -174,6 +178,18 @@ function install(items, inspect = false) {
     result.freeGiB
   );
 }
+async function uploadTargets(stale) {
+  return Promise.all(
+    stale.map(async ({ id }) => ({
+      id,
+      url: await getSignedUrl(
+        s3,
+        new PutObjectCommand({ ...incoming(id), IfNoneMatch: "*", ServerSideEncryption: "AES256" }),
+        { expiresIn: 1000 }
+      ),
+    }))
+  );
+}
 async function stage(ids) {
   const inputs = [];
   for (let i = 0; i < ids.length; i += 10)
@@ -225,19 +241,7 @@ async function stage(ids) {
     const stale = results.filter((item) => item.previous);
     assert(stale.length > 0 && stale.length <= 10);
     token = randomBytes(16).toString("hex");
-    const fresh = await question(
-      "stage",
-      await Promise.all(
-        stale.map(async ({ id }) => ({
-          id,
-          url: await getSignedUrl(
-            s3,
-            new PutObjectCommand({ ...incoming(id), IfNoneMatch: "*", ServerSideEncryption: "AES256" }),
-            { expiresIn: 1000 }
-          ),
-        }))
-      )
-    );
+    const fresh = await question("stage", await uploadTargets(stale));
     assert.deepEqual(
       fresh.records.map((record) => record.id),
       stale.map((record) => record.id)
@@ -294,7 +298,37 @@ let count = 0,
 async function finish(batch) {
   const { items, ready, samples } = batch;
   await sleep(Math.max(0, ready - Date.now()));
-  const result = await question("publish", items);
+  let result = await question("publish", items);
+  if (allChurches && result.published === 0 && result.changed?.length) {
+    const stale = items.filter((item) => result.changed.includes(item.id));
+    assert.deepEqual(
+      stale.map((x) => x.id),
+      result.changed
+    );
+    // Retain the immutable originals. Replace only unpublished copies whose
+    // S3 checksums and EC2 revision still match the first staging pass.
+    token = randomBytes(16).toString("hex");
+    const { records } = await question("restage", await uploadTargets(stale));
+    assert.deepEqual(
+      records.map((r) => r.id),
+      result.changed
+    );
+    for (const [i, record] of records.entries()) {
+      const old = stale[i];
+      assert(!record.hold && record.fingerprint !== old.fingerprint);
+      record.previous = { sha: old.sha, packed: old.packed };
+    }
+    phase = "inspect";
+    install(records, true);
+    phase = "backups";
+    const replacements = [];
+    for (const record of records) replacements.push(await prepare(record));
+    phase = "install";
+    install(replacements);
+    for (const [i, old] of stale.entries()) Object.assign(old, replacements[i]);
+    console.log("Verified refreshed files for writes during drain", stale.length);
+    result = await question("publish", items);
+  }
   assert.equal(result.published, items.length);
   for (const { id } of items) paused.delete(id);
   const checked = await question(
@@ -322,6 +356,44 @@ async function main() {
     assert(ids.every((id) => Number.isSafeInteger(initial.sizes[id]) && initial.sizes[id] >= 0));
   } else assert(ids.length + done <= 9212);
   const selected = ids.slice(0, limits[action]);
+  if (action === "all-check") {
+    assert(!worker && selected.length && selected.length === initial.eligible);
+    let largest = 0,
+      totalBytes = 0;
+    for (const group of batches(selected, initial.sizes, false, 25)) {
+      const { records } = await question(
+        "rehearse",
+        group.map((id) => ({ id }))
+      );
+      assert.deepEqual(
+        records.map((r) => r.id),
+        group
+      );
+      for (const r of records) {
+        if (r.hold) held.set(r.id, r.hold);
+        else {
+          count++;
+          rows += r.rows;
+          largest = Math.max(largest, r.size);
+          totalBytes += r.size;
+        }
+      }
+    }
+    assert.equal(count + held.size, selected.length);
+    console.log(
+      "Verified private read-only transfer rehearsal",
+      count,
+      "files",
+      rows,
+      "rows, largest bytes",
+      largest,
+      "total bytes",
+      totalBytes
+    );
+    if (held.size) console.log("Total held on MySQL for review", held.size, JSON.stringify(summary()));
+    assert(largest <= 200 * 1024 ** 2);
+    return;
+  }
   if (action === "rehearse") {
     const { records } = await question(
       "rehearse",
@@ -347,7 +419,7 @@ async function main() {
   // Allow time to release any unpublished placements and remove private access.
   const deadline = Date.now() + 290 * 60 * 1000;
   const pilot = cohort && done === cohort.baseline && !refresh;
-  for (const group of batches(selected, refresh ? undefined : initial.sizes, pilot)) {
+  for (const group of batches(selected, refresh ? undefined : initial.sizes, pilot, allChurches ? 25 : 100)) {
     if (Date.now() >= deadline) break;
     const items = await stage(group);
     if (!items.length) continue;
@@ -364,7 +436,9 @@ async function main() {
       items.map(({ id }) => ({ id }))
     );
     pending.push({ items, samples, ready: Date.now() + 95000 });
-    if (pilot && count === 0) await finish(pending.shift());
+    // Active customers can see 503 during the drain. Never overlap their
+    // pauses with staging or publishing another batch.
+    if (allChurches || (pilot && count === 0)) await finish(pending.shift());
   }
   for (const batch of pending) await finish(batch);
   const final = await question("plan");
