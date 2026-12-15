@@ -74,7 +74,9 @@ aws iam get-role-policy --role-name "$role" --policy-name RegistrationBackups --
         [$operational+"/???????????/*/???????????.sqlite",$rolling+"/churches/???????????.sqlite",
          $rolling+"/weekly/???????????.sqlite",$operational+"/????????/*/????????.sqlite",
          $rolling+"/churches/????????.sqlite",$rolling+"/weekly/????????.sqlite",
-         $operational+"/??/*/??.sqlite",$rolling+"/churches/??.sqlite",$rolling+"/weekly/??.sqlite"] | sort)}
+         $operational+"/??/*/??.sqlite",$rolling+"/churches/??.sqlite",$rolling+"/weekly/??.sqlite",
+         $operational+"/?/*/?.sqlite",$rolling+"/churches/?.sqlite",$rolling+"/weekly/?.sqlite",
+         $operational+"/???/*/???.sqlite",$rolling+"/churches/???.sqlite",$rolling+"/weekly/???.sqlite"] | sort)}
     ]' >/dev/null
 
 step="checking the dedicated private worker"
@@ -169,23 +171,23 @@ fi
 if [[ $ACTION == provision ]]; then
   aws lambda wait function-active-v2 --function-name "$fn" --qualifier 1
 fi
-# Preserve the two existing versions while publishing the numeric-ID relay.
-if ! aws lambda get-function-configuration --function-name "$fn" --qualifier 3 >"$dir/relay" 2>"$dir/check"; then
+# Keep existing callers on their pinned relay versions.
+if ! aws lambda get-function-configuration --function-name "$fn" --qualifier 4 >"$dir/relay" 2>"$dir/check"; then
   [[ $ACTION == provision ]]
   grep -q ResourceNotFoundException "$dir/check"
-  aws lambda get-function-configuration --function-name "$fn" --qualifier 2 >"$dir/v2"
+  aws lambda get-function-configuration --function-name "$fn" --qualifier 3 >"$dir/v3"
   aws lambda get-function-configuration --function-name "$fn" >"$dir/latest"
-  jq -e --slurpfile v2 "$dir/v2" --arg ip "$ip" --arg role "$web_role" '
-    .Role==$role and .Environment.Variables.WORKER_IP==$ip and .Environment==$v2[0].Environment and
-    .CodeSha256==$v2[0].CodeSha256 and .State=="Active"' "$dir/latest" >/dev/null
+  jq -e --slurpfile v3 "$dir/v3" --arg ip "$ip" --arg role "$web_role" '
+    .Role==$role and .Environment.Variables.WORKER_IP==$ip and .Environment==$v3[0].Environment and
+    .CodeSha256==$v3[0].CodeSha256 and .State=="Active"' "$dir/latest" >/dev/null
   aws lambda update-function-code --function-name "$fn" --zip-file "fileb://$dir/relay.zip" \
-    --revision-id "$(jq -er .RevisionId "$dir/latest")" --publish --query 'Version' --output text |grep -qx 3
-  aws lambda wait function-active-v2 --function-name "$fn" --qualifier 3
+    --revision-id "$(jq -er .RevisionId "$dir/latest")" --publish --query 'Version' --output text |grep -qx 4
+  aws lambda wait function-active-v2 --function-name "$fn" --qualifier 4
 fi
-aws lambda get-function-configuration --function-name "$fn" --qualifier 3 >"$dir/relay"
+aws lambda get-function-configuration --function-name "$fn" --qualifier 4 >"$dir/relay"
 jq -e --arg hash "$hash" --arg ip "$ip" --arg sg "$source" --arg subnet "$subnet" --arg vpc "$vpc" \
   --arg role "$web_role" --rawfile auth "$dir/auth" '
-  .Version=="3" and .State=="Active" and .Runtime=="nodejs24.x" and .Handler=="index.handler" and .CodeSha256==$hash and
+  .Version=="4" and .State=="Active" and .Runtime=="nodejs24.x" and .Handler=="index.handler" and .CodeSha256==$hash and
   .VpcConfig.SecurityGroupIds==[$sg] and .VpcConfig.SubnetIds==[$subnet] and .VpcConfig.VpcId==$vpc and .Role==$role and
   (.Environment.Variables | keys==["AUTH","TLS","WORKER_IP"] and .WORKER_IP==$ip and .AUTH==$auth)' "$dir/relay" >/dev/null
 
@@ -203,14 +205,14 @@ openssl pkey -in "$dir/verified-client.key" -pubout >"$dir/key.pub"
 openssl x509 -in "$dir/verified-client.pem" -pubkey -noout | cmp -s "$dir/key.pub" -
 
 step="checking published relay invocation policy"
-if ! aws lambda get-policy --function-name "$fn" --qualifier 3 --query Policy --output text >"$dir/policy" 2>"$dir/check"; then
+if ! aws lambda get-policy --function-name "$fn" --qualifier 4 --query Policy --output text >"$dir/policy" 2>"$dir/check"; then
   [[ $ACTION == provision ]] || { echo "Published registrations relay policy is unavailable" >&2; exit 1; }
   grep -q ResourceNotFoundException "$dir/check"
-  aws lambda add-permission --function-name "$fn" --qualifier 3 --statement-id WebRole \
+  aws lambda add-permission --function-name "$fn" --qualifier 4 --statement-id WebRole \
     --principal "$web_role" --action lambda:InvokeFunction >/dev/null
-  aws lambda get-policy --function-name "$fn" --qualifier 3 --query Policy --output text >"$dir/policy"
+  aws lambda get-policy --function-name "$fn" --qualifier 4 --query Policy --output text >"$dir/policy"
 fi
-jq -e --arg role "$web_role" --arg fn "arn:aws:lambda:us-east-2:428019619026:function:$fn:3" '
+jq -e --arg role "$web_role" --arg fn "arn:aws:lambda:us-east-2:428019619026:function:$fn:4" '
   .Statement==[{Sid:"WebRole",Effect:"Allow",Principal:{AWS:$role},Action:"lambda:InvokeFunction",Resource:$fn}]' "$dir/policy" >/dev/null
 step="checking signed registrations relay health"
 node "$base/check.mjs" "$dir" "$release"

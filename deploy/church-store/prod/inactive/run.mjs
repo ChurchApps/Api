@@ -312,7 +312,7 @@ async function finish(batch) {
 async function main() {
   const initial = await question("plan");
   const { ids, done } = initial;
-  assert(ids.every((id) => /^(?:[1-9][0-9]|[a-zA-Z0-9_-]{8}(?:[a-zA-Z0-9_-]{3})?)$/.test(id)));
+  assert(ids.every((id) => /^(?:[1-9][0-9]{0,2}|[a-zA-Z0-9_-]{8}(?:[a-zA-Z0-9_-]{3})?)$/.test(id)));
   if (cohort) {
     assert(
       initial.cutoff === cohort.cutoff &&
@@ -353,7 +353,7 @@ async function main() {
     if (!items.length) continue;
     phase = "public-before";
     const samples = new Map();
-    for (const size of [2, 8, 11]) {
+    for (const size of [1, 2, 3, 8, 11]) {
       const sample = items.find((item) => item.id.length === size);
       if (sample) samples.set(sample.id, await publicSample(sample.id));
     }

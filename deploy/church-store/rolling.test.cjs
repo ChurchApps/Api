@@ -291,11 +291,13 @@ test("a verified import skips its first copy but a WAL-only write reactivates ba
   assert.deepEqual(store.calls.filter((c) => c.key === periodic(a)).map((c) => c.rows), [["after-import"]]);
 });
 
-test("legacy numeric files receive both rolling backups at their original ID", async (t) => {
-  const store = fixture(t, undefined, "12");
-  store.start();
-  await until(() => store.receipt("12")?.weekly);
-  await store.stop();
-  assert.equal(store.receipt("12").current.sha256,store.receipt("12").weekly.sha256);
-  assert.deepEqual(store.calls.filter(c=>c.key.endsWith("/12.sqlite")).map(c=>c.key),[periodic("12"),weekly("12")]);
-});
+for (const id of ["1", "12", "123"]) {
+  test("legacy numeric files receive both rolling backups at their original ID length " + id.length, async (t) => {
+    const store = fixture(t, undefined, id);
+    store.start();
+    await until(() => store.receipt(id)?.weekly);
+    await store.stop();
+    assert.equal(store.receipt(id).current.sha256, store.receipt(id).weekly.sha256);
+    assert.deepEqual(store.calls.filter(c => c.key.endsWith("/" + id + ".sqlite")).map(c => c.key), [periodic(id),weekly(id)]);
+  });
+}
