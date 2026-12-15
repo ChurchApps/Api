@@ -1,3 +1,4 @@
+import { monthCutoff } from "./cohort.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import mysql from "mysql2/promise";
@@ -7,8 +8,6 @@ import { ident } from "../../../../tools/church-store/transfer-core.mjs";
 
 // Pin the population to the original report. A more recent sign-in disqualifies a church.
 export const cutoff = "2026-06-17 16:22:17";
-// Freeze the read-only 30-day report at the start of the December 15 request.
-export const monthCutoff = "2026-11-15 16:28:01";
 export const modules = ["membership", "attendance", "giving", "content", "messaging", "doing"];
 export const valid = (id) =>
   typeof id === "string" &&
@@ -57,6 +56,7 @@ export async function handler(event) {
       hosts = new Set(),
       tables = {},
       special = new Set();
+    const unsupported = [];
     const exceptions = [],
       published = new Set(),
       leftover = {};
@@ -144,6 +144,7 @@ export async function handler(event) {
             if (valid(id)) totals.set(id, 0);
             else {
               invalid++;
+              if (unsupported.length < 10) unsupported.push({ id, tables: {} });
               const shape =
                 id.length +
                 ":" +
@@ -160,6 +161,10 @@ export async function handler(event) {
         for (const t of names) {
           phase = module + "." + t.name;
           const [rows] = await db.query("SELECT churchId,COUNT(*) n FROM " + ident(t.name) + " GROUP BY churchId");
+          for (const item of unsupported) {
+            const sample = rows.find((row) => row.churchId === item.id);
+            if (sample) item.tables[phase] = Number(sample.n);
+          }
           const retained = rows.filter((r) => published.has(r.churchId));
           if (retained.length) leftover[phase] = [retained.length, retained.reduce((sum, r) => sum + Number(r.n), 0)];
           let count = 0,
@@ -197,6 +202,7 @@ export async function handler(event) {
         exact,
         exceptions,
         invalid,
+        unsupported,
         shapes,
         grants,
         groups: groups.size,

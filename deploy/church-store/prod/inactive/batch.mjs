@@ -1,9 +1,10 @@
+import { monthCutoff, monthLimit } from "./cohort.mjs";
 import assert from "node:assert/strict";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { gzipSync, gunzipSync } from "node:zlib";
 import { tmpdir } from "node:os";
-import { candidates, connect, connection, modules, valid, cutoff } from "./inventory.mjs";
+import { candidates, connect, connection, modules, valid, cutoff as originalCutoff } from "./inventory.mjs";
 import { directoryData, checkModule, seedDirectories } from "../ironwood/directory.mjs";
 import { scanTables } from "../../../../src/shared/infrastructure/demo/inactive.ts";
 import { sharedTable } from "../../../../src/shared/infrastructure/demo/ChurchStore.ts";
@@ -111,7 +112,18 @@ function validateUrl(value, id, token) {
   return u;
 }
 
-export async function execute({ dbs, layout, items, step, token, upload, download, drain = 90 }) {
+export async function execute({
+  dbs,
+  layout,
+  items,
+  step,
+  token,
+  upload,
+  download,
+  drain = 90,
+  cutoff = originalCutoff,
+}) {
+  assert(cutoff === originalCutoff || cutoff === monthCutoff);
   const db = dbs.membership;
   const ids = items.map((item) => item.id);
   assert(ids.length > 0 && ids.length <= 200 && new Set(ids).size === ids.length && ids.every(valid));
@@ -282,12 +294,13 @@ export async function handler(event) {
         );
       }
     }
+    const cutoff = process.env.COHORT === "month" ? monthCutoff : originalCutoff;
     if (step === "plan") {
       phase = "eligibility";
       const db = dbs.membership;
       await db.query("START TRANSACTION READ ONLY");
-      const eligible = await candidates(db);
-      assert(eligible.length <= 9212);
+      const eligible = await candidates(db, cutoff);
+      assert(eligible.length <= (cutoff === monthCutoff ? monthLimit : 9212));
       const [stuck] = await db.query("SELECT COUNT(*) n FROM demoChurchStorage WHERE engine='moving'");
       assert(Number(stuck[0].n) === 0, "pending transfer");
       const [done] = await db.query(
@@ -302,10 +315,24 @@ export async function handler(event) {
         ids.splice(ids.indexOf(example), 1);
         ids.unshift(example);
       }
-      return { ok: true, ids, eligible: eligible.length, done: Number(done[0].n) };
+      let sizes;
+      if (cutoff === monthCutoff) {
+        const totals = new Map(ids.map((id) => [id, 0]));
+        for (const t of layout) {
+          const [rows] = await dbs[t.module].query(
+            "SELECT churchId, COUNT(*) n FROM " + ident(t.name) + " GROUP BY churchId"
+          );
+          for (const { churchId, n } of rows)
+            if (totals.has(churchId)) totals.set(churchId, totals.get(churchId) + Number(n));
+        }
+        sizes = Object.fromEntries(totals);
+        ids.sort((a, b) => sizes[a] - sizes[b]);
+      }
+      return { ok: true, cutoff, ids, sizes, eligible: eligible.length, done: Number(done[0].n) };
     }
     phase = step;
     const report = await execute({
+      cutoff,
       dbs,
       layout,
       items,
