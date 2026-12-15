@@ -1,4 +1,4 @@
-import { monthCutoff } from "./cohort.mjs";
+import { weekCutoff } from "./cohort.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import mysql from "mysql2/promise";
@@ -76,7 +76,7 @@ export async function handler(event) {
       try {
         await db.query("START TRANSACTION READ ONLY");
         if (module === "membership") {
-          const ids = await candidates(db, monthCutoff);
+          const ids = await candidates(db, weekCutoff);
           const [[excluded]] = await db.execute(
             `SELECT COUNT(CASE WHEN c.registrationDate<? AND u.churchId IS NOT NULL THEN 1 END) AS recentAccessOnly,
                     COUNT(CASE WHEN c.registrationDate>=? THEN 1 END) AS newChurches
@@ -85,7 +85,7 @@ export async function handler(event) {
              LEFT JOIN (SELECT DISTINCT churchId FROM accessLogs WHERE loginTime>=?) l ON l.churchId=c.id
              LEFT JOIN (SELECT DISTINCT churchId FROM userChurches WHERE lastAccessed>=?) u ON u.churchId=c.id
              WHERE c.archivedDate IS NULL AND s.churchId IS NULL AND l.churchId IS NULL`,
-            [monthCutoff, monthCutoff, monthCutoff, monthCutoff]
+            [weekCutoff, weekCutoff, weekCutoff, weekCutoff]
           );
           recentAccessOnly = Number(excluded.recentAccessOnly);
           newChurches = Number(excluded.newChurches);
@@ -192,7 +192,7 @@ export async function handler(event) {
       ok: true,
       published: [...published],
       report: {
-        cutoff: monthCutoff,
+        cutoff: weekCutoff,
         recentAccessOnly,
         newChurches,
         transferred: published.size,
