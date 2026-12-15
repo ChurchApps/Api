@@ -5,7 +5,7 @@ on:
       action:
         description: Read-only rehearsal or bounded transfer for an audited church population
         type: choice
-        options: [rehearse, upgrade, first, pilot, expand, remaining, refresh, month, month-refresh, week, week-refresh, all-check, all, all-refresh]
+        options: [rehearse, upgrade, capacity, grow, first, pilot, expand, remaining, refresh, month, month-refresh, week, week-refresh, all-check, all, all-refresh]
         default: rehearse
 permissions:
   contents: read
@@ -123,6 +123,9 @@ jobs:
           ACTION=provision bash deploy/church-store/prod/registrations/worker.sh
       - name: Audit current private production worker
         run: ACTION=audit bash deploy/church-store/prod/registrations/worker.sh
+      - name: Check registration volume capacity or grow the retained data volume
+        if: inputs.action == 'grow' || inputs.action == 'capacity'
+        run: bash deploy/church-store/prod/inactive/upgrade.sh
       - name: Run guarded production transfer and remove temporary resources
-        if: inputs.action != 'upgrade'
+        if: inputs.action != 'upgrade' && inputs.action != 'capacity' && inputs.action != 'grow'
         run: bash deploy/church-store/prod/inactive/run.sh

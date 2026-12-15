@@ -25,16 +25,47 @@ trap 'echo "Transfer setup stopped at line $LINENO" >&2' ERR
 store=api-prod-church-storage
 base=deploy/church-store/prod/inactive
 source "$base/access.sh"
-tar czf "$dir/worker.tgz" -C "$base/../.." store.cjs lifecycle.cjs s3-backup.cjs
+remote(){
   aws ec2-instance-connect send-ssh-public-key --instance-id "$instance" --instance-os-user ec2-user \
     --ssh-public-key "file://$dir/key.pub" --query Success --output json |jq -e '.==true' >/dev/null
   {
-    printf 'expected=%q\narchive=%q\nrolling=%q\nrelease=%q\n' "$(sha256sum "$dir/worker.tgz"|cut -d' ' -f1)" "$(base64 -w0 "$dir/worker.tgz")" "$rolling" "$GITHUB_SHA"
-    cat "$base/update-service.sh"
+    if [[ $ACTION == upgrade ]]; then
+      printf 'expected=%q\narchive=%q\nrolling=%q\nrelease=%q\n' "$(sha256sum "$dir/worker.tgz"|cut -d' ' -f1)" "$(base64 -w0 "$dir/worker.tgz")" "$rolling" "$GITHUB_SHA"
+      cat "$base/update-service.sh"
+    else
+      printf 'serial=%q\noperation=%q\n' "${volume/-/}" "$1"
+      cat "$base/capacity.sh"
+    fi
   } | ssh -F /dev/null -T -i "$dir/key" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
       -o "UserKnownHostsFile=$dir/known_hosts" -o GlobalKnownHostsFile=/dev/null -o HostKeyAlgorithms=ssh-ed25519 \
       -o "ProxyCommand=aws ec2-instance-connect open-tunnel --instance-id $instance --instance-connect-endpoint-id $endpoint --max-tunnel-duration 750" \
       -o ConnectTimeout=30 "ec2-user@$instance" 'sudo -n bash -se' | tee "$dir/installed"
+}
+if [[ $ACTION == capacity || $ACTION == grow ]];then
+  volume=$(jq -er '.BlockDeviceMappings[]|select(.DeviceName=="/dev/sdf" and .Ebs.DeleteOnTermination==false)|.Ebs.VolumeId' <<<"$host")
+  [[ $volume =~ ^vol-[a-f0-9]+$ ]]
+  size=$(aws ec2 describe-volumes --volume-ids "$volume" --query 'Volumes[0]' |
+    jq -er --arg id "$instance" 'select(.Encrypted and .VolumeType=="gp3" and .State=="in-use" and [.Attachments[].InstanceId]==[$id] and (.Size==64 or .Size==128))|.Size')
+  remote inspect
+  if [[ $ACTION == grow ]]; then
+    if [[ $size == 64 ]];then
+      aws ec2 modify-volume --volume-id "$volume" --size 128 --query VolumeModification |
+        jq -e '.OriginalSize==64 and .TargetSize==128 and .TargetVolumeType=="gp3"' >/dev/null
+    fi
+    for i in {1..60};do
+      state=$(aws ec2 describe-volumes-modifications --volume-ids "$volume" --query 'VolumesModifications[0].ModificationState' --output text)
+      [[ $state == optimizing || $state == completed ]] && break
+      [[ $state != failed ]]
+      sleep 5
+    done
+    [[ $state == optimizing || $state == completed ]]
+    remote grow
+  fi
+  exit 0
+fi
+[[ $ACTION == upgrade ]]
+tar czf "$dir/worker.tgz" -C "$base/../.." store.cjs lifecycle.cjs s3-backup.cjs
+remote upgrade
     installed=$(sed -nE 's/^Installed release ([a-f0-9]{40})$/\1/p' "$dir/installed")
     [[ $installed =~ ^[a-f0-9]{40}$ ]]
     aws ec2 create-tags --resources "$instance" --tags "Key=Release,Value=$installed"
