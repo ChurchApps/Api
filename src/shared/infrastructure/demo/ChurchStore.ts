@@ -232,7 +232,7 @@ class ProductionChurchStore extends ChurchStore {
     if (reservedPilot(church)) throw Error("Internal church");
     if (isIronwood(church) && church !== ironwoodId) throw Error("Noncanonical Ironwood ID");
     const current = this.current();
-    if (current?.church === church) return current;
+    if (current && current.church === church) return current;
     const mysql = { church, sqlite: false, owned: false };
     if (!church || church === "0") return mysql;
     const { rows } = await sql<{ churchId: string; engine: string; inactive?: number }>`select s.churchId, s.engine,
