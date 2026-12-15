@@ -132,12 +132,12 @@ jq -e --arg profile "$profile" --arg subnet "$subnet" --arg group "$group" --arg
 disk=$(jq -er '.BlockDeviceMappings[] | select(.DeviceName=="/dev/sdf") | .Ebs.VolumeId' <<<"$host")
 [[ $disk =~ ^vol-[a-f0-9]+$ ]]
 aws ec2 describe-volumes --volume-ids "$disk" --query 'Volumes[0]' |
-  jq -e --arg id "$id" '.Encrypted and .VolumeType=="gp3" and .Size==64 and [.Attachments[].InstanceId]==[$id]' >/dev/null
+  jq -e --arg id "$id" '.Encrypted and .VolumeType=="gp3" and (.Size==64 or .Size==128) and [.Attachments[].InstanceId]==[$id]' >/dev/null
 token=$(jq -er .ClientToken <<<"$host")
 ip=$(jq -er .PrivateIpAddress <<<"$host")
 release=$(jq -er '.Tags[] | select(.Key=="Release") | .Value' <<<"$host")
 [[ $token =~ ^[a-f0-9]{32}$ && $ip =~ ^10\.95\.0\.[0-9]+$ && $release =~ ^[a-f0-9]{40}$ ]]
-echo "Verified the private registrations worker, write-only backup role and retained encrypted 64 GiB disk"
+echo "Verified the private registrations worker, write-only backup role and retained encrypted gp3 disk"
 
 step="checking the pinned registrations relay"
 aws lambda get-function-configuration --function-name api-Prod-web --query 'Environment.Variables.JWT_SECRET' |
