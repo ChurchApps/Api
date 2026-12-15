@@ -1,4 +1,3 @@
-import { approvedPair, resolvePair } from "./pair.mjs";
 import { monthCutoff, monthLimit } from "./cohort.mjs";
 import assert from "node:assert/strict";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
@@ -128,7 +127,7 @@ export async function execute({
   const db = dbs.membership;
   const ids = items.map((item) => item.id);
   assert(ids.length > 0 && ids.length <= 200 && new Set(ids).size === ids.length && ids.every(valid));
-  const writing = step === "rename" || step === "publish" || step === "pause" || step === "cancel";
+  const writing = step === "publish" || step === "pause" || step === "cancel";
   const opened = Object.values(dbs);
   const root = mkdtempSync(tmpdir() + "/inactive-");
   try {
@@ -174,12 +173,6 @@ export async function execute({
     for (const table of ["demoOwnedRoutes", "demoPublicOwners"]) {
       const [routes] = await db.query("SELECT 1 FROM " + table + " WHERE churchId IN (?) LIMIT 1", [ids]);
       assert(!routes.length, "existing route");
-    }
-    if (step === "rename") {
-      assert(process.env.COHORT === "pair" && cutoff === monthCutoff);
-      await resolvePair(db, ids, approvedPair);
-      await db.commit();
-      return { renamed: 1 };
     }
     if (step === "pause") {
       const [r] = await db.query("INSERT INTO demoChurchStorage(churchId,engine) VALUES ?", [
@@ -280,12 +273,12 @@ export async function handler(event) {
     );
     const { urls, layout, items, step, token, until } = JSON.parse(event.body);
     assert(until >= Date.now() && until <= Date.now() + 90000 && /^[a-f0-9]{32}$/.test(token));
-    assert(["plan", "stage", "pause", "cancel", "publish", "verify", "rehearse", "rename"].includes(step));
+    assert(["plan", "stage", "pause", "cancel", "publish", "verify", "rehearse"].includes(step));
     assert(process.env.WRITE === "yes" || ["plan", "rehearse"].includes(step));
     phase = "layout";
     validateLayout(layout);
     assert(layout.length === 134 && layout.every((t) => t.columns.some((c) => c.name === "id" && c.pk)));
-    const membershipOnly = ["pause", "cancel", "rename"].includes(step);
+    const membershipOnly = ["pause", "cancel"].includes(step);
     for (const m of membershipOnly ? ["membership"] : modules) {
       phase = "connect." + m;
       const db = await connect(urls[m]);
@@ -301,7 +294,7 @@ export async function handler(event) {
         );
       }
     }
-    const cutoff = ["month", "pair"].includes(process.env.COHORT) ? monthCutoff : originalCutoff;
+    const cutoff = process.env.COHORT === "month" ? monthCutoff : originalCutoff;
     if (step === "plan") {
       phase = "eligibility";
       const db = dbs.membership;
