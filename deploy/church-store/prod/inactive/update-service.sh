@@ -47,7 +47,7 @@ const assert = require("node:assert/strict"), {DatabaseSync}=require("node:sqlit
 const {execute}=require(process.argv[2]+"/store.cjs"), life=require(process.argv[2]+"/lifecycle.cjs");
 const church="TST00000001";
 (async () => {
-  assert(life.idPattern.test("12") && !life.idPattern.test("01") && !life.idPattern.test(".."));
+  assert(["1", "12", "123"].every(id=>life.idPattern.test(id)) && !life.idPattern.test("01") && !life.idPattern.test(".."));
   assert(life.idPattern.test("Short001") && !life.idPattern.test("Short0001"));
   assert((await execute({op:"create",church},true)).ok);
   const db=new DatabaseSync(process.env.STORE_DIR+"/"+church+".sqlite",{readOnly:true});
@@ -62,9 +62,9 @@ if [[ $same == true ]]; then
   exit 0
 fi
 sha256sum -c --quiet <<HASHES
-295d81bafd039889829187827f9dba1b25a245dacae2ede4289e76959c01c972  store.cjs
-632a96d00cad5584186465f6d105383d3583d7fde22ec5b7bf458dab3281fed2  lifecycle.cjs
-7b7d4910f78da99ef6f4cf2b905c4ace907ba8156e6990402084c5b8fd603563  s3-backup.cjs
+40ea08fb1208f6675cab841d9a7ecb027cb3a1355aa738f5dc806ac4747bc8f6  store.cjs
+0300bf9e1150b041ad9ea8e2195f9e5a042d807f993ef88aea30831146e2ef7f  lifecycle.cjs
+85802e929fddffb77ea62005e019e590243d21b63f4cf4ec8737f0eef0072db0  s3-backup.cjs
 HASHES
 mkdir "$tmp/previous"
 cp -p "${files[@]}" "$tmp/previous/"

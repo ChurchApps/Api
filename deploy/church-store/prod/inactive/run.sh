@@ -62,6 +62,7 @@ JS
   unzip -p "$dir/web.zip" dist/shared/infrastructure/demo/ChurchStore.js >"$dir/store"
   grep -q "api-Prod-church-store:1" "$dir/store"
   grep -q "api-Prod-church-store:2" "$dir/store"
+  grep -q "api-Prod-church-store:4" "$dir/store"
   grep -q "api-Prod-church-store:3" "$dir/store"
   grep -q 'inactive' "$dir/store"
   source "$base/access.sh"
