@@ -84,9 +84,9 @@ export async function handler(event) {
             "SELECT c.id, c.archivedDate IS NOT NULL AS archived, s.engine FROM churches c LEFT JOIN demoChurchStorage s ON s.churchId=c.id",
           );
           for (const { id, archived, engine } of directory) {
-            const category = (archived ? "archived." : "live.") + (engine ?? "mysql");
+            const category = (Number(archived) ? "archived." : "live.") + (engine ?? "mysql");
             engines[category] = (engines[category] ?? 0) + 1;
-            if (!engine) remaining.set(id, { archived: !!archived, rows: 0, tables: {} });
+            if (!engine) remaining.set(id, { archived: Boolean(Number(archived)), rows: 0, tables: {} });
             if (engine === "sqlite2") assigned.push(id);
           }
           const ids = await candidates(db, weekCutoff);
@@ -239,7 +239,12 @@ export async function handler(event) {
         cutoff: weekCutoff,
         engines,
         unassigned,
-        ineligible: [...remaining.keys()].filter((id) => !valid(id)).slice(0, 20),
+        pendingIds: [...remaining.keys()].reduce((counts, id) => {
+          const kind = (valid(id) ? "supported" : /^[1-9][0-9]*$/.test(id) ? "number" : "other") + "." + id.length;
+          counts[kind] = (counts[kind] ?? 0) + 1;
+          return counts;
+        }, {}),
+        ineligible: [...remaining.keys()].filter((id) => !valid(id) && !/^[1-9][0-9]*$/.test(id)).slice(0, 20),
         remaining: remaining.size,
         recentAccessOnly,
         newChurches,
