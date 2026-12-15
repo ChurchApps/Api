@@ -1,0 +1,195 @@
+// A disposable shadow copy. Source connections are read-only and never used by the API under test.
+import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import assert from "node:assert/strict";
+import mysql from "mysql2/promise";
+import profiles from "aws-ssl-profiles";
+import { sharedTable, modules } from "../../src/shared/infrastructure/demo/ChurchStore.ts";
+import { DatabaseUrlParser } from "../../src/shared/helpers/DatabaseUrlParser.ts";
+export const schemas = [...modules, "commons", "reporting"];
+export const ident = (s) => {
+  assert(/^[A-Za-z_][A-Za-z_0-9]*$/.test(s));
+  return '"' + s + '"';
+};
+export function sourceConfig(name, demo) {
+  assert(schemas.includes(name));
+  const url = demo
+    ? execFileSync(
+        "aws",
+        [
+          "ssm",
+          "get-parameter",
+          "--name",
+          "/demo/" + name + "Api/connectionString",
+          "--with-decryption",
+          "--query",
+          "Parameter.Value",
+          "--output",
+          "text",
+        ],
+        { encoding: "utf8" }
+      ).trim()
+    : process.env[name.toUpperCase() + "_CONNECTION_STRING"];
+  const config = DatabaseUrlParser.parseConnectionString(url);
+  if (!demo) assert(["localhost", "127.0.0.1"].includes(config.host));
+  else {
+    assert(/demo/i.test(config.database + " " + config.host) && !/prod/i.test(config.database + " " + config.host));
+    config.ssl = { ca: profiles.ca, rejectUnauthorized: true, verifyIdentity: true };
+  }
+  return config;
+}
+function declaration(c) {
+  const kind = c.k;
+  const type = /^(tinyint|smallint|mediumint|int|bigint)$/.test(kind)
+    ? "INTEGER"
+    : /^(double|float)$/.test(kind)
+      ? "REAL"
+      : /^(blob|varbinary|binary|longblob)$/.test(kind)
+        ? "BLOB"
+        : ["date", "datetime", "timestamp", "bit"].includes(kind)
+          ? kind.toUpperCase()
+          : kind === "json"
+            ? "JSON_TEXT"
+            : "TEXT";
+  let result = ident(c.c) + " " + type;
+  if (type === "TEXT" && c.coll?.endsWith("_ci")) result += " COLLATE NOCASE";
+  if (c.nullable === "NO") result += " NOT NULL";
+  if (c.d != null) {
+    const value = String(c.d);
+    result +=
+      " DEFAULT " +
+      (/^current_timestamp(?:\(\d*\))?$/i.test(value)
+        ? "CURRENT_TIMESTAMP"
+        : /^b'[01]'$/.test(value)
+          ? value[2]
+          : "'" + value.replaceAll("'", "''") + "'");
+  }
+  return result;
+}
+const line = (row) =>
+  JSON.stringify(row, (_k, x) => (x instanceof Uint8Array ? { bytes: Buffer.from(x).toString("hex") } : x)) + "\n";
+async function copyTable(db, sqlite, name, table, cols, indexes) {
+  const physical = ident(table.startsWith("kysely_") ? name + "_" + table : table);
+  const ddl = cols.map(declaration);
+  const primary = indexes.filter((i) => i.k === "PRIMARY").map((i) => ident(i.c));
+  if (primary.length) ddl.push("PRIMARY KEY (" + primary.join(",") + ")");
+  sqlite.exec("CREATE TABLE " + physical + " (" + ddl.join(",") + ")");
+  const insert = sqlite.prepare("INSERT INTO " + physical + " VALUES (" + cols.map(() => "?").join(",") + ")");
+  const sql = "SELECT " + cols.map((c) => "\x60" + c.c + "\x60").join(",") + " FROM \x60" + table + "\x60";
+  const before = createHash("sha256"),
+    after = createHash("sha256");
+  let n = 0;
+  const stream = db.connection.query({ sql, rowsAsArray: true }).stream({ highWaterMark: 128 });
+  for await (const row of stream) {
+    const normalized = row.map((v, i) => {
+      if (v === null) return null;
+      if (cols[i].k === "bit") {
+        assert(v.length === 1);
+        return v[0];
+      }
+      if (cols[i].k === "bigint") {
+        assert(Number.isSafeInteger(Number(v)));
+        return Number(v);
+      }
+      if (Buffer.isBuffer(v)) return new Uint8Array(v);
+      return v;
+    });
+    before.update(line(normalized));
+    insert.run(...normalized);
+    n++;
+  }
+  const read = sqlite.prepare("SELECT * FROM " + physical + " ORDER BY rowid");
+  read.setReturnArrays(true);
+  let seen = 0;
+  for (const row of read.iterate()) {
+    after.update(line(row));
+    seen++;
+  }
+  assert.equal(seen, n);
+  assert(before.digest().equals(after.digest()), "row digest");
+  for (const key of new Set(indexes.map((i) => i.k))) {
+    if (key === "PRIMARY") continue;
+    const group = indexes.filter((i) => i.k === key);
+    assert(group.every((i) => i.c && (!i.prefix || Number(i.nonunique))));
+    sqlite.exec(
+      "CREATE " +
+        (Number(group[0].nonunique) ? "" : "UNIQUE ") +
+        "INDEX " +
+        ident("idx_" + name + "_" + table + "_" + group[0].seqid) +
+        " ON " +
+        physical +
+        " (" +
+        group.map((i) => ident(i.c)).join(",") +
+        ")"
+    );
+  }
+  return n;
+}
+export async function copy(sqlite, demo, phase) {
+  let total = 0,
+    tables = 0;
+  const seen = new Set();
+  for (const name of schemas) {
+    phase("connect." + name);
+    const config = sourceConfig(name, demo);
+    const key = config.host + ":" + config.port + "/" + config.database;
+    if (seen.has(key)) {
+      assert(name === "reporting");
+      console.log("reporting uses an existing source");
+      continue;
+    }
+    let db;
+    try {
+      db = await mysql.createConnection({
+        ...config,
+        charset: "utf8mb4",
+        dateStrings: true,
+        timezone: "Z",
+        supportBigNumbers: true,
+        bigNumberStrings: true,
+        jsonStrings: true,
+        connectTimeout: 12000,
+      });
+      seen.add(key);
+      await db.query("SET time_zone='+00:00'");
+      await db.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+      await db.query("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY");
+      const [columns] = await db.query(
+        "SELECT c.TABLE_NAME t,c.COLUMN_NAME c,c.DATA_TYPE k,c.COLUMN_DEFAULT d,c.IS_NULLABLE nullable,c.COLLATION_NAME coll FROM information_schema.COLUMNS c JOIN information_schema.TABLES b ON b.TABLE_SCHEMA=c.TABLE_SCHEMA AND b.TABLE_NAME=c.TABLE_NAME WHERE c.TABLE_SCHEMA=DATABASE() AND b.TABLE_TYPE='BASE TABLE' ORDER BY c.TABLE_NAME,c.ORDINAL_POSITION"
+      );
+      const [indexes] = await db.query(
+        "SELECT TABLE_NAME t,INDEX_NAME k,COLUMN_NAME c,NON_UNIQUE nonunique,SUB_PART prefix FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() ORDER BY TABLE_NAME,INDEX_NAME,SEQ_IN_INDEX"
+      );
+      indexes.forEach((r, i) => (r.seqid = i));
+      let count = 0,
+        rows = 0;
+      for (const table of new Set(columns.map((c) => c.t))) {
+        if (!sharedTable(name, table)) continue;
+        ident(table);
+        phase(name + "." + table);
+        rows += await copyTable(
+          db,
+          sqlite,
+          name,
+          table,
+          columns.filter((c) => c.t === table),
+          indexes.filter((i) => i.t === table)
+        );
+        count++;
+      }
+      await db.rollback();
+      total += rows;
+      tables += count;
+      console.log("Verified shared", name, count, "tables", rows, "rows");
+    } catch (e) {
+      if (name === "reporting" && e.code === "ER_BAD_DB_ERROR") {
+        console.log("No separate reporting database");
+        continue;
+      }
+      throw e;
+    } finally {
+      db?.destroy();
+    }
+  }
+  return { total, tables };
+}

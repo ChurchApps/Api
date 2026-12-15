@@ -1,0 +1,62 @@
+name: Shared SQLite demo trial
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: demo-church-store
+  cancel-in-progress: false
+jobs:
+  exercise:
+    if: github.ref == 'refs/heads/main' && github.repository == 'ChurchApps/Api'
+    environment: demo
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: scratch
+          MYSQL_ROOT_HOST: "%"
+        ports:
+          - 127.0.0.1:13306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h localhost"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - run: corepack enable
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+          cache: yarn
+      - name: Test SQLite isolation
+        run: |
+          yarn install --immutable
+          node --test deploy/church-store/test.cjs
+      - name: Compare matched workloads on temporary local databases
+        run: node --import tsx tools/shared-trial/compare.mjs demo
+      - name: Configure demo credentials
+        id: credentials
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          aws-access-key-id: ${{ secrets.STAGING_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.STAGING_AWS_SECRET_ACCESS_KEY }}
+          aws-region: us-east-2
+      - name: Exercise restored demo data in a disposable API process
+        run: |
+          set -euo pipefail
+          umask 077
+          output=$(mktemp)
+          trap 'rm -f "$output"' EXIT
+          result=0
+          node --import tsx tools/shared-trial/trial.mjs demo >"$output" 2>&1 || result=$?
+          grep -E '^(Verified shared |Verified copy |Verified restored copy|Verified repository |Verified API |Load API loopback |Trial stopped |No separate reporting|reporting uses)' "$output" || true
+          exit "$result"
+      - name: Exercise the same SQLite workload on disposable demo EC2
+        if: success() || failure() && steps.credentials.outcome == 'success'
+        run: bash tools/shared-trial/demo.sh
