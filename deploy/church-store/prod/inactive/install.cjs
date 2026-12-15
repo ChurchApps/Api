@@ -32,7 +32,17 @@ async function install(item) {
     assert(fs.lstatSync(dest).isFile() && sha(fs.readFileSync(dest)) === item.previous.sha);
     assert(files.every((s) => !fs.existsSync(dest + s)) && lifecycle.revision(dest) === saved.current.revision);
   }
-  if (request.inspect) return validateSeed();
+  // A capacity check can stop a transfer after S3 staging but before
+  // any local state exists. Only a completely empty target can be
+  // initialized on refresh. Any partial installation must fail closed.
+  const pristine = () => [dest, dir, ...files.map(s => dest + s)].every(
+    p => fs.lstatSync(p, { throwIfNoEntry: false }) === undefined
+  );
+  if (request.inspect) {
+    assert(item.previous && item.previous.sha !== item.sha);
+    if (!pristine()) validateSeed();
+    return;
+  }
   const u = new URL(url);
   assert(/^https:\/\/api-prod-church-storage-bucket-[a-z0-9]+\.s3\.us-east-2\.amazonaws\.com$/.test(u.origin));
   assert(u.pathname === "/staging/inactive/" + request.token + "/" + id + ".sqlite.gz");
@@ -58,9 +68,10 @@ async function install(item) {
     } finally {
       db.close();
     }
+    const initialize = item.previous && pristine();
     fs.mkdirSync(dir, { mode: 0o700, recursive: true });
     const stamp = { sha256: item.sha, uploadedAt: new Date().toISOString() };
-    if (item.previous) {
+    if (item.previous && !initialize) {
       validateSeed();
       fs.renameSync(temp, dest);
       const next = receipt + "." + randomUUID();
