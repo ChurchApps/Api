@@ -21,7 +21,7 @@ export async function candidates(db, since = cutoff) {
     LEFT JOIN (SELECT DISTINCT churchId FROM userChurches WHERE lastAccessed>=?) u ON u.churchId=c.id
     WHERE c.archivedDate IS NULL AND c.registrationDate<? AND s.churchId IS NULL
     AND l.churchId IS NULL AND u.churchId IS NULL ORDER BY BINARY c.id`,
-    [since, since, since]
+    [since, since, since],
   );
   return rows.map((r) => r.id);
 }
@@ -47,7 +47,7 @@ export async function handler(event) {
   try {
     assert(
       Date.now() < Number(process.env.EXPIRES) &&
-        createHash("sha256").update(event).digest("hex") === process.env.CHALLENGE
+        createHash("sha256").update(event).digest("hex") === process.env.CHALLENGE,
     );
     const { urls, layout } = JSON.parse(event);
     assert(layout.length === 134);
@@ -60,6 +60,9 @@ export async function handler(event) {
     const exceptions = [],
       published = new Set(),
       leftover = {};
+    const remaining = new Map(),
+      assigned = [],
+      engines = {};
     let paused = 0,
       recentAccessOnly = 0,
       newChurches = 0;
@@ -76,6 +79,16 @@ export async function handler(event) {
       try {
         await db.query("START TRANSACTION READ ONLY");
         if (module === "membership") {
+          // Include churches with no registration timestamp and count archives separately.
+          const [directory] = await db.query(
+            "SELECT c.id, c.archivedDate IS NOT NULL AS archived, s.engine FROM churches c LEFT JOIN demoChurchStorage s ON s.churchId=c.id",
+          );
+          for (const { id, archived, engine } of directory) {
+            const category = (archived ? "archived." : "live.") + (engine ?? "mysql");
+            engines[category] = (engines[category] ?? 0) + 1;
+            if (!engine) remaining.set(id, { archived: !!archived, rows: 0, tables: {} });
+            if (engine === "sqlite2") assigned.push(id);
+          }
           const ids = await candidates(db, weekCutoff);
           const [[excluded]] = await db.execute(
             `SELECT COUNT(CASE WHEN c.registrationDate<? AND u.churchId IS NOT NULL THEN 1 END) AS recentAccessOnly,
@@ -85,13 +98,13 @@ export async function handler(event) {
              LEFT JOIN (SELECT DISTINCT churchId FROM accessLogs WHERE loginTime>=?) l ON l.churchId=c.id
              LEFT JOIN (SELECT DISTINCT churchId FROM userChurches WHERE lastAccessed>=?) u ON u.churchId=c.id
              WHERE c.archivedDate IS NULL AND s.churchId IS NULL AND l.churchId IS NULL`,
-            [weekCutoff, weekCutoff, weekCutoff, weekCutoff]
+            [weekCutoff, weekCutoff, weekCutoff, weekCutoff],
           );
           recentAccessOnly = Number(excluded.recentAccessOnly);
           newChurches = Number(excluded.newChurches);
           exact = ids.length;
           const [moved] = await db.query(
-            "SELECT r.churchId FROM demoOwnedRoutes r JOIN demoChurchStorage s ON s.churchId=r.churchId WHERE r.kind='transfer' AND s.engine='sqlite2'"
+            "SELECT r.churchId FROM demoOwnedRoutes r JOIN demoChurchStorage s ON s.churchId=r.churchId WHERE r.kind='transfer' AND s.engine='sqlite2'",
           );
           for (const row of moved) {
             assert(valid(row.churchId) && !published.has(row.churchId));
@@ -109,7 +122,7 @@ export async function handler(event) {
                 const own = rows.filter((row) => row.domainName?.trim().toLowerCase() === host);
                 const [matches] = await db.query(
                   "SELECT d.churchId, c.archivedDate FROM domains d LEFT JOIN churches c ON c.id=d.churchId WHERE d.domainName=?",
-                  [host]
+                  [host],
                 );
                 collisions.push({
                   // Only the contested host is needed to resolve a shared claim.
@@ -133,7 +146,7 @@ export async function handler(event) {
             try {
               const sample = layout.find((t) => t.module === name);
               await db.query(
-                "SELECT id FROM " + ident(connection(urls[name]).database) + "." + ident(sample.name) + " LIMIT 0"
+                "SELECT id FROM " + ident(connection(urls[name]).database) + "." + ident(sample.name) + " LIMIT 0",
               );
               grants[name] = true;
             } catch {
@@ -161,6 +174,13 @@ export async function handler(event) {
         for (const t of names) {
           phase = module + "." + t.name;
           const [rows] = await db.query("SELECT churchId,COUNT(*) n FROM " + ident(t.name) + " GROUP BY churchId");
+          for (const { churchId, n } of rows) {
+            const church = remaining.get(churchId);
+            if (church) {
+              church.tables[phase] = Number(n);
+              if (phase !== "doing.notes") church.rows += Number(n);
+            }
+          }
           for (const item of unsupported) {
             const sample = rows.find((row) => row.churchId === item.id);
             if (sample) item.tables[phase] = Number(sample.n);
@@ -188,11 +208,39 @@ export async function handler(event) {
       }
     }
     const sizes = [...totals.values()];
+    const pending = [...remaining.values()];
+    const unassigned = [false, true].map((archived) => {
+      const entries = pending.filter((c) => c.archived === archived);
+      return {
+        archived,
+        churches: entries.length,
+        rows: entries.reduce((n, c) => n + c.rows, 0),
+        empty: entries.filter((c) => !c.rows).length,
+        legacyNotes: entries.reduce((n, c) => n + (c.tables["doing.notes"] ?? 0), 0),
+        largest: entries
+          .map((c) => c.rows)
+          .sort((a, b) => b - a)
+          .slice(0, 15),
+        largeTables: Object.fromEntries(
+          Object.entries(
+            entries.reduce((totals, c) => {
+              for (const [name, n] of Object.entries(c.tables)) totals[name] = Math.max(totals[name] ?? 0, n);
+              return totals;
+            }, {}),
+          ).filter(([, n]) => n >= 25000),
+        ),
+      };
+    });
     return {
       ok: true,
       published: [...published],
+      assigned,
       report: {
         cutoff: weekCutoff,
+        engines,
+        unassigned,
+        ineligible: [...remaining.keys()].filter((id) => !valid(id)).slice(0, 20),
+        remaining: remaining.size,
         recentAccessOnly,
         newChurches,
         transferred: published.size,
@@ -211,7 +259,7 @@ export async function handler(event) {
         rows: sizes.reduce((a, b) => a + b, 0),
         largest: Math.max(0, ...sizes),
         sizes: Object.fromEntries(
-          [0, 10, 100, 500, 1000, 5000, 10000, 50000].map((n) => [n, sizes.filter((x) => x > n).length])
+          [0, 10, 100, 500, 1000, 5000, 10000, 50000].map((n) => [n, sizes.filter((x) => x > n).length]),
         ),
         tables,
       },
