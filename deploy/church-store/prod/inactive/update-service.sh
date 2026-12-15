@@ -71,11 +71,18 @@ cp -p "${files[@]}" "$tmp/previous/"
 cp -p "$service" "$tmp/unit"
 sed "s/^Environment=STORE_RELEASE=.*/Environment=STORE_RELEASE=$release/" "$service" >"$tmp/new-unit"
 grep -Fxq "Environment=STORE_RELEASE=$release" "$tmp/new-unit"
-for attempt in {1..30}; do
-  if [[ -z $(ss -Hnt state established '( sport = :443 )') ]]; then break; fi
-  sleep 1
+# Wait for idle HTTPS connections to close naturally. Sample more often
+# than once a second so a short gap between requests is observable.
+deadline=$((SECONDS+600))
+while true; do
+  active=$(ss -Hnt state established '( sport = :443 )')
+  if [[ -z $active ]]; then break; fi
+  if (( SECONDS >= deadline )); then
+    echo "No quiet interval for worker restart"
+    exit 1
+  fi
+  sleep 0.2
 done
-[[ -z $(ss -Hnt state established '( sport = :443 )') ]]
 changed=true
 for f in "${files[@]}"; do mv -f "$tmp/$f" "$f"; done
 install -m 0644 "$tmp/new-unit" "$service"
