@@ -55,7 +55,7 @@ jobs:
           trap 'rm -f "$output"' EXIT
           result=0
           node --import tsx tools/shared-trial/trial.mjs demo >"$output" 2>&1 || result=$?
-          grep -E '^(Verified shared |Verified copy |Verified restored copy|Verified repository |Verified API |Load API loopback |Trial stopped |No separate reporting|reporting uses)' "$output" || true
+          grep -E '^(Verified shared |Verified copy |Verified restored copy|Verified repository |Verified tenant layout |Verified API |Load API loopback |Trial stopped |No separate reporting|reporting uses)' "$output" || true
           exit "$result"
       - name: Exercise the same SQLite workload on disposable demo EC2
         if: success() || failure() && steps.credentials.outcome == 'success'

@@ -24,7 +24,8 @@ let phase = "initialize",
 try {
   db = new DatabaseSync(file);
   db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; BEGIN IMMEDIATE");
-  const result = await copy(db, demo, (p) => (phase = p));
+  const layout = [];
+  const result = await copy(db, demo, (p) => (phase = p), layout);
   db.exec("PRAGMA user_version=1;COMMIT");
   assert.equal(db.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
   console.log("Verified copy", result, "bytes", statSync(file).size);
@@ -37,7 +38,7 @@ try {
   assert.equal(db.prepare("PRAGMA user_version").get().user_version, 1);
   console.log("Verified restored copy");
   phase = "exercise";
-  await (await import("./exercise.mjs")).exercise(db, dir, (p) => (phase = p));
+  await (await import("./exercise.mjs")).exercise(db, dir, (p) => (phase = p), layout);
 } catch (e) {
   console.error(
     "Trial stopped",
