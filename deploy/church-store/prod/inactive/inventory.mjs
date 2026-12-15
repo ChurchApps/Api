@@ -7,12 +7,14 @@ import { ident } from "../../../../tools/church-store/transfer-core.mjs";
 
 // Pin the population to the original report. A more recent sign-in disqualifies a church.
 export const cutoff = "2026-06-17 16:22:17";
+// Freeze the read-only 30-day report at the start of the December 15 request.
+export const monthCutoff = "2026-11-15 16:28:01";
 export const modules = ["membership", "attendance", "giving", "content", "messaging", "doing"];
 export const valid = (id) =>
   typeof id === "string" &&
   /^[a-zA-Z0-9_-]{8}(?:[a-zA-Z0-9_-]{3})?$/.test(id) &&
   !/^(Hchi650pfrH|2ZSd14aDYE4|REGCHECK001|CHU00000001)$/i.test(id);
-export async function candidates(db) {
+export async function candidates(db, since = cutoff) {
   const [rows] = await db.execute(
     `SELECT c.id FROM churches c
     LEFT JOIN demoChurchStorage s ON s.churchId=c.id
@@ -20,7 +22,7 @@ export async function candidates(db) {
     LEFT JOIN (SELECT DISTINCT churchId FROM userChurches WHERE lastAccessed>=?) u ON u.churchId=c.id
     WHERE c.archivedDate IS NULL AND c.registrationDate<? AND s.churchId IS NULL
     AND l.churchId IS NULL AND u.churchId IS NULL ORDER BY BINARY c.id`,
-    [cutoff, cutoff, cutoff]
+    [since, since, since]
   );
   return rows.map((r) => r.id);
 }
@@ -58,7 +60,9 @@ export async function handler(event) {
     const exceptions = [],
       published = new Set(),
       leftover = {};
-    let paused = 0;
+    let paused = 0,
+      recentAccessOnly = 0,
+      newChurches = 0;
     let invalid = 0,
       exact = 0;
     const shapes = {},
@@ -72,7 +76,19 @@ export async function handler(event) {
       try {
         await db.query("START TRANSACTION READ ONLY");
         if (module === "membership") {
-          const ids = await candidates(db);
+          const ids = await candidates(db, monthCutoff);
+          const [[excluded]] = await db.execute(
+            `SELECT COUNT(CASE WHEN c.registrationDate<? AND u.churchId IS NOT NULL THEN 1 END) AS recentAccessOnly,
+                    COUNT(CASE WHEN c.registrationDate>=? THEN 1 END) AS newChurches
+             FROM churches c
+             LEFT JOIN demoChurchStorage s ON s.churchId=c.id
+             LEFT JOIN (SELECT DISTINCT churchId FROM accessLogs WHERE loginTime>=?) l ON l.churchId=c.id
+             LEFT JOIN (SELECT DISTINCT churchId FROM userChurches WHERE lastAccessed>=?) u ON u.churchId=c.id
+             WHERE c.archivedDate IS NULL AND s.churchId IS NULL AND l.churchId IS NULL`,
+            [monthCutoff, monthCutoff, monthCutoff, monthCutoff]
+          );
+          recentAccessOnly = Number(excluded.recentAccessOnly);
+          newChurches = Number(excluded.newChurches);
           exact = ids.length;
           const [moved] = await db.query(
             "SELECT r.churchId FROM demoOwnedRoutes r JOIN demoChurchStorage s ON s.churchId=r.churchId WHERE r.kind='transfer' AND s.engine='sqlite2'"
@@ -171,6 +187,9 @@ export async function handler(event) {
       ok: true,
       published: [...published],
       report: {
+        cutoff: monthCutoff,
+        recentAccessOnly,
+        newChurches,
         transferred: published.size,
         shortIds: [...published].filter((id) => id.length === 8).length,
         leftover,
@@ -184,6 +203,7 @@ export async function handler(event) {
         hosts: hosts.size,
         special: special.size,
         rows: sizes.reduce((a, b) => a + b, 0),
+        largest: Math.max(0, ...sizes),
         sizes: Object.fromEntries(
           [0, 10, 100, 500, 1000, 5000, 10000, 50000].map((n) => [n, sizes.filter((x) => x > n).length])
         ),
