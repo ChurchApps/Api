@@ -104,10 +104,13 @@ export async function runLoad(config) {
       }
     }
     db.exec("COMMIT");
-    for (let i = 0; i < 4; i++) clients.push(await dispatch(file));
+    const single = join(dir, "writer.sqlite");
+    await backup(db, single);
+    for (const path of [file, single]) for (let i = 0; i < 4; i++) clients.push(await dispatch(path));
     const results = [];
     let key = 0;
     const sqlite = async (i, q, args) => clients[i % 4].run(q, args);
+    const writer = async (i, q, args) => clients[q < 3 ? 4 + (i % 3) : 7].run(q, args);
     const mysql = async (i, q, args) => {
       const [r] = await pool.execute(queries[q], args);
       return q < 3 ? Object.values(r[0])[0] : r.affectedRows;
@@ -121,10 +124,12 @@ export async function runLoad(config) {
     let expected = 0;
     for (const [parallel, writePercent, n] of scenarios) {
       expected += (n * writePercent) / 100;
-      for (const engine of pool ? ["mysql", "sqlite"] : ["sqlite"]) {
-        const run = engine === "sqlite" ? sqlite : mysql;
+      for (const engine of pool ? ["mysql", "sqlite", "writer"] : ["sqlite", "writer"]) {
+        const run = { mysql, sqlite, writer }[engine];
         await Promise.all(Array.from({ length: 64 }, (_, i) => run(i, 0, [email(i)])));
-        const times = [];
+        const times = [],
+          reads = [],
+          writes = [];
         let next = 0,
           errors = 0,
           busy = 0;
@@ -143,14 +148,19 @@ export async function runLoad(config) {
                 errors++;
                 if (e.reason === 5) busy++;
               }
-              times.push(performance.now() - t);
+              const duration = performance.now() - t;
+              times.push(duration);
+              (q < 3 ? reads : writes).push(duration);
             }
           })
         );
         const elapsed = performance.now() - start;
         times.sort((a, b) => a - b);
         const p = (f) => Number(times[Math.ceil(n * f) - 1].toFixed(2));
+        const tail = (arr) => Number(arr.sort((a, b) => a - b)[Math.ceil(arr.length * 0.95) - 1].toFixed(2));
         results.push({
+          read95: tail(reads),
+          write95: tail(writes),
           engine,
           parallel,
           writePercent,
@@ -169,6 +179,13 @@ export async function runLoad(config) {
       "SELECT (SELECT COUNT(*) FROM accessLogs) logs,(SELECT SUM(attempts) FROM users WHERE id=0) increments";
     const check = (r) => assert(Number(r.logs) === expected / 2 && Number(r.increments) === expected / 2);
     if (pool) check((await pool.query(verify))[0][0]);
+    const dedicated = open(single);
+    try {
+      check(dedicated.prepare(verify).get());
+      assert.equal(dedicated.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
+    } finally {
+      dedicated.close();
+    }
     check(db.prepare(verify).get());
     const copy = join(dir, "backup.sqlite");
     await backup(db, copy);

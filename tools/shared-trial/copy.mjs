@@ -75,7 +75,13 @@ async function copyTable(db, sqlite, name, table, cols, indexes) {
   if (primary.length) ddl.push("PRIMARY KEY (" + primary.join(",") + ")");
   sqlite.exec("CREATE TABLE " + physical + " (" + ddl.join(",") + ")");
   const insert = sqlite.prepare("INSERT INTO " + physical + " VALUES (" + cols.map(() => "?").join(",") + ")");
-  const sql = "SELECT " + cols.map((c) => "\x60" + c.c + "\x60").join(",") + " FROM \x60" + table + "\x60";
+  const sql =
+    "SELECT " +
+    cols.map((c) => "\x60" + c.c + "\x60").join(",") +
+    " FROM \x60" +
+    table +
+    "\x60" +
+    (sharedTable(name, table) ? "" : " WHERE churchId='0'");
   const before = createHash("sha256"),
     after = createHash("sha256");
   let n = 0;
@@ -125,7 +131,7 @@ async function copyTable(db, sqlite, name, table, cols, indexes) {
   }
   return n;
 }
-export async function copy(sqlite, demo, phase) {
+export async function copy(sqlite, demo, phase, layout) {
   let total = 0,
     tables = 0;
   const seen = new Set();
@@ -164,7 +170,30 @@ export async function copy(sqlite, demo, phase) {
       let count = 0,
         rows = 0;
       for (const table of new Set(columns.map((c) => c.t))) {
-        if (!sharedTable(name, table)) continue;
+        if (!sharedTable(name, table)) {
+          const cols = columns.filter((c) => c.t === table);
+          const ix = indexes.filter((i) => i.t === table);
+          if (!cols.some((c) => c.c === "churchId")) continue;
+          layout.push({
+            module: name,
+            name: table,
+            columns: cols.map((c) => ({
+              name: c.c,
+              kind: c.k,
+              required: c.nullable === "NO",
+              pk: ix.some((i) => i.k === "PRIMARY" && i.c === c.c),
+              def: c.d,
+            })),
+            indexes: [...new Set(ix.map((i) => i.k))]
+              .filter((k) => k !== "PRIMARY")
+              .map((k) => ({
+                unique: !Number(ix.find((i) => i.k === k).nonunique),
+                columns: ix.filter((i) => i.k === k).map((i) => i.c),
+              })),
+          });
+          // Keep server-wide permissions in the directory. Never copy a tenant's grants.
+          if (name !== "membership" || !["roles", "roleMembers", "rolePermissions"].includes(table)) continue;
+        }
         ident(table);
         phase(name + "." + table);
         rows += await copyTable(

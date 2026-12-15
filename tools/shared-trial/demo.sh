@@ -49,7 +49,7 @@ for _ in {1..90}; do
   if aws s3api head-object --bucket "$bucket" --key "$prefix/metrics.json" >/dev/null 2>&1; then
     aws s3 cp "s3://$bucket/$prefix/metrics.json" "$dir/report" --only-show-errors
     if grep -axE 'failed on line [0-9]+' "$dir/report"; then exit 1; fi
-    jq -ce 'select(.churches==15000 and .verifiedWrites==3600 and (.results|length)==4 and (.results|all(.errors==0))) | .results[]|{engine,parallel,writePercent,n,errors,busy,ops,p50,p95,p99,max}' "$dir/report"
+    jq -ce 'select(.churches==15000 and .verifiedWrites==3600 and (.results|length)==8 and (.results|all(.errors==0))) | .results[]|{engine,parallel,writePercent,n,errors,busy,ops,p50,p95,p99,max,read95,write95}' "$dir/report"
     exit 0
   fi
   sleep 5

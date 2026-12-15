@@ -1,7 +1,7 @@
 // Test-only pool for the existing Kysely routing dialect. All sessions share one queue.
 import assert from "node:assert/strict";
-import { DatabaseSync } from "node:sqlite";
-import { join } from "node:path";
+import bcrypt from "bcryptjs";
+
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { once } from "node:events";
@@ -71,7 +71,7 @@ function adapter(db) {
     },
   };
 }
-export async function exercise(db, dir, phase) {
+export async function exercise(db, dir, phase, layout) {
   process.env.ENVIRONMENT = "dev";
   Environment.currentEnvironment = "dev";
   Environment.jwtSecret = randomBytes(32).toString("hex");
@@ -80,22 +80,21 @@ export async function exercise(db, dir, phase) {
   db.exec(`CREATE TABLE IF NOT EXISTS demoChurchStorage(churchId TEXT PRIMARY KEY,engine TEXT NOT NULL,assignedAt DATETIME DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE IF NOT EXISTS demoStorageSettings(id INTEGER PRIMARY KEY,newChurchEngine TEXT NOT NULL);
     INSERT OR REPLACE INTO demoStorageSettings(id,newChurchEngine) VALUES(1,'sqlite2');`);
-  const files = new Map();
-  registerLocalWorker(async (input) => {
-    const tenant = files.get(input.church);
-    assert(tenant && input.op === "query" && input.module === "membership");
-    return { ok: true, church: input.church, rows: tenant.prepare(input.sql).all(...input.args) };
-  });
-  // Demo's schema discovery uses MySQL information_schema. Supply a known
-  // fixture layout for linked-person queries as a production worker would.
-  demoStore().provision = async (id, owned) => {
-    assert(owned && /^[a-zA-Z0-9_-]{11}$/.test(id) && !files.has(id));
-    const tenant = new DatabaseSync(join(dir, id + ".sqlite"));
-    files.set(id, tenant);
-    tenant.exec(
-      "CREATE TABLE people(id TEXT PRIMARY KEY,churchId TEXT,firstName TEXT,lastName TEXT,displayName TEXT,membershipStatus TEXT,removed INTEGER)"
-    );
+  db.exec(
+    "CREATE TABLE IF NOT EXISTS demoOwnedRoutes(kind TEXT,routeKey TEXT,entityId TEXT,churchId TEXT,PRIMARY KEY(kind,routeKey))"
+  );
+  Environment.jwtExpiration = "1h";
+  Environment.mauticUrl = "";
+  process.env.STORE_DIR = dir;
+  const { execute } = await import("../../deploy/church-store/store.cjs");
+  assert(layout.length > 100);
+  registerLocalWorker(async (input) => execute(input));
+  // Use the schema captured during the import. The runtime has no MySQL connection.
+  demoStore().provision = async (church, owned) => {
+    assert(owned);
+    await demoStore().call({ op: "create", church, layout });
   };
+  console.log("Verified tenant layout", layout.length);
   const pool = adapter(db);
   const scope = new Map(schemas.map((m) => [m, new Kysely({ dialect: new DemoDialect({ pool }, demoStore(), m) })]));
   try {
@@ -111,7 +110,13 @@ export async function exercise(db, dir, phase) {
         codes = await repo("OAuthCodeRepo");
       phase("registration");
       const email = randomBytes(8).toString("hex") + "@example.invalid";
-      const user = await users.save({ email, firstName: "Trial", lastName: "Synthetic" });
+      const password = randomBytes(18).toString("hex");
+      const user = await users.save({
+        email,
+        password: bcrypt.hashSync(password, 6),
+        firstName: "Trial",
+        lastName: "Synthetic",
+      });
       assert.equal((await users.loadByEmail(email.toUpperCase())).id, user.id);
       const slug = "sq" + randomBytes(5).toString("hex");
       const first = await churches.save({ name: "Trial Alpha", subDomain: slug }),
@@ -151,6 +156,19 @@ export async function exercise(db, dir, phase) {
       const log = await access.create({ churchId: first.id, userId: user.id, appName: "Trial" });
       assert.equal((await access.load(first.id, log.id)).userId, user.id);
       phase("shared-modules");
+      await race(() => mfa.replaceBackupCodes(user.id, "[]", "[1]"));
+      await mfa.delete(user.id);
+      const limits = await repo("LoginAttemptRepo");
+      await Promise.all(Array.from({ length: 32 }, () => limits.increment(user.id, 300)));
+      assert.equal(await limits.loadCount(user.id, 300), 32);
+      await limits.clear([user.id]);
+      assert.equal(await limits.loadCount(user.id, 300), 0);
+      const jobs = await repo("JobRunRepo");
+      const job = await jobs.create({ jobName: "Trial", startedAt: new Date(), status: "failed", durationMs: 123 });
+      assert((await jobs.loadLatest()).some((r) => r.id === job.id));
+      assert((await jobs.loadRecentFailures()).some((r) => r.id === job.id));
+      const assets = await (await repo("AssetRepo", "commons")).search({ pageSize: 3 });
+      assert.equal(assets.assets.length, Math.min(assets.total, 3));
       const connections = await repo("ConnectionRepo", "messaging");
       const socketId = randomBytes(8).toString("hex");
       await connections.save({
@@ -182,10 +200,21 @@ export async function exercise(db, dir, phase) {
       await assert.rejects(churches.loadForUser(user.id, false), /no such table: people/);
       db.exec("CREATE TEMP VIEW people AS SELECT NULL id,NULL churchId,NULL removed,NULL membershipStatus WHERE 0");
       for (const church of [first, second]) {
-        const tenant = files.get(church.id);
-        tenant
-          .prepare("INSERT INTO people VALUES(?,?,?,?,?,?,0)")
-          .run(linked.personId, church.id, "Trial", "Person", church.name, church === first ? "Member" : "Other");
+        await demoStore().run(church.id, () =>
+          scope
+            .get("membership")
+            .insertInto("people")
+            .values({
+              id: linked.personId,
+              churchId: church.id,
+              firstName: "Trial",
+              lastName: "Person",
+              displayName: church.name,
+              membershipStatus: church === first ? "Member" : "Other",
+              removed: false,
+            })
+            .execute()
+        );
       }
       assert.equal((await churches.loadForUser(user.id))[0].person.membershipStatus, "Member");
       assert.equal((await churches.loadForUser(user.id, false))[0].directoryPersonId, linked.personId);
@@ -210,6 +239,20 @@ export async function exercise(db, dir, phase) {
         assert.equal(response.status, 200);
         assert.equal((await response.json()).id, first.id);
         console.log("Verified API church lookup from the restored SQLite copy");
+        phase("login");
+        const login = await fetch("http://127.0.0.1:" + server.address().port + "/membership/users/login", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ email, password, appName: "Trial" }),
+        });
+        assert.equal(login.status, 200);
+        const payload = await login.json();
+        assert(payload.user.id === user.id && payload.user.jwt);
+        assert(!payload.unavailableChurchIds && !payload.incompleteChurchRoleLookup);
+        assert.equal(payload.userChurches.length, 1);
+        assert.equal(payload.userChurches[0].person.id, linked.personId);
+        console.log("Verified API login, person selection and job history");
+        phase("api-load");
         for (const concurrent of [1, 16, 64]) {
           const times = [];
           const start = performance.now();
@@ -242,7 +285,6 @@ export async function exercise(db, dir, phase) {
       }
     });
   } finally {
-    for (const tenant of files.values()) tenant.close();
     for (const client of scope.values()) await client.destroy();
   }
 }
