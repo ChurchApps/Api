@@ -1,25 +1,50 @@
+import "reflect-metadata";
 import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { Kysely, MysqlDialect, sql } from "kysely";
+import { directory } from "../../../../../deploy/demo-directory/service.mjs";
+import { upgrade } from "../../../../../tools/shared-trial/schema.mjs";
+import { TaskRepo } from "../../../../modules/doing/repositories/TaskRepo.js";
+import { KyselyPool } from "../../KyselyPool.js";
 import { demoStore, registerDemoPool } from "../ChurchStore.js";
+import { DemoDialect } from "../DemoDialect.js";
+import { createDemoDirectoryPool } from "../DemoDirectoryPool.js";
+import { ironwoodId } from "../ironwood.js";
+import { productionDirectorySqliteEnabled } from "../productionChurchStorage.js";
+import { pilotChurch, pilotUser, withPilotIdentity } from "../productionPilot.js";
 
-// Anonymous device enrollment (FreePlay pairing) has no church. Outside any church scope the
-// store must place it in MySQL rather than return the empty scope.
-test("production store places a missing church in MySQL outside any church scope", async (t) => {
-  const state = {
+function productionEnvironment(t: { after: (fn: () => void) => void }, sqlite = false) {
+  const state: Record<string, string | undefined> = {
     AWS_REGION: "us-east-2",
     STAGE: "Prod",
     ENVIRONMENT: "Prod",
     AWS_LAMBDA_FUNCTION_NAME: "api-Prod-web",
-    CHURCH_STORE_REGISTRATIONS: "1"
+    CHURCH_STORE_REGISTRATIONS: "1",
+    JWT_SECRET: "test-directory-key",
+    PROD_DIRECTORY_SQLITE: sqlite ? "1" : undefined,
+    DEMO_DIRECTORY_SQLITE: undefined,
+    ...Object.fromEntries(Object.keys(process.env).filter((key) => key.endsWith("_CONNECTION_STRING")).map((key) => [key, undefined])),
+    MEMBERSHIP_CONNECTION_STRING: undefined
   };
-  const old = { ...process.env };
-  t.after(() => {
-    for (const key of Object.keys(state)) {
-      if (old[key] === undefined) delete process.env[key];
-      else process.env[key] = old[key];
+  const assign = (env: typeof state) => {
+    for (const [key, value] of Object.entries(env)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
     }
-  });
-  Object.assign(process.env, state);
+  };
+  const old = Object.fromEntries(Object.keys(state).map((key) => [key, process.env[key]]));
+  t.after(() => assign(old));
+  assign(state);
+}
+
+test("production store places an empty church scope in MySQL by default", async (t) => {
+  productionEnvironment(t);
   registerDemoPool(() => { throw new Error("no database lookup expected"); });
 
   const store = demoStore();
@@ -29,4 +54,109 @@ test("production store places a missing church in MySQL outside any church scope
     assert.equal(await store.owns(church), false);
     assert.equal(await store.assigned(church), false);
   }
+});
+
+test("production directory flag fails closed with the wrong runtime or backend configuration", (t) => {
+  productionEnvironment(t, true);
+  for (const name of [
+    "web", "socket", "mcpAuthorizer", "migrate", "timer15Min", "timerMidnight", "timerScheduledTasks", "timerWebhooks", "sesFeedback"
+  ]) {
+    process.env.AWS_LAMBDA_FUNCTION_NAME = "api-Prod-" + name;
+    assert.equal(productionDirectorySqliteEnabled(), true);
+  }
+  process.env.AWS_LAMBDA_FUNCTION_NAME = "api-Prod-directory";
+  assert.throws(productionDirectorySqliteEnabled, /requires a deployed production API function/);
+  process.env.AWS_LAMBDA_FUNCTION_NAME = "api-Prod-web";
+  delete process.env.CHURCH_STORE_REGISTRATIONS;
+  assert.throws(productionDirectorySqliteEnabled, /requires production church storage/);
+  process.env.CHURCH_STORE_REGISTRATIONS = "1";
+  process.env.MEMBERSHIP_CONNECTION_STRING = "";
+  assert.throws(productionDirectorySqliteEnabled, /must not have MySQL credentials/);
+});
+
+test("production directory transport signs the private relay request", async (t) => {
+  productionEnvironment(t, true);
+  class InvokeCommand {
+    constructor(readonly input: { FunctionName: string; Payload: Buffer }) {}
+  }
+  const send = t.mock.fn(async ({ input }: InvokeCommand) => {
+    assert.equal(input.FunctionName, "api-Prod-directory");
+    const { body, mac } = JSON.parse(input.Payload.toString("utf8"));
+    const key = createHmac("sha256", process.env.JWT_SECRET).update("api-Prod-directory/v1").digest("hex");
+    assert.equal(mac, createHmac("sha256", key).update(body).digest("hex"));
+    const request = JSON.parse(body);
+    assert.deepEqual(request.input, { op: "query", module: "membership", sql: "select 1", args: [] });
+    assert(request.until > Date.now() && request.until <= Date.now() + 25000);
+    return { Payload: Buffer.from(JSON.stringify({ ok: true, rows: [{ ok: 1 }] })) };
+  });
+  const LambdaClient = class { send = send; };
+  t.mock.module("@aws-sdk/client-lambda", { exports: { LambdaClient, InvokeCommand } });
+  assert.equal(createRequire(import.meta.url)("@aws-sdk/client-lambda").InvokeCommand, InvokeCommand);
+  const db = new Kysely({ dialect: new MysqlDialect({ pool: createDemoDirectoryPool() }) });
+  t.after(() => db.destroy());
+  assert.deepEqual((await sql`select 1`.execute(db)).rows, [{ ok: 1 }]);
+  assert.equal(send.mock.callCount(), 1);
+});
+
+test("production SQLite routes canonical assignments and preserves the isolated pilot scope", async (t) => {
+  productionEnvironment(t, true);
+  const temp = mkdtempSync(join(tmpdir(), "prod-directory-runtime-"));
+  const file = join(temp, "directory.sqlite");
+  const seed = new DatabaseSync(file);
+  upgrade(seed);
+  const [inactive, active, paused, indexed] = ["A2345678901", "B2345678901", "C2345678901", "D2345678901"];
+  const churches = seed.prepare("insert into churches(id, name) values (?, ?)");
+  const placements = seed.prepare("insert into demoChurchStorage(churchId, engine) values (?, ?)");
+  const routes = seed.prepare("insert into demoOwnedRoutes(kind, routeKey, churchId) values (?, ?, ?)");
+  for (const church of [inactive, active, paused, indexed, "97", ironwoodId, pilotChurch]) {
+    churches.run(church, church);
+    placements.run(church, church === paused ? "mysql" : "sqlite2");
+  }
+  for (const church of [inactive, indexed]) routes.run("inactive", church, church);
+  routes.run("scan", inactive.toLowerCase() + "/owned", inactive);
+  routes.run("scan", indexed + "/owned", indexed);
+  seed.close();
+  const service = directory(file);
+  const store = demoStore();
+  const db = new Kysely<unknown>({ dialect: new DemoDialect({ pool: createDemoDirectoryPool(service.execute) }, store, "membership") });
+  const doing = new Kysely<unknown>({ dialect: new DemoDialect({ pool: createDemoDirectoryPool(service.execute, "doing") }, store, "doing") });
+  registerDemoPool((module) => module === "doing" ? doing : db);
+  t.after(async () => {
+    await Promise.all([db.destroy(), doing.destroy(), KyselyPool.destroyAll()]);
+    await service.close();
+    rmSync(temp, { recursive: true, force: true });
+  });
+
+  assert.equal(store.sqliteDirectory, true);
+  assert.equal(store.allowsRegistrationEngine("mysql"), false);
+  assert.deepEqual(await store.placement(inactive), { church: inactive, owned: true, sqlite: true, inactive: true });
+  assert.equal(await store.owns("97"), true);
+  assert.equal(await store.owns(ironwoodId), true);
+  assert.deepEqual(await store.sqliteChurches(false, false, "owned"), ["97", active, indexed, ironwoodId]);
+  await assert.rejects(store.placement(inactive.toLowerCase()), /noncanonical/i);
+  await assert.rejects(store.placement(ironwoodId.toLowerCase()), /noncanonical/i);
+  await assert.rejects(store.placement(paused), { statusCode: 503 });
+  await assert.rejects(store.placement("missing0000"), /Missing SQLite storage assignment/);
+  await assert.rejects(store.placement(pilotChurch), /Internal church/);
+  await assert.rejects(sql`select * from people`.execute(db), /requires an assigned church/);
+  const productionDb = KyselyPool.getDb("membership");
+  await withPilotIdentity(pilotUser, async () => {
+    const pilot = demoStore();
+    assert.equal(pilot.sqliteDirectory, true);
+    assert.equal(await pilot.owns(pilotChurch), true);
+    assert.notEqual(KyselyPool.getDb("membership"), productionDb);
+  });
+  assert.equal(KyselyPool.getDb("membership"), productionDb);
+
+  const repo = new TaskRepo();
+  const acquired = await repo.withAssignmentLock(active, "assignment1", async () => {
+    assert.equal(await repo.withAssignmentLock(active, "assignment1", async () => "unexpected"), null);
+    return repo.withAssignmentLock(active, "assignment2", async () => "acquired");
+  });
+  assert.equal(acquired, "acquired");
+  assert.equal(await repo.withAssignmentLock(active, "assignment1", async () => "released"), "released");
+  await assert.rejects(repo.withAssignmentLock(active, "assignment1", async () => { throw Error("action failed"); }), /action failed/);
+  assert.equal(await repo.withAssignmentLock(active, "assignment1", async () => "released after failure"), "released after failure");
+  service.db.prepare("insert into assignmentLocks values (?, 'expired-owner', unixepoch()-1)").run(`confirmation:${active}:assignment1`);
+  assert.equal(await repo.withAssignmentLock(active, "assignment1", async () => "recovered expired lease"), "recovered expired lease");
 });

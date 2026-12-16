@@ -18,7 +18,7 @@
 // passed as NoEcho stack parameters; their values are never printed or stored in release records.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { crc32, deflateRawSync } from "node:zlib";
@@ -33,6 +33,9 @@ const OUT = join(ROOT, ".deploy");
 const CODE_FILES = ["lambda.js", "lambda-authorizer.js", "package.json", "config", "dist", "reports"];
 const LAYER_DIR = "layer";
 const LAYER_SKIP = new Set(["nodejs/.yarn"]); // Yarn install state: not needed at runtime and not deterministic
+const PROD_DIRECTORY_FLAG = "PROD_DIRECTORY_SQLITE";
+const lambdaFunctions = (template) => Object.values(template.Resources).filter((resource) => resource.Type === "AWS::Lambda::Function");
+const connectionKeys = (variables) => Object.keys(variables).filter((key) => key.endsWith("_CONNECTION_STRING"));
 
 // Change-set gate. Anything not listed here (or in --allow-changes) fails the plan/deploy before it is executed.
 // Lambda versions, the layer version and the API Gateway deployment are immutable and rotate on
@@ -155,6 +158,66 @@ function packageArtifacts() {
 
 const loadSource = () => JSON.parse(readFileSync(join(ROOT, "deploy/template.json"), "utf8"));
 const envLower = (t, stage) => t.Mappings.StageConfig[stage].EnvLower;
+
+function productionDirectoryState(configs, mysqlMembership) {
+  const modes = new Set();
+  for (const [name, env] of configs) {
+    if (env.DEMO_DIRECTORY_SQLITE !== undefined) fail(`unexpected demo directory setting on ${name}`);
+    if (env[PROD_DIRECTORY_FLAG] === "1" && !connectionKeys(env).length) {
+      modes.add("sqlite");
+    } else if (env[PROD_DIRECTORY_FLAG] === undefined && mysqlMembership(env.MEMBERSHIP_CONNECTION_STRING)) {
+      modes.add("mysql");
+    } else {
+      fail(`invalid production directory configuration on ${name}`);
+    }
+  }
+  if (modes.size !== 1) fail("production functions disagree on the directory backend");
+  return modes.values().next().value;
+}
+
+function prodFunctionNames() {
+  // Use the current API inventory when validating live state, including for release rollbacks.
+  return lambdaFunctions(loadSource()).map((resource) => resource.Properties.FunctionName["Fn::Sub"].replace("${Stage}", "Prod"));
+}
+
+function liveProductionDirectory() {
+  if (REGION !== "us-east-2") fail("production directory must be in us-east-2");
+  const configs = prodFunctionNames().map((name) => {
+    const config = aws(["lambda", "get-function-configuration", "--function-name", name]);
+    const env = config.Environment?.Variables;
+    if (config.LastUpdateStatus !== "Successful" || config.State !== "Active" || env?.STAGE !== "Prod" || env?.ENVIRONMENT !== "Prod") {
+      fail(`unexpected deployment state for ${name}`);
+    }
+    return [name, env];
+  });
+  const mode = productionDirectoryState(configs, (value) => typeof value === "string" && value.startsWith("mysql://"));
+  if (mode === "sqlite") {
+    for (const [name, env] of configs) {
+      if (!/-(?:mcpAuthorizer|migrate)$/.test(name) && env.CHURCH_STORE_REGISTRATIONS !== "1") {
+        fail(`production church storage is disabled on ${name}`);
+      }
+    }
+  }
+  return mode;
+}
+
+function templateProductionDirectory(template) {
+  const configs = lambdaFunctions(template).map(({ Properties }) => [Properties.FunctionName["Fn::Sub"], Properties.Environment?.Variables || {}]);
+  return productionDirectoryState(configs, Boolean);
+}
+
+function renderSqliteEnvironment(source, flag) {
+  for (const resource of lambdaFunctions(source)) {
+    const variables = resource.Properties.Environment.Variables;
+    for (const key of connectionKeys(variables)) {
+      const parameter = variables[key].Ref;
+      delete variables[key];
+      delete source.Metadata.SsmParameters[parameter];
+      delete source.Parameters[parameter];
+    }
+    variables[flag] = "1";
+  }
+}
 
 // Evaluates the intrinsics that only depend on parameters (Ref <param>, Fn::Sub, Fn::FindInMap, Fn::If, Fn::Equals)
 // and leaves resource references alone. Used for hashing, the env check and the offline review copy, never for the
@@ -300,6 +363,8 @@ const publicParams = (params) => Object.fromEntries(Object.entries(params).filte
 
 function buildRelease(stage, { offline = false } = {}) {
   const source = loadSource();
+  const prodDirectory = stage === "Prod" && !offline ? liveProductionDirectory() : undefined;
+  if (prodDirectory === "sqlite") renderSqliteEnvironment(source, PROD_DIRECTORY_FLAG);
   const { code, layer } = packageArtifacts();
   const layerHash = sha256(layer);
   const params = {
@@ -557,6 +622,10 @@ function prune(stage, bucket) {
 
 function planOrDeploy(stage, release, { execute, record, allowList }) {
   const { template, params } = release;
+  const prodDirectory = stage === "Prod" ? templateProductionDirectory(template) : undefined;
+  if (prodDirectory && prodDirectory !== liveProductionDirectory()) {
+    fail("the release targets a different directory backend from the live production functions");
+  }
   const stack = stackName(stage);
   const bucket = deploymentBucket(stage);
   log(`stack ${stack}, deployment bucket ${bucket}`);
@@ -587,8 +656,26 @@ function planOrDeploy(stage, release, { execute, record, allowList }) {
     log(`plan only: change set not executed${diffs ? ` (${diffs} live difference(s) above would be applied)` : ""}`);
     return;
   }
+  let changingDirectory = false;
+  if (prodDirectory) {
+    if (prodDirectory !== liveProductionDirectory()) {
+      deleteChangeSet(stage, cs.name);
+      fail("production directory backend changed while planning");
+    }
+    const { TemplateBody } = aws(["cloudformation", "get-template", "--stack-name", stack]);
+    const activeTemplate = typeof TemplateBody === "string" ? JSON.parse(TemplateBody) : TemplateBody;
+    changingDirectory = prodDirectory !== templateProductionDirectory(activeTemplate);
+    if (changingDirectory && prodFunctionNames().some((name) => {
+      const concurrency = aws(["lambda", "get-function-concurrency", "--function-name", name]);
+      return concurrency.ReservedConcurrentExecutions !== 0;
+    })) {
+      deleteChangeSet(stage, cs.name);
+      fail("synchronizing the production directory backend with CloudFormation requires all API functions to be paused");
+    }
+  }
   const started = new Date(Date.now() - 5000);
-  aws(["cloudformation", "execute-change-set", "--stack-name", stack, "--change-set-name", cs.name], { json: false });
+  aws(["cloudformation", "execute-change-set", "--stack-name", stack, "--change-set-name", cs.name,
+    ...(changingDirectory ? ["--disable-rollback"] : [])], { json: false });
   log("executing change set, waiting for the stack update");
   const waited = aws(["cloudformation", "wait", "stack-update-complete", "--stack-name", stack], { json: false, allowFail: true });
   const status = aws(["cloudformation", "describe-stacks", "--stack-name", stack]).Stacks[0];
@@ -630,9 +717,14 @@ switch (cmd) {
   case "plan":
     planOrDeploy(stage, buildRelease(stage), { execute: false, allowList });
     break;
-  case "deploy":
-    planOrDeploy(stage, buildRelease(stage), { execute: true, record: true, allowList });
+  case "deploy": {
+    const release = buildRelease(stage);
+    planOrDeploy(stage, release, { execute: true, record: true, allowList });
+    if (stage === "Prod" && process.env.GITHUB_OUTPUT) {
+      appendFileSync(process.env.GITHUB_OUTPUT, `directory=${templateProductionDirectory(release.template)}\n`);
+    }
     break;
+  }
   case "check-env":
     if (checkFunctions(stage, buildRelease(stage))) fail("live function configuration differs from this build");
     break;

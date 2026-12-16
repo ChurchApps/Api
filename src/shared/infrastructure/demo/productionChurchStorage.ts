@@ -1,6 +1,25 @@
 import { createHmac } from "node:crypto";
 import { ironwoodRuntime, isIronwood } from "./ironwood.js";
-import { reservedPilot } from "./productionPilot.js";
+import { productionChurchRuntime, reservedPilot } from "./productionPilot.js";
+
+export function productionDirectorySqliteEnabled() {
+  const flag = process.env.PROD_DIRECTORY_SQLITE;
+  if (flag === undefined) return false;
+  const dataHandler = productionChurchRuntime();
+  const name = process.env.AWS_LAMBDA_FUNCTION_NAME;
+  if (flag !== "1" || process.env.DEMO_DIRECTORY_SQLITE !== undefined ||
+    process.env.STAGE !== "Prod" || process.env.ENVIRONMENT !== "Prod" || process.env.AWS_REGION !== "us-east-2" ||
+    (!dataHandler && name !== "api-Prod-mcpAuthorizer" && name !== "api-Prod-migrate")) {
+    throw new Error("SQLite directory requires a deployed production API function");
+  }
+  if (dataHandler && process.env.CHURCH_STORE_REGISTRATIONS !== "1") {
+    throw new Error("Production SQLite directory requires production church storage");
+  }
+  if (Object.keys(process.env).some((key) => key.endsWith("_CONNECTION_STRING"))) {
+    throw new Error("Production SQLite directory must not have MySQL credentials");
+  }
+  return true;
+}
 
 export function productionChurchStorageEnabled() {
   return process.env.CHURCH_STORE_REGISTRATIONS === "1" && ironwoodRuntime();

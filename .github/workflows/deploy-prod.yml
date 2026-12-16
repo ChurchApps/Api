@@ -69,8 +69,7 @@ jobs:
         run: |
           yarn lint:check
           yarn tsc
-          # Note: Integration tests would run here if available
-          # yarn test
+          yarn test src/shared/infrastructure/demo/__tests__/ProductionChurchStore.test.ts src/shared/infrastructure/demo/__tests__/DemoDirectoryPool.test.ts src/lambda/__tests__/migrate-handler.test.ts
 
       - name: Build application
         run: yarn build
@@ -87,6 +86,7 @@ jobs:
       # deploy: same, then upload the zips, execute it, wait, and check the live functions (see deploy/deploy.mjs).
       # Roll back with the Rollback Prod workflow.
       - name: ${{ inputs.plan && 'Plan (change set only)' || 'Deploy Core APIs to Prod' }}
+        id: release
         env:
           PLAN: ${{ inputs.plan }}
           ALLOW_CHANGES: ${{ inputs.allow_changes }}
@@ -98,7 +98,7 @@ jobs:
           node deploy/deploy.mjs $([ "$PLAN" = "true" ] && echo plan || echo deploy) --stage Prod --allow-changes "$ALLOW_CHANGES"
 
       - name: Run database migrations
-        if: ${{ !inputs.plan }}
+        if: ${{ !inputs.plan && steps.release.outputs.directory == 'mysql' }}
         run: |
           aws lambda invoke \
             --function-name api-Prod-migrate \

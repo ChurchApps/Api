@@ -1,5 +1,6 @@
 import { discoverIronwood, isIronwood } from "./shared/infrastructure/demo/ironwood.js";
 import { demoDirectorySqliteEnabled } from "./shared/infrastructure/demo/ChurchStore.js";
+import { productionDirectorySqliteEnabled } from "./shared/infrastructure/demo/productionChurchStorage.js";
 import { withDemoDirectoryLanguage } from "./shared/infrastructure/demo/DemoDirectoryPool.js";
 import "reflect-metadata";
 import express from "express";
@@ -33,7 +34,7 @@ export const createApp = async () => {
   server.setConfig((app) => {
     app.disable("x-powered-by");
     app.use(slowRequestLogger);
-    if (demoDirectorySqliteEnabled()) {
+    if (productionDirectorySqliteEnabled() || demoDirectorySqliteEnabled()) {
       app.use((req, _res, next) => withDemoDirectoryLanguage(req.get("accept-language"), next));
     }
     app.use((_req, res, next) => {

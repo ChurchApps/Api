@@ -1,6 +1,6 @@
 import { inIronwoodScope } from "./demo/ironwood.js";
 import { inPilot } from "./demo/productionPilot.js";
-import { productionChurchStorageEnabled } from "./demo/productionChurchStorage.js";
+import { productionChurchStorageEnabled, productionDirectorySqliteEnabled } from "./demo/productionChurchStorage.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { Kysely, MysqlDialect } from "kysely";
 import { createPool, TypeCastField } from "mysql2";
@@ -31,7 +31,9 @@ export class KyselyPool {
   }
 
   static getDb<T>(moduleName: string): Kysely<T> {
-    const sqliteDirectory = demoDirectorySqliteEnabled();
+    const productionDirectory = productionDirectorySqliteEnabled();
+    const demoDirectory = demoDirectorySqliteEnabled();
+    const sqliteDirectory = productionDirectory || demoDirectory;
     const scope = this.scope.getStore();
     if (scope) {
       const db = scope?.get(moduleName);
@@ -39,15 +41,15 @@ export class KyselyPool {
       return db as Kysely<T>;
     }
     // Scope-specific dialects must stay isolated in the same warm Lambda.
-    const backend = sqliteDirectory ? "demo-sqlite-directory"
-      : productionChurchStorageEnabled() ? "production" : inIronwoodScope() ? "ironwood" : inPilot() ? "pilot" : "default";
+    const tenantBackend = productionChurchStorageEnabled() ? "production" : inIronwoodScope() ? "ironwood" : inPilot() ? "pilot" : "default";
+    const backend = demoDirectory ? "demo-sqlite-directory" : productionDirectory ? "sqlite-directory:" + tenantBackend : tenantBackend;
     const cacheKey = backend + ":" + moduleName;
     let instance = this.instances.get(cacheKey) as Kysely<T> | undefined;
 
     if (!instance && sqliteDirectory) {
       const pool = createDemoDirectoryPool(undefined, moduleName, moduleName === "membership" ? demoDirectoryLanguage : undefined);
       const store = demoStore();
-      instance = new Kysely<T>({ dialect: modules.includes(moduleName) ? new DemoDialect({ pool }, store, moduleName) : new MysqlDialect({ pool }) });
+      instance = new Kysely<T>({ dialect: store && modules.includes(moduleName) ? new DemoDialect({ pool }, store, moduleName) : new MysqlDialect({ pool }) });
       this.instances.set(cacheKey, instance as Kysely<unknown>);
     }
 

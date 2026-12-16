@@ -28,6 +28,7 @@ mock.module("../../auth/index.js", { exports: { AuthenticatedUser } });
 mock.module("../../models/index.js", { exports: {} });
 mock.module("../../models/requests.js", { exports: {} });
 mock.module("../../repositories/index.js", { exports: { Repos: class {} } });
+mock.module("../../db/index.js", { exports: { getDb: () => undefined } });
 mock.module("../../../../shared/helpers/TransactionalEmailHelper.js", { exports: { TransactionalEmailHelper: {} } });
 mock.module("@churchapps/apihelper", { exports: { ArrayHelper: { getOne: (): null => null, getIds: (): string[] => [] } } });
 
@@ -72,6 +73,7 @@ interface ChurchTestRepos {
     search?: Fn;
     loadForUser?: Fn;
     save?: Fn;
+    setArchived?: Fn;
   };
   site: { loadBySubDomain: Fn };
   person: { load: Fn };
@@ -331,6 +333,43 @@ describe("ChurchController.lookup", () => {
     assert.equal(result.status, 200);
     // The lookup also returns firstDayOfWeek, undefined for this church; toEqual ignored undefined properties.
     assert.deepEqual(result.obj, { id: "c1", name: "Test Church", subDomain: "testchurch", firstDayOfWeek: undefined });
+  });
+});
+
+describe("ChurchController.archive", () => {
+  const active = { id: "c1", name: "Saved church", subDomain: "existing" };
+  const archived = { ...active, archivedDate: new Date("2025-01-01") };
+  const restore = asRequest<{ archived: boolean }>({ body: { archived: false } });
+
+  it("restores an available archived subdomain without rewriting church fields", async () => {
+    const { controller, repos } = churchController({ access: ["serverAdmin"], fullChurch: archived });
+    repos.church.setArchived = mock.fn(async () => {});
+    const result = (await controller.archive("c1", restore, res)) as JsonResult<Church>;
+    assert.equal(result.status, 200);
+    assert.deepEqual(result.obj, { ...archived, archivedDate: null });
+    assertCalledWith(repos.church.setArchived, "c1", null);
+  });
+
+  it("keeps the church archived if an active church or site uses the subdomain", async () => {
+    const other = { id: "other", name: "Other", subDomain: archived.subDomain };
+    for (const conflict of [{ subDomainChurch: other }, { site: { ...other, churchId: "c1" } }]) {
+      const { controller, repos } = churchController({ access: ["serverAdmin"], fullChurch: archived, ...conflict });
+      repos.church.setArchived = mock.fn(async () => {});
+      const result = (await controller.archive("c1", restore, res)) as JsonResult;
+      assert.equal(result.status, 409);
+      assert.equal(repos.church.setArchived.mock.callCount(), 0);
+    }
+  });
+
+  it("reports invalid archived names and a concurrent claim without overwriting the record", async () => {
+    const invalid = churchController({ access: ["serverAdmin"], fullChurch: { ...archived, subDomain: "bad host" } });
+    invalid.repos.church.setArchived = mock.fn(async () => {});
+    assert.equal(((await invalid.controller.archive("c1", restore, res)) as JsonResult).status, 400);
+    assert.equal(invalid.repos.church.setArchived.mock.callCount(), 0);
+
+    const race = churchController({ access: ["serverAdmin"], fullChurch: archived });
+    race.repos.church.setArchived = mock.fn(async () => { throw Object.assign(new Error("collision"), { code: "ER_DUP_ENTRY" }); });
+    assert.equal(((await race.controller.archive("c1", restore, res)) as JsonResult).status, 409);
   });
 });
 

@@ -88,6 +88,10 @@ export class ChurchRepo {
     await getDb().updateTable("churches").set({ emailApprovedDate: approved ? sql<Date>`NOW()` : null }).where("id", "=", id).execute();
   }
 
+  public async setArchived(id: string, archivedDate: Date | null) {
+    await getDb().updateTable("churches").set({ archivedDate }).where("id", "=", id).execute();
+  }
+
   public async delete(_churchId: string, id: string) {
     await getDb().deleteFrom("churches").where("id", "=", id).execute();
   }

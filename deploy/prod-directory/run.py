@@ -47,7 +47,7 @@ def invoke(work, source, web, extra=None):
     (work/'event').write_text(json.dumps(body))
     with zipfile.ZipFile(work/'bundle.zip','w',zipfile.ZIP_DEFLATED) as f:
         f.write(pathlib.Path(os.environ['RUNNER_TEMP'])/(source+'.cjs'),'index.js')
-    aws('lambda','create-function','--function-name',fn,'--role',role,'--runtime','nodejs24.x','--handler','index.handler','--timeout','600','--memory-size','4096','--ephemeral-storage','Size=8192','--zip-file','fileb://'+str(work/'bundle.zip'),'--vpc-config',json.dumps({k:web['VpcConfig'][k] for k in ['SecurityGroupIds','SubnetIds']}),'--environment',f'Variables={{CHALLENGE={digest},EXPIRES={int(time.time())+300}}}','--publish')
+    aws('lambda','create-function','--function-name',fn,'--role',role,'--runtime','nodejs24.x','--handler','index.handler','--timeout','600','--memory-size','4096','--ephemeral-storage','Size=8192','--zip-file','fileb://'+str(work/'bundle.zip'),'--vpc-config',json.dumps({k:web['VpcConfig'][k] for k in ['SecurityGroupIds','SubnetIds']}),'--environment',f'Variables={{CHALLENGE={digest},EXPIRES={int(time.time()*1000)+300000}}}','--publish')
     try:
         aws('lambda','wait','function-active-v2','--function-name',fn)
         result=aws('lambda','invoke','--function-name',fn,'--qualifier','1','--cli-read-timeout','660','--payload','fileb://'+str(work/'event'),str(work/'out'))
