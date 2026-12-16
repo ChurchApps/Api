@@ -7,9 +7,24 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 import switch
+import run
 
 
 class SwitchTests(unittest.TestCase):
+    def test_live_directory_requires_dedicated_api_roles(self):
+        def config(role=run.runtime_role, **env):
+            return {"Role": role, "Environment": {"Variables": {"PROD_DIRECTORY_SQLITE": "1", **env}}}
+
+        run.verify_runtime({"web": config(), "timer": config()})
+        for other in [
+            config(run.transfer_role),
+            config(DEMO_DIRECTORY_SQLITE="1"),
+            config(PROD_DIRECTORY_SQLITE="0"),
+            config(MEMBERSHIP_CONNECTION_STRING="legacy"),
+        ]:
+            with self.assertRaisesRegex(RuntimeError, "Unexpected SQLite API runtime"):
+                run.verify_runtime({"web": config(), "timer": other})
+
     def test_worker_destinations(self):
         template = Path("deploy/prod-directory/stack.yml").read_text()
         worker = template.split("  WorkerRole:", 1)[1].split("  Profile:", 1)[0]
@@ -23,6 +38,19 @@ class SwitchTests(unittest.TestCase):
 
     def test_render(self):
         template = json.loads(Path("deploy/template.json").read_text())
+        # Current deployments have no database credentials. The legacy
+        # converter must reject them and only accept a pre-cutover fixture.
+        with self.assertRaisesRegex(RuntimeError, "Not the expected MySQL configuration"):
+            switch.render(template)
+        for resource in template["Resources"].values():
+            if resource["Type"] != "AWS::Lambda::Function":
+                continue
+            env = resource["Properties"]["Environment"]["Variables"]
+            self.assertFalse(any(k.endswith("_CONNECTION_STRING") for k in env))
+            for module in run.modules:
+                parameter = "Ssm" + module.title() + "ApiConnectionString"
+                template["Parameters"][parameter] = {"Type": "String"}
+                env[module.upper() + "_CONNECTION_STRING"] = {"Ref": parameter}
         affected = switch.render(template)
         self.assertEqual(len(affected), 9)
         for n in affected:
