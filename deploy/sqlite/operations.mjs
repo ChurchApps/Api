@@ -1,5 +1,6 @@
 // The runner prints only aggregate counts. Keep request payloads, raw receipts,
 // signed envelopes and function configuration off the console.
+import { coverage } from "./coverage.mjs";
 import { execFileSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
@@ -69,6 +70,29 @@ try {
   }
   if (operation === "inventory") {
     const stats = await inventory();
+    const prefix = prod ? "production" : "demo";
+    const bucket = "api-" + (prod ? "prod" : "demo") + "-church-rolling-428019619026-us-east-2";
+    // Read the directory first. A registration during the subsequent listings
+    // can appear as an extra key and cannot mask a missing registered church.
+    const churches = [];
+    for (;;) {
+      const after = churches.at(-1)?.id ?? "";
+      const { rows } = await sql`SELECT c.id, EXISTS(SELECT 1 FROM demoOwnedRoutes a
+        WHERE a.kind='cold' AND a.routeKey=c.id) AS cold FROM churches c
+        WHERE c.id > ${after} ORDER BY c.id LIMIT 2000`.execute(db);
+      churches.push(...rows);
+      if (rows.length < 2000) break;
+      assert(rows.at(-1).id !== after, "Directory cursor did not advance");
+    }
+    assert(churches.length >= stats.churches, "Incomplete church roster");
+    const listings = {};
+    for (const slot of ["churches", "weekly", "archive"]) {
+      listings[slot] = aws("s3api", "list-objects-v2", "--bucket", bucket,
+        "--expected-bucket-owner", "428019619026", "--prefix", prefix + "/" + slot + "/");
+    }
+    const totals = coverage(churches, listings, prefix);
+    console.log("Registered backup coverage", JSON.stringify(totals));
+    if (prod) assert.equal(totals.missingAll + totals.missingArchive, 0, "Missing production recovery objects");
     // The separate rds-consumers review handles scoped Lambda references,
     // cluster and proxy endpoints without collecting all regional environments.
     const instances = aws("rds", "describe-db-instances", "--query",
