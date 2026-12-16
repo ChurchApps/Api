@@ -1,6 +1,6 @@
 import { ScheduledEvent, Context } from "aws-lambda";
 
-import { runTenantJob } from "../shared/infrastructure/demo/tenantJobs.js";
+import { runTenantJob, runWebhookSweep } from "../shared/infrastructure/demo/tenantJobs.js";
 import { Environment } from "../shared/helpers/Environment.js";
 import { JobRunHelper } from "../shared/helpers/JobRunHelper.js";
 
@@ -178,16 +178,18 @@ export const handleMidnightTimer = async (_event: ScheduledEvent, _context: Cont
 
 export const handleWebhookTimer = async (_event: ScheduledEvent, _context: Context): Promise<void> => {
   await initEnv();
-  await JobRunHelper.run("webhookDeliveries", async () => {
-    const { WebhookDeliveryWorker } = await import("../shared/webhooks/index.js");
-    const repos = await RepoManager.getRepos<MembershipRepos>("membership");
-    return WebhookDeliveryWorker.process(repos);
-  });
-  // Scheduled push notifications go out on this one-minute clock (ChurchAppsSupport#1411).
-  await runChurchJob("scheduledNotifications", async () => {
-    const { ScheduledNotificationHelper } = await import("../modules/messaging/helpers/ScheduledNotificationHelper.js");
-    const messagingRepos = await RepoManager.getRepos<MessagingRepos>("messaging");
-    return ScheduledNotificationHelper.dispatchDue(messagingRepos);
+  await runWebhookSweep(_context?.getRemainingTimeInMillis?.() ?? 300000, async () => {
+    await JobRunHelper.run("webhookDeliveries", async () => {
+      const { WebhookDeliveryWorker } = await import("../shared/webhooks/index.js");
+      const repos = await RepoManager.getRepos<MembershipRepos>("membership");
+      return WebhookDeliveryWorker.process(repos);
+    });
+    // Scheduled push notifications go out on this one-minute clock (ChurchAppsSupport#1411).
+    await runChurchJob("scheduledNotifications", async () => {
+      const { ScheduledNotificationHelper } = await import("../modules/messaging/helpers/ScheduledNotificationHelper.js");
+      const messagingRepos = await RepoManager.getRepos<MessagingRepos>("messaging");
+      return ScheduledNotificationHelper.dispatchDue(messagingRepos);
+    });
   });
 };
 

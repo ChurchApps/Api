@@ -253,7 +253,11 @@ def promote(work, configs, plan):
     check(all(x is None for x in parallel(concurrency, names)), "A concurrency limit is already present")
     web = configs["api-Prod-web"]
     check(
-        all(c["Timeout"] <= 300 for n, c in configs.items() if n != "api-Prod-migrate"),
+        all(
+            c["Timeout"] <= (900 if "-timer" in n else 300)
+            for n, c in configs.items()
+            if n != "api-Prod-migrate"
+        ),
         "Handler duration changed",
     )
     check(
@@ -289,7 +293,7 @@ def promote(work, configs, plan):
         paused = True
         parallel(block, timers)
         print("Background triggers paused. Web and socket traffic still open.", flush=True)
-        time.sleep(305)
+        time.sleep(max(configs[n]["Timeout"] for n in timers if "-timer" in n) + 5)
         check(state(configs) == "mysql", "Directory changed")
         parallel(block, remaining)
         print("API paused. Draining outstanding requests.", flush=True)
