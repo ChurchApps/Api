@@ -133,7 +133,7 @@ class MessagingModuleGatewayDb implements MessagingModuleGateway {
     const repos = await this.repos();
     const conversation = await repos.conversation.save({ churchId, contentType: "person", contentId: personId, title, dateCreated: new Date(), visibility: "hidden", allowAnonymousPosts: false });
     await repos.message.save({ churchId, conversationId: conversation.id, displayName: "Guest sign-up", timeSent: new Date(), content: text, messageType: "comment" });
-    await repos.conversation.updateStats(conversation.id);
+    await repos.conversation.updateStats(churchId, conversation.id);
     return conversation.id as string;
   }
 

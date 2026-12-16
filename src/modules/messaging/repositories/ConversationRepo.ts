@@ -156,7 +156,7 @@ export class ConversationRepo {
     return result;
   }
 
-  public async updateStats(conversationId: string) {
+  public async updateStats(churchId: string, conversationId: string) {
     // Was `CALL updateConversationStats(...)`, a procedure that exists in no environment, so lastPostId
     // never moved off whatever the seed data set and every conversation preview came back empty.
     // churchId=c.churchId lets the subqueries use idx_messages_churchId_conversationId; on conversationId
@@ -176,13 +176,13 @@ export class ConversationRepo {
           (SELECT /*+ INDEX(messages idx_messages_churchId_conversationId) */ id FROM messages WHERE churchId=c.churchId AND conversationId=c.id ORDER BY timeSent DESC, id DESC LIMIT 1) AS lastPostId,
           (SELECT COUNT(*) FROM messages WHERE churchId=c.churchId AND conversationId=c.id) AS postCount
         FROM conversations c
-        WHERE c.id=${conversationId}
+        WHERE c.id=${conversationId} AND c.churchId=${churchId}
       `.execute(getDb());
       if (!stats.rows[0]) return;
       const { firstPostId, lastPostId, postCount } = stats.rows[0];
       await retryOnDeadlock(() => sql`
         UPDATE conversations SET firstPostId=${firstPostId}, lastPostId=${lastPostId}, postCount=${postCount}
-        WHERE id=${conversationId}
+        WHERE id=${conversationId} AND churchId=${churchId}
       `.execute(getDb()));
     } catch (e) {
       console.error("Failed to update conversation stats", conversationId, e);

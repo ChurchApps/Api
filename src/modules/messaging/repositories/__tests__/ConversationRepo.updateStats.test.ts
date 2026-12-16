@@ -45,7 +45,7 @@ describe("ConversationRepo.updateStats", () => {
 
   it("sets first, last and count", async () => {
     current = db;
-    await new ConversationRepo().updateStats(CONV_ID);
+    await new ConversationRepo().updateStats(CHURCH_ID, CONV_ID);
     const row = (await db.selectFrom("conversations" as never).selectAll().where("id" as never, "=", CONV_ID as never).executeTakeFirst()) as { firstPostId?: string; lastPostId?: string; postCount?: number | string };
     assert.equal(row.firstPostId, "tstconvstm1");
     assert.equal(row.lastPostId, "tstconvstm2");
@@ -56,7 +56,7 @@ describe("ConversationRepo.updateStats", () => {
     let insertError: string | null = null;
     await db.transaction().execute(async (trx) => {
       current = trx;
-      await new ConversationRepo().updateStats(CONV_ID);
+      await new ConversationRepo().updateStats(CHURCH_ID, CONV_ID);
       // While updateStats' transaction is still open, another connection posts to the same conversation.
       await other.connection().execute(async (conn) => {
         await sql`SET SESSION innodb_lock_wait_timeout = 1`.execute(conn);
@@ -82,7 +82,7 @@ describe("ConversationRepo.updateStats", () => {
     await db.connection().execute(async (conn) => {
       current = conn;
       await sql`FLUSH STATUS`.execute(conn);
-      await new ConversationRepo().updateStats(CONV_ID);
+      await new ConversationRepo().updateStats(CHURCH_ID, CONV_ID);
       const status = await sql<{ Variable_name: string; Value: string }>`SHOW SESSION STATUS WHERE Variable_name IN ('Handler_read_next', 'Handler_read_prev')`.execute(conn);
       rowsRead = status.rows.reduce((sum, r) => sum + Number(r.Value), 0);
     });
@@ -113,7 +113,7 @@ describe("ConversationRepo.updateStats", () => {
     const errors: unknown[] = [];
     const errorMock = mock.method(console, "error", (...args: unknown[]) => { errors.push(args); });
     try {
-      await new ConversationRepo().updateStats(CONV_ID);
+      await new ConversationRepo().updateStats(CHURCH_ID, CONV_ID);
     } finally {
       errorMock.mock.restore();
       await sql`CREATE INDEX idx_messages_churchId_conversationId ON messages (churchId, conversationId)`.execute(db);

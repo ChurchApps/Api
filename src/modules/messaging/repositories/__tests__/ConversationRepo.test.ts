@@ -66,23 +66,24 @@ describe("ConversationRepo.updateStats", () => {
   it("reads the stats with one SELECT, then writes them with one UPDATE that does not read messages", async () => {
     const { db, queries } = capturingDb([statsRow]);
     getDb.mock.mockImplementation(() => db);
-    await new ConversationRepo().updateStats("CVS1");
+    await new ConversationRepo().updateStats("C1", "CVS1");
     assert.equal(queries.length, 2);
     assert.match(queries[0].sql, /^\s*SELECT/);
     assert.doesNotMatch(queries[0].sql, /FOR UPDATE|LOCK IN SHARE MODE/i);
     assert.match(queries[0].sql, /\(SELECT (?:\/\*\+[^*]*\*\/ )?id FROM messages .* ORDER BY timeSent ASC, id ASC LIMIT 1\) AS firstPostId/);
     assert.match(queries[0].sql, /\(SELECT (?:\/\*\+[^*]*\*\/ )?id FROM messages .* ORDER BY timeSent DESC, id DESC LIMIT 1\) AS lastPostId/);
     assert.match(queries[0].sql, /\(SELECT COUNT\(\*\) FROM messages .*\) AS postCount/);
-    assert.deepEqual(queries[0].parameters, ["CVS1"]);
-    assert.match(queries[1].sql, /^\s*UPDATE conversations SET firstPostId=\?, lastPostId=\?, postCount=\?\s+WHERE id=\?/);
+    assert.match(queries[0].sql, /WHERE c\.id=\? AND c\.churchId=\?/);
+    assert.deepEqual(queries[0].parameters, ["CVS1", "C1"]);
+    assert.match(queries[1].sql, /^\s*UPDATE conversations SET firstPostId=\?, lastPostId=\?, postCount=\?\s+WHERE id=\? AND churchId=\?/);
     assert.doesNotMatch(queries[1].sql, /messages/);
-    assert.deepEqual(queries[1].parameters, ["MSG1", "MSG2", 2, "CVS1"]);
+    assert.deepEqual(queries[1].parameters, ["MSG1", "MSG2", 2, "CVS1", "C1"]);
   });
 
   it("scopes every messages subquery to the conversation's church so the composite index is used", async () => {
     const { db, queries } = capturingDb([statsRow]);
     getDb.mock.mockImplementation(() => db);
-    await new ConversationRepo().updateStats("CVS1");
+    await new ConversationRepo().updateStats("C1", "CVS1");
     const subqueries = queries[0].sql.match(/FROM messages WHERE [^)]*/g) || [];
     assert.equal(subqueries.length, 3);
     for (const where of subqueries) assert.ok(where.includes("churchId=c.churchId AND conversationId=c.id"));
@@ -92,7 +93,7 @@ describe("ConversationRepo.updateStats", () => {
   it("pins the first/last post lookups to the conversation index", async () => {
     const { db, queries } = capturingDb([statsRow]);
     getDb.mock.mockImplementation(() => db);
-    await new ConversationRepo().updateStats("CVS1");
+    await new ConversationRepo().updateStats("C1", "CVS1");
     const ordered = queries[0].sql.match(/SELECT \/\*\+[^*]*\*\/ id FROM messages WHERE[^)]*ORDER BY timeSent/g) || [];
     assert.equal(ordered.length, 2);
     for (const q of ordered) assert.ok(q.startsWith("SELECT /*+ INDEX(messages idx_messages_churchId_conversationId) */ id FROM messages WHERE"));
