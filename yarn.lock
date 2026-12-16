@@ -2239,7 +2239,6 @@ __metadata:
     inversify-express-utils: "npm:^6.5.0"
     jsonwebtoken: "npm:^9.0.2"
     kysely: "npm:^0.28.15"
-    mysql2: "npm:^3.14.3"
     node-geocoder: "npm:^4.4.1"
     oauth-1.0a: "npm:^2.2.6"
     openai: "npm:^4.72.0"

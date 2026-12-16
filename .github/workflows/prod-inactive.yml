@@ -57,7 +57,7 @@ jobs:
           yarn install --immutable
           node --import tsx --test tools/church-store/production-guard.test.ts
           node --test deploy/church-store/*test.cjs
-          node --import tsx --test deploy/church-store/prod/registrations/*.test.cjs
+          node --test deploy/sqlite/signing.test.mjs
           for script in deploy/church-store/prod/registrations/*.sh; do bash -n "$script"; done
 
       - name: Configure AWS Credentials

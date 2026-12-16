@@ -1,13 +1,10 @@
 // Verify demo recovery material from a separate host. Never log tenant rows.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { createConnection } from "mysql2/promise";
-import { S3Client, GetObjectCommand, PutObjectCommand, paginateListObjectsV2 } from "@aws-sdk/client-s3";
+import { S3Client, GetObjectCommand, paginateListObjectsV2 } from "@aws-sdk/client-s3";
 import { restoreDirectory } from "../demo-directory/recovery.mjs";
 import lifecycle from "./lifecycle.cjs";
 import { unpackRolling } from "./s3-backup.cjs";
@@ -21,59 +18,6 @@ assert.match(Bucket || "", /^api-demo-church-backups-[a-z0-9-]+$/);
 assert.match(rollingBucket || "", /^api-demo-church-rolling-[0-9]{12}-us-east-2$/);
 const s3 = new S3Client({ region: "us-east-2" });
 const temp = mkdtempSync(join(tmpdir(), "demo-dr-"));
-const digest = (data) => createHash("sha256").update(data).digest("base64");
-const aws = (...args) => execFileSync("aws", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
-async function routing() {
-  const url = aws(
-    "ssm",
-    "get-parameter",
-    "--name",
-    "/demo/membershipApi/connectionString",
-    "--with-decryption",
-    "--query",
-    "Parameter.Value",
-    "--output",
-    "text",
-  );
-  const db = await createConnection(url);
-  try {
-    await db.query("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY");
-    const [assignments] = await db.query(
-      "SELECT s.churchId, s.engine, unix_timestamp(s.assignedAt) * 1000 as since, c.archivedDate is null as active FROM demoChurchStorage s JOIN churches c ON c.id=s.churchId ORDER BY s.churchId",
-    );
-    const [owners] = await db.query("SELECT kind, resourceId, churchId FROM demoPublicOwners ORDER BY kind,resourceId");
-    const [routes] = await db.query(
-      "SELECT kind, routeKey, churchId, entityId FROM demoOwnedRoutes ORDER BY kind,routeKey",
-    );
-    await db.commit();
-    return { assignments, owners, routes };
-  } finally {
-    await db.end();
-  }
-}
-async function saveRouting(directory) {
-  const Body = Buffer.from(JSON.stringify(directory));
-  const Key = "routing/" + new Date().toISOString() + "-" + process.env.GITHUB_RUN_ID + ".json";
-  const saved = await s3.send(
-    new PutObjectCommand({
-      Bucket,
-      Key,
-      Body,
-      IfNoneMatch: "*",
-      ChecksumSHA256: digest(Body),
-      ServerSideEncryption: "AES256",
-    }),
-  );
-  assert.equal(saved.ChecksumSHA256, digest(Body));
-  const restored = await s3.send(new GetObjectCommand({ Bucket, Key, ChecksumMode: "ENABLED" }));
-  assert.equal(digest(await restored.Body.transformToByteArray()), digest(Body));
-  console.log(
-    "Verified routing snapshot with %d assignments and %d public owners",
-    directory.assignments.length,
-    directory.owners.length,
-  );
-}
-
 async function getRecoveryCopy(church, prefix) {
   assert.match(church, lifecycle.idPattern);
   try {
@@ -163,28 +107,17 @@ function problem(err) {
 
 async function run() {
   let directory;
-  if (process.env.DEMO_DIRECTORY_ACTIVE === "1") {
-    for (const Key of ["demo/shared.sqlite", "demo/weekly/shared.sqlite"]) {
-      const result = await s3.send(new GetObjectCommand({Bucket: rollingBucket, Key, ChecksumMode: "ENABLED"}));
-      const copy = await restoreDirectory(result, temp);
-      console.log("Restored %s from %s with %d assignments and %d active identity links", Key, result.LastModified.toISOString(), copy.assignments.length, copy.links);
-      if (Key === "demo/shared.sqlite") directory = copy;
-    }
-  } else {
-    directory = await routing();
-    await saveRouting(directory);
+  assert.equal(process.env.DEMO_DIRECTORY_ACTIVE, "1");
+  for (const Key of ["demo/shared.sqlite", "demo/weekly/shared.sqlite"]) {
+    const result = await s3.send(new GetObjectCommand({Bucket: rollingBucket, Key, ChecksumMode: "ENABLED"}));
+    const copy = await restoreDirectory(result, temp);
+    console.log("Restored %s from %s with %d assignments and %d active identity links", Key, result.LastModified.toISOString(), copy.assignments.length, copy.links);
+    if (Key === "demo/shared.sqlite") directory = copy;
   }
   // A manual audit also proves that the next worker can open every stored
   // recovery copy. Never alter the downloaded snapshot or a deployed file.
-  let desired;
-  if (process.env.GITHUB_EVENT_NAME === "workflow_dispatch") {
-    if (directory.layout) desired = directory.layout;
-    else {
-      const path = join(temp, "layout.json");
-      execFileSync(process.execPath, ["--import", "tsx", "tools/church-store/demo-layout.ts", path], { stdio: "pipe" });
-      desired = lifecycle.configuredLayout(path);
-    }
-  }
+  const desired = process.env.GITHUB_EVENT_NAME === "workflow_dispatch" ? directory.layout : undefined;
+  if (process.env.GITHUB_EVENT_NAME === "workflow_dispatch") assert(desired?.length, "Missing SQLite tenant layout");
   const active = directory.assignments.filter((row) => row.active);
   const additional = desired ? await inventory(directory.assignments) : [];
   const graceStart = Date.now() - 90 * 60 * 1000;

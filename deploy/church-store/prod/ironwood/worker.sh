@@ -40,7 +40,7 @@ hosts=$(aws ec2 describe-instances --filters "Name=tag:Name,Values=$fn" 'Name=in
 if [[ $(jq length <<<"$hosts") == 0 ]];then
   [[ $ACTION == provision ]]
   token=$(openssl rand -hex 16)
-  cp "$RUNNER_TEMP/mirror.json" "$dir/layout.json"
+  cp tools/shared-trial/tenants-v1.json "$dir/layout.json"
   cp "$(command -v node)" "$dir/node"
   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 365 \
     -subj /CN=pilot.prod.internal -addext extendedKeyUsage=clientAuth -keyout "$dir/client.key" -out "$dir/client.pem"

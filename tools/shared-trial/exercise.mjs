@@ -383,10 +383,14 @@ export async function exercise(db, dir, phase, layout, serve, directoryPool, leg
               }).execute();
             });
           }
-          assert.equal((await UserChurchHelper.createForNewUser(multilingual.id, address, first.id)).size, 0);
+          assert.equal(await UserChurchHelper.createForNewUser(multilingual.id, address), true);
+          assert(!(await links.loadByUserId(multilingual.id, first.id)));
+          assert.equal(await UserChurchHelper.createForNewUser(multilingual.id, address, first.id), true);
           assert.equal((await links.loadByUserId(multilingual.id, first.id)).personId, linked.personId);
           assert(!(await links.loadByUserId(multilingual.id, second.id)));
-          console.log("Verified unique new-account linkage across SQLite files and ambiguous matches");
+          assert.equal(await UserChurchHelper.createForNewUser(multilingual.id, address, second.id), true);
+          assert(!(await links.loadByUserId(multilingual.id, second.id)));
+          console.log("Verified explicit single-church account linking, no discovery and ambiguous matches");
           phase("selected-church");
           await links.save({ churchId: second.id, userId: user.id, personId: linked.personId });
           for (const { id: churchId } of [first, second]) {
