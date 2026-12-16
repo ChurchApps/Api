@@ -5,12 +5,12 @@ import { createHash } from "node:crypto";
 import { createWriteStream, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { pipeline } from "node:stream/promises";
-import { authorize } from "./inventory.mjs";
 import { registerLanguage } from "../../tools/shared-trial/language.mjs";
 import { latest } from "../../tools/shared-trial/schema.mjs";
 
 export async function restore(file, source) {
   const url = new URL(source.url);
+  assert.equal(url.protocol, "https:");
   assert.equal(url.hostname, "api-prod-directory-428019619026-us-east-2.s3.us-east-2.amazonaws.com");
   const reply = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(240000) });
   assert.equal(reply.status, 200);
@@ -60,8 +60,11 @@ export async function handler(event) {
     dir,
     db;
   try {
-    const { data } = authorize(event);
-    assert(!data.urls || !Object.keys(data.urls).length);
+    assert(typeof event === "string" && Date.now() < Number(process.env.EXPIRES));
+    assert.equal(createHash("sha256").update(event).digest("hex"), process.env.CHALLENGE);
+    const data = JSON.parse(event);
+    assert.deepEqual(Object.keys(data).sort(), ["nonce", "shared", "verses"]);
+    assert.match(data.nonce, /^[0-9a-f]{32}$/);
     dir = mkdtempSync(tmpdir() + "/restore-");
     for (const name of ["shared", "verses"]) {
       phase = name;
