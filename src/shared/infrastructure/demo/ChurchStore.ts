@@ -16,7 +16,7 @@ const shared: Record<string, Set<string>> = {
     (
       "churches users userMfa userChurches " +
       "accessLogs loginAttempts oAuthDeviceCodes oAuthCodes oAuthRelaySessions oAuthClients oAuthTokens " +
-      "clientErrors jobRuns usageTrends demoOwnedRoutes demoChurchStorage demoPublicOwners demoStorageSettings"
+      "clientErrors jobRuns usageTrends demoOwnedRoutes demoChurchStorage demoPublicOwners demoStorageSettings directoryLayouts"
     )
       .toLowerCase()
       .split(" ")

@@ -90,6 +90,7 @@ export async function exercise(db, dir, phase, layout, serve, directoryPool) {
   process.env.ENVIRONMENT = "dev";
   Environment.currentEnvironment = "dev";
   Environment.jwtSecret = randomBytes(32).toString("hex");
+  if (directoryPool) (await import("@churchapps/apihelper")).EnvironmentBase.jwtSecret = Environment.jwtSecret;
   db.function("now", () => new Date().toISOString().slice(0, 19).replace("T", " "));
   db.function("curdate", () => new Date().toISOString().slice(0, 10));
   assert.equal(
@@ -297,6 +298,25 @@ export async function exercise(db, dir, phase, layout, serve, directoryPool) {
         assert.equal((await alt.json()).user.id, multilingual.id);
         console.log("Verified API login, internationalized email aliases, person selection and job history");
         if (serve) return await serve({ url, user, first, email, password, linked, access });
+        if (directoryPool) {
+          phase("api-registration");
+          const post = async (path, body) => {
+            const res = await fetch(new URL("/membership/churches/" + path, url), {
+              method: "POST",
+              headers: { "content-type": "application/json", authorization: "Bearer " + payload.userChurches[0].jwt },
+              body: JSON.stringify(body),
+            });
+            assert.equal(res.status, 200, "Church " + path);
+            return res.json();
+          };
+          const created = await post("add", {
+            name: "SQLite registration " + slug, address1: "1 Demo Way", city: "Example", state: "TX",
+            zip: "75001", country: "US", appName: "B1Admin",
+          });
+          assert(created.id && created.id !== first.id);
+          const selected = await post("select", { churchId: created.id });
+          assert(selected.jwt && selected.church.id === created.id);
+        }
         phase("api-load");
         for (const concurrent of [1, 16, 64]) {
           const times = [];
