@@ -28,3 +28,16 @@ class TestRole(unittest.TestCase):
                     if "iam:PassRole" in rule["Action"]:
                         self.assertIn(f"/{app}-{stage}-", rule["Resource"])
                         self.assertEqual(rule["Condition"]["StringEquals"]["iam:PassedToService"], "lambda.amazonaws.com")
+
+    def test_monitor(self):
+        from audit import observations, datetime, timedelta, timezone
+        perms = roles.audit_role()["Properties"]["Policies"][0]["PolicyDocument"]
+        self.assertNotIn("GetObject", json.dumps(perms))
+        self.assertNotIn("Delete", json.dumps(perms))
+        end = datetime.now(timezone.utc)
+        data = [{"Timestamp": (end - timedelta(hours=h)).isoformat(), "SampleCount": 60, "Maximum": 0} for h in range(1, 169)]
+        self.assertEqual(observations(data, end), (168, 0))
+        data[10]["SampleCount"] = 59
+        data[12]["Maximum"] = 1
+        self.assertEqual(observations(data + [data[1]], end), (167, 1))
+        self.assertEqual(observations([], end), (0, 0))

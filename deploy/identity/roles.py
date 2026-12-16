@@ -45,6 +45,11 @@ def policy(app, stage, resources):
         paths = [p["Path"].replace("{EnvLower}", stage.lower()) for p in keys.values()]
         assert all(re.fullmatch("/" + stage.lower() + "/[a-zA-Z0-9_-]+", p) and "connectionstring" not in p.lower() for p in paths)
         allow("ssm:GetParameter", [f"arn:aws:ssm:{REGION}:{ACCOUNT}:parameter{p}" for p in paths])
+        if stage == "Prod":
+            allow("ssm:GetParameter", [f"arn:aws:ssm:{REGION}:{ACCOUNT}:parameter/prod/sqliteSigning/{slot}" for slot in "ab"])
+            allow("lambda:GetFunctionConfiguration lambda:InvokeFunction",
+                  [LAMBDA + f"function:api-Prod-signed-{slot}-{name}" for slot in "ab"
+                   for name in ("directory", "church-store", "church-pilot", "ironwood-store")])
     if app == "lessons-api":
         allow("ssm:GetParameter", f"arn:aws:ssm:{REGION}:{ACCOUNT}:parameter/prod/lessonsApi/runtimeProbe")
     allow("iam:PassRole", IAM + role, Condition={"StringEquals": {"iam:PassedToService": "lambda.amazonaws.com"}})
@@ -94,6 +99,26 @@ def resource(app, stage, resources):
         "Policies": [{"PolicyName": "Release", "PolicyDocument": doc}]}}
 
 
+def audit_role():
+    # Neither object contents nor application credentials are accessible.
+    buckets = [f"arn:aws:s3:::api-prod-{kind}-{ACCOUNT}-{REGION}" for kind in ("church-rolling", "directory")]
+    return {"Type": "AWS::IAM::Role", "Properties": {
+        "RoleName": "github-api-Prod-storage-audit",
+        "AssumeRolePolicyDocument": {"Version": "2012-10-17", "Statement": [{
+            "Effect": "Allow", "Principal": {"Federated": PROVIDER_ARN}, "Action": "sts:AssumeRoleWithWebIdentity",
+            "Condition": {"StringEquals": {PROVIDER + ":aud": "sts.amazonaws.com",
+                                           PROVIDER + ":sub": "repo:ChurchApps/Api:ref:refs/heads/main"}}}]},
+        "Policies": [{"PolicyName": "Audit", "PolicyDocument": {
+            "Version": "2012-10-17", "Statement": [
+                {"Effect": "Allow", "Action": ["s3:GetBucketPublicAccessBlock", "s3:GetBucketPolicyStatus",
+                  "s3:GetEncryptionConfiguration", "s3:GetBucketVersioning"], "Resource": buckets},
+                {"Effect": "Allow", "Action": "s3:ListBucket", "Resource": buckets,
+                 "Condition": {"StringLike": {"s3:prefix": "production/*"}}},
+                {"Effect": "Allow", "Action": ["rds:DescribeDBInstances", "cloudwatch:GetMetricStatistics"],
+                 "Resource": "*", "Condition": {"StringEquals": {"aws:RequestedRegion": REGION}}}
+            ]}}]}}
+
+
 def deploy(tier):
     assert tier in ("demo", "Prod")
     assert os.environ["GITHUB_REPOSITORY"] == "ChurchApps/Api" and os.environ["GITHUB_REF"] == "refs/heads/main"
@@ -111,6 +136,8 @@ def deploy(tier):
             resources = {r["LogicalResourceId"]: r for r in current["StackResourceSummaries"]}
             roles[stack.replace("-", "")] = resource(app, stage, resources)
             print("Prepared scoped role for", stack)
+    if tier == "Prod":
+        roles["StorageAudit"] = audit_role()
     with tempfile.TemporaryDirectory() as d:
         path = Path(d) / "roles.json"
         path.write_text(json.dumps({"Resources": roles}))
