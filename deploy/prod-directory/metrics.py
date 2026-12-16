@@ -32,12 +32,13 @@ def report():
     for name in names + relays:
         for key in ["Invocations", "Errors", "Throttles"]:
             add("Lambda", key, "FunctionName", name)
-        if name.startswith("api-Prod-timer") or name == "api-Prod-sesFeedback":
+        if name.startswith("api-Prod-timer") or name in ("api-Prod-sesFeedback", "api-Prod-web"):
             add("Lambda", "Duration", "FunctionName", name, "Maximum")
     for name in relays:
         add("Lambda", "Duration", "FunctionName", name, "p95")
     for key in ["Count", "5XXError"]:
         add("ApiGateway", key, "ApiName", "Prod-api", "SampleCount" if key == "Count" else "Sum")
+    add("ApiGateway", "IntegrationLatency", "ApiName", "Prod-api", "Maximum")
     end = datetime.now(timezone.utc).replace(second=0, microsecond=0)
     data = aws(
         "cloudwatch",
@@ -76,7 +77,64 @@ def report():
         for stamp, count in zip(series["Timestamps"], series["Values"]):
             print("Daily timer", stamp, queries[int(series["Id"][1:])]["Label"], int(count))
     handler_health()
+    periodic_health(end)
     login_health(end)
+
+
+def periodic_health(end):
+    """Two hours of completion minutes. Lambda metrics instead use invocation time."""
+    from collections import Counter, defaultdict
+    import math
+    import re
+
+    jobs = ("escalateDelivery", "individualEmails", "approvalDigests", "automationRetries",
+            "workflowSnoozed", "scheduledRules", "scanReminders", "commonsSyncOutput",
+            "reapStaleConnections", "conversationCleanup", "archiveIdleChurches")
+    start = end - timedelta(hours=2)
+    # Non-success system reports are WARN with JSON logging. They can be
+    # absent from the ERROR filter. Count only report, never runtimeDone too.
+    for suffix, pattern in (
+        ("web", '{ ($.type = "platform.report") && ($.record.status != "success") }'),
+        ("timer15Min", '"[job]"'),
+    ):
+        result = aws("logs", "filter-log-events", "--log-group-name", "/aws/lambda/api-Prod-" + suffix,
+                     "--start-time", str(int(start.timestamp() * 1000)), "--end-time", str(int(end.timestamp() * 1000)),
+                     "--filter-pattern", pattern, "--max-items", "3000")
+        rows = defaultdict(Counter)
+        for item in result.get("events", []):
+            try:
+                stamp = datetime.fromtimestamp(item["timestamp"] / 1000, timezone.utc)
+                event = json.loads(item["message"])
+            except (ValueError, TypeError, KeyError, OverflowError, OSError):
+                continue
+            if not start <= stamp < end or not isinstance(event, dict):
+                continue
+            minute = stamp.strftime("%Y-%m-%dT%H:%MZ")
+            if suffix == "web":
+                record = event.get("record")
+                if event.get("type") != "platform.report" or not isinstance(record, dict):
+                    continue
+                status = record.get("status")
+                if status not in ("error", "failure", "timeout"):
+                    continue
+                details = record.get("metrics")
+                duration = details.get("durationMs") if isinstance(details, dict) else None
+                counts = rows[minute, "web"]
+            else:
+                # Only INFO or ERROR completions may be present. Ignore
+                # everything after the duration, including any result payload.
+                message = event.get("message")
+                match = isinstance(message, str) and re.match(r"^\[job\] (\w+) (success|failed) in (\d{1,7})ms\b", message)
+                if not match or match[1] not in jobs:
+                    continue
+                counts = rows[minute, match[1]]
+                status, duration = match[2], int(match[3])
+            counts[status] += 1
+            if type(duration) in (int, float) and 0 <= duration <= 1000000 and math.isfinite(duration):
+                counts["maxMs"] = max(counts["maxMs"], math.ceil(duration))
+        print("Completion metrics", suffix, "partial", bool(result.get("NextToken")))
+        for (minute, category), counts in sorted(rows.items()):
+            print("Completion", minute, category, dict(counts))
 
 
 def access_categories(message):
