@@ -187,9 +187,8 @@ export class FundDonationRepo {
     return result;
   }
 
-  // FundDonationController.save passes the whole saved array here; it is read as a single row, as before.
-  public convertToModel(_churchId: string, data: FundDonationRow | FundDonationRow[]) {
-    return data ? this.rowToModel(data as FundDonationRow) : null;
+  public convertToModel(_churchId: string, data: FundDonationRow) {
+    return data ? this.rowToModel(data) : null;
   }
 
   public convertAllToModel(_churchId: string, data: FundDonationRow[]) {

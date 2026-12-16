@@ -102,7 +102,7 @@ export class FundDonationController extends GivingBaseController {
         promises.push(this.repos.fundDonation.save(funddonation));
       });
       const result = await Promise.all(promises);
-      return this.repos.fundDonation.convertToModel(au.churchId, result);
+      return this.repos.fundDonation.convertAllToModel(au.churchId, result);
     });
   }
 
