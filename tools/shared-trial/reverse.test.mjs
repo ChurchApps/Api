@@ -211,6 +211,7 @@ test("reverse sync verifies values MySQL can silently canonicalize before commit
   await assert.rejects(reverseShared(sqlite, configs, baseline, { dryRun: false }), /round-trip rows differ/);
   assert.equal((await run("membership", "users", "SELECT name FROM %table%"))[0][0].name, "Old account");
   assert.equal((await run("commons", "assets", "SELECT name FROM %table%"))[0][0].name, "Old asset");
+
 });
 
 test("reverse sync rejects destination drift, triggers, and multiple endpoints", options, async (t) => {
@@ -241,6 +242,17 @@ test("reverse sync holds every scoped account's changes until the last schema va
   );
   assert.equal((await run("membership", "users", "SELECT name FROM %table%"))[0][0].name, "Old account");
   assert.equal((await run("commons", "assets", "SELECT name FROM %table%"))[0][0].name, "Old asset");
+
+  // The account for a schema outside the restore can see incoming foreign
+  // keys that the restored schema's account cannot.
+  const commons = configs.commons.database;
+  await run("attendance", "assetUsage", `CREATE TABLE %table% (assetId VARCHAR(32),
+    FOREIGN KEY(assetId) REFERENCES \`${commons}\`.assets(id) ON DELETE CASCADE) ENGINE=InnoDB`);
+  const commonsOnly = { ...baseline, tables: baseline.tables.filter((table) => table.module === "commons") };
+  await assert.rejects(
+    reverseShared(sqlite, configs, commonsOnly, { dryRun: false, perSchema: true }),
+    /has triggers or foreign keys for commons.assets/,
+  );
 });
 
 test("fenced recovery resumes an ambiguous commit across scoped accounts and checks attached SQLite", options, async (t) => {

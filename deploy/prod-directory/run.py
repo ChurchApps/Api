@@ -42,6 +42,7 @@ def invoke(work, source, web, extra=None):
     fn='directory-transfer-'+nonce
     env=web['Environment']['Variables']
     payload={'nonce':nonce,'urls':{k:env[k.upper()+'_CONNECTION_STRING'] for k in modules},**(extra or {})}
+    if source=='probe': del payload['urls']
     body=json.dumps(payload,separators=(',',':'))
     digest=hashlib.sha256(body.encode()).hexdigest()
     (work/'event').write_text(json.dumps(body))
@@ -70,6 +71,12 @@ def main():
         if op=='verify':
             return verify(pathlib.Path(root),web,web['Environment']['Variables'].get('PROD_DIRECTORY_SQLITE')=='1')
         check(all('PROD_DIRECTORY_SQLITE' not in c['Environment']['Variables'] and c['Environment']['Variables']['JWT_SECRET']==web['Environment']['Variables']['JWT_SECRET'] for c in configs.values()),'Not on shared MySQL or signing configuration differs')
+        if op=='probe':
+            from storage import auth
+            return invoke(pathlib.Path(root),'probe',web,{'auth':auth(web)})
+        if op=='plan':
+            from switch import promote
+            return promote(pathlib.Path(root),configs,True)
         if op=='stage':
             return stage(pathlib.Path(root),web)
         check(op in ['inventory','rehearse','verses'],'Unknown operation')

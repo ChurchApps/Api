@@ -4,12 +4,12 @@ on:
     inputs:
       operation:
         type: choice
-        options: [inventory, rehearse, verses, stage, verify]
+        options: [inventory, rehearse, verses, stage, verify, probe, plan]
         default: inventory
 permissions:
   contents: read
 concurrency:
-  group: ${{ (inputs.operation == 'rehearse' || inputs.operation == 'inventory' || inputs.operation == 'verses') && 'directory-read-only' || 'deploy-prod' }}
+  group: ${{ (inputs.operation == 'inventory' || inputs.operation == 'probe') && 'directory-audit' || (inputs.operation == 'rehearse' || inputs.operation == 'verses') && 'directory-read-only' || 'deploy-prod' }}
   cancel-in-progress: false
 jobs:
   stage:
@@ -54,6 +54,7 @@ jobs:
           yarn install --immutable
           bash -n deploy/prod-directory/install.sh
           node --check deploy/prod-directory/relay.cjs
+          cp deploy/prod-directory/probe.cjs "$RUNNER_TEMP/probe.cjs"
           python3 -B -m compileall -q deploy/prod-directory
           node --import tsx --test tools/shared-trial/{schema,language,reader}.test.mjs deploy/demo-directory/service.test.mjs
           node_modules/.bin/esbuild deploy/prod-directory/export.mjs --bundle --platform=node --target=node24 --outfile="$RUNNER_TEMP/export.cjs"
