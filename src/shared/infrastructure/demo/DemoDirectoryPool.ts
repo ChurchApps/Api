@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { storageEnvelope, storageRelay } from "./storageSigning.js";
 import { randomUUID } from "node:crypto";
-import { createRequire } from "node:module";
+import { relayClient } from "./relayClient.js";
 import type { MysqlDialectConfig } from "kysely";
 import { demoDirectorySqliteEnabled } from "./ChurchStore.js";
 import { productionDirectorySqliteEnabled } from "./productionChurchStorage.js";
@@ -20,13 +20,7 @@ export type DirectoryReply =
 export type DirectoryTransport = (input: DirectoryRequest) => DirectoryReply | Promise<DirectoryReply>;
 type Pool = Exclude<MysqlDialectConfig["pool"], Function>;
 
-type RelayResult = { FunctionError?: string; Payload?: Uint8Array };
-type RelayClient = { send(command: unknown, options: { abortSignal: AbortSignal }): Promise<RelayResult> };
-type RelaySdk = {
-  LambdaClient: new (options: { region: string; maxAttempts: number }) => RelayClient;
-  InvokeCommand: new (input: { FunctionName: string; Payload: Uint8Array }) => unknown;
-};
-let client: RelayClient;
+const send = relayClient("directory");
 const directoryLanguage = new AsyncLocalStorage<string>();
 
 export function withDemoDirectoryLanguage<T>(header: string | undefined, action: () => T): T {
@@ -42,12 +36,7 @@ async function invoke(input: DirectoryRequest): Promise<DirectoryReply> {
   const relay = production ? storageRelay("directory") : demoDirectorySqliteEnabled() ? "api-demo-directory" : undefined;
   if (!relay) throw new Error("SQLite directory is disabled");
   const payload = JSON.stringify(production ? storageEnvelope("directory", input) : input);
-  const sdk = createRequire(import.meta.url)("@aws-sdk/client-lambda") as RelaySdk;
-  client ??= new sdk.LambdaClient({ region: "us-east-2", maxAttempts: 1 });
-  const reply = await client.send(new sdk.InvokeCommand({
-    FunctionName: relay,
-    Payload: Buffer.from(payload)
-  }), { abortSignal: AbortSignal.timeout(12000) });
+  const reply = await send(relay, Buffer.from(payload));
   if (reply.FunctionError || !reply.Payload) throw new Error("Demo SQLite directory relay unavailable");
   return JSON.parse(Buffer.from(reply.Payload).toString("utf8")) as DirectoryReply;
 }

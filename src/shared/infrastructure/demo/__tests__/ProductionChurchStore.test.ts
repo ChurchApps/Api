@@ -15,6 +15,7 @@ import { KyselyPool } from "../../KyselyPool.js";
 import { demoStore, registerDemoPool } from "../ChurchStore.js";
 import { DemoDialect } from "../DemoDialect.js";
 import { createDemoDirectoryPool } from "../DemoDirectoryPool.js";
+import { relayClient } from "../relayClient.js";
 import { runWebhookSweep } from "../tenantJobs.js";
 import { ironwoodId } from "../ironwood.js";
 import { productionDirectorySqliteEnabled } from "../productionChurchStorage.js";
@@ -104,6 +105,48 @@ test("production directory transport signs the private relay request", async (t)
   delete process.env.SQLITE_SIGNING_KEY;
   await assert.rejects(sql`select 1`.execute(db));
   assert.equal(send.mock.callCount(), 2);
+});
+
+test("frozen SDK pools retire only between calls and relay failures never replay a write", async (t) => {
+  let now = 100000;
+  t.mock.method(Date, "now", () => now);
+  const errors: string[] = [];
+  t.mock.method(console, "error", (message: string) => errors.push(message));
+  const complete = Promise.withResolvers<void>();
+  const reset = Object.assign(Error("fixture secret"), { code: "ECONNRESET", name: "TimeoutError" });
+  let clients = 0;
+  let retired = 0;
+  let calls = 0;
+  class LambdaClient {
+    constructor(options: object) {
+      clients++;
+      assert.deepEqual(options, { region: "us-east-2", maxAttempts: 1 });
+    }
+    destroy() { retired++; }
+    async send() {
+      calls++;
+      if (calls === 2) await complete.promise;
+      if (calls === 4) throw reset;
+    }
+  }
+  t.mock.module("@aws-sdk/client-lambda", { exports: { LambdaClient, InvokeCommand: class {} } });
+  const send = relayClient("church");
+  const request = () => send("fixture", Buffer.from("commit"));
+  await request();
+  now += 29000;
+  const pending = request();
+  now += 2000;
+  await request();
+  assert.equal(clients, 1);
+  assert.equal(retired, 0);
+  complete.resolve();
+  await pending;
+  now += 30000;
+  await assert.rejects(request(), error => error === reset);
+  assert.equal(clients, 2);
+  assert.equal(retired, 1);
+  assert.equal(calls, 4);
+  assert.deepEqual(errors, ["SQLite relay SDK church reset fresh"]);
 });
 
 test("production SQLite routes canonical assignments and preserves the isolated pilot scope", async (t) => {

@@ -9,7 +9,7 @@ def report():
     from storage import signing
     from run import config
     directory = signing(config("api-Prod-web"))[0]
-    relays = [directory, directory.replace("directory", "church-store")]
+    relays = [directory.replace("directory", kind) for kind in ("directory", "church-store", "church-pilot", "ironwood-store")]
     queries = []
 
     def add(namespace, metric, dimension, value, stat="Sum"):
@@ -55,7 +55,7 @@ def report():
             print("Incomplete metric", series["Id"])
         label = queries[int(series["Id"][1:])]["Label"]
         for timestamp, n in zip(series["Timestamps"], series["Values"]):
-            if n or label in ("Prod-api.5XXError", "directory.Errors", "web.Errors"):
+            if n or label == "Prod-api.5XXError" or label.endswith(".Errors"):
                 minutes.setdefault(timestamp, {})[label] = int(n)
     for stamp, counts in sorted(minutes.items()):
         print("Traffic", stamp, counts)
@@ -117,6 +117,13 @@ def access_categories(message):
     return labels
 
 
+def relay_failure(message):
+    # Only the fixed SDK transport categories can reach the aggregate report.
+    import re
+    match = re.search(r"\bSQLite relay SDK (church|directory) (reset|abort|timeout|other) (fresh|reused)\b", message)
+    return "SDK " + " ".join(match.groups()) if match else None
+
+
 def handler_health():
     from collections import Counter
 
@@ -125,7 +132,7 @@ def handler_health():
 
     controllers = {path.stem for path in Path("src/modules").glob("*/controllers/*Controller.ts")}
     repos = {path.stem for path in Path("src/modules").glob("*/repositories/*Repo.ts")}
-    for suffix in ["timerWebhooks", "timer15Min", "timerScheduledTasks", "sesFeedback", "web"]:
+    for suffix in ["timerWebhooks", "timer15Min", "timerMidnight", "timerScheduledTasks", "sesFeedback", "web"]:
         totals = Counter()
         denied = Counter()
         denied_minutes = Counter()
@@ -157,7 +164,9 @@ def handler_health():
             "user session": ["Unauthorized", "invalid token", "jwt expired"],
             "unread counts": ["loadMyUnread", "loadNewCounts", "/messaging/notifications/unreadCount"],
             "notification list": ["NotificationController.loadMy", "/messaging/notifications/my"],
-            "socket reset": ["ECONNRESET", "TimeoutError", "AbortError"],
+            "socket reset": ["ECONNRESET", "socket hang up"],
+            "request timeout": ["ETIMEDOUT", "TimeoutError"],
+            "request abort": ["AbortError", "ABORT_ERR"],
             "throttled": ["TooManyRequestsException", "Rate exceeded"],
             "syntax": ["SyntaxError", "ParseError"],
             "invalid input": ["ValidationError", "BadRequest", "Invalid time value"],
@@ -188,6 +197,8 @@ def handler_health():
         )
         for item in result.get("events", []):
             msg = item["message"]
+            if label := relay_failure(msg):
+                totals[label] += 1
             categories = access_categories(msg)
             if categories:
                 denied.update(categories)

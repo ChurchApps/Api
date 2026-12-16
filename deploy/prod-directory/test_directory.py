@@ -38,6 +38,16 @@ class DirectoryTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Invalid directory signing"):
             storage.auth(web)
 
+    def test_transport_report_only_emits_fixed_categories(self):
+        import metrics
+
+        for kind in ("reset", "abort", "timeout", "other"):
+            label = metrics.relay_failure(f"prefix SQLite relay SDK directory {kind} reused private-suffix")
+            self.assertEqual(label, f"SDK directory {kind} reused")
+        self.assertEqual(metrics.relay_failure("SQLite relay SDK church reset fresh"), "SDK church reset fresh")
+        self.assertIsNone(metrics.relay_failure("TimeoutError ECONNRESET"))
+        self.assertIsNone(metrics.relay_failure("SQLite relay SDK directory private fresh"))
+
     def test_worker_destinations(self):
         template = Path("deploy/prod-directory/stack.yml").read_text()
         worker = template.split("  WorkerRole:", 1)[1].split("  Profile:", 1)[0]
