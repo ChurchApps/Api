@@ -30,13 +30,12 @@ membership/GroupRepo.loadAllForPerson unscoped groupmembers,groups
 membership/GroupRepo.loadAttendanceReminderGroups unscoped groups
 membership/GroupRepo.loadForPerson unscoped groupmembers,groups
 membership/ListRepo.loadAutoRefresh unscoped lists
+membership/LoginQueries.everyoneQuery multi rolepermissions
 membership/PersonRepo.loadByIdsOnly unscoped people
 membership/RoleMemberRepo.loadByRoleId mixed people,rolemembers,userchurches
-membership/RolePermissionRepo.loadEveryoneApis multi rolepermissions
 membership/RolePermissionRepo.loadForChurch mixed churches,rolepermissions,roles
 membership/RolePermissionRepo.loadForEveryone mixed churches,rolepermissions
 membership/RolePermissionRepo.loadForUser mixed churches,demochurchstorage,people,rolemembers,rolepermissions,roles,userchurches
-membership/RolePermissionRepo.loadOwnedPermissions mixed churches,rolemembers,rolepermissions,roles
 membership/RolePermissionRepo.loadUserPermissionInChurch mixed churches,rolemembers,rolepermissions,roles
 membership/RoleRepo.loadAll unscoped roles
 membership/SettingRepo.loadAllByKeyName unscoped settings
