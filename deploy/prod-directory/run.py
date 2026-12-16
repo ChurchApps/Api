@@ -184,6 +184,10 @@ def main():
     with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as root:
         configs = inventory()
         op = os.environ["OPERATION"]
+        if op == "metrics":
+            from metrics import report
+
+            return report()
         from storage import stage, verify
 
         web = configs["api-Prod-web"]

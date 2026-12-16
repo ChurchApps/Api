@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 
 exports.handler = async (event) => {
   let phase = "authorize";
+  const samples = [];
   try {
     assert(typeof event === "string" && Date.now() < Number(process.env.EXPIRES));
     assert.equal(createHash("sha256").update(event).digest("hex"), process.env.CHALLENGE);
@@ -15,9 +16,9 @@ exports.handler = async (event) => {
       const reply = await client.send(
         new InvokeCommand({ FunctionName: "api-Prod-directory", Payload: Buffer.from(JSON.stringify({ body, mac })) }),
       );
-      assert(!reply.FunctionError);
+      if (reply.FunctionError) throw Object.assign(new Error(), { code: "RELAY_ERROR" });
       const result = JSON.parse(Buffer.from(reply.Payload).toString("utf8"));
-      assert(result.ok);
+      if (!result.ok) throw Object.assign(new Error(), { code: "WORKER_ERROR" });
       return result;
     };
     const query = async (sql, args = [], session) => request({ op: "query", module: "membership", sql, args, session });
@@ -48,7 +49,6 @@ exports.handler = async (event) => {
       await request({ op: "rollback", session, module: "doing" });
     }
     assert.equal((await query("select count(*) as n from assignmentLocks where lockKey=?", [session])).rows[0].n, 0);
-    const samples = [];
     for (const concurrency of [4, 16, 48]) {
       phase = "burst-" + concurrency;
       const ms = [];
@@ -74,6 +74,11 @@ exports.handler = async (event) => {
     }
     return { ok: true, samples };
   } catch (e) {
-    return { phase, code: /^[A-Z0-9_]{1,50}$/.test(e.code) ? e.code : "FAILED" };
+    const code = ["ERR_ASSERTION", "RELAY_ERROR", "WORKER_ERROR", "ECONNRESET", "ETIMEDOUT"].includes(e.code)
+      ? e.code
+      : ["TooManyRequestsException", "ServiceException", "TimeoutError", "AccessDeniedException"].includes(e.name)
+        ? e.name
+        : "FAILED";
+    return { phase, code, samples, http: e.$metadata?.httpStatusCode };
   }
 };
