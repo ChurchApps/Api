@@ -94,6 +94,23 @@ async function invoke(input: Request, target: keyof typeof transports = "demo"):
   return JSON.parse(Buffer.from(result.Payload).toString("utf8"));
 }
 
+class MissingChurchAssignment extends Error {
+  constructor(readonly church: string) {
+    super("Missing SQLite storage assignment for church " + church);
+  }
+}
+
+// A missing assignment alone is an operational failure. Confirm absence only
+// after a public lookup fails for the exact church named by the route.
+export async function missingPublicChurch(error: unknown, church: unknown) {
+  if (!(error instanceof MissingChurchAssignment) || typeof church !== "string" || church !== error.church) return false;
+  const store = demoStore();
+  if (!store?.sqliteDirectory) return false;
+  const { rows } = await sql<{ found: number }>`select exists(select 1 from churches where id COLLATE NOCASE=${church.trim()}) as found`
+    .execute(store.directory());
+  return rows.length === 1 && rows[0].found === 0;
+}
+
 export class ChurchStore {
   private readonly scope = new AsyncLocalStorage<{ church: string; sqlite: boolean; owned: boolean; inactive?: boolean; cold?: boolean }>();
   constructor(
@@ -125,7 +142,7 @@ export class ChurchStore {
       this.database("membership")
     );
     if (!rows.length) {
-      if (this.sqliteDirectory) throw new Error("Missing SQLite storage assignment for church " + church);
+      if (this.sqliteDirectory) throw new MissingChurchAssignment(church);
       return directory;
     }
     const supportedEngines = this.sqliteDirectory ? ["sqlite2"] : ["sqlite", "sqlite2"];
@@ -285,7 +302,7 @@ class ProductionChurchStore extends ChurchStore {
       exists(select 1 from ${directoryTables.routes} i where i.kind='inactive' and i.routeKey=s.churchId) as inactive
       from ${directoryTables.assignments} s where s.churchId COLLATE ${collation}=${church.trim()}`.execute(this.directory());
     if (!rows.length) {
-      if (sqliteDirectory) throw new Error("Missing SQLite storage assignment for church " + church);
+      if (sqliteDirectory) throw new MissingChurchAssignment(church);
       return directory;
     }
     if (rows.length !== 1 || rows[0].churchId !== church || !/^(?:[1-9][0-9]{0,2}|[A-Za-z0-9_-]{8}(?:[A-Za-z0-9_-]{3})?)$/.test(church)) {
