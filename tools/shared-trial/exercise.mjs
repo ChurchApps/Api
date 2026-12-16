@@ -273,6 +273,25 @@ export async function exercise(db, dir, phase, layout, serve, directoryPool) {
       console.log(
         "Verified repository writes, rollback, email, OAuth and MFA races, access logs, messaging, content, Commons, and tenant isolation",
       );
+      // Guest sign-up runs without an authenticated tenant context. Check both
+      // the stored preview and each page, since a stats error can be logged and swallowed.
+      const { getMessagingModuleGateway } = await import("../../src/shared/modules/MessagingModuleGateway.ts");
+      const conversations = await repo("ConversationRepo", "messaging");
+      const messages = await repo("MessageRepo", "messaging");
+      const notes = [];
+      for (const text of ["زيارة", "visite"]) {
+        const id = await getMessagingModuleGateway().createPersonNote(first.id, linked.personId, "Guest", text);
+        notes.push(id);
+        const row = await conversations.loadById(first.id, id);
+        assert.equal(row.postCount, 1);
+        assert.ok(row.firstPostId && row.firstPostId === row.lastPostId);
+        const page = await messages.loadForConversationsPaginated(first.id, [id]);
+        assert.equal(page.get(id)[0].id, row.firstPostId);
+        assert.equal(page.get(id)[0].content, text);
+      }
+      assert.equal((await messages.loadForConversationsPaginated(first.id, notes)).size, 2);
+      assert.equal((await messages.loadForConversationsPaginated(first.id, notes, 2, 1)).size, 0);
+      assert.equal((await messages.loadForConversationsPaginated(second.id, notes)).size, 0);
       phase("api");
       const { createApp } = await import("../../src/app.ts");
       const app = await createApp();

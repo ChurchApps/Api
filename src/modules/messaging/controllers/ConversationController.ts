@@ -409,7 +409,7 @@ export class ConversationController extends MessagingBaseController {
       };
       await this.repos.message.save(m);
 
-      this.repos.conversation.updateStats(conversation.id);
+      await this.repos.conversation.updateStats(au.churchId, conversation.id);
 
       return conversation;
     });

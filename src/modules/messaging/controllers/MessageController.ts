@@ -73,7 +73,7 @@ export class MessageController extends MessagingBaseController {
               // depend on the result of loadById.
               const [conversation] = await Promise.all([
                 timer.timed("load", () => this.repos.conversation.loadById(message.churchId, message.conversationId)),
-                timer.timed("stats", () => this.repos.conversation.updateStats(message.conversationId))
+                timer.timed("stats", () => this.repos.conversation.updateStats(message.churchId, message.conversationId))
               ]);
               const conv = this.repos.conversation.convertToModel(conversation);
               timer.count("posts", conv?.postCount);
@@ -186,7 +186,7 @@ export class MessageController extends MessagingBaseController {
               // depend on the result of loadById.
               const [conversation] = await Promise.all([
                 timer.timed("load", () => this.repos.conversation.loadById(message.churchId, message.conversationId)),
-                timer.timed("stats", () => this.repos.conversation.updateStats(message.conversationId))
+                timer.timed("stats", () => this.repos.conversation.updateStats(message.churchId, message.conversationId))
               ]);
               const conv = this.repos.conversation.convertToModel(conversation);
               timer.count("posts", conv?.postCount);
@@ -334,7 +334,7 @@ export class MessageController extends MessagingBaseController {
         contentId: conv?.contentId
       });
       await this.repos.message.delete(au.churchId, id);
-      await this.repos.conversation.updateStats(message.conversationId);
+      await this.repos.conversation.updateStats(au.churchId, message.conversationId);
 
       // Send real-time delete notification
       (await DeliveryHelper.sendConversationMessages({

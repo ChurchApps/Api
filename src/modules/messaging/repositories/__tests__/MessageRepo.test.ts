@@ -20,7 +20,7 @@ describe("MessageRepo.loadForConversationsPaginated", () => {
     const parts = queries[0].sql.split(" UNION ALL ");
     assert.equal(parts.length, 3);
     for (const part of parts) {
-      assert.equal(part, "(SELECT * FROM messages WHERE churchId=? AND conversationId=? ORDER BY timeSent DESC LIMIT ? OFFSET ?)");
+      assert.equal(part, "SELECT * FROM (SELECT * FROM messages WHERE churchId=? AND conversationId=? ORDER BY timeSent DESC LIMIT ? OFFSET ?) AS pageRows");
     }
     assert.deepEqual(queries[0].parameters, [
       "C1", "CV1", 20, 20, "C1", "CV2", 20, 20, "C1", "CV3", 20, 20
