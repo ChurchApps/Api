@@ -31,6 +31,22 @@ The empty database shrank by 84 KiB with 2 KiB pages. Populating just these four
 
 A self-hosted worker without a backup stage defaults to all. Hosted workers without an explicit phase default to pause. The deployment operations are separate from archive enable and pause.
 
+## Optional offline conversion of existing v2 churches
+
+Leaving existing v2 files alone is supported. Only use `index-maintenance.cjs` during an approved offline window or on a disposable local rehearsal. Both modes take the same exclusive store lock as the worker and restore command. Stop the owner and all independent writers before using the command. Running it against a live store should fail at `store-lock`. Never remove the lock file.
+
+Use Node 24 with this release’s lifecycle and backup modules under the worker’s OS account. Set `STORE_DIR` and `STORE_LAYOUT` to the actual absolute paths, and preserve `STORE_BACKUPS` if customized. Hosted runs require the worker’s own `STORE_BACKUP_STAGE`, `STORE_S3_BUCKET`, `STORE_ROLLING_BUCKET` and production-only `STORE_CANONICAL_CREATE=true`. Verify these against the installed service. For an isolated self-hosted store without cloud backup settings, insert `--local-only` immediately after the mode in each command.
+
+```sh
+node deploy/church-store/index-maintenance.cjs --check "$churchId"
+node deploy/church-store/index-maintenance.cjs --apply "$churchId"
+node deploy/church-store/index-maintenance.cjs --check "$churchId"
+```
+
+Specify one to eight distinct IDs. There is no automatic discovery. The tool checks integrity, church identity, migration history, physical indexes, layout compatibility and estimated free space for the entire selection before applying changes. Check mode can create SQLite lock and WAL sidecars. It leaves church contents unchanged. Frozen, cold, dedicated and pre-v2 churches cannot be upgraded here.
+
+Apply mode works sequentially with one transaction per file. It skips current v3 files. Failure stops the batch and returns counts and the failing phase. Earlier commits remain valid. Recheck all selected files after any interruption or failure before resuming. Restart a compatible worker, check health and verify refreshed rolling backups. The command is never launched by the worker or by index phase changes.
+
 ## Dedicated worker release
 
 The two single-church hosts use **Dedicated SQLite worker indexes** separately. Start with **pilot**, then **ironwood**. For each run **dedicated-audit**, then **dedicated-upgrade**. The first step checks the signed relay, wrong-tenant rejection, both rolling S3 keys and the encrypted retained disk. It rehearses migration on a private disposable copy and checks every logical table. The release repeats the checks, waits for idle TCP connections, stops only that worker, takes a confirmed S3 pre-upgrade snapshot, and applies the schema steps in one transaction. The upgrade verifies all rows inside the transaction and preserves the original file inode. Ironwood keeps its existing import identity. Each release also selects one verified local periodic copy.
