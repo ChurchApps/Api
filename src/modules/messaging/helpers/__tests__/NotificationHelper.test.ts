@@ -68,7 +68,8 @@ mock.module("../../../../shared/modules/ContentModuleGateway.js", { exports: { g
 
 // Membership gateway: the sender display name comes from the church record.
 const loadChurchMock = mock.fn<(churchId: string) => Promise<unknown>>(async () => ({ id: "CHU1", name: "Grace Church" }));
-mock.module("../../../../shared/modules/MembershipModuleGateway.js", { exports: { getMembershipModuleGateway: () => ({ loadChurch: loadChurchMock }) } });
+const loadGroupMemberPersonIdsMock = mock.fn<(churchId: string, groupId: string) => Promise<string[]>>(async () => []);
+mock.module("../../../../shared/modules/MembershipModuleGateway.js", { exports: { getMembershipModuleGateway: () => ({ loadChurch: loadChurchMock, loadGroupMemberPersonIds: loadGroupMemberPersonIdsMock }) } });
 
 // Doing gateway: task and card note titles come from the task (#1586).
 const loadTaskMock = mock.fn<(churchId: string, id: string) => Promise<unknown>>(async () => null);
@@ -876,6 +877,7 @@ describe("NotificationHelper.checkShouldNotify conversation message text", () =>
 
   afterEach(() => {
     createNotificationsSpy.mock.restore();
+    loadTaskMock.mock.mockImplementation(async () => null);
   });
 
   const notify = async (conversation: Conversation) => {
@@ -897,14 +899,14 @@ describe("NotificationHelper.checkShouldNotify conversation message text", () =>
 
   // #1586: task note threads are titled "Task #<id> Notes"; the notification should name the task.
   it("names the task instead of its id for task notes", async () => {
-    loadTaskMock.mock.mockImplementationOnce(async () => ({ id: "wseHZndiKmT", title: "Fix the projector" }));
+    loadTaskMock.mock.mockImplementation(async () => ({ id: "wseHZndiKmT", title: "Fix the projector" }));
     const message = await notify({ contentType: "task", contentId: "wseHZndiKmT", title: "Task #wseHZndiKmT Notes" });
     assert.equal(message, "New message: Fix the projector Notes");
     assertCalledWith(loadTaskMock, "CHU1", "wseHZndiKmT");
   });
 
   it("names the task instead of its id for workflow card notes", async () => {
-    loadTaskMock.mock.mockImplementationOnce(async () => ({ id: "CARD1", title: "Call the new family" }));
+    loadTaskMock.mock.mockImplementation(async () => ({ id: "CARD1", title: "Call the new family" }));
     assert.equal(await notify({ contentType: "workflowCard", contentId: "CARD1", title: "Card CARD1 Notes" }), "New message: Call the new family Notes");
   });
 
@@ -1018,5 +1020,115 @@ describe("NotificationHelper.checkShouldNotify event request discussion", () => 
     setup(["STAFF1"], null);
     await NotificationHelper.checkShouldNotify(conversation, message, "STAFF1");
     assert.equal(createNotificationsSpy.mock.callCount(), 0);
+  });
+});
+
+// ChurchAppsSupport#1811: a note on a task reaches its assignee even if they have not written in the thread.
+describe("NotificationHelper.checkShouldNotify task note recipients", () => {
+  let createNotificationsSpy: Mock<typeof NotificationHelper.createNotifications>;
+  const message = { id: "MSG1", churchId: "CHU1", conversationId: "CONV1" } as Message;
+  const conv = (contentType: string): Conversation => ({ id: "CONV1", churchId: "CHU1", contentType, contentId: "TASK1", title: "Task #TASK1 Notes" });
+
+  // entries: [personId, messageType, content?] in time order
+  const setup = (entries: [string, string, string?][], task: Record<string, unknown> | null) => {
+    NotificationHelper.init(asRepos({
+      message: { loadLatestPerPerson: mock.fn(async () => entries.map(([personId, messageType, content], i) => ({ personId, messageType, content, timeSent: new Date(2026, 10, i + 1) }))) },
+      device: { loadForPerson: mock.fn(async (): Promise<Device[]> => []) }
+    }));
+    loadTaskMock.mock.mockImplementation(async () => task);
+  };
+  const people = () => createNotificationsSpy.mock.calls.map((c) => [...c.arguments[0]].sort());
+
+  beforeEach(() => {
+    createNotificationsSpy = mock.method(NotificationHelper, "createNotifications", async () => []);
+    loadGroupMemberPersonIdsMock.mock.resetCalls();
+    loadGroupMemberPersonIdsMock.mock.mockImplementation(async () => []);
+  });
+
+  afterEach(() => {
+    createNotificationsSpy.mock.restore();
+    loadTaskMock.mock.mockImplementation(async () => null);
+  });
+
+  it("notifies a person assignee who has never posted on the task", async () => {
+    setup([["ADMIN1", "comment"]], { id: "TASK1", title: "Call Donald", assignedToType: "person", assignedToId: "ASSIGNEE1", createdById: "ADMIN1" });
+    await NotificationHelper.checkShouldNotify(conv("task"), message, "ADMIN1");
+    assert.deepEqual(people(), [["ASSIGNEE1"]]);
+  });
+
+  it("notifies the assignee of a workflow card", async () => {
+    setup([["ADMIN1", "comment"]], { id: "TASK1", title: "Follow up", assignedToType: "person", assignedToId: "ASSIGNEE1" });
+    await NotificationHelper.checkShouldNotify(conv("workflowCard"), message, "ADMIN1");
+    assert.deepEqual(people(), [["ASSIGNEE1"]]);
+  });
+
+  it("notifies every member of an assigned group except the sender, alongside existing subscribers", async () => {
+    setup([["OTHER1", "comment"], ["ADMIN1", "comment"]], { id: "TASK1", title: "Setup", assignedToType: "group", assignedToId: "GRP1" });
+    loadGroupMemberPersonIdsMock.mock.mockImplementation(async () => ["MEM1", "MEM2", "ADMIN1", "OTHER1"]);
+    await NotificationHelper.checkShouldNotify(conv("task"), message, "ADMIN1");
+    assertCalledWith(loadGroupMemberPersonIdsMock, "CHU1", "GRP1");
+    assert.deepEqual(people(), [["MEM1", "MEM2", "OTHER1"]]);
+  });
+
+  it("does not notify an assignee who turned notifications off for the thread", async () => {
+    setup([["ASSIGNEE1", "subscription", "off"], ["ADMIN1", "comment"]], { id: "TASK1", title: "Call Donald", assignedToType: "person", assignedToId: "ASSIGNEE1" });
+    await NotificationHelper.checkShouldNotify(conv("task"), message, "ADMIN1");
+    assert.equal(createNotificationsSpy.mock.callCount(), 0);
+  });
+
+  it("does not notify the assignee about their own note, nor add the task's creator", async () => {
+    setup([["ASSIGNEE1", "comment"]], { id: "TASK1", title: "Join request", assignedToType: "person", assignedToId: "ASSIGNEE1", createdByType: "person", createdById: "MEMBER1" });
+    await NotificationHelper.checkShouldNotify(conv("task"), message, "ASSIGNEE1");
+    assert.equal(createNotificationsSpy.mock.callCount(), 0);
+  });
+
+  it("still notifies subscribers when the task cannot be loaded", async () => {
+    setup([["OTHER1", "comment"], ["ADMIN1", "comment"]], null);
+    await NotificationHelper.checkShouldNotify(conv("task"), message, "ADMIN1");
+    assert.deepEqual(people(), [["OTHER1"]]);
+  });
+});
+
+// ChurchAppsSupport#1811: the "new task" alert and the task's notes share contentType task + the task id.
+describe("NotificationHelper.createNotifications task unread rule", () => {
+  let peopleInChurchSpy: Mock<typeof NotificationHelper.peopleInChurch>;
+  let attemptSpy: Mock<typeof NotificationHelper.attemptDeliveryWithEscalation>;
+  const unread = (message: string, contentType = "task"): Notification => ({ id: "OLD1", churchId: "CHU1", personId: "PER1", contentType, contentId: "TASK1", isNew: true, message });
+  const run = async (existing: Notification[], message: string, contentType = "task") => {
+    NotificationHelper.init(asRepos({
+      notification: {
+        loadExistingUnread: mock.fn(async (): Promise<Notification[]> => existing),
+        save: mock.fn(async (n: Notification) => ({ ...n, id: n.id || "NEW1" }))
+      }
+    }));
+    return NotificationHelper.createNotifications(["PER1"], "CHU1", contentType, "TASK1", message, undefined, "ADMIN1");
+  };
+
+  beforeEach(() => {
+    peopleInChurchSpy = mock.method(NotificationHelper, "peopleInChurch", async (_churchId: string, ids: string[]) => ids);
+    attemptSpy = mock.method(NotificationHelper, "attemptDeliveryWithEscalation", async () => "socket");
+    arrayHelperMock.getAll.mock.mockImplementation((arr: Row[], field: string, value: unknown) => arr.filter((r) => r[field] === value));
+  });
+
+  afterEach(() => {
+    peopleInChurchSpy.mock.restore();
+    attemptSpy.mock.restore();
+    arrayHelperMock.getAll.mock.mockImplementation((): unknown[] => []);
+  });
+
+  it("lets a note through when the only unread row is the assignment alert", async () => {
+    assert.equal((await run([unread("New Assignment: Call Donald")], "New message: Call Donald Notes")).length, 1);
+  });
+
+  it("lets the assignment alert through when a note is already unread", async () => {
+    assert.equal((await run([unread("New message: Call Donald Notes")], "New Assignment: Call Donald")).length, 1);
+  });
+
+  it("still shares one unread row between several notes", async () => {
+    assert.equal((await run([unread("New message: Call Donald Notes")], "New message: Call Donald Notes")).length, 0);
+  });
+
+  it("leaves other content types unchanged", async () => {
+    assert.equal((await run([unread("Something else", "group")], "New message: Youth", "group")).length, 0);
   });
 });

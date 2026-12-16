@@ -603,7 +603,9 @@ export class NotificationHelper {
         await NotificationHelper.notifyEventRequest(conversation, senderPersonId);
         break;
       default: {
-        const subscribers = await NotificationHelper.loadSubscribers(conversation, senderPersonId);
+        const subscribers = (conversation.contentType === "task" || conversation.contentType === "workflowCard")
+          ? await NotificationHelper.loadTaskNoteRecipients(conversation, senderPersonId)
+          : await NotificationHelper.loadSubscribers(conversation, senderPersonId);
         const recipientDevices = subscribers.length > 0
           ? (await Promise.all(subscribers.map((personId) => NotificationHelper.repos.device.loadForPerson(conversation.churchId, personId)))).flat()
           : [];
@@ -628,6 +630,35 @@ export class NotificationHelper {
 
   // Subscription model: latest action per person wins (real comment auto-subscribes; subscription marker toggles state). Iterate chronologically.
   private static loadSubscribers = async (conversation: Conversation, senderPersonId: string): Promise<string[]> => {
+    const stateByPerson = await NotificationHelper.loadSubscriptionStates(conversation);
+    return Array.from(stateByPerson.entries())
+      .filter(([, subscribed]) => subscribed)
+      .map(([personId]) => personId)
+      .filter((pid) => pid !== senderPersonId);
+  };
+
+  // Task and workflow card notes (ChurchAppsSupport#1811): the thread's subscribers plus the assignee (or each member of
+  // the assigned group), unless they turned the thread off. The creator is not added: join-request and account-deletion
+  // tasks are created in the member's name, and staff notes must not reach that member.
+  private static loadTaskNoteRecipients = async (conversation: Conversation, senderPersonId: string): Promise<string[]> => {
+    const stateByPerson = await NotificationHelper.loadSubscriptionStates(conversation);
+    const recipients = new Set(Array.from(stateByPerson.entries()).filter(([, subscribed]) => subscribed).map(([personId]) => personId));
+    try {
+      const { getDoingModuleGateway } = await import("../../../shared/modules/DoingModuleGateway.js");
+      const task = conversation.contentId ? await getDoingModuleGateway().loadTask(conversation.churchId, conversation.contentId) : null;
+      let assigneeIds: string[] = [];
+      if (task?.assignedToId && task.assignedToType === "person") assigneeIds = [task.assignedToId];
+      else if (task?.assignedToId && task.assignedToType === "group") assigneeIds = (await getMembershipModuleGateway().loadGroupMemberPersonIds(conversation.churchId, task.assignedToId)) || [];
+      assigneeIds.forEach((personId) => { if (stateByPerson.get(personId) !== false) recipients.add(personId); });
+    } catch (e) {
+      console.warn("[NotificationHelper.loadTaskNoteRecipients] could not load the assignee", { churchId: conversation.churchId, contentId: conversation.contentId, error: (e as Error)?.message });
+    }
+    recipients.delete(senderPersonId);
+    return Array.from(recipients);
+  };
+
+  // Latest action per person: true = subscribed, false = turned off.
+  private static loadSubscriptionStates = async (conversation: Conversation): Promise<Map<string, boolean>> => {
     const allMessages: Message[] = await NotificationHelper.repos.message.loadLatestPerPerson(conversation.churchId, conversation.id);
     const sorted = [...allMessages].sort((a, b) => {
       const ta = a.timeSent ? new Date(a.timeSent).getTime() : 0;
@@ -643,10 +674,7 @@ export class NotificationHelper {
         stateByPerson.set(m.personId, true);
       }
     });
-    return Array.from(stateByPerson.entries())
-      .filter(([, subscribed]) => subscribed)
-      .map(([personId]) => personId)
-      .filter((pid) => pid !== senderPersonId);
+    return stateByPerson;
   };
 
   // Event request discussion (ChurchAppsSupport#1676). The requester always hears about a reply, even
@@ -696,7 +724,12 @@ export class NotificationHelper {
 
     // Don't re-notify same event, except emailImmediate (reminders, staff "email all", workflow steps) where producers own dedup (ledger/intent).
     if (!options?.emailImmediate) {
-      const existing = (await NotificationHelper.repos.notification.loadExistingUnread(notifications[0].churchId, notifications[0].contentType, notifications[0].contentId)) || [];
+      let existing = (await NotificationHelper.repos.notification.loadExistingUnread(notifications[0].churchId, notifications[0].contentType, notifications[0].contentId)) || [];
+      // A task's "new task" alert and its notes share contentType + id; each kind only folds into an unread row of the same kind (#1811).
+      if (contentType === "task" || contentType === "workflowCard") {
+        const isNote = (text?: string) => (text || "").startsWith("New message");
+        existing = existing.filter((n) => isNote(n.message) === isNote(message));
+      }
       const suppressedPersonIds: string[] = [];
       for (let i = notifications.length - 1; i >= 0; i--) {
         if (existing.length > 0 && ArrayHelper.getAll(existing, "personId", notifications[i].personId).length > 0) {
