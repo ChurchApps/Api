@@ -8,7 +8,7 @@ import type { Church, LoginUserChurch, RegisterChurchRequest, RegistrationReques
 const UserHelper = { replaceDomainAdminPermissions: mock.fn(async (..._args: unknown[]) => {}), addAllReportingPermissions: mock.fn() };
 const PersonHelper = { claim: mock.fn(async (au: { email?: string } | null) => (au?.email ? { userChurch: { churchId: "c1", personId: "p1" } } : undefined)) };
 const ChurchHelper = { selectSubDomain: mock.fn(async () => "newchurch") };
-const AuthenticatedUser = { login: mock.fn(async (churches: LoginUserChurch[], user: User) => ({ user, userChurches: churches })) };
+const AuthenticatedUser = { login: mock.fn(async (churches: LoginUserChurch[], user: User, _reuseResolvedStatuses?: boolean) => ({ user, userChurches: churches })) };
 mock.module("../MembershipBaseController.js", { exports: { MembershipBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } } });
 mock.module("../../helpers/index.js", {
   exports: {
@@ -239,6 +239,43 @@ describe("ChurchController.select authorization", () => {
     const { controller } = churchController();
     const result = (await controller.select(asRequest<SelectBody>({ body: {} }), res)) as JsonResult<LoginUserChurch>;
     assert.equal(result.status, 400);
+    assert.equal(AuthenticatedUser.login.mock.callCount(), 0);
+  });
+
+  it("overlaps independent reads only after the claim and resolves custom status before signing", async () => {
+    const { controller, repos } = churchController();
+    const settings = mock.fn(async () => [
+      {
+        churchId: "c1",
+        value: JSON.stringify({ custom: [{ name: "Associate", base: "Member" }] })
+      }
+    ]);
+    Object.assign(repos, { setting: { loadMulipleChurches: settings } });
+    repos.person.load.mock.mockImplementation(async () => {
+      assert.equal(PersonHelper.claim.mock.callCount(), 1);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      assert.equal(repos.group.loadAllForPerson.mock.callCount(), 1);
+      assert.equal(repos.user.load.mock.callCount(), 0);
+      return { id: "p1", membershipStatus: "Associate" };
+    });
+    repos.rolePermission.loadEveryoneApis.mock.mockImplementation(async () => {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      assert.equal(repos.user.load.mock.callCount(), 1);
+      assert.equal(AuthenticatedUser.login.mock.callCount(), 0);
+      return { c1: [{ keyName: "MembershipApi", permissions: [{ contentType: "People", action: "View" }] }] };
+    });
+    const result = await controller.select(asRequest<SelectBody>({ body: { churchId: "c1" } }), res) as JsonResult<LoginUserChurch>;
+    assert.equal(result.status, 200);
+    assert.equal(result.obj.person.membershipStatusBase, "Member");
+    assert.equal(result.obj.apis[0].permissions[0].action, "View");
+    assert.equal(settings.mock.callCount(), 1);
+    assert.equal(AuthenticatedUser.login.mock.calls[0].arguments[2], true);
+  });
+
+  it("does not sign if the concurrent permission lookup fails", async () => {
+    const { controller, repos } = churchController();
+    repos.rolePermission.loadEveryoneApis.mock.mockImplementation(async () => { throw Error("Permissions unavailable"); });
+    await assert.rejects(controller.select(asRequest<SelectBody>({ body: { churchId: "c1" } }), res), /Permissions unavailable/);
     assert.equal(AuthenticatedUser.login.mock.callCount(), 0);
   });
 
