@@ -40,13 +40,15 @@ function fixture(t, version = 2) {
   return { file, open, root, backups };
 }
 
-test("v3 upgrade and restored snapshot match fresh indexes, preserving constraints, data and history", async (t) => {
+test("explicit upgrade matches fresh v3, restore preserves the snapshot index version", async (t) => {
   const { file, open, backups } = fixture(t);
   const fresh = fixture(t, 3);
   const keys = open(unique);
-  assert.equal(open(indexes).length, 233);
-  assert(await life.migrate(file, church, layout, backups));
+  const original = open(indexes);
+  assert.equal(original.length, 233);
   assert.equal(await life.migrate(file, church, layout, backups), false);
+  assert(await life.migrate(file, church, layout, backups, life.schemaMigrations));
+  assert.equal(await life.migrate(file, church, layout, backups, life.schemaMigrations), false);
   const expected = fresh.open(indexes);
   assert.deepEqual(open(indexes), expected);
   assert.deepEqual(open(unique), keys);
@@ -70,11 +72,26 @@ test("v3 upgrade and restored snapshot match fresh indexes, preserving constrain
     2,
   );
   await life.restore(fresh.root, fresh.backups, layout, church, source);
-  assert.deepEqual(fresh.open(indexes), expected);
+  assert.deepEqual(fresh.open(indexes), original);
   assert.equal(
     fresh.open((db) => life.verify(db, church).version),
-    3,
+    2,
   );
+});
+
+test("v2 snapshots preserve indexes while required additive schema changes still run", async (t) => {
+  const { file, open, backups } = fixture(t);
+  const before = open(indexes);
+  const saved = await life.snapshot(file, church, backups, "periodic");
+  assert.equal(open(db => life.verify(db, church).version, saved), 2);
+  assert.deepEqual(open(indexes, saved), before);
+  const next = structuredClone(layout);
+  next.find(t => t.module === "membership" && t.name === "people").columns.push({ name: "newField", kind: "char" });
+  assert.equal(await life.migrate(file, church, next, backups), true);
+  assert.equal(await life.migrate(file, church, next, backups), false);
+  assert.equal(open(db => life.verify(db, church).version), 2);
+  assert.deepEqual(open(indexes), before);
+  assert.equal(open(db => db.prepare("SELECT newField FROM membership_people").get().newField), null);
 });
 
 test("failed index migration rolls back all index changes and the receipt", async (t) => {
@@ -123,12 +140,12 @@ test("v3 skips duplicate off-host upload only when the pre-upgrade snapshot matc
       JSON.stringify({ stage: "demo", bucket: "test-rolling", current }),
     );
     if (stale) open((db) => db.exec("UPDATE membership_people SET lastName='new'"));
-    await life.migrate(file, church, layout, backups);
+    await life.migrate(file, church, layout, backups, life.schemaMigrations);
     assert.equal(puts, Number(stale));
   }
 });
 
-test("production canary changes disposable church only, pause keeps upgraded files readable, enable upgrades on open", (t) => {
+test("production phases select new files only, including first access, transactions and writes on existing v2", (t) => {
   const { root, file, open } = fixture(t);
   const run = (phase, code) => {
     const result = child.spawnSync(
@@ -178,10 +195,13 @@ test("production canary changes disposable church only, pause keeps upgraded fil
     "all",
     `
     assert.equal((await read("${church}"))[0].lastName,"山田");
+    const active="${church}";
+    const {id:tx}=await execute({church:active,op:"begin"},true);
+    await execute({church:active,op:"query",module:"membership",tx,sql:"UPDATE people SET lastName=? WHERE churchId=?",args:["changed",active]},true);
+    await execute({church:active,op:"commit",tx},true);
+    assert.equal((await read(active))[0].lastName,"changed");
     assert.equal(await create("ABC00000002"),3);`,
   );
-  assert.equal(
-    open((db) => life.verify(db, church).version),
-    3,
-  );
+  assert.equal(open((db) => life.verify(db, church).version), 2);
+  assert.equal(fs.existsSync(join(root, "backups", church)), false);
 });
