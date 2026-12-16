@@ -42,3 +42,25 @@ test("Dormant v1 upgrade rolls back entirely on collision, then retries", () =>
     upgrade(db);
     assert.equal(db.prepare("SELECT email FROM users").get().email, "José@example.org");
   }));
+
+test("Changed Unicode rules rebuild indexes or refuse conflicting accounts without partial changes", () =>
+  probe((db) => {
+    upgrade(db);
+    db.function("shared_email_key", { deterministic: true }, (x) => x);
+    db.exec(
+      "UPDATE directoryIdentityVersion SET signature='previous';INSERT INTO users(id,email) VALUES ('u1','É@example.org'),('u2','E\u0301@example.org')",
+    );
+    assert.throws(() => upgrade(db), /unique/i);
+    assert.equal(db.prepare("SELECT signature FROM directoryIdentityVersion").get().signature, "previous");
+    assert.equal(db.prepare("SELECT COUNT(*) n FROM users").get().n, 2);
+    db.function("shared_email_key", { deterministic: true }, (x) => x);
+    db.exec("DELETE FROM users WHERE id='u2'");
+    upgrade(db);
+    assert.notEqual(db.prepare("SELECT signature FROM directoryIdentityVersion").get().signature, "previous");
+    assert.equal(
+      db.prepare("SELECT id FROM users WHERE shared_email_key(email)=shared_email_key(?)").get("é@example.org").id,
+      "u1",
+    );
+    db.exec("DROP INDEX shared_users_email");
+    assert.throws(() => upgrade(db), /Missing or modified/);
+  }));
