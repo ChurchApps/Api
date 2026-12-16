@@ -70,6 +70,11 @@ def policy(app, stage, resources):
         allow("lambda:PublishLayerVersion lambda:GetLayerVersion lambda:DeleteLayerVersion", [layer, layer + ":*"])
     if app == "api":
         allow("lambda:GetLayerVersion", f"arn:aws:lambda:{REGION}:943013980633:layer:SentryNodeServerlessSDKv10:*")
+    rules = [r["PhysicalResourceId"] for r in resources.values() if r["ResourceType"] == "AWS::Events::Rule"]
+    if rules:
+        assert all(re.fullmatch("[a-zA-Z0-9_.-]+", name) for name in rules)
+        allow("events:DescribeRule events:ListTargetsByRule events:ListTagsForResource",
+              [f"arn:aws:events:{REGION}:{ACCOUNT}:rule/{name}" for name in rules])
     for r in resources.values():
         prefix = {"AWS::ApiGateway::RestApi": "restapis", "AWS::ApiGatewayV2::Api": "apis"}.get(r["ResourceType"])
         if prefix:

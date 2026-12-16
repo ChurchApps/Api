@@ -19,6 +19,7 @@ jobs:
       - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a
         with:
           role-to-assume: arn:aws:iam::428019619026:role/github-api-Prod-storage-audit
-          allowed-account-ids: '428019619026'
           aws-region: us-east-2
+      - name: Verify AWS account
+        run: test "$(aws sts get-caller-identity --query Account --output text)" = 428019619026
       - run: python3 -B deploy/identity/audit.py
