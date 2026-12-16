@@ -9,7 +9,7 @@ resource(){ aws cloudformation describe-stack-resource --stack-name api-demo-chu
 bucket=api-demo-church-rolling-$(aws sts get-caller-identity --query Account --output text)-us-east-2
 key="demo/bootstrap/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.tgz"
 mkdir "$dir/boot"
-git archive HEAD -- package.json src/shared/infrastructure/demo/sqliteSql.ts deploy/demo-directory/{worker,service}.mjs tools/shared-trial/{language,schema,reader}.mjs tools/shared-trial/{directory,tenants}-v1.json | tar -xf - -C "$dir/boot"
+git archive HEAD -- package.json src/shared/infrastructure/demo/sqliteSql.ts deploy/demo-directory/{worker,service,gateway,gateway-host}.mjs tools/shared-trial/{language,schema,reader}.mjs tools/shared-trial/{directory,tenants}-v1.json | tar -xf - -C "$dir/boot"
 cp "$(command -v node)" "$dir/boot/node"
 cp "$dir/shared.sqlite" "$dir/boot"
 sed 's/\.prod\.internal/.demo.internal/g' deploy/church-store/prod/certificates.sh >"$dir/certificates.sh"

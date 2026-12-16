@@ -3,7 +3,6 @@ import { sql } from "kysely";
 import { getDb } from "../db/index.js";
 import { UniqueIdHelper } from "@churchapps/apihelper";
 import { OAuthToken } from "../models/index.js";
-import { DateHelper } from "../helpers/index.js";
 
 @injectable()
 export class OAuthTokenRepo {
@@ -13,7 +12,6 @@ export class OAuthTokenRepo {
 
   private async create(token: OAuthToken): Promise<OAuthToken> {
     token.id = UniqueIdHelper.shortId();
-    const expiresAt = DateHelper.toMysqlDate(token.expiresAt);
     await getDb().insertInto("oAuthTokens").values({
       id: token.id,
       accessToken: token.accessToken,
@@ -23,14 +21,13 @@ export class OAuthTokenRepo {
       scopes: token.scopes,
       planTypeId: token.planTypeId,
       replacedById: token.replacedById,
-      expiresAt: sql<Date>`${expiresAt}`,
+      expiresAt: token.expiresAt ?? null,
       createdAt: sql<Date>`NOW()`
     }).execute();
     return token;
   }
 
   private async update(token: OAuthToken): Promise<OAuthToken> {
-    const expiresAt = DateHelper.toMysqlDate(token.expiresAt);
     await getDb().updateTable("oAuthTokens").set({
       accessToken: token.accessToken,
       refreshToken: token.refreshToken,
@@ -39,7 +36,7 @@ export class OAuthTokenRepo {
       scopes: token.scopes,
       planTypeId: token.planTypeId,
       replacedById: token.replacedById,
-      expiresAt: sql<Date>`${expiresAt}`
+      expiresAt: token.expiresAt ?? null
     }).where("id", "=", token.id).execute();
     return token;
   }

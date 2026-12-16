@@ -3,7 +3,6 @@ import { sql } from "kysely";
 import { getDb } from "../db/index.js";
 import { UniqueIdHelper } from "@churchapps/apihelper";
 import { OAuthRelaySession } from "../models/index.js";
-import { DateHelper } from "../helpers/index.js";
 import crypto from "crypto";
 
 @injectable()
@@ -14,14 +13,13 @@ export class OAuthRelaySessionRepo {
 
   private async create(session: OAuthRelaySession): Promise<OAuthRelaySession> {
     session.id = UniqueIdHelper.shortId();
-    const expiresAt = DateHelper.toMysqlDate(session.expiresAt);
     await getDb().insertInto("oAuthRelaySessions").values({
       id: session.id,
       sessionCode: session.sessionCode,
       provider: session.provider,
       redirectUri: session.redirectUri,
       status: session.status || "pending",
-      expiresAt: sql<Date>`${expiresAt}`,
+      expiresAt: session.expiresAt ?? null,
       createdAt: sql<Date>`NOW()`
     }).execute();
     return session;

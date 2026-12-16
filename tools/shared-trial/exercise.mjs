@@ -193,6 +193,8 @@ export async function exercise(db, dir, phase, layout, serve, directoryPool, leg
         userChurchId: linked.id,
         expiresAt: new Date(Date.now() + 60000),
       });
+      const storedCode = await codes.loadByCode(code.code);
+      assert.equal(storedCode.expiresAt.getTime(), Math.floor(code.expiresAt.getTime() / 1000) * 1000);
       await race(() => codes.consume(code.id));
       const log = await access.create({ churchId: first.id, userId: user.id, appName: "Trial" });
       assert.equal((await access.load(first.id, log.id)).userId, user.id);
