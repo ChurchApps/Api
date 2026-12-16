@@ -1,6 +1,11 @@
 name: Measure shared directory demand
 on:
   workflow_dispatch:
+    inputs:
+      certificate:
+        description: Optional public X.509 certificate in base64 to request an encrypted subdomain preview
+        required: false
+        type: string
 permissions:
   contents: read
 concurrency:
@@ -49,6 +54,7 @@ jobs:
           set -euo pipefail
           yarn install --immutable
           bash -n deploy/church-store/prod/compare.sh
+          node --test deploy/church-store/{directory-size,subdomain-plan}.test.cjs
           dir=$(mktemp -d)
           node_modules/.bin/esbuild deploy/church-store/prod/directory-size.cjs --bundle --platform=node --target=node24 --outfile="$dir/index.js"
           (cd "$dir" && node -e 'require("./index.js").handler(null).then(r=>require("node:assert").equal(r.phase,"challenge"))' && zip -q "$RUNNER_TEMP/directory-size.zip" index.js)
@@ -61,7 +67,17 @@ jobs:
           aws-region: us-east-2
 
       - name: Count directory identities in a read-only snapshot
+        env:
+          ROUTE_CERT: ${{ inputs.certificate }}
         run: bash deploy/church-store/prod/compare.sh directory-size
+      - name: Retain only encrypted subdomain preview
+        if: inputs.certificate != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: encrypted-subdomains
+          path: ${{ runner.temp }}/routes.cms
+          if-no-files-found: error
+          retention-days: 1
       - name: Summarize eight days of Lambda metrics including peak concurrency
-        if: success() || failure() && steps.credentials.outcome == 'success'
+        if: inputs.certificate == '' && steps.credentials.outcome == 'success'
         run: node deploy/church-store/prod/pressure.mjs

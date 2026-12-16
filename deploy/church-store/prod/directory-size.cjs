@@ -1,4 +1,4 @@
-// The fixed query runs inside the VPC. Only counts leave the temporary function.
+// The optional routing report is encrypted by the runner before retention. No names or credentials in the report.
 const { createHash } = require("node:crypto");
 const assert = require("node:assert/strict");
 const { createConnection } = require("mysql2/promise");
@@ -85,6 +85,10 @@ exports.handler = async (event) => {
       "SELECT /*+ MAX_EXECUTION_TIME(8000) */ churchId AS id,routeKey AS value FROM demoOwnedRoutes WHERE kind='site' LIMIT 200001",
     );
     assert(sites.length <= 200000);
+    if (JSON.parse(event).routes === true) {
+      phase = "owners";
+      return await require("./subdomain-plan.cjs").preview(db, churches, sites);
+    }
     return {
       users: {
         ...conflicts(users, emailKey),
