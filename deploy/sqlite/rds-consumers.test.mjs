@@ -111,6 +111,7 @@ test("only scoped metadata is read and latest, weighted aliases, retained versio
   assert.equal(proxy.QueryRequests.peak, null);
   assert.equal(proxy.QueryRequests.missingOrAmbiguousMinutes, 1440);
   assert.equal(result.demo.ConnectionAttempts.peak, 2);
+  assert.equal(result.production.ConnectionAttempts.peak, 2);
   assert.doesNotMatch(JSON.stringify(result), /SENSITIVE|\.invalid|3306|db-group|proxy-group|prod-cluster|membershipConnectionString|fixture|helper|-web|eligible/i);
 });
 

@@ -57,6 +57,59 @@ class TestAudit(unittest.TestCase):
         with patch.object(audit, "aws", metadata), contextlib.redirect_stdout(io.StringIO()):
             self.assertFalse(audit.describe_metric("church-apps", audit.CONNECTIONS, END-MINUTE))
 
+    def test_aurora_pairs_stable_minutes_without_identifying_sessions(self):
+        start = audit.CUTOVER
+        stop = start + 4 * MINUTE
+        observations = {
+            audit.CONNECTIONS: [sample(start, 2), sample(start + MINUTE, 2), sample(start + 2*MINUTE, 0)],
+            audit.ATTEMPTS: [sample(start - MINUTE, 5), sample(start, 0), sample(start + MINUTE, 1),
+                             sample(start + 2*MINUTE, 1), sample(stop, 9)],
+            "LoginFailures": [sample(start + 2*MINUTE, 0.01)],
+            "SelectThroughput": [sample(start, 1), sample(start + MINUTE, 1, 2), sample(start + 3*MINUTE, 1)],
+            "DMLThroughput": [sample(start, 0)],
+            "DDLThroughput": [],
+        }
+        requested = set()
+        def metadata(*args):
+            self.assertEqual(args[:2], ("cloudwatch", "get-metric-statistics"))
+            self.assertEqual(args[args.index("--dimensions") + 1], "Name=DBInstanceIdentifier,Value=aurora")
+            self.assertEqual(args[args.index("--namespace") + 1], "AWS/RDS")
+            self.assertEqual(args[args.index("--period") + 1], "60")
+            metric = args[args.index("--metric-name") + 1]
+            requested.add(metric)
+            low = audit.datetime.fromisoformat(args[args.index("--start-time") + 1])
+            high = audit.datetime.fromisoformat(args[args.index("--end-time") + 1])
+            if metric not in (audit.CONNECTIONS, audit.ATTEMPTS):
+                self.assertEqual((low, high), (start, stop))
+            return {"Datapoints": [dict(row, ignored="SENSITIVE-SENTINEL") for row in observations[metric]
+                                   if low <= audit.datetime.fromisoformat(row["Timestamp"]) < high]}
+
+        db = dict(instance("aurora"), engine="aurora-mysql", cluster="SENSITIVE-SENTINEL")
+        with patch.object(audit, "inventory", return_value=[db]), patch.object(audit, "aws", metadata), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertFalse(audit.report(stop + audit.LAG))
+        self.assertEqual(requested, set(observations))
+        log = out.getvalue()
+        self.assertNotIn("SENSITIVE-SENTINEL", log)
+        self.assertIn("Minutes with valid connections 3 of 4 most frequent positive maxima (count, minutes) [(2, 2)]", log)
+        self.assertIn("ConnectionAttempts paired minutes 3 positive minutes 2 with positive connections 1 with zero connections 1", log)
+        self.assertIn("LoginFailures paired minutes 1 positive minutes 1 with positive connections 0 with zero connections 1", log)
+        self.assertIn("SelectThroughput paired minutes 1 positive minutes 3 with positive connections 1 "
+                      "with zero connections 0 unpaired positive minutes 2", log)
+        self.assertIn("DDLThroughput paired minutes 0 positive minutes 0", log)
+        self.assertIn("DMLThroughput paired minutes 1 positive minutes 0", log)
+
+    def test_aurora_cannot_pass_even_when_quiet_and_cluster_metadata_is_absent(self):
+        db = dict(instance("aurora"), engine="aurora-mysql")
+        all_zero = {audit.CUTOVER + i * MINUTE: 0 for i in range((END-audit.CUTOVER)//MINUTE)}
+        with patch.object(audit, "inventory", return_value=[db]), \
+                patch.object(audit, "samples", return_value=(all_zero, {})) as calls, \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertFalse(audit.report(END))
+        self.assertEqual(calls.call_count, 6)
+        for call in calls.call_args_list[2:]:
+            self.assertEqual(call.args[2:], (END - audit.LAG - timedelta(days=1), END - audit.LAG))
+
     def test_invalid_or_missing_samples_cannot_fill_gaps_or_hide_positives(self):
         start = END - 6 * MINUTE
         rows = [sample(start-MINUTE, 6), sample(start), sample(start + MINUTE, 3),

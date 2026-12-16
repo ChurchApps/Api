@@ -71,6 +71,7 @@ function targets(aws, label, proxies, end) {
   const resources = new Set([id, db.resource, db.arn].filter(Boolean));
   const stats = {
     DatabaseConnections: metric(aws, end, "DatabaseConnections", "DBInstanceIdentifier", id, "Maximum"),
+    ConnectionAttempts: metric(aws, end, "ConnectionAttempts", "DBInstanceIdentifier", id, "Maximum"),
     clusterMembers: 0, clusterEndpoints: 0, proxies: [],
   };
   if (db.cluster) {
@@ -82,7 +83,7 @@ function targets(aws, label, proxies, end) {
     for (const key of [db.cluster, cluster.resource, cluster.arn]) if (key) resources.add(key);
     for (const host of [cluster.writer, cluster.reader, ...(cluster.custom || [])]) endpoints.set(host.toLowerCase(), "cluster");
     stats.clusterEndpoints = endpoints.size - 1;
-  } else stats.ConnectionAttempts = metric(aws, end, "ConnectionAttempts", "DBInstanceIdentifier", id, "Maximum");
+  }
 
   const viaProxy = new Set();
   for (const proxy of proxies.filter(p => p.vpc === db.vpc)) {
