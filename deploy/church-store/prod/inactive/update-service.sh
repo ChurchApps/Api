@@ -117,8 +117,8 @@ pid=$(systemctl show "$unit" --property=MainPID --value)
 [[ $pid =~ ^[1-9][0-9]*$ ]]
 case "$recovery" in
   upgrade) deadline=$((SECONDS+600)) ;;
-  first) [[ $phase == canary ]]; deadline=$((SECONDS+30)) ;;
-  retry) [[ $phase == canary ]]; deadline=$((SECONDS+100)) ;;
+  first) [[ $phase == canary || $phase == all ]]; deadline=$((SECONDS+30)) ;;
+  retry) [[ $phase == canary || $phase == all ]]; deadline=$((SECONDS+100)) ;;
   *) exit 1 ;;
 esac
 wait_idle(){

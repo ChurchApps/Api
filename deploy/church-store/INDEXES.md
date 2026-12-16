@@ -31,6 +31,12 @@ The empty database shrank by 84 KiB with 2 KiB pages. Populating just these four
 
 A self-hosted worker without a backup stage defaults to all. Hosted workers without an explicit phase default to pause. The deployment operations are separate from archive enable and pause.
 
+## Recovery after an idle timeout
+
+If a canary cannot find a quiet interval, dispatch **SQLite operations** on Prod with **index-recover**. If the verified canary is running but **index-enable** times out, choose **index-enable-recover**. This repeats the signed canary test and checks identical worker binaries, the canary phase, disposable v2 reads, v3 creation and available disk. Both recovery operations recheck active SQLite locks and HTTPS connections before restarting. Existing church schema versions stay unchanged.
+
+After 30 seconds with no idle interval, only the initial timeout may trigger a retry. The runner verifies the active signed registration relay and temporarily asks its worker to close HTTPS connections after responses. It waits up to 100 seconds for a quiet interval and restores the exact Lambda package on success or failure. An interrupted runner leaves the close directive in effect for at most 180 seconds. Only an exact, expired temporary package is eligible for automatic recovery on a later fallback. Check the restoration message and final signed canary result. If either fails, inspect the last completed phase, current worker phase and backup receipts before retrying. Never force a restart.
+
 ## Optional offline conversion of existing v2 churches
 
 Leaving existing v2 files alone is supported. Only use `index-maintenance.cjs` during an approved offline window or on a disposable local rehearsal. Both modes take the same exclusive store lock as the worker and restore command. Stop the owner and all independent writers before using the command. Running it against a live store should fail at `store-lock`. Never remove the lock file.
