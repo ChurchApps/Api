@@ -1317,8 +1317,8 @@
         "FunctionName": {
           "Fn::Sub": "api-${Stage}-timerMidnight"
         },
-        "MemorySize": 256,
-        "Timeout": 300,
+        "MemorySize": 512,
+        "Timeout": 840,
         "Environment": {
           "Variables": {
             "CHURCH_STORE_REGISTRATIONS": {
