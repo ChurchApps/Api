@@ -64,4 +64,9 @@ test("archive checks S3 readback, fences writes and transactions, survives resta
   const db = new DatabaseSync(target, { readOnly: true });
   assert.equal(db.prepare("SELECT COUNT(*) n FROM membership_people").get().n, 2);
   db.close();
+  // A restored church may have newer writes than its old archive.
+  fs.renameSync(target, target + ".offline");
+  await assert.rejects(worker.execute(resume, true), /Missing active/);
+  await assert.rejects(worker.execute(archive, true), /Missing active/);
+  assert(!fs.existsSync(target));
 });

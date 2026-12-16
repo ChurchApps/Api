@@ -4,13 +4,13 @@ on:
     inputs:
       operation:
         type: choice
-        description: Activate pauses production traffic and switches all nine API handlers. Other operations do not switch traffic.
-        options: [inventory, rehearse, verses, stage, verify, probe, plan, status, metrics, refresh, restore, activate]
-        default: inventory
+        description: Inspect production or run the isolated restore check.
+        options: [status, metrics, probe, restore]
+        default: status
 permissions:
   contents: read
 concurrency:
-  group: ${{ (inputs.operation == 'inventory' || inputs.operation == 'status' || inputs.operation == 'metrics' || inputs.operation == 'probe') && 'directory-audit' || (inputs.operation == 'restore' || inputs.operation == 'rehearse' || inputs.operation == 'verses') && 'directory-read-only' || 'deploy-prod' }}
+  group: directory-audit
   cancel-in-progress: false
 jobs:
   stage:
