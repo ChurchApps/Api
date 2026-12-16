@@ -1,0 +1,53 @@
+name: churchapps
+services:
+  api:
+    build: .
+    ports:
+      - "127.0.0.1:${API_PORT:-8084}:8084"
+    environment:
+      CONTENT_ROOT: "${CONTENT_ROOT:-http://localhost:8084/content}"
+      B1ADMIN_ROOT: "${B1ADMIN_ROOT:-http://localhost:3101}"
+      B1APP_ROOT: "${B1APP_ROOT:-http://localhost:3102}"
+      LESSONS_API_URL: "${LESSONS_API_URL:-https://api.lessons.church}"
+      MAIL_SYSTEM: "${MAIL_SYSTEM:-}"
+      SMTP_HOST: "${SMTP_HOST:-}"
+      SMTP_USER: "${SMTP_USER:-}"
+      SMTP_PASS: "${SMTP_PASS:-}"
+      SMTP_SECURE: "${SMTP_SECURE:-false}"
+    volumes:
+      - api-data:/data
+      - api-content:/app/content
+      - keys:/keys
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+  lessons:
+    profiles: [lessons]
+    build: ../LessonsApi
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${LESSONS_PORT:-8090}:8090"
+    environment:
+      APP_ENV: selfhost
+      LESSONS_STORAGE: sqlite
+      LESSONS_SQLITE_FILE: /data/lessons.sqlite
+      CONTENT_ROOT: "${LESSONS_CONTENT_ROOT:-http://localhost:8090/content}"
+      JWT_SECRET_FILE: /keys/jwt
+      ENCRYPTION_KEY_FILE: /keys/encryption
+    volumes:
+      - lessons-data:/data
+      - keys:/keys:ro
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+volumes:
+  api-data:
+  api-content:
+  keys:
+  lessons-data:

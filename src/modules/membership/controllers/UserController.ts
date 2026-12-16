@@ -1,3 +1,4 @@
+import { localDirectory } from "../../../shared/infrastructure/localSQLite.js";
 import { reactivateChurch } from "../../../shared/infrastructure/demo/churchArchive.js";
 import { inPilot, withPilotIdentity } from "../../../shared/infrastructure/demo/productionPilot.js";
 import { demoStore, withIronwoodLogin } from "../../../shared/infrastructure/demo/ChurchStore.js";
@@ -546,7 +547,9 @@ export class UserController extends MembershipBaseController {
         }
 
         let stepStart = Date.now();
-        const userCount = await this.repos.user.loadCount();
+        // A self-host owner grants server access explicitly. Never give it to
+        // the first public registration, including two simultaneous signups.
+        const userCount = localDirectory() ? undefined : await this.repos.user.loadCount();
         user = await this.repos.user.save(user);
         if (codeHash) await this.repos.user.updateVerification(user.id, codeHash, new Date(Date.now() + VERIFICATION_CODE_TTL_MS));
         console.log("Register: save user", Date.now() - stepStart, "ms");

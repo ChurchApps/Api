@@ -1,3 +1,4 @@
+import { localDirectory } from "./localSQLite.js";
 import { inIronwoodScope } from "./demo/ironwood.js";
 import { inPilot } from "./demo/productionPilot.js";
 import { productionChurchStorageEnabled, productionDirectorySqliteEnabled } from "./demo/productionChurchStorage.js";
@@ -33,7 +34,8 @@ export class KyselyPool {
   static getDb<T>(moduleName: string): Kysely<T> {
     const productionDirectory = productionDirectorySqliteEnabled();
     const demoDirectory = demoDirectorySqliteEnabled();
-    const sqliteDirectory = productionDirectory || demoDirectory;
+    const local = localDirectory();
+    const sqliteDirectory = productionDirectory || demoDirectory || !!local;
     const scope = this.scope.getStore();
     if (scope) {
       const db = scope?.get(moduleName);
@@ -42,12 +44,12 @@ export class KyselyPool {
     }
     // Scope-specific dialects must stay isolated in the same warm Lambda.
     const tenantBackend = productionChurchStorageEnabled() ? "production" : inIronwoodScope() ? "ironwood" : inPilot() ? "pilot" : "default";
-    const backend = demoDirectory ? "demo-sqlite-directory" : productionDirectory ? "sqlite-directory:" + tenantBackend : tenantBackend;
+    const backend = local ? "local" : demoDirectory ? "demo-sqlite-directory" : productionDirectory ? "sqlite-directory:" + tenantBackend : tenantBackend;
     const cacheKey = backend + ":" + moduleName;
     let instance = this.instances.get(cacheKey) as Kysely<T> | undefined;
 
     if (!instance && sqliteDirectory) {
-      const pool = createDemoDirectoryPool(undefined, moduleName, moduleName === "membership" ? demoDirectoryLanguage : undefined);
+      const pool = createDemoDirectoryPool(local, moduleName, moduleName === "membership" ? demoDirectoryLanguage : undefined);
       const store = demoStore();
       instance = new Kysely<T>({ dialect: store && modules.includes(moduleName) ? new DemoDialect({ pool }, store, moduleName) : new MysqlDialect({ pool }) });
       this.instances.set(cacheKey, instance as Kysely<unknown>);

@@ -1,0 +1,12 @@
+{
+  "environment": "selfhost",
+  "apiUrl": "",
+  "deliveryProvider": "local",
+  "appName": "API",
+  "b1AdminRoot": "http://localhost:3101",
+  "b1AppRoot": "http://localhost:3102",
+  "emailOnRegistration": false,
+  "fileStore": "disk",
+  "mailSystem": "",
+  "lessonsApi": "https://api.lessons.church"
+}

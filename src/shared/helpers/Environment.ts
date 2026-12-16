@@ -1,3 +1,4 @@
+import { localDirectory } from "../infrastructure/localSQLite.js";
 import { readFileSync } from "node:fs";
 import { demoDirectorySqliteEnabled } from "../infrastructure/demo/ChurchStore.js";
 import { productionDirectorySqliteEnabled } from "../infrastructure/demo/productionChurchStorage.js";
@@ -147,9 +148,10 @@ export class Environment extends EnvironmentBase {
     // The generic base initializer reads a legacy MySQL URL from SSM, even
     // when the API has no MySQL configuration. Hosted functions use the
     // stage config and their injected secrets exclusively.
-    const sqlite = productionDirectory || demoDirectory;
+    const local = !!localDirectory();
+    const sqlite = productionDirectory || demoDirectory || local;
     const data = sqlite
-      ? JSON.parse(readFileSync(productionDirectory ? "config/prod.json" : "config/demo.json", "utf8"))
+      ? JSON.parse(readFileSync(local ? "config/selfhost.json" : productionDirectory ? "config/prod.json" : "config/demo.json", "utf8"))
       : await this.initBase(environment, { appName: "API", fileMap: { railway: "railway.json", docker: "docker.json" } });
 
     this.port = process.env.PORT ? parseInt(process.env.PORT) : (process.env.SERVER_PORT ? parseInt(process.env.SERVER_PORT) : 8084);
@@ -178,7 +180,7 @@ export class Environment extends EnvironmentBase {
       ONEDRIVE_CLIENT_SECRET: `/${environment}/onedriveClientSecret`
     };
     const missing = Object.keys(ssmSecrets).filter((key) => !process.env[key]);
-    if (missing.length > 0) {
+    if (!local && missing.length > 0) {
       const values = await readSsmParameters(missing.map((key) => ssmSecrets[key]));
       missing.forEach((key) => { process.env[key] = values[ssmSecrets[key]]; });
     }
@@ -187,7 +189,7 @@ export class Environment extends EnvironmentBase {
     if (demoDirectory && Object.keys(process.env).some(key => key.endsWith("_CONNECTION_STRING") && process.env[key])) {
       throw new Error("SQLite demo must not have database credentials");
     }
-    if (productionDirectory || demoDirectory) {
+    if (sqlite) {
       Object.assign(EnvironmentBase, {
         appName: data.appName,
         appEnv: environment,
@@ -372,7 +374,7 @@ export class Environment extends EnvironmentBase {
     const expectedModules = [
       "membership", "attendance", "content", "giving", "messaging", "doing", "reporting", "commons"
     ];
-    const loadedModules = productionDirectorySqliteEnabled() || demoDirectorySqliteEnabled()
+    const loadedModules = localDirectory() || productionDirectorySqliteEnabled() || demoDirectorySqliteEnabled()
       ? expectedModules : Array.from(this.dbConnections.keys()).filter((key) => !key.includes("-"));
     const missing = expectedModules.filter((m) => !loadedModules.includes(m));
 
