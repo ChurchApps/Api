@@ -64,6 +64,8 @@ def main():
     check(aws('sts','get-caller-identity')['Account']==account,'Unexpected account')
     with tempfile.TemporaryDirectory(dir=os.environ['RUNNER_TEMP']) as root:
         configs=inventory()
-        invoke(pathlib.Path(root),'inventory',configs['api-Prod-web'])
+        op=os.environ['OPERATION']
+        check(op in ['inventory','rehearse'],'Unknown operation')
+        invoke(pathlib.Path(root),'inventory' if op=='inventory' else 'export',configs['api-Prod-web'])
 if __name__=='__main__':
     main()

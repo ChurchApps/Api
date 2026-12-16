@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { DatabaseSync, constants as C } from "node:sqlite";
-import { upgrade, latest } from "../../tools/shared-trial/schema.mjs";
+import { upgrade, latest, subDomainConflict } from "../../tools/shared-trial/schema.mjs";
 import { directoryReader } from "../../tools/shared-trial/reader.mjs";
 import { adaptDirectorySql, withLanguage, currentLanguage } from "../../tools/shared-trial/language.mjs";
 import { sqliteSql } from "../../src/shared/infrastructure/demo/sqliteSql.ts";
@@ -157,7 +157,8 @@ export function directory(file, { ttl = 15000, log = () => {} } = {}) {
       });
       return reply;
     } catch (error) {
-      const code = [1555, 2067].includes(error.errcode)
+      const duplicate = [1555, 2067].includes(error.errcode) || (error.errcode === 1811 && error.message === subDomainConflict);
+      const code = duplicate
         ? "ER_DUP_ENTRY"
         : error.errcode === 5
           ? "SQLITE_BUSY"

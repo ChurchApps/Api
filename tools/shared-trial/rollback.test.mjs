@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { sourceConfig } from "./copy.mjs";
-import { identityIndexSql, registerLanguage } from "./language.mjs";
+import { v3IdentityIndexSql, registerLanguage } from "./language.mjs";
 import { rollback } from "./rollback.mjs";
 
 const types = {
@@ -31,7 +31,7 @@ function fixture(t) {
   );
   registerLanguage(db);
   for (const [table, columns] of Object.entries(types)) db.exec(`CREATE TABLE ${table} (${columns})`);
-  for (const sql of identityIndexSql) db.exec(sql);
+  for (const sql of v3IdentityIndexSql) db.exec(sql);
   return { db, ddl, dir };
 }
 
