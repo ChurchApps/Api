@@ -4,14 +4,25 @@ umask 077
 trap 'shutdown -h now' EXIT
 report() { curl -fsS --proto "=https" --tlsv1.2 --max-time 15 --retry 3 -X PUT --data-binary "$1" "$status_url"; }
 trap 'report "failed at line $LINENO" || true' ERR
-cd "$(mktemp -d)"
+# Keep the large Node binary, SQLite WAL and sort files on the disposable
+# encrypted boot disk. A small host may mount /tmp on a limited tmpfs.
+cd "$(mktemp -d /var/lib/worker-test.XXXXXXXX)"
+export TMPDIR=$PWD
 curl -fsS --proto "=https" --tlsv1.2 --retry 4 --retry-all-errors --max-time 120 "$url" -o bundle.tgz
 echo "$sha  bundle.tgz" | sha256sum --check -
 # Rehearse on the disposable instance before opening the OS clone. No
 # credentials, certificates or production data are copied into this directory.
 mkdir rehearsal
 tar --no-same-owner --no-same-permissions -xzf bundle.tgz -C rehearsal node layout.json store.cjs lifecycle.cjs s3-backup.cjs automatic.cjs archive.cjs rehearsal.cjs
-(cd rehearsal && chmod 755 node && timeout 100 ./node rehearsal.cjs)
+if (cd rehearsal && chmod 755 node && timeout 100 ./node rehearsal.cjs) >rehearsal.log 2>&1; then
+  grep -q '^Automatic schema rehearsal passed' rehearsal.log
+else
+  rc=$?
+  phase=$(sed -nE 's/^Automatic schema rehearsal failed (fixture|concurrent-write|idle-upgrade|restore|startup)$/\1/p' rehearsal.log | head -1)
+  # Return only a fixed step label and process status, never the log itself.
+  report "rehearsal ${phase:-startup} exit $rc"
+  exit 1
+fi
 udevadm settle
 for _ in {1..120}; do
   disk=$(lsblk -dnpo NAME,SERIAL | awk -v id="$serial" '$2==id { print $1 }')

@@ -11,7 +11,7 @@ for (const key of Object.keys(process.env)) if (/^(STORE_|AWS_)/.test(key)) dele
 const root = fs.mkdtempSync(path.join(__dirname, ".rehearsal-"));
 Object.assign(process.env, {
   STORE_DIR: root, STORE_LAYOUT: path.join(__dirname, "layout.json"),
-  STORE_UPGRADE_START_MS: "2000", STORE_UPGRADE_INTERVAL_MS: "250", STORE_UPGRADE_IDLE_MS: "50",
+  STORE_UPGRADE_START_MS: "5000", STORE_UPGRADE_INTERVAL_MS: "250", STORE_UPGRADE_IDLE_MS: "50",
 });
 const life = require("./lifecycle.cjs");
 const { execute, restoreChurch, startMaintenance } = require("./store.cjs");
@@ -25,7 +25,10 @@ const read = async church => (await execute({
 const write = (key, tx) => execute({
   op: "query", church: id, module: "membership", sql: "INSERT INTO people(id,churchId) VALUES(?,?)", args: [key, id], tx,
 });
-const timeout = setTimeout(() => process.exit(1), 59000);
+const timeout = setTimeout(() => {
+  console.error("Automatic schema rehearsal failed", phase);
+  process.exit(1);
+}, 85000);
 let phase = "fixture";
 async function waitFor(condition) {
   while (!condition(await health())) await delay(5);
