@@ -2,6 +2,7 @@
 
 from contextlib import ExitStack
 import json
+import re
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -9,6 +10,17 @@ import switch
 
 
 class SwitchTests(unittest.TestCase):
+    def test_worker_destinations(self):
+        template = Path("deploy/prod-directory/stack.yml").read_text()
+        worker = template.split("  WorkerRole:", 1)[1].split("  Profile:", 1)[0]
+        writes = worker.split("Action: s3:PutObject", 1)[1].split("Condition:", 1)[0]
+        keys = re.findall(r"\$\{Bucket.Arn\}/([^']+)", writes)
+        expected = [
+            f"production/{slot}{name}.sqlite" for slot in ["", "weekly/"] for name in ["shared", "verses"]
+        ]
+        self.assertCountEqual(keys, expected + ["bootstrap/${Token}/test/*"])
+        self.assertIn("'s3:x-amz-server-side-encryption': AES256", worker)
+
     def test_render(self):
         template = json.loads(Path("deploy/template.json").read_text())
         affected = switch.render(template)
