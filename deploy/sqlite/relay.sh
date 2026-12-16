@@ -6,6 +6,12 @@ umask 077
 [[ $(aws sts get-caller-identity --query Account --output text) == 428019619026 ]]
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
+slot=$(aws lambda get-function-configuration --function-name api-Prod-web --query Environment.Variables.SQLITE_SIGNING_SLOT --output text)
+case "$slot" in
+  a|b) echo "Signed deployment uses the staged church relay"; exit 0 ;;
+  legacy|None) ;;
+  *) exit 1 ;;
+esac
 fn=api-Prod-church-store
 cp deploy/church-store/prod/registrations/relay.cjs "$dir/index.js"
 chmod 644 "$dir/index.js"

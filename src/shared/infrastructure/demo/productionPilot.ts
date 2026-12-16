@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createHmac } from "node:crypto";
+import { storageEnvelope } from "./storageSigning.js";
 
 export const pilotChurch = "2ZSd14aDYE4";
 export const pilotUser = "_oo5XFrDlRA";
@@ -29,7 +29,5 @@ export function withPilotIdentity<T>(user: string, action: () => T): T {
 
 export function pilotEnvelope(input: { church: string; op: string }) {
   if (!inPilot() || input.church !== pilotChurch || !["begin", "commit", "rollback", "query"].includes(input.op)) throw Error("Outside production pilot");
-  const key = createHmac("sha256", process.env.JWT_SECRET).update("api-Prod-church-pilot/" + pilotChurch + "/v1").digest("hex");
-  const body = JSON.stringify({ input, until: Date.now() + 25000 });
-  return { body, mac: createHmac("sha256", key).update(body).digest("hex") };
+  return storageEnvelope("church-pilot", input);
 }

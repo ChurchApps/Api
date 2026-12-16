@@ -82,8 +82,7 @@ token=$(jq -er .ClientToken <<<"$host")
 ip=$(jq -er .PrivateIpAddress <<<"$host")
 [[ $token =~ ^[a-f0-9]{32}$ && $ip =~ ^10\.95\.0\.[0-9]+$ ]]
 echo "Verified private worker, IMDSv2, dedicated instance profile and retained data disk"
-aws lambda get-function-configuration --function-name api-Prod-web --query 'Environment.Variables.JWT_SECRET' |
-  node -e 'const key=JSON.parse(require("fs").readFileSync(0));if(!key)process.exit(1);process.stdout.write(require("crypto").createHmac("sha256",key).update("api-Prod-ironwood-store/Hchi650pfrH/v1").digest("hex"))' >"$dir/auth"
+node deploy/sqlite/worker-auth.mjs "$dir" "$fn" "$ACTION"
 cp "$base/relay.cjs" "$dir/index.js"
 (cd "$dir" && zip -Xq relay.zip index.js)
 if [[ $ACTION == provision ]] && ! aws lambda get-function-configuration --function-name "$fn" >/dev/null 2>"$dir/check";then

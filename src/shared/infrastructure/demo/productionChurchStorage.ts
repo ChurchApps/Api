@@ -1,4 +1,4 @@
-import { createHmac } from "node:crypto";
+import { storageEnvelope } from "./storageSigning.js";
 import { ironwoodRuntime, isIronwood } from "./ironwood.js";
 import { productionChurchRuntime, reservedPilot } from "./productionPilot.js";
 
@@ -31,7 +31,5 @@ export function productionChurchEnvelope(input: { church: string; op: string; la
     || !["create", "begin", "commit", "rollback", "query", "archive", "reactivate"].includes(input.op)) {
     throw Error("Outside production church storage");
   }
-  const key = createHmac("sha256", process.env.JWT_SECRET).update("api-Prod-church-store/v1").digest("hex");
-  const body = JSON.stringify({ input, until: Date.now() + 25000 });
-  return { body, mac: createHmac("sha256", key).update(body).digest("hex") };
+  return storageEnvelope("church-store", input);
 }

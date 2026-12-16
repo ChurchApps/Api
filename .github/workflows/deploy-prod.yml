@@ -7,6 +7,11 @@ on:
         description: Adopt the pre-provisioned stage-specific SQLite API role
         type: boolean
         default: false
+      signing_promotion:
+        description: Explicitly promote an already verified SQLite signing slot
+        type: choice
+        options: [keep, a, b]
+        default: keep
       plan:
         description: "Plan only: create, print and delete the change set without deploying (on main)"
         type: boolean
@@ -66,6 +71,7 @@ jobs:
 
       - name: Run comprehensive tests
         run: |
+          node --test deploy/sqlite/signing.test.mjs
           yarn lint:check
           yarn tsc
           yarn test src/shared/infrastructure/demo/__tests__/ProductionChurchStore.test.ts src/shared/infrastructure/demo/__tests__/DemoDirectoryPool.test.ts src/lambda/__tests__/migrate-handler.test.ts
@@ -96,6 +102,7 @@ jobs:
       - name: ${{ inputs.plan && 'Plan (change set only)' || 'Deploy Core APIs to Prod' }}
         id: release
         env:
+          SIGNING_PROMOTION: ${{ inputs.signing_promotion }}
           DEDICATED_ROLE: ${{ inputs.dedicated_role }}
           PLAN: ${{ inputs.plan }}
           ALLOW_CHANGES: ${{ inputs.allow_changes }}
@@ -104,6 +111,7 @@ jobs:
             echo "::error::Real deploys only run from main; use plan=true to preview from $GITHUB_REF"
             exit 1
           fi
+          if [ "$SIGNING_PROMOTION" = keep ]; then unset SIGNING_PROMOTION; fi
           node deploy/deploy.mjs $([ "$PLAN" = "true" ] && echo plan || echo deploy) --stage Prod --allow-changes "$ALLOW_CHANGES"
 
       - name: Verify deployment

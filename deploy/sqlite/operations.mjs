@@ -1,8 +1,9 @@
 // The runner prints only aggregate counts. Keep request payloads, raw receipts,
 // signed envelopes and function configuration off the console.
 import { execFileSync } from "node:child_process";
-import { randomBytes, randomUUID, createHmac } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
+import { storageEnvelope, storageRelay } from "../../src/shared/infrastructure/demo/storageSigning.ts";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { Kysely, MysqlDialect } from "kysely";
@@ -32,18 +33,12 @@ try {
   assert(env.STAGE === stage && env[prod ? "PROD_DIRECTORY_SQLITE" : "DEMO_DIRECTORY_SQLITE"] === "1");
   assert(!Object.keys(env).some(k => k.endsWith("_CONNECTION_STRING")));
   const invoke = (kind, input) => {
-    const fn = api + "-" + kind;
-    let payload = input;
-    if (prod) {
-      const key = createHmac("sha256", env.JWT_SECRET).update(fn + "/v1").digest("hex");
-      const body = JSON.stringify({ input, until: Date.now() + 25000 });
-      payload = { body, mac: createHmac("sha256", key).update(body).digest("hex") };
-    }
+    const fn = prod ? storageRelay(kind, kind === "church-store" ? ":lifecycle" : "", env) : api + "-" + kind;
+    const payload = prod ? storageEnvelope(kind, input, env) : input;
     const id = randomUUID();
     const file = join(dir, id);
     writeFileSync(file, JSON.stringify(payload));
-    const suffix = prod && kind === "church-store" ? ":lifecycle" : "";
-    const reply = aws("lambda", "invoke", "--function-name", fn + suffix, "--payload", "fileb://" + file, file + ".out");
+    const reply = aws("lambda", "invoke", "--function-name", fn, "--payload", "fileb://" + file, file + ".out");
     assert(reply.StatusCode === 200 && !reply.FunctionError, "Failed relay " + kind);
     const result = JSON.parse(readFileSync(file + ".out"));
     assert(result.ok, "Storage operation failed: " + input.op);
