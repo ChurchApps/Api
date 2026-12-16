@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { demoDirectorySqliteEnabled } from "../infrastructure/demo/ChurchStore.js";
 import { productionDirectorySqliteEnabled } from "../infrastructure/demo/productionChurchStorage.js";
 import { EnvironmentBase } from "@churchapps/apihelper";
@@ -142,7 +143,14 @@ export class Environment extends EnvironmentBase {
   static async init(environment: string) {
     const productionDirectory = productionDirectorySqliteEnabled();
     environment = environment.toLowerCase();
-    const data = await this.initBase(environment, { appName: "API", fileMap: { railway: "railway.json", docker: "docker.json" } });
+    const demoDirectory = demoDirectorySqliteEnabled();
+    // The generic base initializer reads a legacy MySQL URL from SSM, even
+    // when the API has no MySQL configuration. Hosted functions use the
+    // stage config and their injected secrets exclusively.
+    const sqlite = productionDirectory || demoDirectory;
+    const data = sqlite
+      ? JSON.parse(readFileSync(productionDirectory ? "config/prod.json" : "config/demo.json", "utf8"))
+      : await this.initBase(environment, { appName: "API", fileMap: { railway: "railway.json", docker: "docker.json" } });
 
     this.port = process.env.PORT ? parseInt(process.env.PORT) : (process.env.SERVER_PORT ? parseInt(process.env.SERVER_PORT) : 8084);
     this.socketUrl = process.env.SOCKET_URL;
@@ -176,11 +184,21 @@ export class Environment extends EnvironmentBase {
     }
 
     this.initializeModuleConfigs(data);
-    const demoDirectory = demoDirectorySqliteEnabled();
     if (demoDirectory && Object.keys(process.env).some(key => key.endsWith("_CONNECTION_STRING") && process.env[key])) {
       throw new Error("SQLite demo must not have database credentials");
     }
     if (productionDirectory || demoDirectory) {
+      Object.assign(EnvironmentBase, {
+        appName: data.appName,
+        appEnv: environment,
+        connectionString: "",
+        encryptionKey: this.encryptionKey,
+        jwtSecret: this.jwtSecret,
+        smtpHost: process.env.SMTP_HOST ?? "",
+        smtpPass: process.env.SMTP_PASS ?? "",
+        smtpSecure: process.env.SMTP_SECURE === "true",
+        smtpUser: process.env.SMTP_USER ?? ""
+      });
       this.dbConnections.clear();
     } else await this.initializeDatabaseConnections(data);
     await this.initializeAppConfigs(data);

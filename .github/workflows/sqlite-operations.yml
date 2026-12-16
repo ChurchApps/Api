@@ -1,0 +1,83 @@
+name: SQLite operations
+on:
+  workflow_dispatch:
+    inputs:
+      stage:
+        type: choice
+        options: [demo, Prod]
+        default: demo
+      operation:
+        type: choice
+        options: [inventory, role, worker, canary, enable, pause]
+        default: inventory
+permissions:
+  contents: read
+concurrency:
+  group: ${{ inputs.stage == 'Prod' && 'deploy-prod' || 'demo-church-store' }}
+  cancel-in-progress: false
+jobs:
+  maintain:
+    if: github.ref == 'refs/heads/main' && github.repository == 'ChurchApps/Api'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      STAGE: ${{ inputs.stage }}
+      OPERATION: ${{ inputs.operation }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          repository: ChurchApps/.github
+          ref: main
+          path: .polinrider
+          persist-credentials: false
+      - name: Malware scan
+        run: |
+          cp .polinrider/scripts/polinrider_scan.py "$RUNNER_TEMP/polinrider_scan.py"
+          rm -rf .polinrider
+          python3 "$RUNNER_TEMP/polinrider_scan.py" --self-test
+          python3 "$RUNNER_TEMP/polinrider_scan.py" .
+      - run: corepack enable
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+          cache: yarn
+      - name: Test archive safety
+        run: |
+          yarn install --immutable
+          node --test deploy/church-store/*test.cjs
+          yarn test src/shared/infrastructure/demo/__tests__/ChurchArchive.test.ts
+      - name: Demo credentials
+        if: inputs.stage == 'demo'
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a
+        with:
+          aws-access-key-id: ${{ secrets.STAGING_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.STAGING_AWS_SECRET_ACCESS_KEY }}
+          aws-region: us-east-2
+      - name: Production credentials
+        if: inputs.stage == 'Prod'
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: us-east-2
+      - name: Apply requested operation
+        run: |
+          set -euo pipefail
+          [[ $(aws sts get-caller-identity --query Account --output text) == 428019619026 ]]
+          case "$OPERATION" in
+            inventory|canary|enable|pause) node --import tsx deploy/sqlite/operations.mjs ;;
+            role)
+              aws cloudformation deploy --stack-name "api-$STAGE-runtime-access" --template-file deploy/sqlite/runtime.yml \
+                --parameter-overrides Stage="$STAGE" --capabilities CAPABILITY_NAMED_IAM --no-fail-on-empty-changeset ;;
+            worker)
+              [[ "$STAGE" == Prod ]] || { echo 'Use rollout-demo-worker for demo'; exit 1; }
+              REGISTRATIONS_ONLY=true UPDATE_REGISTRATION_WRITER=true bash deploy/church-store/prod/rolling-access.sh
+              ACTION=audit bash deploy/church-store/prod/registrations/worker.sh
+              ACTION=upgrade bash deploy/church-store/prod/inactive/upgrade.sh
+              bash deploy/sqlite/relay.sh
+              OPERATION=canary node --import tsx deploy/sqlite/operations.mjs ;;
+            *) exit 1 ;;
+          esac

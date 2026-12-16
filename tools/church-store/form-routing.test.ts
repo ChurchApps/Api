@@ -55,7 +55,7 @@ test(
       await db.query("CREATE DATABASE " + schema + " CHARACTER SET utf8mb4");
       await db.changeUser({ database: schema });
       const tenantTables = ["forms", "questions", "formSubmissions", "answers", "people"];
-      for (const table of [...tenantTables, "memberPermissions", "userChurches", "churches"]) {
+      for (const table of [...tenantTables, "memberPermissions", "userChurches", "churches", "users"]) {
         await db.query("CREATE TABLE `" + table + "` LIKE `" + sourceSchema + "`.`" + table + "`");
       }
       await db.query(
@@ -156,13 +156,14 @@ test(
 
       await KyselyPool.withDatabases(new Map([["membership", scoped]]), async () => {
         assert.equal((await form.access(existingForm))?.churchId, owner);
-        // A user created in another church must link to the exact matching tenant person.
+        // A duplicate at signup must not cause discovery of either the other SQLite church or MySQL.
         await db.execute("INSERT INTO churches (id, name) VALUES (?, 'Assigned'), (?, 'Other'), (?, 'MySQL')", [
           owner,
           caller,
           legacy,
         ]);
         const email = "member@example.test";
+        await db.execute("INSERT INTO users(id,email) VALUES ('USER0000001',?)", [email]);
         await query(owner, "UPDATE people SET email=? WHERE id=?", [email, person]);
         await db.execute(
           "INSERT INTO people (id, churchId, email, removed) VALUES ('STALE000001', ?, ?, 0), ('MYSQL000001', ?, ?, 0)",
@@ -179,13 +180,10 @@ test(
         const [links] = await db.query<RowDataPacket[]>(
           "SELECT churchId, personId FROM userChurches ORDER BY churchId",
         );
-        assert.deepEqual(
-          links.map((r) => [r.churchId, r.personId]),
-          [
-            [owner, person],
-            [legacy, "MYSQL000001"],
-          ],
-        );
+        assert.deepEqual(links, []);
+        await UserChurchHelper.createForNewUser("USER0000001", email, owner);
+        const [selected] = await db.query<RowDataPacket[]>("SELECT churchId, personId FROM userChurches");
+        assert.deepEqual(selected.map(r => [r.churchId,r.personId]), [[owner,person]]);
         assert.equal(await form.access(deleted), null);
         assert.deepEqual(await question.loadForUnrestrictedForm(deleted), []);
         const questions = await question.loadForUnrestrictedForm(existingForm);

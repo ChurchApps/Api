@@ -1,3 +1,4 @@
+import { reactivateChurch } from "../../../shared/infrastructure/demo/churchArchive.js";
 import { inPilot, reservedPilot } from "../../../shared/infrastructure/demo/productionPilot.js";
 import { withDemoChurch, demoStore, registrationStore } from "../../../shared/infrastructure/demo/ChurchStore.js";
 import { controller, httpPost, httpGet, requestParam, httpDelete } from "inversify-express-utils";
@@ -435,6 +436,8 @@ export class ChurchController extends MembershipBaseController {
       }
       if (!churchId) return this.json({ message: "No church specified" }, 400);
       if (reservedPilot(churchId) !== inPilot()) return this.json({ message: "Church not found" }, 404);
+      const store = demoStore();
+      if (store?.sqliteDirectory) await reactivateChurch(store, churchId);
       return withDemoChurch(churchId, async () => {
         const userChurch = (await this.fetchChurchPermissions(au, churchId)) ?? (await this.joinAsMember(au, churchId));
         if (!userChurch) return this.json({ message: "Church not found" }, 404);

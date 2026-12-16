@@ -3,7 +3,7 @@ const https = require("node:https");
 const assert = require("node:assert/strict");
 
 const limit = 5000000;
-const operations = new Set(["health", "begin", "commit", "rollback", "create", "query"]);
+const operations = new Set(["health", "begin", "commit", "rollback", "create", "query", "archive", "reactivate"]);
 const dedicatedChurches = new Set(["hchi650pfrh", "2zsd14adye4"]);
 const healthChurch = "REGCHECK001";
 
@@ -18,6 +18,11 @@ function authorize({ body, mac }, env, now) {
   assert(!dedicatedChurches.has(input.church.toLowerCase()) && operations.has(input.op));
   assert((input.op === "health") === (input.church === healthChurch));
   if (input.op === "create") assert(input.church.length === 11 && Object.keys(input).length === 2);
+  if (input.op === "archive" || input.op === "reactivate") {
+    assert(/^[a-f0-9-]{36}$/.test(input.token));
+    assert(input.digest === undefined || /^[a-f0-9]{64}$/.test(input.digest));
+    assert(Object.keys(input).every(k => ["op", "church", "token", "digest"].includes(k)));
+  }
   return input;
 }
 

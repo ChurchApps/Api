@@ -6,6 +6,10 @@ on:
       - main
   workflow_dispatch:
     inputs:
+      dedicated_role:
+        description: Adopt the pre-provisioned stage-specific SQLite API role
+        type: boolean
+        default: false
       plan:
         description: "Plan only: create, print and delete the change set without deploying (allowed from any branch)"
         type: boolean
@@ -53,7 +57,9 @@ jobs:
           aws-region: us-east-2
 
       - name: Check active demo database
-        run: bash deploy/demo-directory/state.sh
+        run: |
+          bash deploy/demo-directory/state.sh
+          grep -qx DEMO_DIRECTORY_ACTIVE=1 "$GITHUB_ENV"
       - name: Install dependencies
         if: ${{ !inputs.rollback_release }}
         run: yarn install --immutable
@@ -74,15 +80,12 @@ jobs:
         if: ${{ !inputs.rollback_release }}
         run: yarn build-layer
 
-      - name: Ensure demo routing tables exist
-        if: ${{ env.DEMO_DIRECTORY_ACTIVE != '1' && !inputs.plan && !inputs.rollback_release && github.ref == 'refs/heads/main' }}
-        run: node deploy/church-store/registry.mjs
-
       # plan: create the CloudFormation change set, print it, check it, compare the live functions, delete it.
       # deploy: same, then upload the zips, execute it, wait, and check the live functions (see deploy/deploy.mjs).
       # rollback_release: redeploy an earlier recorded release's template and zips through the same checks.
       - name: ${{ inputs.rollback_release && 'Roll back' || (inputs.plan && 'Plan (change set only)' || 'Deploy Core APIs to Demo') }}
         env:
+          DEDICATED_ROLE: ${{ inputs.dedicated_role }}
           PLAN: ${{ inputs.plan }}
           ROLLBACK_RELEASE: ${{ inputs.rollback_release }}
           ALLOW_CHANGES: ${{ inputs.allow_changes }}
@@ -100,30 +103,6 @@ jobs:
           else
             node deploy/deploy.mjs $([ "$PLAN" = "true" ] && echo plan || echo deploy) --stage demo --allow-changes "$ALLOW_CHANGES"
           fi
-
-      # autoBaseline (demo only): a module with no migration history is baselined from
-      # its live schema first, the same detect/baseline Server Admin does, then run.
-      - name: Run database migrations
-        if: ${{ env.DEMO_DIRECTORY_ACTIVE != '1' && !inputs.plan && !inputs.rollback_release }}
-        run: |
-          run_migrations() {
-            aws lambda invoke \
-              --function-name api-demo-migrate \
-              --cli-binary-format raw-in-base64-out \
-              --payload '{"autoBaseline":true}' \
-              --cli-read-timeout 910 \
-              migrate-result.json
-            cat migrate-result.json
-          }
-          run_migrations
-          if jq -e '.needsBaseline.membership' migrate-result.json >/dev/null; then
-            node deploy/church-store/repair-demo-membership.mjs
-            run_migrations
-          fi
-          node -e '
-            const r = JSON.parse(require("fs").readFileSync("migrate-result.json", "utf8"));
-            if (!r.ok || r.needsBaseline?.membership) { console.error("Database migrations failed or Membership was skipped"); process.exit(1); }
-          '
 
       - name: Verify deployment
         if: ${{ !inputs.plan }}

@@ -4,7 +4,7 @@ import { afterEach, describe, it, mock } from "node:test";
 
 const getDb = mock.fn();
 mock.module("../../db/index.js", { exports: { getDb } });
-mock.module("@churchapps/apihelper", { exports: { UniqueIdHelper: { shortId: () => "dom_gen" } } });
+mock.module("@churchapps/apihelper", { exports: { ...await import("@churchapps/apihelper"), UniqueIdHelper: { shortId: () => "dom_gen" } } });
 
 const { DomainRepo } = await import("../DomainRepo.js");
 

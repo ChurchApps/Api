@@ -3,6 +3,10 @@ name: Deploy Prod
 on:
   workflow_dispatch:
     inputs:
+      dedicated_role:
+        description: Adopt the pre-provisioned stage-specific SQLite API role
+        type: boolean
+        default: false
       plan:
         description: "Plan only: create, print and delete the change set without deploying (allowed from any branch)"
         type: boolean
@@ -88,6 +92,7 @@ jobs:
       - name: ${{ inputs.plan && 'Plan (change set only)' || 'Deploy Core APIs to Prod' }}
         id: release
         env:
+          DEDICATED_ROLE: ${{ inputs.dedicated_role }}
           PLAN: ${{ inputs.plan }}
           ALLOW_CHANGES: ${{ inputs.allow_changes }}
         run: |
@@ -96,19 +101,6 @@ jobs:
             exit 1
           fi
           node deploy/deploy.mjs $([ "$PLAN" = "true" ] && echo plan || echo deploy) --stage Prod --allow-changes "$ALLOW_CHANGES"
-
-      - name: Run database migrations
-        if: ${{ !inputs.plan && steps.release.outputs.directory == 'mysql' }}
-        run: |
-          aws lambda invoke \
-            --function-name api-Prod-migrate \
-            --cli-read-timeout 910 \
-            migrate-result.json
-          cat migrate-result.json
-          node -e '
-            const r = JSON.parse(require("fs").readFileSync("migrate-result.json", "utf8"));
-            if (!r.ok) { console.error("Database migrations failed"); process.exit(1); }
-          '
 
       - name: Verify deployment
         if: ${{ !inputs.plan }}

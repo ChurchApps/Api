@@ -105,17 +105,21 @@ test("production SQLite routes canonical assignments and preserves the isolated 
   const file = join(temp, "directory.sqlite");
   const seed = new DatabaseSync(file);
   upgrade(seed);
-  const [inactive, active, paused, indexed] = ["A2345678901", "B2345678901", "C2345678901", "D2345678901"];
+  const [inactive, active, paused, indexed, negativeCached] = ["A2345678901", "B2345678901", "C2345678901", "D2345678901", "E2345678901"];
   const churches = seed.prepare("insert into churches(id, name) values (?, ?)");
   const placements = seed.prepare("insert into demoChurchStorage(churchId, engine) values (?, ?)");
-  const routes = seed.prepare("insert into demoOwnedRoutes(kind, routeKey, churchId) values (?, ?, ?)");
-  for (const church of [inactive, active, paused, indexed, "97", ironwoodId, pilotChurch]) {
+  const routes = seed.prepare("insert into demoOwnedRoutes(kind, routeKey, churchId, entityId) values (?, ?, ?, ?)");
+  for (const church of [
+    inactive, active, paused, indexed, negativeCached, "97", ironwoodId, pilotChurch
+  ]) {
     churches.run(church, church);
     placements.run(church, church === paused ? "mysql" : "sqlite2");
   }
-  for (const church of [inactive, indexed]) routes.run("inactive", church, church);
-  routes.run("scan", inactive.toLowerCase() + "/owned", inactive);
-  routes.run("scan", indexed + "/owned", indexed);
+  for (const church of [inactive, indexed]) routes.run("inactive", church, church, null);
+  routes.run("scan", inactive.toLowerCase() + "/owned", inactive, String(Math.floor(Date.now() / 1000) + 120));
+  routes.run("scan", indexed + "/owned", indexed, String(Math.floor(Date.now() / 1000) - 1));
+  routes.run("scan", negativeCached + "/workflowSnoozed", negativeCached, "positive-hint");
+  routes.run("emptyScan", negativeCached + "/workflowSnoozed", negativeCached, String(Math.floor(Date.now() / 1000) + 120));
   seed.close();
   const service = directory(file);
   const store = demoStore();
@@ -133,7 +137,11 @@ test("production SQLite routes canonical assignments and preserves the isolated 
   assert.deepEqual(await store.placement(inactive), { church: inactive, owned: true, sqlite: true, inactive: true });
   assert.equal(await store.owns("97"), true);
   assert.equal(await store.owns(ironwoodId), true);
-  assert.deepEqual(await store.sqliteChurches(false, false, "owned"), ["97", active, indexed, ironwoodId]);
+  assert.deepEqual(await store.sqliteChurches(false, false, "owned"), ["97", active, indexed, negativeCached, ironwoodId]);
+  assert.deepEqual(await store.sqliteChurches(false, false, "workflowSnoozed"), ["97", active, ironwoodId]);
+  service.db.prepare("update demoOwnedRoutes set entityId=? where kind='emptyScan' and routeKey=?")
+    .run(String(Math.floor(Date.now() / 1000) - 1), negativeCached + "/workflowSnoozed");
+  assert.deepEqual(await store.sqliteChurches(false, false, "workflowSnoozed"), ["97", active, negativeCached, ironwoodId]);
   await assert.rejects(store.placement(inactive.toLowerCase()), /noncanonical/i);
   await assert.rejects(store.placement(ironwoodId.toLowerCase()), /noncanonical/i);
   await assert.rejects(store.placement(paused), { statusCode: 503 });

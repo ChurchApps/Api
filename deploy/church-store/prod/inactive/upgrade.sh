@@ -64,7 +64,7 @@ if [[ $ACTION == capacity || $ACTION == grow ]];then
   exit 0
 fi
 [[ $ACTION == upgrade ]]
-tar czf "$dir/worker.tgz" -C "$base/../.." store.cjs lifecycle.cjs s3-backup.cjs
+tar czf "$dir/worker.tgz" -C "$base/../.." store.cjs lifecycle.cjs s3-backup.cjs archive.cjs
 remote upgrade
     installed=$(sed -nE 's/^Installed release ([a-f0-9]{40})$/\1/p' "$dir/installed")
     [[ $installed =~ ^[a-f0-9]{40}$ ]]

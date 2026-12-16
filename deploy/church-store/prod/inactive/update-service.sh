@@ -10,7 +10,7 @@ grep -Fxq "Environment=STORE_ROLLING_BUCKET=$rolling" "$service"
 grep -Fxq 'Environment=STORE_BACKUP_STAGE=production' "$service"
 grep -Fxq 'Environment=STORE_BACKUP_INTERVAL_MS=900000' "$service"
 grep -Fxq 'Environment=STORE_CANONICAL_CREATE=true' "$service"
-files=(s3-backup.cjs store.cjs lifecycle.cjs)
+files=(s3-backup.cjs store.cjs lifecycle.cjs archive.cjs)
 tmp=$(mktemp -d /opt/church-store/.update.XXXXXXXX)
 changed=false
 cleanup(){
@@ -18,7 +18,9 @@ cleanup(){
   trap - EXIT HUP INT TERM
   if [[ $changed == true ]]; then
     echo 'Restoring previous worker release'
-    for f in "${files[@]}"; do mv -f "$tmp/previous/$f" "$f"; done
+    for f in "${files[@]}"; do
+      if [[ -e "$tmp/previous/$f" ]]; then mv -f "$tmp/previous/$f" "$f"; else rm -f "$f"; fi
+    done
     cp -p "$tmp/unit" "$service"
     systemctl daemon-reload
     systemctl restart "$unit"
@@ -34,7 +36,7 @@ echo "$expected  $tmp/worker.tgz" | sha256sum -c --status -
 tar --no-same-owner --no-same-permissions -xzf "$tmp/worker.tgz" -C "$tmp" "${files[@]}"
 same=true
 for f in "${files[@]}"; do
-  [[ -f $f && ! -L $f && -f $tmp/$f && ! -L $tmp/$f ]]
+  [[ ( -f $f || $f == archive.cjs ) && ! -L $f && -f $tmp/$f && ! -L $tmp/$f ]]
   ./node --check "$tmp/$f"
   chmod 644 "$tmp/$f"
   cmp -s "$tmp/$f" "$f" || same=false
@@ -64,12 +66,12 @@ if [[ $same == true ]]; then
   exit 0
 fi
 sha256sum -c --quiet <<HASHES
-40ea08fb1208f6675cab841d9a7ecb027cb3a1355aa738f5dc806ac4747bc8f6  store.cjs
-5da51c00f81530a7326d9af749618aeb2dec131e7671b7262858876053068611  lifecycle.cjs
+aad265907fbc677a9f060e72eb516249cdfbbe8ed4507cc6f3d7a05cef3edca5  store.cjs
+d8e6ac59fc3d5458a2575191c3cfa75d9f2b300fd235e752a96ec3e4bbf4fc46  lifecycle.cjs
 7b263a88aaf6ae063f3deacff66a4c7193cf2a44e0b1288656e5ef326572e563  s3-backup.cjs
 HASHES
 mkdir "$tmp/previous"
-cp -p "${files[@]}" "$tmp/previous/"
+for f in "${files[@]}"; do if [[ -f $f ]]; then cp -p "$f" "$tmp/previous/"; fi; done
 cp -p "$service" "$tmp/unit"
 sed "s/^Environment=STORE_RELEASE=.*/Environment=STORE_RELEASE=$release/" "$service" >"$tmp/new-unit"
 grep -Fxq "Environment=STORE_RELEASE=$release" "$tmp/new-unit"

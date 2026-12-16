@@ -1,0 +1,72 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Stage-specific API runtime access. No direct database, archive, backup or deployment bucket access.
+Parameters:
+  Stage: {Type: String, AllowedValues: [demo, Prod]}
+Mappings:
+  Environment:
+    demo: {prefix: demo, content: demo-churchapps-content}
+    Prod: {prefix: prod, content: churchapps-content}
+Conditions:
+  Production: !Equals [!Ref Stage, Prod]
+Resources:
+  Runtime:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub 'api-${Stage}-sqlite-runtime'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
+      Policies:
+        - PolicyName: ApiApplication
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource:
+                  - !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:api-${Stage}-directory'
+                  - !If
+                    - Production
+                    - !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:api-Prod-church-store:1'
+                    - !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:api-demo-church-store'
+              - !If
+                - Production
+                - Effect: Allow
+                  Action: lambda:InvokeFunction
+                  Resource:
+                    - !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:api-Prod-church-store:2'
+                    - !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:api-Prod-church-store:3'
+                    - !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:api-Prod-church-store:4'
+                    - !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:api-Prod-church-store:lifecycle'
+                    - !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:api-Prod-ironwood-store:1'
+                    - !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:api-Prod-church-pilot:1'
+                - !Ref AWS::NoValue
+              - Effect: Allow
+                Action: [ssm:GetParameters, ssm:GetParameter]
+                Resource:
+                  - !Sub ['arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${Prefix}/gocurriculumClientSecret', {Prefix: !FindInMap [Environment, !Ref Stage, prefix]}]
+                  - !Sub ['arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${Prefix}/gocurriculumFeeds', {Prefix: !FindInMap [Environment, !Ref Stage, prefix]}]
+                  - !Sub ['arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${Prefix}/googleDriveClientSecret', {Prefix: !FindInMap [Environment, !Ref Stage, prefix]}]
+                  - !Sub ['arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${Prefix}/onedriveClientSecret', {Prefix: !FindInMap [Environment, !Ref Stage, prefix]}]
+              - Effect: Allow
+                Action: [s3:ListBucket, s3:GetBucketLocation]
+                Resource: !Sub ['arn:aws:s3:::${Bucket}', {Bucket: !FindInMap [Environment, !Ref Stage, content]}]
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:PutObjectAcl, s3:DeleteObject]
+                Resource: !Sub ['arn:aws:s3:::${Bucket}/*', {Bucket: !FindInMap [Environment, !Ref Stage, content]}]
+              - Effect: Allow
+                Action: [ses:SendEmail, ses:SendRawEmail]
+                Resource: !Sub 'arn:aws:ses:${AWS::Region}:${AWS::AccountId}:identity/*'
+              - Effect: Allow
+                Action: polly:SynthesizeSpeech
+                Resource: '*'
+              - Effect: Allow
+                Action: execute-api:ManageConnections
+                Resource: !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:*/${Stage}/POST/@connections/*'
+Outputs:
+  Role: {Value: !GetAtt Runtime.Arn}

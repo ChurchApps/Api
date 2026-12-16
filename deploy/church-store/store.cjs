@@ -30,6 +30,8 @@ const root = process.env.STORE_DIR || "/var/lib/church-store";
 const backups = process.env.STORE_BACKUPS || path.join(root, "backups");
 const desired = configuredLayout(process.env.STORE_LAYOUT);
 const serializedLayout = JSON.stringify(desired);
+const cold = !process.env.STORE_SINGLE_PILOT && fs.existsSync(path.join(__dirname, "archive.cjs"))
+  ? require("./archive.cjs").coldStorage(root, backups, desired) : null;
 const pilot = process.env.STORE_SINGLE_PILOT;
 const canonicalCreate = process.env.STORE_CANONICAL_CREATE === "true";
 if (canonicalCreate && (!desired || pilot)) throw Error("Dedicated registration worker requires a local layout");
@@ -460,6 +462,7 @@ async function execute(input, mtls = false) {
       offsite: Boolean(process.env.STORE_S3_BUCKET || process.env.STORE_ROLLING_BUCKET),
       rollingBackups: Boolean(process.env.STORE_ROLLING_BUCKET),
       canonicalCreate,
+      archive: !!(cold && process.env.STORE_ROLLING_BUCKET),
       mtls: Boolean(process.env.STORE_TLS_DIR),
       boot: fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(),
     };
@@ -468,6 +471,23 @@ async function execute(input, mtls = false) {
   if (typeof church !== "string" || !idPattern.test(church)) throw Error("Invalid church");
   if (canonicalCreate && (!mtls || /^(Hchi650pfrH|2ZSd14aDYE4)$/i.test(church) || op.startsWith("drill")))
     throw Error("Outside registration worker scope");
+  if (op === "archive" || op === "reactivate") {
+    if (!cold || !mtls || !process.env.STORE_ROLLING_BUCKET || !/^[a-f0-9-]{36}$/.test(input.token) ||
+        (input.digest !== undefined && !/^[a-f0-9]{64}$/.test(input.digest))) throw Error("Invalid archive operation");
+    if (paused.has(church) || requests.has(church) || writers.has(church) || inProgress.has(church))
+      throw Object.assign(Error("Church storage is busy"), { code: "STORE_PAUSED" });
+    paused.add(church);
+    try {
+      const entry = cached.get(church);
+      if (entry) {
+        cached.delete(church);
+        entry.db.close();
+      }
+      if (op === "archive") return { ok: true, church, digest: await cold.archive(church, input.token) };
+      await cold.reactivate(church, input.token, input.digest);
+      return { ok: true, church };
+    } finally { paused.delete(church); }
+  }
   if (ironOperations.has(op)) {
     if (!ironwood || !mtls) throw Error("Ironwood operations require its dedicated mTLS worker");
     if (paused.has(church) || requests.has(church) || writers.has(church)) throw Error("Ironwood storage is busy");
@@ -521,6 +541,20 @@ async function execute(input, mtls = false) {
 async function executeChurch(input) {
   const { church, module, op } = input;
   const target = path.join(root, church + ".sqlite");
+  // A public read may use a short-lived read-only view. It never promotes a
+  // church, starts a transaction, updates the backup slots or creates a file.
+  if (cold && !cached.has(church) && cold.frozen(church)) {
+    if (op !== "query" || input.tx || !/^(membership|attendance|content|doing|giving|messaging)$/.test(module))
+      throw Error("Archived church");
+    const db = new DatabaseSync(await cold.view(church), { readOnly: true, enableDoubleQuotedStringLiterals: false });
+    try {
+      db.exec("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON");
+      const entry = configure(db, readManifest(db, church));
+      const { stmt, writes } = entry.prepare(input.sql, module);
+      if (writes) throw Error("Archived church is read-only");
+      return runQuery(church, stmt, input.args, entry.tables);
+    } finally { db.close(); }
+  }
   if (op === "drillCreate") {
     if (!drillId.test(church) || !process.env.STORE_S3_BUCKET) throw Error("Invalid migration fixture");
     provision(target, church, input.layout);
@@ -606,6 +640,11 @@ function startMaintenance() {
   const interval = duration("STORE_BACKUP_INTERVAL_MS", 900000);
   const keep = Number(process.env.STORE_BACKUP_KEEP ?? 3);
   const lock = lockStore(root);
+  // Only the process holding the volume lock may clean interrupted downloads.
+  for (const name of fs.readdirSync(root)) {
+    if (/^\.cold-(view|copy)-[a-f0-9-]{36}$/.test(name))
+      fs.rmSync(path.join(root, name), { recursive: true, force: true });
+  }
   let timer;
   try {
     const backupPause = ironwood ? { has: (church) => paused.has(church) || ironwood.skipBackup(church) } : paused;
@@ -627,6 +666,7 @@ async function restoreChurch(church, source) {
   if (!maintenanceLock) throw Error("Church store maintenance is not running");
   if (pilot && church !== pilot) throw Error("Wrong pilot");
   if (ironwood) throw Error("Ironwood requires its dedicated import");
+  if (cold?.frozen(church)) throw Error("Reactivate the church before restoring a backup");
   if (typeof church !== "string" || !idPattern.test(church)) throw Error("Invalid church");
   if (paused.has(church) || requests.has(church) || writers.has(church) || inProgress.has(church))
     throw Error("Church storage is busy");
