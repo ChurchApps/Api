@@ -50,19 +50,16 @@ jobs:
           node-version: "24"
           cache: "yarn"
 
-      - name: Bundle private transfer
+      - name: Bundle isolated restore check
         run: |
           yarn install --immutable
           bash -n deploy/prod-directory/install.sh
           node --check deploy/prod-directory/relay.cjs
-          cp deploy/prod-directory/probe.cjs "$RUNNER_TEMP/probe.cjs"
           python3 -B -m compileall -q deploy/prod-directory
           python3 -B -m unittest discover -s deploy/prod-directory
           node --import tsx --test tools/shared-trial/{schema,language,reader}.test.mjs deploy/demo-directory/service.test.mjs
           node_modules/.bin/esbuild deploy/prod-directory/restore.mjs --bundle --platform=node --target=node24 --outfile="$RUNNER_TEMP/restore.cjs"
-          node_modules/.bin/esbuild deploy/prod-directory/export.mjs --bundle --platform=node --target=node24 --outfile="$RUNNER_TEMP/export.cjs"
-          node_modules/.bin/esbuild deploy/prod-directory/inventory.mjs --bundle --platform=node --target=node24 --outfile="$RUNNER_TEMP/inventory.cjs"
-          node -e 'require(process.env.RUNNER_TEMP+"/inventory.cjs").handler(null).then(r=>require("node:assert").equal(r.phase,"authorize"))'
+          node -e 'require(process.env.RUNNER_TEMP+"/restore.cjs").handler(null).then(r=>require("node:assert").equal(r.phase,"authorize"))'
       - name: Configure AWS Credentials
         id: credentials
         uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1

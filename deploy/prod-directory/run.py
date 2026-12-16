@@ -32,7 +32,6 @@ def parallel(fn, items):
 
 account = "428019619026"
 runtime_role = f"arn:aws:iam::{account}:role/api-Prod-sqlite-runtime"
-transfer_role = f"arn:aws:iam::{account}:role/ChurchAppsRole"
 names = sorted(
     "api-Prod-" + k
     for k in [
@@ -47,9 +46,6 @@ names = sorted(
         "sesFeedback",
     ]
 )
-modules = "membership attendance doing giving content messaging commons reporting".split()
-
-
 def config(name):
     cfg = aws("lambda", "get-function-configuration", "--function-name", name)
     env = cfg["Environment"]["Variables"]
@@ -119,24 +115,22 @@ def inventory():
     return configs
 
 
-def invoke(work, source, web, extra=None):
+def invoke_restore(work, web, sources):
+    check(set(sources) == {"shared", "verses"}, "Invalid restore request")
     nonce = secrets.token_hex(16)
-    fn = "directory-transfer-" + nonce
-    env = web["Environment"]["Variables"]
-    urls = {} if source in ["probe", "restore"] else {k: env[k.upper() + "_CONNECTION_STRING"] for k in modules}
-    payload = {"nonce": nonce, "urls": urls, **(extra or {})}
-    body = json.dumps(payload, separators=(",", ":"))
+    fn = "directory-restore-" + nonce
+    body = json.dumps({"nonce": nonce, **sources}, separators=(",", ":"))
     digest = hashlib.sha256(body.encode()).hexdigest()
     (work / "event").write_text(json.dumps(body))
     with zipfile.ZipFile(work / "bundle.zip", "w", zipfile.ZIP_DEFLATED) as f:
-        f.write(pathlib.Path(os.environ["RUNNER_TEMP"]) / (source + ".cjs"), "index.js")
+        f.write(pathlib.Path(os.environ["RUNNER_TEMP"]) / "restore.cjs", "index.js")
     aws(
         "lambda",
         "create-function",
         "--function-name",
         fn,
         "--role",
-        transfer_role,
+        runtime_role,
         "--runtime",
         "nodejs24.x",
         "--handler",
@@ -170,7 +164,7 @@ def invoke(work, source, web, extra=None):
             "fileb://" + str(work / "event"),
             str(work / "out"),
         )
-        check(result.get("StatusCode") == 200 and "FunctionError" not in result, "Transfer invocation failed")
+        check(result.get("StatusCode") == 200 and "FunctionError" not in result, "Restore invocation failed")
         answer = json.loads((work / "out").read_text())
         print(json.dumps(answer), flush=True)
         check(answer.get("ok") is True, "Directory check failed")
@@ -213,7 +207,7 @@ def main():
 
             return status(pathlib.Path(root), web)
         if op == "verify":
-            return verify(pathlib.Path(root), web, True)
+            return verify(pathlib.Path(root), web)
         raise RuntimeError("Unsupported directory maintenance operation")
 
 

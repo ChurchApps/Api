@@ -1,20 +1,12 @@
-"""Pre-provision the isolated worker and test the read-only export before cutover."""
+"""Verify live directory operations and recovery from both retained generations."""
 
-import hashlib, hmac, json, os, pathlib, secrets, shutil, subprocess, tarfile, textwrap, time
-from run import aws, check, invoke, account
+import hmac, json, pathlib, subprocess, time
+from run import aws, check, invoke_restore, account
 
 base = pathlib.Path("deploy/prod-directory")
 stack = "api-prod-directory"
 bucket = f"{stack}-{account}-us-east-2"
 relay = "api-Prod-directory"
-files = [
-    "package.json",
-    "src/shared/infrastructure/demo/sqliteSql.ts",
-    *["deploy/demo-directory/" + s + ".mjs" for s in ["worker", "service", "gateway", "gateway-host"]],
-    *["tools/shared-trial/" + s + ".mjs" for s in ["language", "schema", "reader"]],
-    "tools/shared-trial/directory-v1.json",
-    "tools/shared-trial/tenants-v1.json",
-]
 
 
 def auth(web):
@@ -37,196 +29,12 @@ def call(work, web, request):
     return data
 
 
-def put(path, key):
-    aws(
-        "s3api",
-        "put-object",
-        "--bucket",
-        bucket,
-        "--key",
-        key,
-        "--if-none-match",
-        "*",
-        "--server-side-encryption",
-        "AES256",
-        "--body",
-        str(path),
-    )
-
-
-def delete(key):
-    aws("s3api", "delete-object", "--bucket", bucket, "--key", key)
-
-
-def sign(op, key):
-    return subprocess.check_output(["node", str(base / "sign.mjs"), op, key], text=True)
+def sign(key):
+    return subprocess.check_output(["node", str(base / "sign.mjs"), key], text=True)
 
 
 def objects(work, key):
     return aws("s3api", "head-object", "--bucket", bucket, "--key", key, "--checksum-mode", "ENABLED")
-
-
-def network():
-    vpc = aws(
-        "cloudformation",
-        "describe-stack-resource",
-        "--stack-name",
-        "api-prod-church-storage",
-        "--logical-resource-id",
-        "Network",
-    )["StackResourceDetail"]["PhysicalResourceId"]
-    detail = aws("ec2", "describe-vpcs", "--vpc-ids", vpc)["Vpcs"][0]
-    check(detail["CidrBlock"] == "10.95.0.0/24" and detail["OwnerId"] == account, "Unexpected network")
-    subnet = aws("ec2", "describe-subnets", "--filters", "Name=vpc-id,Values=" + vpc)["Subnets"]
-    check(len(subnet) == 1 and subnet[0]["CidrBlock"] == "10.95.0.0/25", "Unexpected subnet layout")
-    return vpc, subnet[0]["AvailabilityZone"]
-
-
-def render():
-    bridge = (
-        pathlib.Path("deploy/church-store/bridge.cjs")
-        .read_text()
-        .split("exports.handler =")[0]
-        .replace("worker.demo.internal", "worker.prod.internal")
-    )
-    bridge += (base / "relay.cjs").read_text()
-    template = (base / "stack.yml").read_text()
-    for marker, body in [("INSTALL", (base / "install.sh").read_text()), ("BRIDGE", bridge)]:
-        template = template.replace("          #" + marker, textwrap.indent(body, "          "))
-    return template
-
-
-def build(work):
-    subprocess.run(
-        ["bash", str((pathlib.Path("deploy/church-store/prod/certificates.sh")).absolute())],
-        cwd=work,
-        check=True,
-    )
-    artifact = work / "bundle.tgz"
-    with tarfile.open(artifact, "w:gz") as bundle:
-        for name in files:
-            bundle.add(name)
-        for name in ["server.pem", "server.key", "client.pem"]:
-            bundle.add(work / name, arcname=name)
-        bundle.add(pathlib.Path(shutil.which("node")).resolve(), arcname="node")
-    return artifact
-
-
-def stage(work, web):
-    vpc, zone = network()
-    token = secrets.token_hex(16)
-    artifact = build(work)
-    template = work / "stack.yml"
-    template.write_text(render())
-    aws("cloudformation", "validate-template", "--template-body", "file://" + str(template))
-    credentials = {
-        k: (work / v).read_text()
-        for k, v in [("server", "server.pem"), ("client", "client.pem"), ("key", "client.key")]
-    }
-    image = aws(
-        "ssm",
-        "get-parameter",
-        "--name",
-        "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64",
-    )["Parameter"]["Value"]
-    values = {
-        "Network": vpc,
-        "Zone": zone,
-        "Image": image,
-        "Token": token,
-        "Digest": hashlib.sha256(artifact.read_bytes()).hexdigest(),
-        "Credentials": json.dumps(credentials),
-        "Auth": auth(web),
-    }
-    params = work / "params"
-    params.write_text(json.dumps([dict(ParameterKey=k, ParameterValue=v) for k, v in values.items()]))
-    aws(
-        "cloudformation",
-        "create-stack",
-        "--stack-name",
-        stack,
-        "--template-body",
-        "file://" + str(template),
-        "--parameters",
-        "file://" + str(params),
-        "--capabilities",
-        "CAPABILITY_IAM",
-        "--timeout-in-minutes",
-        "15",
-        "--enable-termination-protection",
-    )
-    try:
-        aws("cloudformation", "wait", "stack-create-complete", "--stack-name", stack)
-    except RuntimeError:
-        for r in aws("cloudformation", "describe-stack-events", "--stack-name", stack)["StackEvents"]:
-            if r["ResourceStatus"] == "CREATE_FAILED":
-                print("Stack creation failed", r["LogicalResourceId"], r.get("ResourceStatusReason", "")[:200])
-        raise
-    key = "bootstrap/" + token + "/bundle.tgz"
-    put(artifact, key)
-    prepare(work, web)
-    delete(key)
-
-
-def prepare(work, web):
-    root = prefix()
-    signed = {"snapshot": sign("put", root + "/verses.sqlite"), "baseline": sign("put", "recovery/verses.json")}
-    verses = invoke(work, "export", web, {"save": signed, "verses": True})
-    manifest = work / "verses.json"
-    manifest.write_text(json.dumps(verses))
-    put(manifest, "recovery/verse-source.json")
-    seed(work, web, False, verses)
-
-
-def export_verses(work, web, *, frozen):
-    # Verse text is populated by ordinary requests. Rebuild it with the
-    # same writer fence as the main file, including its recovery metadata.
-    root = prefix()
-    tmp = root + "/" + secrets.token_hex(16)
-    copies = [
-        (tmp + ".sqlite", root + "/verses.sqlite"),
-        (tmp + ".json", "recovery/verses.json"),
-        (tmp + "-source.json", "recovery/verse-source.json"),
-    ]
-    if not frozen:
-        copies = [(source, source + ".test") for source, _ in copies]
-    signed = {"snapshot": sign("put", copies[0][0]), "baseline": sign("put", copies[1][0])}
-    verses = invoke(work, "export", web, {"save": signed, "verses": True})
-    check(verses["total"] == verses["verseDigest"]["count"] and verses["total"] > 0, "Verse count")
-    invoke(work, "export", web, {"checkVerses": verses["verseDigest"]})
-    manifest = work / "verse-source.json"
-    manifest.write_text(json.dumps(verses))
-    put(manifest, copies[2][0])
-    for source, destination in copies:
-        info = objects(work, source)
-        if source.endswith(".sqlite"):
-            check(info["ContentLength"] == verses["bytes"], "Verse export size")
-        aws(
-            "s3api",
-            "copy-object",
-            "--bucket",
-            bucket,
-            "--key",
-            destination,
-            "--copy-source",
-            bucket + "/" + source,
-            "--copy-source-if-match",
-            info["ETag"],
-            "--server-side-encryption",
-            "AES256",
-        )
-        stored = objects(work, destination)
-        check(
-            stored["ContentLength"] == info["ContentLength"] > 0
-            and stored["ETag"] == info["ETag"]
-            and stored["ServerSideEncryption"] == "AES256",
-            "Verse recovery object mismatch",
-        )
-    for source, destination in copies:
-        delete(source)
-        if not frozen:
-            delete(destination)
-    return verses
 
 
 def prefix():
@@ -253,10 +61,9 @@ def health(work, web, live=None, seed=None):
     return reply
 
 
-def verify(work, web, live, answer=None):
-    h = health(work, web, live, answer and answer["sha256"])
-    root = "production" if live else prefix() + "/test"
-    checks = []
+def verify(work, web):
+    h = health(work, web, True)
+    root = "production"
     for key in ["shared.sqlite", "weekly/shared.sqlite", "verses.sqlite", "weekly/verses.sqlite"]:
         obj = objects(work, root + "/" + key)
         check(
@@ -269,9 +76,6 @@ def verify(work, web, live, answer=None):
         print(
             "Verified encrypted backup", key.removeprefix(root + "/"), obj["LastModified"], obj["ContentLength"]
         )
-        checks.append(obj["ChecksumSHA256"])
-    if answer:
-        check(checks[0] == checks[1] and checks[2] == checks[3], "Initial backup generations differ")
 
     def count(table):
         return call(
@@ -290,8 +94,7 @@ def verify(work, web, live, answer=None):
     counts["verseRows"] = call(
         work, web, dict(op="query", module="content", sql="SELECT COUNT(*) AS n FROM bibleVerseTexts", args=[])
     )["rows"][0]["n"]
-    if answer:
-        check(all(answer[k] == v for k, v in counts.items()), "Shared directory counts changed")
+
     print(
         "Verified both backups and directory",
         counts,
@@ -315,47 +118,10 @@ def verify(work, web, live, answer=None):
     return h
 
 
-def seed(work, web, live, verses):
-    root = prefix()
-    if live:
-        health(work, web, False)
-    name = secrets.token_hex(16)
-    key = root + "/" + name + ".sqlite"
-    baseline = ("recovery/" + name if live else root + "/" + name) + ".json"
-    signed = {"baseline": sign("put", baseline), "snapshot": sign("put", key)}
-    answer = invoke(work, "export", web, {"save": signed, "frozen": live})
-    check(
-        answer["bytes"] < 3 * 1024**3 and objects(work, key)["ContentLength"] == answer["bytes"],
-        "Snapshot size out of bounds",
-    )
-    if live:
-        check(answer["reverseTables"] > 30, "Missing reverse verification")
-    answer["verseRows"] = verses["total"]
-    ready = work / "ready"
-    ready.write_text(name + " " + answer["sha256"] + " " + verses["sha256"] + "\n")
-    marker = root + ("/final.ready" if live else "/trial.ready")
-    put(ready, marker)
-    for _ in range(125):
-        try:
-            health(work, web, live, answer["sha256"])
-            break
-        except RuntimeError:
-            time.sleep(4)
-    verify(work, web, live, answer)
-    if live:
-        put(ready, "recovery/active")
-        delete(root + "/verses.sqlite")
-    else:
-        delete(baseline)
-    delete(key)
-    delete(marker)
-    return answer
-
-
 def status(work, web):
     details = aws("cloudformation", "describe-stacks", "--stack-name", stack)["Stacks"][0]
     print("Directory stack", details["StackStatus"])
-    if details["StackStatus"] != "CREATE_COMPLETE":
+    if details["StackStatus"] not in ["CREATE_COMPLETE", "UPDATE_COMPLETE"]:
         items = aws("cloudformation", "list-stack-resources", "--stack-name", stack)["StackResourceSummaries"]
         print(
             "Pending resources",
@@ -462,25 +228,9 @@ def status(work, web):
             print("Last job", row["jobName"], row["started"], "success", bool(row["ok"]))
 
 
-def refresh(work, web):
-    health(work, web, False)
-    subprocess.run(["bash", str(base / "refresh.sh")], check=True)
-    for _ in range(48):
-        try:
-            h = health(work, web, False)
-            if h.get("versionedBackupWorker") == 2:
-                verify(work, web, False)
-                return
-        except RuntimeError:
-            pass
-        time.sleep(5)
-    raise RuntimeError("No refreshed worker health")
-
-
 def drill(work, web):
-    live = web["Environment"]["Variables"].get("PROD_DIRECTORY_SQLITE") == "1"
-    verify(work, web, live)
-    root = "production" if live else prefix() + "/test"
+    verify(work, web)
+    root = "production"
     generations = set()
     for slot in ["", "weekly/"]:
         sources = {}
@@ -490,11 +240,11 @@ def drill(work, web):
             sources[name] = {
                 "size": obj["ContentLength"],
                 "sha": obj["ChecksumSHA256"],
-                "url": sign("get", key),
+                "url": sign(key),
             }
         digests = tuple(s["sha"] for s in sources.values())
         if digests not in generations:
-            invoke(work, "restore", web, sources)
+            invoke_restore(work, web, sources)
             generations.add(digests)
         else:
             print("Both backup generations have identical SHA-256 checksums")
