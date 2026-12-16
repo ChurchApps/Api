@@ -12,7 +12,10 @@ class TestRole(unittest.TestCase):
                     resources[str(i)] = {"PhysicalResourceId": f"{app}-{stage}-timerScheduledTasks{i}", "ResourceType": "AWS::Lambda::Function"}
                 for kind in ["AWS::ApiGateway::RestApi", "AWS::ApiGatewayV2::Api"]:
                     resources[kind] = {"PhysicalResourceId": "test00000", "ResourceType": kind}
+                resources["timer"] = {"PhysicalResourceId": "fixture-timer", "ResourceType": "AWS::Events::Rule"}
                 result = roles.resource(app, stage, resources)["Properties"]
+                events = [s for s in result["Policies"][0]["PolicyDocument"]["Statement"] if "events:DescribeRule" in s["Action"]]
+                self.assertEqual(events[0]["Resource"], [f"arn:aws:events:{roles.REGION}:{roles.ACCOUNT}:rule/fixture-timer"])
                 trust = result["AssumeRolePolicyDocument"]["Statement"][0]["Condition"]
                 self.assertEqual(trust["StringEquals"][roles.PROVIDER + ":aud"], "sts.amazonaws.com")
                 for sub in trust["StringLike"][roles.PROVIDER + ":sub"]:
