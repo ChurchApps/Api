@@ -73,10 +73,12 @@ if [[ $same == false ]];then
       life=b673219579c103ca1e90f5883940e82747fb9feea6365d87a07d473c4c660768
     fi
   fi
+  # Both dedicated workers received only the gzip uploader from #671.
+  # Its store and lifecycle modules were installed on registrations alone.
   sha256sum -c --quiet <<HASHES
 $app  store.cjs
 $life  lifecycle.cjs
-b3670511a0928c4d513a84ff300886bebdf7a87e24aa47605c32984b9513a3d1  s3-backup.cjs
+8145147fcbb55410342e6c22f2dd0ac26adc5217058c4ccb3c90553f717e8053  s3-backup.cjs
 HASHES
 fi
 chgrp church-store "$tmp"
