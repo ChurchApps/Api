@@ -43,15 +43,18 @@ async function snapshot(src) {
   rmSync(tmp, { force: true });
   try {
     await backup(src.read, tmp, { rate: 1024 });
-    // Keep the large reference file scan off the request thread.
-    if (src.name === "verses") {
+    // A multi-gigabyte integrity scan must not block sign-ins during a checkpoint.
+    if (production) {
       await promisify(execFile)(
         process.execPath,
-        [
-          "-e",
-          'const db=new (require("node:sqlite").DatabaseSync)(process.argv[1],{readOnly:true});require("node:assert").strictEqual(db.prepare("PRAGMA quick_check").get().quick_check,"ok");db.close()',
-          tmp,
-        ],
+        ["--input-type=module", "-e", `
+          import {DatabaseSync} from 'node:sqlite';
+          import {registerLanguage} from '/opt/directory/tools/shared-trial/language.mjs';
+          import assert from 'node:assert/strict';
+          const db = new DatabaseSync(process.argv[1],{readOnly:true});
+          registerLanguage(db);
+          assert.equal(db.prepare("PRAGMA quick_check").get().quick_check,"ok");
+          db.close();`, tmp],
         { timeout: 240000 },
       );
     } else {
@@ -139,6 +142,7 @@ const server = createServer(
           free: fs.bavail * fs.bsize,
           total: fs.blocks * fs.bsize,
           live: prefix === "production",
+          versionedBackupWorker: 2,
           seed: process.env.SEED_HASH,
         });
       }
