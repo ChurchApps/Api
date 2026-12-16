@@ -88,6 +88,13 @@ test("serialized directory transactions preserve result types and screen ownersh
     rmSync(dir, { recursive: true, force: true });
   });
 
+  // A deployed registration loads its schema from the directory before it has
+  // an assignment or a tenant file. Exercise the same empty scope and SQL.
+  await store.run("", async () => {
+    const { rows } = await sql<{ body: string }>`SELECT body FROM directoryLayouts WHERE version=1`.execute(membership);
+    assert.deepEqual(JSON.parse(rows[0].body), layout);
+    await assert.rejects(sql`SELECT * FROM people`.execute(membership), /requires an assigned church/);
+  });
   await assert.rejects(commons.transaction().setIsolationLevel("serializable").execute(async (trx) => {
     await sql`INSERT INTO typeProbe (id) VALUES (1)`.execute(trx);
     throw new Error("discard write");

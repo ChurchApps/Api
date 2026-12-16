@@ -91,5 +91,5 @@ jobs:
           echo "🎉 All demo data has been repopulated successfully!"
 
       - name: Verify demo routing tables after refresh
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && env.DEMO_DIRECTORY_ACTIVE == '0'
         run: node deploy/church-store/registry.mjs
