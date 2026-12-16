@@ -1,3 +1,4 @@
+import { directoryTables } from "../../../shared/infrastructure/demo/directoryTables.js";
 import { injectable } from "inversify";
 import { sql } from "kysely";
 import { getDb } from "../db/index.js";
@@ -10,8 +11,8 @@ export async function loadOwnedRoleChurches(userId: string, includeArchived = fa
   const store = demoStore();
   if (!store || !userId) return [];
   const { rows } = await sql<{ churchId: string }>`
-    SELECT DISTINCT r.churchId FROM demoOwnedRoutes r
-    JOIN demoChurchStorage s ON s.churchId = r.churchId AND s.engine = 'sqlite2'
+    SELECT DISTINCT r.churchId FROM ${directoryTables.routes} r
+    JOIN ${directoryTables.assignments} s ON s.churchId = r.churchId AND s.engine = 'sqlite2'
     JOIN churches c ON c.id = r.churchId
     WHERE r.kind = 'roleUser' AND r.entityId = ${userId}
     ${includeArchived ? sql`` : sql`AND c.archivedDate IS NULL`}
@@ -62,12 +63,12 @@ export class RoleMemberRepo {
     // Reserve before writing the file, including when registration has an open SQLite transaction.
     // An extra reservation is harmless because every reader verifies the live membership.
     await sql`
-      INSERT INTO demoOwnedRoutes (kind, routeKey, churchId, entityId)
+      INSERT INTO ${directoryTables.routes} (kind, routeKey, churchId, entityId)
       VALUES ('roleUser', ${key}, ${model.churchId}, ${model.userId})
       ON DUPLICATE KEY UPDATE routeKey = routeKey
     `.execute(directory);
     const reservation = await sql<{ churchId: string; entityId: string }>`
-      SELECT churchId, entityId FROM demoOwnedRoutes WHERE kind = 'roleUser' AND routeKey = ${key}
+      SELECT churchId, entityId FROM ${directoryTables.routes} WHERE kind = 'roleUser' AND routeKey = ${key}
     `.execute(directory);
     if (reservation.rows[0]?.churchId !== model.churchId || reservation.rows[0]?.entityId !== model.userId) {
       throw new Error("Role member route points to another user or church");

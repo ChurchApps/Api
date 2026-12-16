@@ -55,17 +55,17 @@ const actualKysely = await import("kysely");
 mock.module("kysely", {
   exports: {
     ...actualKysely,
-    sql: (parts: TemplateStringsArray, ...values: unknown[]) => ({
+    sql: Object.assign((parts: TemplateStringsArray, ...values: unknown[]) => ({
       execute: async () => {
         const query = parts.join("?");
-        if (query.includes("FROM demoOwnedRoutes")) return { rows: [] };
+        if (query.includes("WHERE kind='cold'")) return { rows: [] };
         if (query.includes("FROM churches c")) return { rows: [{ id: values[0] }] };
         const churchId = store.current()?.church;
         assert(churchId && store.current()?.sqlite);
         if (churchId === failingChurch) throw new Error("Worker unavailable");
         return { rows: [{ churchId, personId: "sqlite-" + churchId }] };
       }
-    })
+    }), { raw: actualKysely.sql.raw })
   }
 });
 

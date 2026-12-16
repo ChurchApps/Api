@@ -1,3 +1,4 @@
+import { directoryTables } from "./directoryTables.js";
 import { sql } from "kysely";
 import { demoStore } from "./ChurchStore.js";
 import { inPilot, reservedPilot } from "./productionPilot.js";
@@ -12,7 +13,7 @@ export async function findOwnedRoute(kind: OwnedRouteKind, value: string): Promi
   const routeKey = ownedRouteKey(value);
   if (!store || !routeKey) return;
   const { rows } = await sql<OwnedRoute>`
-    SELECT churchId, entityId FROM demoOwnedRoutes WHERE kind = ${kind} AND routeKey = ${routeKey}
+    SELECT churchId, entityId FROM ${directoryTables.routes} WHERE kind = ${kind} AND routeKey = ${routeKey}
   `.execute(store.directory());
   if (reservedPilot(rows[0]?.churchId) && !inPilot()) throw Error("Internal church");
   return rows[0];
@@ -22,7 +23,7 @@ export async function reserveOwnedRoute(kind: OwnedRouteKind, value: string, rou
   const routeKey = ownedRouteKey(value);
   if (!routeKey) return;
   await sql`
-    INSERT INTO demoOwnedRoutes (kind, routeKey, churchId, entityId)
+    INSERT INTO ${directoryTables.routes} (kind, routeKey, churchId, entityId)
     VALUES (${kind}, ${routeKey}, ${route.churchId}, ${route.entityId})
     ON DUPLICATE KEY UPDATE routeKey = routeKey
   `.execute(demoStore().directory());
@@ -36,7 +37,7 @@ export async function releaseOwnedRoute(kind: OwnedRouteKind, value: string, rou
   const routeKey = ownedRouteKey(value);
   if (!routeKey) return;
   await sql`
-    DELETE FROM demoOwnedRoutes WHERE kind = ${kind} AND routeKey = ${routeKey}
+    DELETE FROM ${directoryTables.routes} WHERE kind = ${kind} AND routeKey = ${routeKey}
       AND churchId = ${route.churchId} AND entityId = ${route.entityId}
   `.execute(demoStore().directory());
 }
@@ -44,7 +45,7 @@ export async function releaseOwnedRoute(kind: OwnedRouteKind, value: string, rou
 export async function replaceOwnedRoute(kind: OwnedRouteKind, value: string, from: OwnedRoute, to: OwnedRoute) {
   const routeKey = ownedRouteKey(value);
   const { numAffectedRows } = await sql`
-    UPDATE demoOwnedRoutes SET churchId = ${to.churchId}, entityId = ${to.entityId}
+    UPDATE ${directoryTables.routes} SET churchId = ${to.churchId}, entityId = ${to.entityId}
     WHERE kind = ${kind} AND routeKey = ${routeKey} AND churchId = ${from.churchId} AND entityId = ${from.entityId}
   `.execute(demoStore().directory());
   if (numAffectedRows !== 1n) throw new Error("Demo " + kind + " routing changed during transfer");

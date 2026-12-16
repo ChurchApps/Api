@@ -4,6 +4,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { resolve, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { directoryNames } from "../../src/shared/infrastructure/demo/directoryTables.js";
 import { sharedTable, modules } from "../../src/shared/infrastructure/demo/ChurchStore.js";
 
 const root = fileURLToPath(new URL("../../src/modules", import.meta.url));
@@ -22,6 +23,10 @@ for (const entry of readdirSync(root, { recursive: true, encoding: "utf8" })) {
     if (ts.isMethodDeclaration(node) || ts.isFunctionDeclaration(node)) {
       const body = (node.body?.getText() || "")
         .replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, "")
+        .replace(/\$\{directoryTables\.(\w+)\}/g, (_, name: string) => {
+          if (!Object.hasOwn(directoryNames, name)) throw Error("Unknown directory table in " + entry);
+          return directoryNames[name as keyof typeof directoryNames];
+        })
         .replace(/ON DUPLICATE KEY UPDATE/gi, "");
       const tables = new Set(
         Array.from(

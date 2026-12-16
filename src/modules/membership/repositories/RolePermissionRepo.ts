@@ -1,3 +1,4 @@
+import { directoryTables } from "../../../shared/infrastructure/demo/directoryTables.js";
 import { everyoneQuery, groupEveryone, ownedPermissionsQuery, type LoginChurchReader } from "./LoginQueries.js";
 import { injectable } from "inversify";
 import { sql } from "kysely";
@@ -96,7 +97,7 @@ export class RolePermissionRepo {
       LEFT JOIN userChurches uc ON uc.churchId=r.churchId AND uc.userId=rm.userId
       LEFT JOIN people p ON p.id=uc.personId AND p.churchId=uc.churchId AND (p.removed=0 OR p.removed IS NULL)
       WHERE rm.userId=${userId} AND (COALESCE(rp.contentType,'') <> 'Server' OR r.churchId='0')
-      ${store ? sql`AND NOT EXISTS (SELECT 1 FROM demoChurchStorage s WHERE s.churchId=r.churchId ${roleEngine})` : sql``}
+      ${store ? sql`AND NOT EXISTS (SELECT 1 FROM ${directoryTables.assignments} s WHERE s.churchId=r.churchId ${roleEngine})` : sql``}
       GROUP BY c.name, r.churchId, rp.apiName, rp.contentType, rp.contentId, rp.action, p.id, p.membershipStatus, c.archivedDate
       ORDER BY c.name, r.churchId, rp.apiName, rp.contentType, rp.contentId, rp.action, p.id, p.membershipStatus, c.archivedDate
     `).execute(getDb());
