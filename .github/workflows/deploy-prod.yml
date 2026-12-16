@@ -8,7 +8,7 @@ on:
         type: boolean
         default: false
       plan:
-        description: "Plan only: create, print and delete the change set without deploying (allowed from any branch)"
+        description: "Plan only: create, print and delete the change set without deploying (on main)"
         type: boolean
         default: false
       allow_changes:
@@ -22,6 +22,7 @@ concurrency:
 
 permissions:
   contents: read
+  id-token: write
 
 jobs:
   deploy:
@@ -59,12 +60,6 @@ jobs:
           node-version: "24"
           cache: "yarn"
 
-      - name: Configure AWS Credentials
-        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
-        with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-region: us-east-2
 
       - name: Install dependencies
         run: yarn install --immutable
@@ -85,6 +80,14 @@ jobs:
         run: |
           yarn npm audit --severity moderate
         continue-on-error: true
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          role-to-assume: arn:aws:iam::428019619026:role/github-api-Prod-release
+          role-session-name: release-${{ github.run_id }}
+          allowed-account-ids: '428019619026'
+          aws-region: us-east-2
 
       # plan: create the CloudFormation change set, print it, check it, compare the live functions, delete it.
       # deploy: same, then upload the zips, execute it, wait, and check the live functions (see deploy/deploy.mjs).
