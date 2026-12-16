@@ -1,6 +1,28 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { domainToASCII } from "node:url";
 
 export const directoryLocale = "en";
+const requested = new AsyncLocalStorage();
+// Language selection only affects human readable search and ordering. Never
+// use a request header to select account, domain or authorization keys.
+export function withLanguage(header, task) {
+  const options = [];
+  for (const item of String(header ?? "")
+    .slice(0, 512)
+    .split(",")
+    .slice(0, 16)) {
+    const pair = /^([A-Za-z0-9-]{1,64})(?:\s*;\s*q=(0(?:\.\d{0,3})?|1(?:\.0{0,3})?))?$/i.exec(item.trim());
+    if (!pair || (pair[2] !== undefined && Number(pair[2]) === 0)) continue;
+    try {
+      const locale = new Intl.Locale(pair[1]).baseName;
+      if (Intl.Collator.supportedLocalesOf(locale, { localeMatcher: "lookup" }).length)
+        options.push({ locale, q: Number(pair[2] ?? 1) });
+    } catch {
+      /* ignore a malformed language tag */
+    }
+  }
+  return requested.run(options.sort((a, b) => b.q - a.q)[0]?.locale ?? directoryLocale, task);
+}
 
 function domainKey(value, singleLabel = false) {
   if (typeof value !== "string" || !value) return null;
@@ -37,10 +59,7 @@ export function emailKey(value) {
   if (local.startsWith('"')) {
     // Keep quotes and escapes in the key because mail servers can treat local parts differently.
     if (!/^"(?:[^"\\\p{C}\p{Zl}\p{Zp}]|\\[ -~])*"$/u.test(local)) return null;
-  } else if (
-    /[^\p{L}\p{M}\p{N}\p{S}\p{P}]/u.test(local) ||
-    /[()<>,:;@\\"\[\]]|(^\.|\.\.|\.$)/u.test(local)
-  )
+  } else if (/[^\p{L}\p{M}\p{N}\p{S}\p{P}]/u.test(local) || /[()<>,:;@\\"\[\]]|(^\.|\.\.|\.$)/u.test(local))
     return null;
   const domain = domainKey(value.slice(separator + 1));
   // The application uses case-insensitive email login. Retain accents, punctuation,
@@ -72,9 +91,15 @@ export const identityValidationSql = identities.flatMap(({ table, column, key })
    BEGIN SELECT RAISE(ABORT, 'Invalid ${table}.${column}'); END`,
 ]);
 
+const cache = new Map();
 function collator(locale, usage) {
+  const key = usage + "/" + locale;
+  if (cache.has(key)) return cache.get(key);
   if (!Intl.Collator.supportedLocalesOf(locale).length) throw new Error("Unsupported directory locale");
-  return new Intl.Collator(locale, { usage, sensitivity: "base" });
+  const instance = new Intl.Collator(locale, { usage, sensitivity: "base" });
+  if (cache.size >= 48) cache.delete(cache.keys().next().value);
+  cache.set(key, instance);
+  return instance;
 }
 
 function likeTokens(pattern) {
@@ -129,21 +154,21 @@ export function registerLanguage(db, { locale = directoryLocale } = {}) {
   db.function("shared_domain_key", { deterministic: true }, subDomainKey);
   let lastPattern;
   let tokens;
-  db.function("shared_directory_like", { deterministic: true }, (value, pattern) => {
+  db.function("shared_directory_like", (value, pattern) => {
     if (typeof value !== "string" || typeof pattern !== "string") return null;
     if (lastPattern !== pattern) {
       tokens = likeTokens(pattern);
       lastPattern = pattern;
     }
-    return Number(matchesLike(value, tokens, search.compare));
+    const active = requested.getStore();
+    return Number(matchesLike(value, tokens, active ? collator(active, "search").compare : search.compare));
   });
 }
 
 const sameRows = (rows) => rows;
-const orderCollators = new Map();
+
 function sortRows(rows, fields, locale) {
-  if (!orderCollators.has(locale)) orderCollators.set(locale, collator(locale, "sort"));
-  const { compare } = orderCollators.get(locale);
+  const { compare } = collator(locale, "sort");
   return rows.sort((a, b) => {
     for (const field of fields) {
       if (a[field] === b[field]) continue;
@@ -156,7 +181,7 @@ function sortRows(rows, fields, locale) {
   });
 }
 
-export function adaptDirectorySql(sql, params, locale = directoryLocale) {
+export function adaptDirectorySql(sql, params, locale = requested.getStore() ?? directoryLocale) {
   // Only the single-table UserRepo and ChurchRepo SELECTs use these comparisons.
   const table = /^select [^()]+? from [`"](users|churches)[`"](?=\s+(?:where|order by)\b|$)/iu
     .exec(sql)?.[1]

@@ -12,7 +12,7 @@ import { DemoDialect } from "../../src/shared/infrastructure/demo/DemoDialect.ts
 import { sqliteSql } from "../../src/shared/infrastructure/demo/sqliteSql.ts";
 import { Environment } from "../../src/shared/helpers/Environment.ts";
 import { modules } from "../../src/shared/infrastructure/demo/ChurchStore.ts";
-import { adaptDirectorySql } from "./language.mjs";
+import { adaptDirectorySql, withLanguage } from "./language.mjs";
 const schemas = [...modules, "commons", "reporting"];
 function bind(v) {
   if (v instanceof Date) return v.toISOString().slice(0, 19).replace("T", " ");
@@ -107,7 +107,7 @@ export async function exercise(db, dir, phase, layout, serve) {
         codes = await repo("OAuthCodeRepo");
       phase("registration");
       const email = randomBytes(8).toString("hex") + "@example.invalid";
-      const password = randomBytes(18).toString("hex");
+      const password = serve ? "probe-" + email : randomBytes(18).toString("hex");
       const user = await users.save({
         email,
         password: bcrypt.hashSync(password, 6),
@@ -115,10 +115,21 @@ export async function exercise(db, dir, phase, layout, serve) {
         lastName: "Synthetic",
       });
       assert.equal((await users.loadByEmail(email.toUpperCase())).id, user.id);
+      const address = "Máría." + randomBytes(5).toString("hex") + "@例え.invalid";
+      const multilingual = await users.save({
+        email: address,
+        firstName: "ماريا",
+        lastName: "佐藤",
+        password: bcrypt.hashSync(password, 6),
+      });
+      assert.equal((await users.loadByEmail(address.toUpperCase().normalize("NFD"))).id, multilingual.id);
+      assert.equal(await users.loadByEmail(address.replace("á", "a")), null);
       const slug = "sq" + randomBytes(5).toString("hex");
       const first = await churches.save({ name: "Église · الكنيسة · 교회 · 教会 · सभा · ⛪", subDomain: slug }),
         second = await churches.save({ name: "Trial Beta", subDomain: slug + "b" });
       assert.equal((await churches.loadBySubDomain(slug)).id, first.id);
+      for (const term of ["église", "الكنيسة", "교회", "教会", "सभा"])
+        assert((await churches.search(term, false)).some((c) => c.id === first.id));
       const linked = await links.save({ churchId: first.id, userId: user.id, personId: "LINKTRIAL01" });
       assert.equal((await links.loadByUserId(user.id, first.id)).id, linked.id);
       phase("rollback");
@@ -227,7 +238,9 @@ export async function exercise(db, dir, phase, layout, serve) {
       phase("api");
       const { createApp } = await import("../../src/app.ts");
       const app = await createApp();
-      const server = createServer((req, res) => KyselyPool.withDatabases(scope, () => app(req, res)));
+      const server = createServer((req, res) =>
+        withLanguage(req.headers["accept-language"], () => KyselyPool.withDatabases(scope, () => app(req, res))),
+      );
       server.listen(0, "127.0.0.1");
       await once(server, "listening");
       try {
@@ -248,7 +261,18 @@ export async function exercise(db, dir, phase, layout, serve) {
         assert(!payload.unavailableChurchIds && !payload.incompleteChurchRoleLookup);
         assert.equal(payload.userChurches.length, 1);
         assert.equal(payload.userChurches[0].person.id, linked.personId);
-        console.log("Verified API login, person selection and job history");
+        const alt = await fetch(new URL("/membership/users/login", url), {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            email: address.normalize("NFD").replace("例え", "xn--r8jz45g"),
+            password,
+            appName: "Trial",
+          }),
+        });
+        assert.equal(alt.status, 200);
+        assert.equal((await alt.json()).user.id, multilingual.id);
+        console.log("Verified API login, internationalized email aliases, person selection and job history");
         if (serve) return await serve({ url, user, first, email, password, linked, access });
         phase("api-load");
         for (const concurrent of [1, 16, 64]) {

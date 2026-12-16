@@ -19,6 +19,7 @@ const steps = [
     "INSERT INTO directoryLayouts VALUES(1,?)",
   ],
   [...identityIndexSql, ...identityValidationSql],
+  ["CREATE TABLE directoryIdentityVersion(id INTEGER PRIMARY KEY CHECK(id=1), signature TEXT NOT NULL)"],
 ];
 export const latest = steps.length;
 const digest = (v) =>
@@ -60,6 +61,26 @@ export function upgrade(db) {
       if (v >= 2) db.prepare("INSERT INTO directoryMigrations(version,digest) VALUES(?,?)").run(v, digest(v));
       db.exec("PRAGMA user_version=" + v);
     }
+    // The JS functions behind SQLite expression indexes use ICU, NFC and IDNA.
+    // Rebuild atomically under the new rules. A duplicate aborts the entire open.
+    const signature = JSON.stringify({
+      algorithm: 1,
+      icu: process.versions.icu,
+      unicode: process.versions.unicode,
+      idna: process.versions.ada,
+    });
+    const previous = db.prepare("SELECT signature FROM directoryIdentityVersion WHERE id=1").get();
+    for (const statement of identityIndexSql) {
+      const name = /^CREATE UNIQUE INDEX (shared_\w+) ON /.exec(statement)[1];
+      assert.equal(
+        db.prepare("SELECT sql FROM sqlite_schema WHERE type='index' AND name=?").get(name)?.sql,
+        statement,
+        "Missing or modified identity index",
+      );
+      if (previous?.signature !== signature) db.exec('REINDEX "' + name + '"');
+    }
+    if (previous?.signature !== signature)
+      db.prepare("INSERT OR REPLACE INTO directoryIdentityVersion VALUES(1,?)").run(signature);
     const layout = JSON.parse(db.prepare("SELECT body FROM directoryLayouts WHERE version=1").get().body);
     assert.deepEqual(layout, tenants, "Tenant schema drift");
     assert.equal(db.prepare("PRAGMA quick_check").get().quick_check, "ok");

@@ -7,7 +7,7 @@ import { once } from "node:events";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, mkdirSync, readFileSync, writeFileSync, statSync } from "node:fs";
 import { upgrade } from "./schema.mjs";
 
 assert(
@@ -17,11 +17,48 @@ assert(
 assert(["offline", "worker"].includes(process.argv[2]));
 process.umask(0o077);
 process.env.TZ = "UTC";
-const dir = mkdtempSync(join(tmpdir(), "directory-"));
+const mode = process.argv[3];
+if (mode) assert(process.argv[2] === "worker" && ["seed", "recover"].includes(mode));
+const dir = mode ? join(tmpdir(), "directory-drill") : mkdtempSync(join(tmpdir(), "directory-"));
+if (mode === "seed") mkdirSync(dir, { mode: 0o700 });
+if (mode === "recover") {
+  assert(statSync(join(dir, "shared.sqlite")).isFile());
+  assert.equal(readFileSync(join(dir, "synthetic"), "utf8"), "offline directory drill");
+}
+
 const db = new DatabaseSync(join(dir, "shared.sqlite"));
 db.exec("PRAGMA journal_mode=WAL");
 let phase = "startup";
 async function serve({ url, user, first, email, password, linked, access }) {
+  if (mode === "seed") {
+    // Only synthetic IDs. Derive a repeatable fixture password from the synthetic address.
+    db.exec("CREATE TABLE firstBoot(id TEXT PRIMARY KEY, person TEXT NOT NULL, church TEXT NOT NULL)");
+    db.prepare("INSERT INTO firstBoot VALUES(?,?,?)").run(user.id, linked.personId, first.id);
+    writeFileSync(join(dir, "synthetic"), "offline directory drill", { flag: "wx", flush: true });
+  }
+  if (mode === "recover") {
+    assert.equal(db.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
+    const old = db
+      .prepare(
+        "SELECT f.*, u.email, c.subDomain FROM firstBoot f JOIN users u ON u.id=f.id JOIN churches c ON c.id=f.church",
+      )
+      .get();
+    const r = await fetch(new URL("/membership/users/login", url), {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email: old.email, password: "probe-" + old.email, appName: "Recovery" }),
+    });
+    assert.equal(r.status, 200);
+    const p = await r.json();
+    assert.equal(p.user.id, old.id);
+    assert.equal(p.userChurches[0].person.id, old.person);
+    assert.equal(p.userChurches[0].church.id, old.church);
+    assert(!p.unavailableChurchIds);
+    const lookup = new URL(url);
+    lookup.searchParams.set("subDomain", old.subDomain);
+    assert.equal((await (await fetch(lookup)).json()).id, old.church);
+    console.log("Verified previous user, church and tenant person after replacement");
+  }
   const server = createServer(async (req, res) => {
     try {
       assert.equal(req.method, "POST");
@@ -85,5 +122,5 @@ try {
   process.exitCode = 1;
 } finally {
   db.close();
-  rmSync(dir, { recursive: true, force: true });
+  if (!mode) rmSync(dir, { recursive: true, force: true });
 }

@@ -2,7 +2,13 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { Kysely, MysqlDialect } from "kysely";
-import { adaptDirectorySql, identityIndexSql, identityValidationSql, registerLanguage } from "./language.mjs";
+import {
+  withLanguage,
+  adaptDirectorySql,
+  identityIndexSql,
+  identityValidationSql,
+  registerLanguage,
+} from "./language.mjs";
 
 const mysql = new Kysely({ dialect: new MysqlDialect({ pool: {} }) });
 
@@ -233,4 +239,25 @@ test("adapter leaves other tables' email and subdomain comparisons unchanged", (
   const person = "select * from `people` where `email` = ?";
   assert.equal(adaptDirectorySql(site, ["example"]).sql, site);
   assert.equal(adaptDirectorySql(person, ["a@example.invalid"]).sql, person);
+});
+
+test("concurrent language preferences do not cross requests or change account selection", async (t) => {
+  const { db, run } = fixture(t);
+  db.exec(
+    "INSERT INTO users (id,lastName,email) VALUES ('a','Åker','i@example.invalid'),('b','Zebra','b@example.invalid')",
+  );
+  await Promise.all(
+    [
+      ["fr;q=0.2, sv-SE;q=0.9", "Zebra", 0],
+      ["sv;q=0,en", "Åker", 1],
+      ["bad_tag,xx-XX", "Åker", 1],
+    ].map(([header, first, hits]) =>
+      withLanguage(header, async () => {
+        await new Promise((resolve) => setImmediate(resolve));
+        assert.equal(run(userSearch("", 1))[0].lastName, first);
+        assert.equal(run(userSearch("aker")).length, hits);
+        assert.equal(run(userByEmail("I@example.invalid"))[0].id, "a");
+      }),
+    ),
+  );
 });

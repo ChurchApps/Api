@@ -58,6 +58,16 @@ for (let i = 0; ; i++) {
 }
 await request("login");
 let count = await request("counts");
+if (process.argv[3] === "recover") {
+  const expected = Number(process.argv[4]);
+  assert(Number.isSafeInteger(expected) && expected > 0);
+  assert.equal(count, expected);
+  await request("write");
+  assert.equal(await request("counts"), count + 1);
+  console.log("Verified previous acknowledgements after worker replacement", count);
+  process.exit(0);
+}
+assert.equal(count, 0);
 for (const [parallel, duration] of local
   ? [
       [4, 2],
@@ -113,3 +123,5 @@ for (const [parallel, duration] of local
   count = stored;
   assert.equal(errors, 0);
 }
+
+console.log("Acknowledged writes", count);
