@@ -41,7 +41,7 @@ export class EveryonePermissionHelper {
     return target;
   }
 
-  public static async apply(userChurches: LoginUserChurch[], repos: EveryoneRepos, reuseResolvedStatuses = false): Promise<void> {
+  public static async apply(userChurches: LoginUserChurch[], repos: EveryoneRepos, reuseResolvedStatuses = false, preloaded?: Record<string, Api[]>): Promise<void> {
     const candidates = (userChurches || []).filter((uc) => uc?.church?.id && uc.church.id !== "0" && uc.person?.id);
     if (candidates.length === 0 || !repos?.rolePermission?.loadEveryoneApis) return;
 
@@ -56,7 +56,7 @@ export class EveryonePermissionHelper {
     if (eligible.length === 0) return;
 
     const churchIds = Array.from(new Set(eligible.map((uc) => uc.church.id)));
-    const everyoneByChurch = await repos.rolePermission.loadEveryoneApis(churchIds);
+    const everyoneByChurch = preloaded ?? await repos.rolePermission.loadEveryoneApis(churchIds);
 
     eligible.forEach((uc) => {
       const churchEveryone = everyoneByChurch?.[uc.church.id] ?? [];

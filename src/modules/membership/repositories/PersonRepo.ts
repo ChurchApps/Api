@@ -1,3 +1,4 @@
+import { loginPersonQuery } from "./LoginQueries.js";
 import { injectable } from "inversify";
 import { sql, type Updateable } from "kysely";
 import { getDb } from "../db/index.js";
@@ -222,13 +223,7 @@ export class PersonRepo {
   }
 
   public async loadLoginPerson(churchId: string, personId: string) {
-    const rows = await getDb().selectFrom("people as p")
-      .leftJoin("groupMembers as gm", (join) => join.onRef("gm.personId", "=", "p.id").onRef("gm.churchId", "=", "p.churchId"))
-      .leftJoin("groups as g", (join) => join.onRef("g.id", "=", "gm.groupId").onRef("g.churchId", "=", "p.churchId").on("g.removed", "=", false))
-      .select(["p.id as personId", "p.membershipStatus", "g.id as groupId", "g.name", "g.tags", "gm.leader"])
-      .where("p.churchId", "=", churchId)
-      .where("p.id", "=", personId)
-      .where("p.removed", "=", false)
+    const rows = await loginPersonQuery(churchId, personId)
       .execute();
     if (!rows.length) return null;
     return {

@@ -102,7 +102,11 @@ export async function exercise(db, dir, phase, layout, serve, directoryPool, leg
   process.env.STORE_DIR = dir;
   const { execute } = await import("../../deploy/church-store/store.cjs");
   assert(layout.length > 100);
-  registerLocalWorker(async (input) => execute(input), { sqliteDirectory: true, layout });
+  let loginReads;
+  registerLocalWorker(async (input) => {
+    if (loginReads && input.op === "query" && /^select/i.test(input.sql.trim())) loginReads.push(input.church);
+    return execute(input);
+  }, { sqliteDirectory: true, layout });
   console.log("Verified tenant layout", layout.length);
   const reader = directoryPool ? null : directoryReader(db.location());
   const pool = directoryPool ?? adapter(db, reader);
@@ -364,6 +368,54 @@ export async function exercise(db, dir, phase, layout, serve, directoryPool, leg
           assert(created.id && created.id !== first.id);
           const selected = await post("select", { churchId: created.id });
           assert(selected.jwt && selected.church.id === created.id);
+        }
+        if (!directoryPool) {
+          phase("selected-church");
+          await links.save({ churchId: second.id, userId: user.id, personId: linked.personId });
+          for (const { id: churchId } of [first, second]) {
+            await demoStore().run(churchId, async () => {
+              const role = await (await repo("RoleRepo")).save({ churchId, name: "Trial" });
+              await (await repo("RoleMemberRepo")).save({ churchId, userId: user.id, roleId: role.id });
+              const permissions = await repo("RolePermissionRepo");
+              for (const [roleId, contentType, action] of [[role.id, "People", "View"], [role.id, "Server", "Admin"], [null, "People", "Edit Self"]]) {
+                await permissions.save({ churchId, roleId, apiName: "MembershipApi", contentType, action });
+              }
+              const settings = await repo("SettingRepo");
+              await settings.save({ churchId, keyName: "logoLight", value: "公開", public: true });
+              await settings.save({ churchId, keyName: "logoDark", value: "private", public: false });
+            });
+          }
+          const refresh = async (selection, expected) => {
+            loginReads = [];
+            const response = await fetch(new URL("/membership/users/login", url), {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ jwt: payload.user.jwt, ...selection }),
+            });
+            assert.equal(response.status, 200);
+            const data = await response.json();
+            assert.equal(data.userChurches.length, 2);
+            assert(!data.incompleteChurchRoleLookup && !data.unavailableChurchIds);
+            assert.deepEqual(loginReads.sort(), [...expected].sort());
+            loginReads = undefined;
+            for (const uc of data.userChurches) {
+              if (!expected.includes(uc.church.id)) {
+                assert(uc.deferred && !uc.jwt && !uc.apis.length && !uc.groups.length && !uc.church.settings.length);
+                continue;
+              }
+              assert(uc.jwt && !uc.deferred && uc.person.id === linked.personId);
+              const api = uc.apis.find(a => a.keyName === "MembershipApi");
+              assert(api.jwt && api.permissions.some(p => p.action === "View"));
+              assert(!api.permissions.some(p => p.contentType === "Server"));
+              assert.equal(api.permissions.some(p => p.action === "Edit Self"), uc.church.id === first.id);
+              assert.deepEqual(uc.church.settings.map(s => s.value), ["公開"]);
+            }
+          };
+          await refresh({}, [first.id, second.id]);
+          await refresh({ churchMode: "selected" }, []);
+          await refresh({ churchMode: "selected", churchId: "NotAssigned" }, []);
+          for (const churchId of [first.id, second.id, first.id]) await refresh({ churchMode: "selected", churchId }, [churchId]);
+          console.log("Verified one church read per selection, legacy logins, isolation and switching");
         }
         phase("api-load");
         for (const concurrent of [1, 16, 64]) {

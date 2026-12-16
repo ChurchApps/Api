@@ -1,3 +1,4 @@
+import { everyoneQuery, groupEveryone, ownedPermissionsQuery, type LoginChurchReader } from "./LoginQueries.js";
 import { injectable } from "inversify";
 import { sql } from "kysely";
 import { getDb } from "../db/index.js";
@@ -75,7 +76,7 @@ export class RolePermissionRepo {
     return getDb().selectFrom("rolePermissions").selectAll().where("churchId", "=", churchId).execute();
   }
 
-  public async loadForUser(userId: string, removeUniversal: boolean, unavailable?: Set<string>): Promise<LoginUserChurch[]> {
+  public async loadForUser(userId: string, removeUniversal: boolean, unavailable?: Set<string>, login?: LoginChurchReader): Promise<LoginUserChurch[]> {
     const store = demoStore();
     const roleEngine = productionChurchStorageEnabled() ? sql`` : sql`AND s.engine='sqlite2'`;
     const loadDirectory = () => (store?.sqliteDirectory ? sql<PermissionRow>`
@@ -99,10 +100,13 @@ export class RolePermissionRepo {
       GROUP BY c.name, r.churchId, rp.apiName, rp.contentType, rp.contentId, rp.action, p.id, p.membershipStatus, c.archivedDate
       ORDER BY c.name, r.churchId, rp.apiName, rp.contentType, rp.contentId, rp.action, p.id, p.membershipStatus, c.archivedDate
     `).execute(getDb());
-    const [{ rows: data }, ownedChurches] = store
+    const [{ rows: data }, routedChurches] = store
       ? await Promise.all([store.run("", loadDirectory), loadOwnedRoleChurches(userId)])
       : [await loadDirectory(), []] as const;
     if (store) {
+      // Reservations can outlive roles. Only a live directory link allows a
+      // deferred listing without checking the church file for membership.
+      const ownedChurches = login ? await login.roleLookups(routedChurches) : routedChurches;
       const started = Date.now();
       for (let offset = 0; offset < ownedChurches.length; offset += 4) {
         if (Date.now() - started >= 8000) {
@@ -113,7 +117,7 @@ export class RolePermissionRepo {
         }
         const rows = await Promise.all(ownedChurches.slice(offset, offset + 4).map(async (churchId) => {
           try {
-            return await this.loadOwnedPermissions(churchId, userId);
+            return await this.loadOwnedPermissions(churchId, userId, login);
           } catch {
             unavailable?.add(churchId);
             console.warn("Skipped unavailable demo church role lookup", { churchId });
@@ -275,7 +279,7 @@ export class RolePermissionRepo {
     return result;
   }
 
-  private async loadOwnedPermissions(churchId: string, userId?: string): Promise<PermissionRow[]> {
+  private async loadOwnedPermissions(churchId: string, userId?: string, login?: LoginChurchReader): Promise<PermissionRow[]> {
     const store = demoStore();
     const church = await getDb().selectFrom("churches")
       .select([
@@ -285,17 +289,9 @@ export class RolePermissionRepo {
     if (!church || (userId !== undefined && church.archivedDate)) return [];
     return store.run(churchId, async () => {
       if (!store.current()?.owned) throw new Error("Demo church ownership assignment changed");
-      let query = getDb().selectFrom("roles as r")
-        .innerJoin("rolePermissions as rp", (join) => join.onRef("rp.roleId", "=", "r.id").onRef("rp.churchId", "=", "r.churchId"))
-        .select(["rp.apiName", "rp.contentType", "rp.contentId", "rp.action"])
-        .distinct()
-        .where("r.churchId", "=", churchId)
-        .where(sql<boolean>`COALESCE(rp.contentType,'') <> 'Server'`);
-      if (userId !== undefined) {
-        query = query.innerJoin("roleMembers as rm", (join) => join.onRef("rm.roleId", "=", "r.id").onRef("rm.churchId", "=", "r.churchId"))
-          .where("rm.userId", "=", userId);
-      }
-      const rows = await query.orderBy("rp.apiName").orderBy("rp.contentType").orderBy("rp.contentId").orderBy("rp.action").execute();
+      const rows = login && login.wants(churchId)
+        ? (await login.read(churchId, userId)).roles
+        : await ownedPermissionsQuery(churchId, userId).execute();
       return rows.map((permission) => ({ ...church, churchId, ...permission }));
     });
   }
@@ -350,13 +346,7 @@ export class RolePermissionRepo {
   public async loadEveryoneApis(churchIds: string[]): Promise<Record<string, Api[]>> {
     const result: Record<string, Api[]> = {};
     if (churchIds.length === 0) return result;
-    const loadPermissions = (ids: string[]) => getDb().selectFrom("rolePermissions")
-      .select(["churchId", "apiName", "contentType", "contentId", "action"])
-      .where("churchId", "in", ids)
-      .where("roleId", "is", null)
-      .where(sql<boolean>`COALESCE(contentType,'') <> 'Server'`)
-      .orderBy("churchId").orderBy("apiName").orderBy("contentType").orderBy("action")
-      .execute();
+    const loadPermissions = (ids: string[]) => everyoneQuery(ids).execute();
     const store = demoStore();
     let rows: Awaited<ReturnType<typeof loadPermissions>>;
     if (store) {
@@ -372,16 +362,7 @@ export class RolePermissionRepo {
     } else {
       rows = await loadPermissions(churchIds);
     }
-    rows.forEach((row) => {
-      const apis = (result[row.churchId] ??= []);
-      let api = apis.find((a) => a.keyName === row.apiName);
-      if (!api) {
-        api = { keyName: row.apiName, permissions: [] };
-        apis.push(api);
-      }
-      api.permissions.push({ action: row.action, contentId: row.contentId, contentType: row.contentType });
-    });
-    return result;
+    return groupEveryone(rows);
   }
 
   public saveAll(models: RolePermission[]) {
