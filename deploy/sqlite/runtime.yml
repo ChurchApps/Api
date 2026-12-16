@@ -46,6 +46,14 @@ Resources:
                     - !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:api-Prod-ironwood-store:1'
                     - !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:api-Prod-church-pilot:1'
                 - !Ref AWS::NoValue
+              # The shared production logger checks its stream before writing.
+              # Only list stream metadata in its own group. No log event reads.
+              - !If
+                - Production
+                - Effect: Allow
+                  Action: logs:DescribeLogStreams
+                  Resource: !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:API_prod:*'
+                - !Ref AWS::NoValue
               - Effect: Allow
                 Action: [ssm:GetParameters, ssm:GetParameter]
                 Resource:

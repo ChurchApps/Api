@@ -86,6 +86,7 @@ def access_categories(message):
         "s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:ListBucket",
         "ses:SendEmail", "ses:SendRawEmail", "polly:SynthesizeSpeech",
         "sns:Publish", "sqs:SendMessage", "logs:PutLogEvents", "xray:PutTraceSegments",
+        "logs:DescribeLogStreams", "logs:CreateLogGroup", "logs:CreateLogStream",
     )
     import re
     op = next((key for key in operations if re.search(re.escape(key) + r"\b", message, re.I)), "unknown action")
@@ -105,6 +106,7 @@ def access_categories(message):
         "parameter/", "not authorized to perform", "identity-based policy", "explicit deny",
         "api-Prod-web", "SermonController", "AccessDenied:", "AwsHelper", "Ssm",
         "ChurchStore", "DemoDirectoryPool", "EnvironmentBase", "Sentry", "apihelper",
+        "log-group:API_prod", "log-group:undefined", "log-group:api_prod", "log-group:API_Prod",
     ):
         if token in message:
             labels.append(token)
