@@ -34,7 +34,7 @@ export class WebhookDeliveryWorker {
         if (ok) total.succeeded++;
         else total.failed++;
       }
-    });
+    }, "webhookDeliveries");
     return total;
   }
 

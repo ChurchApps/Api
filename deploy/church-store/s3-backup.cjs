@@ -46,7 +46,7 @@ function receipt(file, bucket, key) {
   }
 }
 
-async function request(file, key, bucket, checksum, appendOnly) {
+async function request(file, key, bucket, checksum, appendOnly, archive = false) {
   const args = [
     "s3api",
     "put-object",
@@ -61,7 +61,7 @@ async function request(file, key, bucket, checksum, appendOnly) {
     // a download without automatic HTTP decompression before checksum validation.
     ...(appendOnly
       ? ["--if-none-match=*"]
-      : ["--content-type=application/gzip", "--content-disposition=attachment; filename=" + path.basename(key) + ".gz"]),
+      : archive ? ["--content-type=application/octet-stream"] : ["--content-type=application/gzip", "--content-disposition=attachment; filename=" + path.basename(key) + ".gz"]),
     "--checksum-algorithm=SHA256",
     "--checksum-sha256",
     checksum,
@@ -256,3 +256,41 @@ async function unpackRolling(file, bytes, checksum) {
 }
 
 module.exports = { upload, uploaded, receiptPath, rollingDestination, rollingReceipt, snapshotDigest, uploadRolling, unpackRolling };
+
+// Cold copies have their own prefix. Worker IAM can read this prefix only,
+// never the normal rolling or operational recovery points.
+function archiveLocation(church) {
+  const dest = rollingDestination();
+  if (!dest || process.env.STORE_SINGLE_PILOT || !/^(?:[1-9][0-9]{0,2}|[A-Za-z0-9_-]{8}(?:[A-Za-z0-9_-]{3})?)$/.test(church))
+    throw Error("Invalid archive destination");
+  return { bucket: dest.bucket, key: dest.stage + "/archive/" + church + ".sqlite" };
+}
+
+async function putArchive(file, church) {
+  const { bucket, key } = archiveLocation(church);
+  const digest = await snapshotDigest(file);
+  await request(file, key, bucket, Buffer.from(digest, "hex").toString("base64"), false, true);
+  return digest;
+}
+
+async function fetchArchive(file, church, digest) {
+  const { bucket, key } = archiveLocation(church);
+  if (!shaPattern.test(digest) || fs.existsSync(file)) throw Error("Invalid archive download");
+  const args = ["s3api", "get-object", "--region=us-east-2", "--bucket", bucket, "--key", key,
+    "--checksum-mode=ENABLED", "--cli-connect-timeout=5", "--cli-read-timeout=30", "--no-cli-pager", "--output=json", file];
+  try {
+    const receipt = await new Promise((resolve, reject) => {
+      childProcess.execFile("/usr/bin/aws", args, { timeout: 45000, env: awsEnvironment }, (err, output) => {
+        if (err) reject(Error("Archive download failed"));
+        else resolve(output);
+      });
+    });
+    if (JSON.parse(receipt).ChecksumSHA256 !== Buffer.from(digest, "hex").toString("base64") ||
+        !fs.lstatSync(file).isFile() || await snapshotDigest(file) !== digest) throw Error("Invalid archive checksum");
+    fs.chmodSync(file, 0o600);
+  } catch (error) {
+    fs.rmSync(file, { force: true });
+    throw error;
+  }
+}
+Object.assign(module.exports, { putArchive, fetchArchive, writeReceipt });

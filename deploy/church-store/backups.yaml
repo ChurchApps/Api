@@ -74,6 +74,13 @@ Resources:
                   StringEquals:
                     s3:if-none-match: '*'
                     s3:x-amz-server-side-encryption: AES256
+        - PolicyName: ColdChurchFiles
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject]
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::api-demo-church-rolling-${AWS::AccountId}-${AWS::Region}/demo/archive/???????????.sqlite'
         - PolicyName: WriteRollingChurchSnapshots
           PolicyDocument:
             Version: '2012-10-17'

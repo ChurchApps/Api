@@ -28,6 +28,21 @@ Resources:
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
+              - Sid: ArchiveChurchFiles
+                Effect: Allow
+                Action: [s3:GetObject, s3:PutObject]
+                Resource:
+                  - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/archive/?.sqlite'
+                  - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/archive/??.sqlite'
+                  - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/archive/???.sqlite'
+                  - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/archive/????????.sqlite'
+                  - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/archive/???????????.sqlite'
+              - Sid: ExcludeDedicatedArchives
+                Effect: Deny
+                Action: [s3:GetObject, s3:PutObject]
+                Resource:
+                  - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/archive/Hchi650pfrH.sqlite'
+                  - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/archive/2ZSd14aDYE4.sqlite'
               - Sid: WriteRegistrationBackups
                 Effect: Allow
                 Action: s3:PutObject

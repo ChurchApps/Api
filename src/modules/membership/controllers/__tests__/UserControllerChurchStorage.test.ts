@@ -15,6 +15,7 @@ let failureAt: "person" | "logo" = "person";
 const logLogin = mock.fn(async () => {});
 const store = {
   sqliteDirectory: false,
+  directory: () => ({}),
   assigned: async (id: string) => assigned.has(id),
   current: () => current.getStore(),
   run: <T>(id: string, fn: () => Promise<T>) => current.run({ church: id, sqlite: assigned.has(id) }, fn)
@@ -54,15 +55,11 @@ const actualKysely = await import("kysely");
 mock.module("kysely", {
   exports: {
     ...actualKysely,
-    sql: (parts: TemplateStringsArray) => ({
+    sql: (parts: TemplateStringsArray, ...values: unknown[]) => ({
       execute: async () => {
         const query = parts.join("?");
-        if (query.includes("FROM demoChurchStorage")) { return { rows: [...assigned].map((churchId) => ({ churchId, eligible: !links.some((link) => link.churchId === churchId) })) }; }
-        if (query.includes("INNER JOIN churches")) {
-          assert.equal(store.current()?.church, "");
-          const rows = [{ churchId: existing, personId: "legacy" }, { churchId: unavailable, personId: "stale" }];
-          return { rows: rows.filter(({ churchId }) => !links.some((link) => link.churchId === churchId)) };
-        }
+        if (query.includes("FROM demoOwnedRoutes")) return { rows: [] };
+        if (query.includes("FROM churches c")) return { rows: [{ id: values[0] }] };
         const churchId = store.current()?.church;
         assert(churchId && store.current()?.sqlite);
         if (churchId === failingChurch) throw new Error("Worker unavailable");
@@ -156,18 +153,19 @@ test("login does not hydrate a person when shared links disagree for the same SQ
   assert.deepEqual(church.groups, []);
 });
 
-test("signup preserves MySQL and healthy SQLite links and reports an incomplete lookup", async () => {
+test("signup does not discover or link people outside the current church", async () => {
   links.length = 0;
   failingChurch = unavailable;
   const req = { body: { email: user.email, firstName: "Test", lastName: "User", churchId: unavailable } } as express.Request;
   const result = await controller().register(req, {} as express.Response) as { data: { incompleteChurchLinking?: boolean }; status: number };
   assert.equal(result.status, 200);
   assert.equal(result.data.incompleteChurchLinking, true);
-  assert.deepEqual(links.map((link) => link.personId), ["legacy", "sqlite-" + healthy]);
+  assert.deepEqual(links, []);
   failingChurch = undefined;
-  const skipped = await UserChurchHelper.createForNewUser(user.id, user.email);
-  assert.equal(skipped.size, 0);
-  assert.deepEqual(links.map((link) => link.personId), ["legacy", "sqlite-" + healthy, "sqlite-" + unavailable]);
+  await UserChurchHelper.createForNewUser(user.id, user.email);
+  assert.deepEqual(links, []);
+  await UserChurchHelper.createForNewUser(user.id, user.email, healthy);
+  assert.deepEqual(links, [{ userId: user.id, churchId: healthy, personId: "sqlite-" + healthy }]);
 });
 
 test("the SQLite directory sign-in waits for the church audit before returning to Lambda", async (t) => {

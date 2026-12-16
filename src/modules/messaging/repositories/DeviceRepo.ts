@@ -10,6 +10,50 @@ import { Device } from "../models/index.js";
 
 import { findOwnedRoute, inDirectory, ownedRouteKey, releaseOwnedRoute, replaceOwnedRoute, reserveOwnedRoute, withActiveOwnedChurch } from "../../../shared/infrastructure/demo/ownedRoutes.js";
 
+const webPushRoutePrefix = (endpoint: string) => "webpush:" + createHash("sha256").update(endpoint).digest("hex") + ":";
+const webPushRouteKey = (endpoint: string, churchId: string) => webPushRoutePrefix(endpoint) + churchId;
+const tombstonedLegacy = (tombstone: boolean, routeEntityId?: string) => tombstone && !routeEntityId?.startsWith("renewed:");
+
+async function saveWebPushRoute(model: Device, previous?: Device) {
+  const store = demoStore();
+  if (!store?.sqliteDirectory || !model.churchId) return;
+  const oldEndpoint = previous?.fcmToken?.startsWith("webpush:") ? DeviceRepo.parseWebPush(previous.fcmToken)?.endpoint : undefined;
+  const newEndpoint = model.fcmToken?.startsWith("webpush:") ? DeviceRepo.parseWebPush(model.fcmToken)?.endpoint : undefined;
+  if ((!oldEndpoint && !newEndpoint) || !(await store.owns(model.churchId))) return;
+  if (oldEndpoint && (oldEndpoint !== newEndpoint || previous?.churchId !== model.churchId)) {
+    await sql`delete from demoOwnedRoutes where kind='webpush' and routeKey=${webPushRouteKey(oldEndpoint, previous.churchId)} and entityId in (${model.id},${"renewed:" + model.id})`.execute(store.directory());
+  }
+  if (newEndpoint) {
+    const { rows } = await sql<{ present: number }>`select 1 as present from demoOwnedRoutes where kind='webpushDeleted' and routeKey=${webPushRoutePrefix(newEndpoint)}`.execute(store.directory());
+    const entityId = rows.length ? `renewed:${model.id}` : model.id;
+    await sql`insert into demoOwnedRoutes(kind,routeKey,churchId,entityId) values('webpush',${webPushRouteKey(newEndpoint, model.churchId)},${model.churchId},${entityId}) on conflict(kind,routeKey) do update set churchId=excluded.churchId,entityId=excluded.entityId`.execute(store.directory());
+  }
+}
+
+async function filterDeletedWebPush<T extends Device>(churchId: string, devices: T[]): Promise<T[]> {
+  const store = demoStore();
+  if (!store?.sqliteDirectory || !devices.length) return devices;
+  const endpoints = new Map<T, string>();
+  for (const device of devices) {
+    const endpoint = DeviceRepo.parseWebPush(device.fcmToken)?.endpoint;
+    if (endpoint) endpoints.set(device, webPushRoutePrefix(endpoint));
+  }
+  const keys = [...new Set(endpoints.values())];
+  if (!keys.length) return devices;
+  const deleted = new Map<string, string>();
+  for (let i = 0; i < keys.length; i += 100) {
+    const { rows } = await sql<{ routeKey: string; entityId?: string }>`
+      SELECT d.routeKey, r.entityId FROM demoOwnedRoutes d
+      LEFT JOIN demoOwnedRoutes r ON r.kind='webpush' AND r.routeKey=d.routeKey || ${churchId}
+      WHERE d.kind='webpushDeleted' AND d.routeKey IN (${sql.join(keys.slice(i, i + 100))})`.execute(store.directory());
+    for (const row of rows) deleted.set(row.routeKey, row.entityId);
+  }
+  return DeviceRepo.deduplicateWebPush(devices.filter(device => {
+    const key = endpoints.get(device);
+    return !key || !deleted.has(key) || deleted.get(key) === "renewed:" + device.id;
+  }));
+}
+
 const screenTransaction = new AsyncLocalStorage<Kysely<unknown>>();
 
 function screenDirectory<T>(action: () => Promise<T>) {
@@ -105,6 +149,7 @@ export class DeviceRepo {
       secret: model.secret,
       ...(transfer ? { status: model.status } : {})
     }).execute();
+    await saveWebPushRoute(model);
     return model;
   }
 
@@ -122,6 +167,9 @@ export class DeviceRepo {
   }
 
   private async updateOnCurrentBackend(model: Device, previousChurch = model.churchId, transfer = false): Promise<Device> {
+    const previous = previousChurch && model.fcmToken !== undefined && demoStore()?.sqliteDirectory
+      ? await getDb().selectFrom("devices").select(["churchId", "fcmToken"]).where("id", "=", model.id).where("churchId", "=", previousChurch).executeTakeFirst()
+      : undefined;
     let query = getDb().updateTable("devices").set({
       appName: model.appName,
       deviceId: model.deviceId,
@@ -141,6 +189,7 @@ export class DeviceRepo {
     }).where("id", "=", model.id);
     if (previousChurch) query = query.where("churchId", "=", previousChurch);
     await query.execute();
+    await saveWebPushRoute(model, previous as Device | undefined);
     return model;
   }
 
@@ -329,37 +378,79 @@ export class DeviceRepo {
       .where("churchId", "=", churchId)
       .where((eb) => DeviceRepo.webPushEndpointMatch(eb, DeviceRepo.webPushEndpointPattern(endpoint)))
       .orderBy("lastActiveDate", "desc");
-    if (await demoStore()?.owns(churchId)) return (await devicesIncludingScreens(churchId, () => query.execute()))[0] ?? null;
-    return (await query.executeTakeFirst()) ?? null;
+    const rows = await (await demoStore()?.owns(churchId) ? devicesIncludingScreens(churchId, () => query.execute()) : query.execute());
+    return (await filterDeletedWebPush(churchId, rows as Device[]))[0] ?? null;
   }
 
   public async loadByChurchId(churchId: string) {
-    return devicesIncludingScreens(churchId, () => getDb().selectFrom("devices").selectAll()
+    const devices = await devicesIncludingScreens(churchId, () => getDb().selectFrom("devices").selectAll()
       .where("churchId", "=", churchId)
       .orderBy("lastActiveDate", "desc")
       .execute());
+    return filterDeletedWebPush(churchId, devices as Device[]);
   }
 
   public async loadForPerson(churchId: string, personId: string) {
-    return devicesIncludingScreens(churchId, () => getDb().selectFrom("devices").selectAll()
+    const devices = await devicesIncludingScreens(churchId, () => getDb().selectFrom("devices").selectAll()
       .where("churchId", "=", churchId)
       .where("personId", "=", personId)
       .execute());
+    return filterDeletedWebPush(churchId, devices as Device[]);
   }
 
   public async deleteByFcmToken(fcmToken: string) {
     const remove = () => getDb().deleteFrom("devices").where("fcmToken", "=", fcmToken).execute();
     const store = demoStore();
-    if (!store?.sqliteDirectory || store.current()?.sqlite) await remove();
-    else await this.deleteFromDirectoryAndChurches(remove);
+    if (!store?.sqliteDirectory || store.current()?.sqlite) return remove();
+    const endpoint = DeviceRepo.parseWebPush(fcmToken)?.endpoint;
+    if (endpoint) return this.deleteByWebPushEndpoint(endpoint);
+    await this.deleteFromDirectoryAndChurches(remove);
   }
 
   public async deleteByWebPushEndpoint(endpoint: string) {
     const escaped = DeviceRepo.escapeLike(endpoint);
     const remove = () => getDb().deleteFrom("devices")
       .where((eb) => DeviceRepo.webPushEndpointMatch(eb, `webpush:{"endpoint":"${escaped}"%`)).execute();
-    if (demoStore()?.sqliteDirectory) await this.deleteFromDirectoryAndChurches(remove);
-    else await remove();
+    const store = demoStore();
+    if (!store?.sqliteDirectory) return remove();
+    const prefix = webPushRoutePrefix(endpoint);
+    await sql`insert into demoOwnedRoutes(kind,routeKey,churchId,entityId) values('webpushDeleted',${prefix},'0',${Date.now().toString()}) on conflict(kind,routeKey) do update set entityId=excluded.entityId`.execute(store.directory());
+    const { rows } = await sql<{ churchId: string }>`select r.churchId from demoOwnedRoutes r
+      where r.kind='webpush' and r.routeKey >= ${prefix} and r.routeKey < ${prefix + "~"}
+      and not exists(select 1 from demoOwnedRoutes c where c.kind='cold' and c.routeKey=r.churchId)`.execute(store.directory());
+    const churches = [...new Set(rows.map(row => row.churchId))];
+    await screenDirectory(remove);
+    for (let i = 0; i < churches.length; i += 3) {
+      await Promise.all(churches.slice(i, i + 3).map(async (churchId) => {
+        await withActiveOwnedChurch(churchId, remove);
+        await sql`delete from demoOwnedRoutes where kind='webpush' and routeKey=${webPushRouteKey(endpoint, churchId)}`.execute(store.directory());
+      }));
+    }
+  }
+
+  // Called during bounded scan reconciliation so legacy subscriptions gain a
+  // directory route without a one-time all-tenant sweep.
+  public async backfillWebPushRoutes(churchId: string) {
+    const store = demoStore();
+    if (!store?.sqliteDirectory || !(await store.owns(churchId))) return;
+    await withActiveOwnedChurch(churchId, async () => {
+      const devices = await getDb().selectFrom("devices").select(["id", "churchId", "fcmToken"]).execute();
+      for (const row of devices) {
+        const endpoint = typeof row.fcmToken === "string" ? DeviceRepo.parseWebPush(row.fcmToken)?.endpoint : undefined;
+        if (!endpoint) continue;
+        const routeKey = webPushRouteKey(endpoint, churchId);
+        const { rows: tombstone } = await sql`select 1 from demoOwnedRoutes where kind='webpushDeleted' and routeKey=${webPushRoutePrefix(endpoint)}`.execute(store.directory());
+        const { rows: currentRoute } = await sql<{ entityId: string }>`select entityId from demoOwnedRoutes where kind='webpush' and routeKey=${routeKey}`.execute(store.directory());
+        if (tombstonedLegacy(!!tombstone.length, currentRoute.find(route => route.entityId.startsWith("renewed:"))?.entityId ?? currentRoute[0]?.entityId)) {
+          await getDb().deleteFrom("devices").where("id", "=", row.id).execute();
+          await sql`delete from demoOwnedRoutes where kind='webpush' and routeKey=${routeKey}`.execute(store.directory());
+          continue;
+        }
+        if (currentRoute.length) continue;
+        const entityId = row.id;
+        await sql`insert into demoOwnedRoutes(kind,routeKey,churchId,entityId) values('webpush',${routeKey},${churchId},${entityId}) on conflict(kind,routeKey) do nothing`.execute(store.directory());
+      }
+    });
   }
 
   private async deleteFromDirectoryAndChurches(remove: () => Promise<unknown>) {
@@ -379,6 +470,26 @@ export class DeviceRepo {
     } catch {
       return null;
     }
+  }
+
+  static parseWebPush(value: string) {
+    if (!value?.startsWith("webpush:")) return undefined;
+    try {
+      const parsed = JSON.parse(value.slice("webpush:".length));
+      return typeof parsed?.endpoint === "string" ? parsed as { endpoint: string } : undefined;
+    } catch { return undefined; }
+  }
+
+  static deduplicateWebPush<T extends Device>(devices: T[]): T[] {
+    const seen = new Set<string>();
+    return devices.filter(device => {
+      const endpoint = DeviceRepo.parseWebPush(device.fcmToken || "")?.endpoint;
+      if (!endpoint) return true;
+      const key = webPushRoutePrefix(endpoint);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
   }
 
   public static escapeLike(value: string) {
@@ -422,6 +533,7 @@ export class DeviceRepo {
     } else {
       await deviceWrite(churchId, id, () => this.removeScreen(churchId, id));
     }
+    if (device && store?.sqliteDirectory) await saveWebPushRoute({ ...device, fcmToken: undefined }, device);
   }
 
   public convertToModel(_churchId: string, data: Device): Device {

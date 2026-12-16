@@ -1,3 +1,4 @@
+import { reactivateChurch } from "../../../shared/infrastructure/demo/churchArchive.js";
 import { inPilot, withPilotIdentity } from "../../../shared/infrastructure/demo/productionPilot.js";
 import { demoStore, withIronwoodLogin } from "../../../shared/infrastructure/demo/ChurchStore.js";
 import { controller, httpDelete, httpGet, httpPost } from "inversify-express-utils";
@@ -159,6 +160,12 @@ export class UserController extends MembershipBaseController {
 
     // Only mint credentials for resolved churches. A requested ID never creates a link.
     const resolved = userChurches.filter(uc => !uc.deferred);
+    // Only a verified, resolved membership can promote a cold file. A church
+    // picker, an untrusted requested id or a public logo lookup cannot.
+    if (store?.sqliteDirectory) {
+      const active = selected ? resolved.find(uc => uc.church.id === selected) : resolved.length === 1 ? resolved[0] : undefined;
+      if (active) await reactivateChurch(store, active.church.id);
+    }
     const result = store ? await AuthenticatedUser.login(resolved, user, true) : await AuthenticatedUser.login(userChurches, user);
     if (result === null) return this.denyAccess(["No permissions"]);
     user.lastLogin = new Date();
@@ -459,7 +466,7 @@ export class UserController extends MembershipBaseController {
 
         // No mail here: nobody on this path asked for an account. Admins send the invite explicitly
         // via /users/sendInviteEmail, and self-service signup goes through /users/register.
-        await UserChurchHelper.createForNewUser(user.id, user.email);
+        await UserChurchHelper.createForNewUser(user.id, user.email, isStaff ? au.churchId : undefined);
       }
 
       // Church staff only learn an existing user's name once that user is already linked to their church.
@@ -544,27 +551,10 @@ export class UserController extends MembershipBaseController {
         if (codeHash) await this.repos.user.updateVerification(user.id, codeHash, new Date(Date.now() + VERIFICATION_CODE_TTL_MS));
         console.log("Register: save user", Date.now() - stepStart, "ms");
 
-        // Create userChurch records for matching people in non-archived churches
+        // Link only a unique matching person in the validated registration church.
         stepStart = Date.now();
-        const skippedChurches = await UserChurchHelper.createForNewUser(user.id, user.email, register.churchId);
-        incompleteChurchLinking = !!skippedChurches?.size;
+        incompleteChurchLinking = await UserChurchHelper.createForNewUser(user.id, user.email, register.churchId) === false;
         console.log("Register: createForNewUser", Date.now() - stepStart, "ms");
-
-        // SQLite assignments already had an exact, unambiguous lookup above. The selected
-        // church must not trigger a second lookup or link an ambiguous match in that store.
-        const store = demoStore();
-        if (register.churchId && !skippedChurches?.has(register.churchId) && !(store && await store.assigned(register.churchId))) {
-          stepStart = Date.now();
-          const existingUC = await this.repos.userChurch.loadByUserId(user.id, register.churchId);
-          if (!existingUC) {
-            const matchingPeople = await this.repos.person.searchEmail(register.churchId, user.email);
-            const exactMatch = matchingPeople.find((p: Person) => p.contactInfo?.email?.toLowerCase() === user.email.toLowerCase());
-            if (exactMatch) {
-              await this.repos.userChurch.save({ userId: user.id, churchId: register.churchId, personId: exactMatch.id });
-            }
-          }
-          console.log("Register: link churchId", Date.now() - stepStart, "ms");
-        }
 
         // Marketing: upsert Mautic contact for leader-facing apps (fire and forget)
         MauticHelper.registerUser(register.email, register.firstName, register.lastName, register.appName, register.churchId).catch(() => {});

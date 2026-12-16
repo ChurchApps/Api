@@ -47,7 +47,6 @@ messaging/ConversationRepo.loadByIdOnly unscoped conversations
 messaging/DeliveryLogRepo.findChurchEmailByAddress unscoped deliverylogs
 messaging/DeviceRepo.claim unscoped devices
 messaging/DeviceRepo.deleteByFcmToken unscoped devices
-messaging/DeviceRepo.deleteByWebPushEndpoint unscoped devices
 messaging/DeviceRepo.loadByDeviceId unscoped devices
 messaging/DeviceRepo.loadByPairingCode unscoped devices
 messaging/NotificationPreferenceOverrideRepo.loadByPersonIds unscoped notificationpreferenceoverrides

@@ -65,7 +65,13 @@ aws iam list-attached-role-policies --role-name "$role" --query AttachedPolicies
 aws iam list-role-policies --role-name "$role" --query PolicyNames | jq -e '.==["RegistrationBackups"]' >/dev/null
 aws iam get-role-policy --role-name "$role" --policy-name RegistrationBackups --query PolicyDocument.Statement |
   jq -e --arg rolling "$rolling" --arg operational "arn:aws:s3:::$bucket/production/churches" '
-    sort_by(.Sid) | map(.Resource |= sort) | .==[
+    (map(select(.Sid=="ArchiveChurchFiles" or .Sid=="ExcludeDedicatedArchives")) | sort_by(.Sid) | map(.Resource |= sort)) as $cold |
+    ($cold==[] or $cold==[
+      {Sid:"ArchiveChurchFiles",Effect:"Allow",Action:["s3:GetObject","s3:PutObject"],Resource:(
+        ["?","??","???","????????","???????????"] | map($rolling+"/archive/"+.+".sqlite") | sort)},
+      {Sid:"ExcludeDedicatedArchives",Effect:"Deny",Action:["s3:GetObject","s3:PutObject"],Resource:(
+        ["Hchi650pfrH","2ZSd14aDYE4"] | map($rolling+"/archive/"+.+".sqlite") | sort)}
+    ]) and (map(select(.Sid!="ArchiveChurchFiles" and .Sid!="ExcludeDedicatedArchives")) | sort_by(.Sid) | map(.Resource |= sort) | .==[
       {Sid:"ExcludeDedicatedChurches",Effect:"Deny",Action:"s3:PutObject",Resource:(
         ["Hchi650pfrH","2ZSd14aDYE4"] |
         map(. as $id | [$operational+"/"+$id+"/*",$rolling+"/churches/"+$id+".sqlite",$rolling+"/weekly/"+$id+".sqlite"]) |
@@ -77,7 +83,7 @@ aws iam get-role-policy --role-name "$role" --policy-name RegistrationBackups --
          $operational+"/??/*/??.sqlite",$rolling+"/churches/??.sqlite",$rolling+"/weekly/??.sqlite",
          $operational+"/?/*/?.sqlite",$rolling+"/churches/?.sqlite",$rolling+"/weekly/?.sqlite",
          $operational+"/???/*/???.sqlite",$rolling+"/churches/???.sqlite",$rolling+"/weekly/???.sqlite"] | sort)}
-    ]' >/dev/null
+    ])' >/dev/null
 
 step="checking the dedicated private worker"
 hosts=$(aws ec2 describe-instances --filters "Name=tag:Name,Values=$fn" 'Name=instance-state-name,Values=pending,running,stopping,stopped' --query 'Reservations[].Instances[]')
@@ -92,7 +98,7 @@ if [[ $(jq length <<<"$hosts") == 0 ]]; then
     -subj /CN=registrations-relay.prod.internal -addext extendedKeyUsage=clientAuth -keyout "$dir/client.key" -out "$dir/client.pem"
   jq -nc --rawfile key "$dir/client.key" --rawfile client "$dir/client.pem" '{key:$key,client:$client}' >"$dir/tls"
   aws ssm put-parameter --name "/prod/registrations/tls-$token" --type SecureString --value "file://$dir/tls" >/dev/null
-  tar czf "$dir/app.tgz" -C deploy/church-store store.cjs lifecycle.cjs s3-backup.cjs -C "$dir" node layout.json client.pem
+  tar czf "$dir/app.tgz" -C deploy/church-store store.cjs lifecycle.cjs s3-backup.cjs archive.cjs -C "$dir" node layout.json client.pem
   aws s3api put-object --bucket "$bucket" --key "staging/$token/app.tgz" --body "$dir/app.tgz" \
     --server-side-encryption AES256 --if-none-match '*' >/dev/null
   node "$base/../presign.mjs" "$bucket" "staging/$token" >"$dir/urls"
@@ -185,7 +191,8 @@ if ! aws lambda get-function-configuration --function-name "$fn" --qualifier 4 >
   aws lambda wait function-active-v2 --function-name "$fn" --qualifier 4
 fi
 aws lambda get-function-configuration --function-name "$fn" --qualifier 4 >"$dir/relay"
-jq -e --arg hash "$hash" --arg ip "$ip" --arg sg "$source" --arg subnet "$subnet" --arg vpc "$vpc" \
+# Legacy API callers remain pinned to the original v4 binary.
+jq -e --arg hash "08mEv5Sx2tZZnfsNSU7LbMHiF9HoG9fwWlNRD8HTe04=" --arg ip "$ip" --arg sg "$source" --arg subnet "$subnet" --arg vpc "$vpc" \
   --arg role "$web_role" --rawfile auth "$dir/auth" '
   .Version=="4" and .State=="Active" and .Runtime=="nodejs24.x" and .Handler=="index.handler" and .CodeSha256==$hash and
   .VpcConfig.SecurityGroupIds==[$sg] and .VpcConfig.SubnetIds==[$subnet] and .VpcConfig.VpcId==$vpc and .Role==$role and

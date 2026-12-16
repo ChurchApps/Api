@@ -376,7 +376,7 @@ describe("UserController.loadOrCreate", () => {
 
     await controller.loadOrCreate(req({ body: { userEmail: "new@b.c", firstName: "New", lastName: "User" }, headers: {} }), res);
 
-    assertCalledWith(UserChurchHelper.createForNewUser, "u9", "new@b.c");
+    assertCalledWith(UserChurchHelper.createForNewUser, "u9", "new@b.c", "c1");
   });
 
   it("does not email an existing user", async () => {

@@ -1,5 +1,5 @@
 import { demoTenantLayout } from "./demoTenantLayout.js";
-import { scanTables } from "./inactive.js";
+import { emptyScanCacheSeconds, emptyScanTables, scanTables } from "./inactive.js";
 import { discoverIronwood, inIronwoodScope, ironwoodEnvelope, ironwoodId, ironwoodRuntime, isIronwood } from "./ironwood.js";
 import { productionChurchEnvelope, productionChurchStorageEnabled, productionDirectorySqliteEnabled } from "./productionChurchStorage.js";
 import { inPilot, pilotChurch, pilotEnvelope, reservedPilot } from "./productionPilot.js";
@@ -69,12 +69,13 @@ interface Reply {
   ok: boolean;
   church: string;
   code?: string;
+  digest?: string;
   id?: string;
   rows?: Record<string, unknown>[];
   changes?: number;
   types?: Record<string, string>;
 }
-export type Request = { op: string; church: string; tx?: string; layout?: unknown[]; module?: string; sql?: string; args?: unknown[] };
+export type Request = { token?: string; digest?: string; op: string; church: string; tx?: string; layout?: unknown[]; module?: string; sql?: string; args?: unknown[] };
 interface SqliteDirectoryOptions {
   sqliteDirectory: true;
   layout: unknown[] | (() => Promise<unknown[]>);
@@ -96,9 +97,10 @@ async function invoke(input: Request, target: keyof typeof transports = "demo"):
   const { name, envelope } = transports[target];
   // Keep existing callers on their pinned versions. Only a placed legacy
   // numeric church needs the new relay.
-  const relay = target === "production" && input.church.length <= 3 && input.church.length !== 2 ? "api-Prod-church-store:4"
-    : target === "production" && input.church.length === 2 ? "api-Prod-church-store:3"
-      : target === "production" && input.church.length === 8 ? "api-Prod-church-store:2" : name;
+  const relay = target === "production" && ["archive", "reactivate"].includes(input.op) ? "api-Prod-church-store:lifecycle"
+    : target === "production" && input.church.length <= 3 && input.church.length !== 2 ? "api-Prod-church-store:4"
+      : target === "production" && input.church.length === 2 ? "api-Prod-church-store:3"
+        : target === "production" && input.church.length === 8 ? "api-Prod-church-store:2" : name;
   const payload = Buffer.from(JSON.stringify(envelope(input)));
   // Load the Node Lambda runtime's SDK only for requests using remote storage. Never replay a write on transport failure.
   const sdk = createRequire(import.meta.url)("@aws-sdk/client-lambda") as Lambda;
@@ -115,7 +117,7 @@ async function invoke(input: Request, target: keyof typeof transports = "demo"):
 }
 
 export class ChurchStore {
-  private readonly scope = new AsyncLocalStorage<{ church: string; sqlite: boolean; owned: boolean; inactive?: boolean }>();
+  private readonly scope = new AsyncLocalStorage<{ church: string; sqlite: boolean; owned: boolean; inactive?: boolean; cold?: boolean }>();
   constructor(
     private readonly database: (module: string) => Db,
     private readonly transport = invoke,
@@ -140,7 +142,8 @@ export class ChurchStore {
     const mysql = { church, sqlite: false, owned: false };
     if (!church || church === "0") return mysql;
     const collation = this.sqliteDirectory ? sql`NOCASE` : sql`ascii_general_ci`;
-    const { rows } = await sql<{ churchId: string; engine: string }>`select churchId, engine from demoChurchStorage where churchId COLLATE ${collation}=${church}`.execute(
+    const cold = this.sqliteDirectory ? sql`, exists(select 1 from demoOwnedRoutes r where r.kind='cold' and r.routeKey=demoChurchStorage.churchId) as cold` : sql``;
+    const { rows } = await sql<{ churchId: string; engine: string; cold?: number }>`select churchId, engine ${cold} from demoChurchStorage where churchId COLLATE ${collation}=${church}`.execute(
       this.database("membership")
     );
     if (!rows.length) {
@@ -149,7 +152,7 @@ export class ChurchStore {
     }
     const supportedEngines = this.sqliteDirectory ? ["sqlite2"] : ["sqlite", "sqlite2"];
     if (rows.length !== 1 || !supportedEngines.includes(rows[0].engine) || rows[0].churchId !== church) throw new Error("Unknown demo church storage assignment");
-    return { church, sqlite: true, owned: rows[0].engine === "sqlite2" };
+    return { church, sqlite: true, owned: rows[0].engine === "sqlite2", ...(rows[0].cold ? { cold: true } : {}) };
   }
 
   async assigned(church: string) {
@@ -171,8 +174,14 @@ export class ChurchStore {
   async sqliteChurches(ownedOnly = false, includeArchived = false, _scan?: string) {
     const { rows } = await sql<{churchId: string}>`select s.churchId from demoChurchStorage s join churches c on c.id=s.churchId
       where s.engine in ('sqlite','sqlite2') ${ownedOnly || this.sqliteDirectory ? sql`and s.engine='sqlite2'` : sql``}
+      ${this.sqliteDirectory ? sql`and not exists(select 1 from demoOwnedRoutes where kind='cold' and routeKey=s.churchId)` : sql``}
       ${includeArchived ? sql`` : sql`and c.archivedDate is null`} order by s.churchId`.execute(this.directory());
     return rows.map(row => row.churchId);
+  }
+
+  async sqliteChurchBatch(afterChurch = "", limit = 100) {
+    const churches = await this.sqliteChurches(true, false);
+    return churches.filter(church => church > afterChurch).slice(0, Math.max(1, Math.min(500, Math.trunc(limit))));
   }
 
   async run<T>(church: string, fn: () => Promise<T>) {
@@ -249,6 +258,45 @@ export class ChurchStore {
     const n = reply.changes === undefined ? undefined : BigInt(reply.changes);
     return { rows: rows as R[], numAffectedRows: n, numChangedRows: n };
   }
+
+  /** True when an empty-table negative cache safely excludes this church from a scan. */
+  async scanHasNoWork(scan: string): Promise<boolean> {
+    if (!this.sqliteDirectory || !productionDirectorySqliteEnabled() || !Object.hasOwn(emptyScanTables, scan)) return false;
+    const scope = this.current();
+    if (!scope?.sqlite || !scope.church) return false;
+    const key = `${scope.church}/${scan}`;
+    const directory = this.directory("membership");
+    const probe = async () => {
+      // Include future work as well as currently due work. A timer crossing
+      // a deadline must never require a new write to make a row visible.
+      if (scan === "webhookDeliveries") {
+        return !(await sql`SELECT 1 FROM webhookDeliveries WHERE status IN ('pending','failed') LIMIT 1`.execute(this.database("membership"))).rows.length;
+      }
+      if (scan === "workflowSnoozed") {
+        return !(await sql`SELECT 1 FROM tasks WHERE workflowId IS NOT NULL AND status='Open'
+          AND (snoozedUntil IS NOT NULL OR assignmentId IS NOT NULL)
+          UNION ALL SELECT 1 FROM assignments WHERE confirmationWorkflowId IS NOT NULL AND status='Unconfirmed'
+          LIMIT 1`.execute(this.database("doing"))).rows.length;
+      }
+      if (scan === "scanReminders") {
+        return !(await sql`SELECT 1 FROM reminderDefinitions UNION ALL SELECT 1 FROM reminderOccurrences LIMIT 1`.execute(this.database("messaging"))).rows.length;
+      }
+      return false;
+    };
+    try {
+      if (!await probe()) return false;
+      // Publish after a negative result and verify again to cover a racing write.
+      const expires = Math.floor(Date.now() / 1000) + emptyScanCacheSeconds[scan];
+      await sql`INSERT INTO demoOwnedRoutes(kind,routeKey,churchId,entityId) VALUES('emptyScan',${key},${scope.church},${String(expires)})
+        ON CONFLICT(kind,routeKey) DO UPDATE SET churchId=excluded.churchId,entityId=excluded.entityId`.execute(directory);
+      if (await probe()) return true;
+      await sql`DELETE FROM demoOwnedRoutes WHERE kind='emptyScan' AND routeKey=${key}`.execute(directory);
+      return false;
+    } catch {
+      await sql`DELETE FROM demoOwnedRoutes WHERE kind='emptyScan' AND routeKey=${key}`.execute(directory).catch((_: unknown): void => undefined);
+      return false;
+    }
+  }
 }
 
 let store: ChurchStore | undefined;
@@ -259,6 +307,7 @@ let ironwood: ChurchStore | undefined;
 let production: ChurchStore | undefined;
 
 class ProductionChurchStore extends ChurchStore {
+  private touchedScans = new Map<string, { church: string; scans: string[] }>();
   override get sqliteDirectory() {
     return productionDirectorySqliteEnabled();
   }
@@ -272,7 +321,8 @@ class ProductionChurchStore extends ChurchStore {
     if (!church || church === "0") return mysql;
     const sqliteDirectory = this.sqliteDirectory;
     const collation = sqliteDirectory ? sql`NOCASE` : sql`ascii_general_ci`;
-    const { rows } = await sql<{ churchId: string; engine: string; inactive?: number }>`select s.churchId, s.engine,
+    const { rows } = await sql<{ churchId: string; engine: string; inactive?: number; cold?: number }>`select s.churchId, s.engine,
+      exists(select 1 from demoOwnedRoutes a where a.kind='cold' and a.routeKey=s.churchId) as cold,
       exists(select 1 from demoOwnedRoutes i where i.kind='inactive' and i.routeKey=s.churchId) as inactive
       from demoChurchStorage s where s.churchId COLLATE ${collation}=${church.trim()}`.execute(this.directory());
     if (!rows.length) {
@@ -286,25 +336,70 @@ class ProductionChurchStore extends ChurchStore {
       const name = isIronwood(church) ? "Ironwood Church" : "Church";
       throw Object.assign(Error(name + " storage is temporarily paused"), { statusCode: 503 });
     }
-    return { church, sqlite: true, owned: true, ...(rows[0].inactive ? { inactive: true } : {}) };
+    return { church, sqlite: true, owned: true, ...(rows[0].inactive ? { inactive: true } : {}), ...(rows[0].cold ? { cold: true } : {}) };
   }
 
   async sqliteChurches(_ownedOnly = false, includeArchived = false, scan?: string) {
     if (!scan || !Object.hasOwn(scanTables, scan)) {
       return (await super.sqliteChurches(true, includeArchived)).filter((church) => !reservedPilot(church));
     }
-    const scanKey = this.sqliteDirectory ? sql`(s.churchId || '/' || ${scan}) COLLATE BINARY`
-      : sql`concat(convert(s.churchId using utf8mb4) collate utf8mb4_bin,'/',${scan})`;
+    // Existing migration receipts use "owned" for the combined webhook/domain scan.
+    const hint = scan === "webhookDeliveries" ? "owned" : scan;
+    const scanKey = this.sqliteDirectory ? sql`(s.churchId || '/' || ${hint}) COLLATE BINARY`
+      : sql`concat(convert(s.churchId using utf8mb4) collate utf8mb4_bin,'/',${hint})`;
     const { rows } = await sql<{ churchId: string }>`
       select s.churchId from demoChurchStorage s join churches c on c.id=s.churchId
       where s.engine='sqlite2' ${includeArchived ? sql`` : sql`and c.archivedDate is null`}
+        and not exists(select 1 from demoOwnedRoutes where kind='cold' and routeKey=s.churchId)
         and (not exists(select 1 from demoOwnedRoutes i where i.kind='inactive' and i.routeKey=s.churchId)
           or exists(select 1 from demoOwnedRoutes a where a.kind='scan' and a.routeKey=${scanKey}))
+        ${this.sqliteDirectory && Object.hasOwn(emptyScanTables, scan) ? sql`and not exists(select 1 from demoOwnedRoutes n where n.kind='emptyScan'
+          and n.routeKey=(s.churchId || '/' || ${scan}) COLLATE BINARY and CAST(n.entityId AS INTEGER)>unixepoch())` : sql``}
       order by s.churchId`.execute(this.directory());
     return rows.map(row => row.churchId).filter(church => !reservedPilot(church));
   }
 
+  // Bounded, durable cursor page for low frequency scan-hint reconciliation.
+  async sqliteChurchBatch(afterChurch = "", limit = 100) {
+    const batchSize = Math.max(1, Math.min(500, Math.trunc(limit)));
+    const { rows } = await sql<{ churchId: string }>`select s.churchId from demoChurchStorage s join churches c on c.id=s.churchId
+      where s.engine='sqlite2' and c.archivedDate is null and s.churchId > ${afterChurch}
+        and not exists(select 1 from demoOwnedRoutes where kind='cold' and routeKey=s.churchId)
+      order by s.churchId limit ${batchSize}`.execute(this.directory());
+    return rows.map(row => row.churchId).filter(church => !reservedPilot(church));
+  }
+
+  private async invalidateEmptyScans(church: string, scans: string[]) {
+    if (!scans.length) return;
+    await sql`DELETE FROM demoOwnedRoutes WHERE kind='emptyScan'
+      AND routeKey IN (${sql.join(scans.map(scan => sql`${`${church}/${scan}`}`))})`.execute(this.directory());
+  }
+
+  private affectedEmptyScans(module: string, statement: string): string[] {
+    const written = new Set<string>();
+    for (const match of statement.matchAll(/\b(?:insert(?:\s+ignore|\s+or\s+\w+)?\s+into|replace\s+into|update|delete\s+from)\s+[\`"']?([A-Za-z0-9_]+)/gi)) written.add(match[1].toLowerCase());
+    return Object.entries(emptyScanTables).filter(([, tables]) => tables.some(item => {
+      const [tableModule, table] = item.split(".");
+      return tableModule === module && written.has(table.toLowerCase());
+    })).map(([scan]) => scan);
+  }
+
+  override async call(input: Request) {
+    if (input.op === "commit" && input.tx) {
+      const touched = this.touchedScans.get(input.tx);
+      this.touchedScans.delete(input.tx);
+      try {
+        return await super.call(input);
+      } finally {
+        if (touched) await this.invalidateEmptyScans(touched.church, touched.scans);
+      }
+    }
+    if (input.op === "rollback" && input.tx) this.touchedScans.delete(input.tx);
+    return super.call(input);
+  }
+
   async query<R>(church: string, module: string, q: CompiledQuery, tx?: string): Promise<QueryResult<R>> {
+    const writes = /^\s*select\b/i.test(q.sql) ? [] : this.affectedEmptyScans(module, q.sql);
     if (!/^\s*select\b/i.test(q.sql)) {
       const placement = await this.placement(church);
       if ("inactive" in placement && placement.inactive) {
@@ -313,7 +408,14 @@ class ProductionChurchStore extends ChurchStore {
         placement.inactive = false;
       }
     }
-    return super.query<R>(church, module, q, tx);
+    const result = await super.query<R>(church, module, q, tx);
+    if (writes.length && this.sqliteDirectory) {
+      if (tx) {
+        const prior = this.touchedScans.get(tx);
+        this.touchedScans.set(tx, { church, scans: [...new Set([...(prior?.scans ?? []), ...writes])] });
+      } else await this.invalidateEmptyScans(church, writes);
+    }
+    return result;
   }
 
   allowsRegistrationEngine(engine: string) {

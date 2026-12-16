@@ -95,6 +95,13 @@ export const handle30MinTimer = async (_event: ScheduledEvent, _context: Context
     return messagingRepos.conversation.cleanup();
   });
 
+  const { demoStore } = await import("../shared/infrastructure/demo/ChurchStore.js");
+  const store = demoStore();
+  if (store?.sqliteDirectory) {
+    const { archiveIdleChurches } = await import("../shared/infrastructure/demo/churchArchive.js");
+    await JobRunHelper.run("archiveIdleChurches", () => archiveIdleChurches(store, () => _context.getRemainingTimeInMillis()));
+  }
+
   console.log("[handle30MinTimer] ========== TIMER COMPLETE ==========");
   console.log("[handle30MinTimer] Total execution time:", Date.now() - startTime, "ms");
 };

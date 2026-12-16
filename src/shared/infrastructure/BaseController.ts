@@ -1,5 +1,6 @@
 import { withPilotIdentity } from "./demo/productionPilot.js";
-import { withDemoChurch } from "./demo/ChurchStore.js";
+import { demoStore, withDemoChurch } from "./demo/ChurchStore.js";
+import { reactivateChurch } from "./demo/churchArchive.js";
 import { AuthenticatedUser, CustomBaseController } from "@churchapps/apihelper";
 import { RepoManager } from "./RepoManager.js";
 import { KyselyPool } from "./KyselyPool.js";
@@ -258,6 +259,12 @@ export class BaseController extends CustomBaseController {
   // Ensure repositories are hydrated per request without duplicating code in module controllers
   public actionWrapper(req: express.Request, res: express.Response, action: (au: AuthenticatedUser) => Promise<unknown>) {
     return super.actionWrapper(req, res, (au) => withPilotIdentity(au.id, () => withDemoChurch(au.churchId, async () => {
+      // Legacy clients can switch using a previously issued church token.
+      // Only a verified principal may promote that token's own church.
+      const store = demoStore();
+      if (au.id && au.churchId && store?.current()?.cold && store.current().church === au.churchId) {
+        await reactivateChurch(store, au.churchId);
+      }
       (this as this & WithRepos<unknown>).repos = await this.getRepos<unknown>();
 
       const isMutation = MUTATING.has(req.method);

@@ -363,8 +363,21 @@ const publicParams = (params) => Object.fromEntries(Object.entries(params).filte
 
 function buildRelease(stage, { offline = false } = {}) {
   const source = loadSource();
-  const prodDirectory = stage === "Prod" && !offline ? liveProductionDirectory() : undefined;
-  if (prodDirectory === "sqlite") renderSqliteEnvironment(source, PROD_DIRECTORY_FLAG);
+  // Both hosted stages have completed cutover. Strip the legacy SSM references
+  // before reading any parameter, including offline packaging and demo builds.
+  renderSqliteEnvironment(source, stage === "Prod" ? PROD_DIRECTORY_FLAG : "DEMO_DIRECTORY_SQLITE");
+  if (!offline) {
+    const current = aws(["lambda", "get-function-configuration", "--function-name", "api-" + stage + "-web"]);
+    const flag = stage === "Prod" ? PROD_DIRECTORY_FLAG : "DEMO_DIRECTORY_SQLITE";
+    if (current.Environment?.Variables?.[flag] !== "1") fail("SQLite directory is required for hosted API releases");
+    const dedicated = "arn:aws:iam::428019619026:role/api-" + stage + "-sqlite-runtime";
+    if (process.env.DEDICATED_ROLE === "true" || current.Role === dedicated) {
+      const stack = aws(["cloudformation", "describe-stacks", "--stack-name", "api-" + stage + "-runtime-access"]).Stacks[0];
+      if (!["CREATE_COMPLETE", "UPDATE_COMPLETE"].includes(stack.StackStatus) ||
+          !stack.Outputs.some(o => o.OutputKey === "Role" && o.OutputValue === dedicated)) fail("Stage role is not ready");
+      for (const resource of lambdaFunctions(source)) resource.Properties.Role = dedicated;
+    } else if (current.Role !== "arn:aws:iam::428019619026:role/ChurchAppsRole") fail("Unknown API runtime role");
+  }
   const { code, layer } = packageArtifacts();
   const layerHash = sha256(layer);
   const params = {
@@ -376,14 +389,6 @@ function buildRelease(stage, { offline = false } = {}) {
     ...(offline ? ssmPlaceholders(source, stage) : readSsm(source, stage))
   };
   const template = renderTemplate(source, stage, params);
-  if (stage === "demo" && process.env.DEMO_DIRECTORY_ACTIVE === "1") {
-    for (const resource of Object.values(template.Resources)) {
-      if (resource.Type !== "AWS::Lambda::Function") continue;
-      const variables = resource.Properties.Environment.Variables;
-      for (const key of Object.keys(variables)) if (key.endsWith("_CONNECTION_STRING")) delete variables[key];
-      variables.DEMO_DIRECTORY_SQLITE = "1";
-    }
-  }
   writeFileSync(join(OUT, "template.json"), JSON.stringify(template, null, 2) + "\n");
   writeFileSync(join(OUT, "parameters.json"), JSON.stringify(publicParams(params), null, 2) + "\n");
   if (offline) {

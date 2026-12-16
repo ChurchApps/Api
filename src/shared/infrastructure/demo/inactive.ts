@@ -21,8 +21,22 @@ export const scanTables = {
   dunningEmails: ["giving.donations", "giving.subscriptions"],
   scheduledNotifications: ["messaging.scheduledNotifications"],
   owned: ["membership.webhookDeliveries", "membership.domains", "membership.webhooks"],
+  webhookDeliveries: ["membership.webhookDeliveries"],
   feedback: ["messaging.deliveryLogs"],
   gateway: ["giving.gateways"],
   songs: ["content.songs"],
   settings: ["content.settings"]
+};
+
+// Invalidate negative job results when these source tables change.
+export const emptyScanTables: Record<string, string[]> = {
+  webhookDeliveries: ["membership.webhookDeliveries"],
+  workflowSnoozed: ["doing.tasks", "doing.assignments"],
+  scanReminders: ["messaging.reminderDefinitions", "messaging.reminderOccurrences"]
+};
+
+export const emptyScanCacheSeconds: Record<string, number> = {
+  webhookDeliveries: 30 * 60,
+  workflowSnoozed: 6 * 60 * 60,
+  scanReminders: 6 * 60 * 60
 };

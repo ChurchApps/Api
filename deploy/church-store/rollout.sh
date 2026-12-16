@@ -140,7 +140,7 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 
   -subj /CN=router.demo.internal -addext extendedKeyUsage=clientAuth -keyout "$dir/client.key" -out "$dir/client.pem"
 cp deploy/church-store/bridge.cjs "$dir/index.js"
 (cd "$dir" && chmod 0644 index.js && zip -q private.zip index.js)
-tar czf "$dir/bundle.tgz" -C deploy/church-store store.cjs lifecycle.cjs s3-backup.cjs control.cjs -C "$dir" node layout.json client.pem
+tar czf "$dir/bundle.tgz" -C deploy/church-store store.cjs lifecycle.cjs s3-backup.cjs archive.cjs control.cjs -C "$dir" node layout.json client.pem
 sha=$(sha256sum "$dir/bundle.tgz" | cut -d' ' -f1)
 aws s3 cp "$dir/bundle.tgz" "s3://$bucket/$prefix/bundle.tgz" --only-show-errors
 url=$(aws s3 presign "s3://$bucket/$prefix/bundle.tgz" --endpoint-url "https://s3.$AWS_REGION.amazonaws.com" --expires-in 1800)

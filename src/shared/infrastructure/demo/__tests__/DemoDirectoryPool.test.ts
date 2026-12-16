@@ -135,5 +135,19 @@ test("serialized directory transactions preserve result types and screen ownersh
     assert.equal(await devices.loadById(church.id, activeSubscription.id), null);
     assert.equal(await devices.loadById(archived.id, archivedSubscription.id), null);
     assert.equal(await devices.loadByPairingCode("WXYZ"), null);
+
+    // A legacy route may not have been indexed yet. Suppress it immediately
+    // and let the bounded repair remove it without losing later renewals.
+    const old = "https://push.example.invalid/unindexed";
+    const token = "webpush:" + JSON.stringify({ endpoint: old, keys: {} });
+    const legacy = await devices.save({ churchId: church.id, fcmToken: token });
+    service.db.prepare("DELETE FROM demoOwnedRoutes WHERE kind='webpush' AND churchId=?").run(church.id);
+    await devices.deleteByWebPushEndpoint(old);
+    assert.equal(await devices.loadByWebPushEndpointInChurch(church.id, old), null);
+    await devices.backfillWebPushRoutes(church.id);
+    assert.equal(await devices.loadById(church.id, legacy.id), null);
+    const renewed = await devices.save({ churchId: church.id, fcmToken: token });
+    await devices.backfillWebPushRoutes(church.id);
+    assert.equal((await devices.loadByWebPushEndpointInChurch(church.id, old))?.id, renewed.id);
   });
 });
