@@ -30,6 +30,11 @@ test("B1 clients can use a new SQLite fixture and a new registration without ext
     await sleep(100);
   }
   assert(ready, "Fixture server did not become healthy");
+  for (const path of ["/content/pages/public/NoSuchID815", "/content/pages/NoSuchID815/tree?url=/"]) {
+    const missing = await fetch(origin + path);
+    assert.equal(missing.status, 404);
+    assert.deepEqual(await missing.json(), {});
+  }
   const response = await fetch(origin + "/membership/users/login", {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ email: "demo@b1.church", password: "password", appName: "B1Admin" })

@@ -1,5 +1,5 @@
 import { withPilotIdentity } from "./demo/productionPilot.js";
-import { demoStore, withDemoChurch } from "./demo/ChurchStore.js";
+import { demoStore, missingPublicChurch, withDemoChurch } from "./demo/ChurchStore.js";
 import { reactivateChurch } from "./demo/churchArchive.js";
 import { AuthenticatedUser, CustomBaseController } from "@churchapps/apihelper";
 import { RepoManager } from "./RepoManager.js";
@@ -409,7 +409,13 @@ export class BaseController extends CustomBaseController {
   public actionWrapperAnon(req: express.Request, res: express.Response, action: () => Promise<unknown>) {
     return super.actionWrapperAnon(req, res, async () => {
       (this as this & WithRepos<unknown>).repos = await this.getRepos<unknown>();
-      const result = await action();
+      let result: unknown;
+      try {
+        result = await action();
+      } catch (error) {
+        if (req.method === "GET" && await missingPublicChurch(error, req.params?.churchId)) return this.json({}, 404);
+        throw error;
+      }
 
       if (MUTATING.has(req.method)) {
         const fullPath = BaseController.fullRoutePath(req);

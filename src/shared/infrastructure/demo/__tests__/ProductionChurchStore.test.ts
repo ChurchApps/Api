@@ -12,7 +12,7 @@ import { directory } from "../../../../../deploy/demo-directory/service.mjs";
 import { upgrade } from "../../../../../tools/shared-trial/schema.mjs";
 import { TaskRepo } from "../../../../modules/doing/repositories/TaskRepo.js";
 import { KyselyPool } from "../../KyselyPool.js";
-import { demoStore, registerDemoPool } from "../ChurchStore.js";
+import { demoStore, missingPublicChurch, registerDemoPool } from "../ChurchStore.js";
 import { DemoDialect } from "../DemoDialect.js";
 import { createDemoDirectoryPool } from "../DemoDirectoryPool.js";
 import { relayClient } from "../relayClient.js";
@@ -197,6 +197,21 @@ test("production SQLite routes canonical assignments and preserves the isolated 
   await assert.rejects(store.placement(paused), { statusCode: 503 });
   await assert.rejects(store.placement("missing0000"), /Missing SQLite storage assignment/);
   await assert.rejects(store.placement(pilotChurch), /Internal church/);
+
+  const absent = "NoSuchID815";
+  const failure = await store.placement(absent).then(() => assert.fail("expected missing assignment"), error => error);
+  assert.equal(await missingPublicChurch(failure, absent), true);
+  assert.equal(await missingPublicChurch(failure, "differentID"), false);
+  assert.equal(await missingPublicChurch(new Error(failure.message), absent), false);
+  // Even an archived or differently cased real church must surface a missing assignment.
+  service.db.prepare("insert into churches(id, name) values (?, ?)").run(absent, absent);
+  assert.equal(await missingPublicChurch(failure, absent), false);
+  service.db.prepare("update churches set id=?, archivedDate=current_timestamp where id=?").run(absent.toLowerCase(), absent);
+  assert.equal(await missingPublicChurch(failure, absent), false);
+  service.db.prepare("delete from churches where id=?").run(absent.toLowerCase());
+  const unavailable = t.mock.method(store, "directory", () => { throw new Error("directory unavailable"); });
+  await assert.rejects(missingPublicChurch(failure, absent), /directory unavailable/);
+  unavailable.mock.restore();
   await assert.rejects(sql`select * from people`.execute(db), /requires an assigned church/);
   const productionDb = KyselyPool.getDb("membership");
   await withPilotIdentity(pilotUser, async () => {
