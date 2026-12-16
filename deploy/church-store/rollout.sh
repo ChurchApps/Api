@@ -180,6 +180,10 @@ aws ec2 attach-volume --volume-id "$new" --instance-id "$helper" --device /dev/s
 aws ec2 wait instance-stopped --instance-ids "$helper"
 aws s3 cp "s3://$bucket/$prefix/status" "$dir/status" --only-show-errors
 if ! openssl x509 -in "$dir/status" -noout -checkend 2592000 >/dev/null 2>&1; then
+  # Only report the installer line number, never the status object or boot log.
+  if grep -Eqx 'failed at line [0-9]{1,4}' "$dir/status"; then
+    grep -Ex 'failed at line [0-9]{1,4}' "$dir/status" >&2
+  fi
   echo "Demo OS installer did not report readiness" >&2
   exit 1
 fi

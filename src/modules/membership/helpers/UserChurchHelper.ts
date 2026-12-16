@@ -28,7 +28,7 @@ export class UserChurchHelper {
   }
 
   // Scenario 2: When user is created, find all matching people across non-archived churches
-  public static async createForNewUser(userId: string, email: string): Promise<Set<string>> {
+  public static async createForNewUser(userId: string, email: string, preferredChurchId?: string): Promise<Set<string>> {
     const skippedChurches = new Set<string>();
     if (!email) return skippedChurches;
     const repos = await this.repos();
@@ -44,7 +44,9 @@ export class UserChurchHelper {
       GROUP BY p.churchId, p.id
     `.execute(getDb());
     const store = demoStore();
-    const matches = (await (store ? store.run("", directory) : directory())).rows;
+    // An all-SQLite directory has no people table. Only query people inside
+    // a live church assignment, including on first sign-in through SSO.
+    const matches = store?.sqliteDirectory ? [] : (await (store ? store.run("", directory) : directory())).rows;
     if (store) {
       // New user discovery is global. Never join the shared directory inside a church file,
       // or use a stale MySQL person for an assigned church.
@@ -57,6 +59,10 @@ export class UserChurchHelper {
       const assigned = new Set(rows.map((row) => row.churchId));
       for (let i = matches.length - 1; i >= 0; i--) if (assigned.has(matches[i].churchId)) matches.splice(i, 1);
       const eligible = rows.filter((row) => row.eligible);
+      // Discovery is time bounded. Check the church the user came from first.
+      const preferred = preferredChurchId || store.current()?.church;
+      const index = preferred ? eligible.findIndex(row => row.churchId === preferred) : -1;
+      if (index > 0) eligible.unshift(...eligible.splice(index, 1));
       const stopStartingAt = Date.now() + 8000;
       for (let offset = 0; offset < eligible.length; offset += 4) {
         if (Date.now() >= stopStartingAt) {
@@ -77,7 +83,7 @@ export class UserChurchHelper {
           }
         }));
       }
-      if (skippedChurches.size) console.warn("Skipped demo church account linking", { userId, churchIds: [...skippedChurches] });
+      if (skippedChurches.size) console.warn("Incomplete church account linking", { skipped: skippedChurches.size });
     }
 
     // Link only when the email identifies exactly one person in the church. When several people

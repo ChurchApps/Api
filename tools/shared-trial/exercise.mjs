@@ -370,6 +370,21 @@ export async function exercise(db, dir, phase, layout, serve, directoryPool, leg
           assert(selected.jwt && selected.church.id === created.id);
         }
         if (!directoryPool) {
+          phase("new-account-linking");
+          const { UserChurchHelper } = await import("../../src/modules/membership/helpers/UserChurchHelper.ts");
+          for (const { id: churchId } of [first, second]) {
+            await demoStore().run(churchId, async () => {
+              const membership = scope.get("membership");
+              await membership.updateTable("people").set({ email: address }).where("churchId", "=", churchId).where("id", "=", linked.personId).execute();
+              if (churchId === second.id) await membership.insertInto("people").values({
+                id: "LINKTRIAL02", churchId, email: address, firstName: "Other", lastName: "Person", removed: false,
+              }).execute();
+            });
+          }
+          assert.equal((await UserChurchHelper.createForNewUser(multilingual.id, address, first.id)).size, 0);
+          assert.equal((await links.loadByUserId(multilingual.id, first.id)).personId, linked.personId);
+          assert(!(await links.loadByUserId(multilingual.id, second.id)));
+          console.log("Verified unique new-account linkage across SQLite files and ambiguous matches");
           phase("selected-church");
           await links.save({ churchId: second.id, userId: user.id, personId: linked.personId });
           for (const { id: churchId } of [first, second]) {
