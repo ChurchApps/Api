@@ -87,8 +87,9 @@ if [[ $phase == all ]]; then
   [[ $same == true && $current == canary ]]
   # Preserve the headroom required for separate offline upgrades and backups.
   data=/var/lib/church-store
+  live=$(python3 -B "$tmp/prod/inactive/idle.py" bytes)
   free=$(df -B1 --output=avail "$data" | tail -1)
-  live=$(find "$data" -maxdepth 1 -type f \( -name '*.sqlite' -o -name '*.sqlite-wal' \) -printf '%s\n' | awk '{n+=$1} END {printf "%.0f",n}')
+  [[ $live =~ ^[0-9]+$ && $free =~ ^[[:space:]]*[0-9]+$ ]]
   echo "Church data bytes $live, volume free bytes $free"
   (( live > 0 && free > 4294967296 + 2*live ))
 elif [[ $phase == pause ]]; then

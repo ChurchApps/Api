@@ -1,5 +1,6 @@
 """Only the maintenance lock and persistent, idle SQLite WAL handles may remain."""
 import os
+import stat
 import sys
 
 
@@ -30,5 +31,31 @@ def idle(pid, path):
     return not busy
 
 
+def footprint(root, inspect=os.lstat):
+    # SQLite can checkpoint and unlink the WAL between readdir and lstat.
+    # A missing database, an unreadable file or a symlink is not that race.
+    total = 0
+    for name in os.listdir(root):
+        if not name.endswith((".sqlite", ".sqlite-wal")):
+            continue
+        try:
+            info = inspect(os.path.join(root, name))
+        except FileNotFoundError:
+            if name.endswith(".sqlite-wal"):
+                continue
+            raise
+        if not stat.S_ISREG(info.st_mode):
+            raise RuntimeError("Non-regular SQLite file")
+        total += info.st_size
+    return total
+
+
 if __name__ == "__main__":
-    print("idle" if idle(int(sys.argv[1]), "/var/lib/church-store/.maintenance-lock.sqlite") else "busy")
+    data = "/var/lib/church-store"
+    if sys.argv[1] == "bytes":
+        try:
+            print(footprint(data))
+        except (OSError, RuntimeError):
+            sys.exit("Unable to verify SQLite disk usage")
+    else:
+        print("idle" if idle(int(sys.argv[1]), data + "/.maintenance-lock.sqlite") else "busy")
