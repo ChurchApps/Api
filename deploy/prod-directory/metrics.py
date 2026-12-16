@@ -51,3 +51,50 @@ def report():
                 minutes.setdefault(timestamp, {})[label] = int(n)
     for stamp, counts in sorted(minutes.items()):
         print("Traffic", stamp, counts)
+    timer_health()
+
+
+def timer_health():
+    from collections import Counter
+
+    end = datetime.now(timezone.utc)
+    for suffix in ["timerWebhooks", "timer15Min", "timerScheduledTasks"]:
+        totals = Counter()
+        # Only fixed category names and counts leave the private runner.
+        markers = {
+            "timeout": ["Task timed out", "Status: timeout", "Runtime.TimeoutError"],
+            "memory": ["OutOfMemory", "heap limit", "signal: killed"],
+            "init": ["Runtime.ImportModuleError", "Cannot find module", "Cannot find package"],
+            "database": ["SQLITE_", "ER_", "Kysely", "DatabaseError"],
+            "missing table": ["no such table", "ER_NO_SUCH_TABLE"],
+            "connection": ["ECONN", "ETIMEDOUT", "socket hang up"],
+            "access": ["AccessDenied", "not authorized to perform"],
+            "type": ["TypeError", "ReferenceError"],
+            "tenant": ["Tenant job failed"],
+            "job failure": ["failed in ", "failed:"],
+            "assignment": ["storage assignment"],
+            "record": ["could not record run"],
+            "delivery": ["webhookDeliveries starting"],
+            "notifications": ["scheduledNotifications starting"],
+            "completed": ["scheduledNotifications success"],
+            "start": ["START RequestId:"],
+            "error": ["Invoke Error", "Status: error"],
+        }
+        result = aws(
+            "logs",
+            "filter-log-events",
+            "--log-group-name",
+            "/aws/lambda/api-Prod-" + suffix,
+            "--start-time",
+            str(int((end - timedelta(minutes=20)).timestamp() * 1000)),
+            "--end-time",
+            str(int(end.timestamp() * 1000)),
+            "--max-items",
+            "3000",
+        )
+        for item in result.get("events", []):
+            msg = item["message"]
+            for key, strings in markers.items():
+                if any(marker in msg for marker in strings):
+                    totals[key] += 1
+        print("Timer categories", suffix, dict(totals), "partial", bool(result.get("NextToken")))
