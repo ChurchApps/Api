@@ -72,10 +72,10 @@ const church="TST00000001";
   old.exec("COMMIT");
   old.close();
   assert.equal((await execute({...read,church:prior,args:[prior]},true)).rows[0].n,1);
-  const migrated=new DatabaseSync(process.env.STORE_DIR+"/"+prior+".sqlite",{readOnly:true});
-  assert.equal(life.verify(migrated,prior).version,3);
-  migrated.close();
-  console.log("Verified new registration and v2 upgrade on disposable 134-table files");
+  const existing=new DatabaseSync(process.env.STORE_DIR+"/"+prior+".sqlite",{readOnly:true});
+  assert.equal(life.verify(existing,prior).version,2);
+  existing.close();
+  console.log("Verified v3 registration and existing v2 read without conversion on disposable 134-table files");
 })().catch(()=>{process.exitCode=1});
 JS
 if [[ $same == true && $current == "$phase" ]]; then
@@ -83,10 +83,9 @@ if [[ $same == true && $current == "$phase" ]]; then
   exit 0
 fi
 if [[ $phase == all ]]; then
-  # Never introduce a new binary and enable existing files in the same rollout.
+  # Never introduce a new binary and enable new v3 registrations in the same rollout.
   [[ $same == true && $current == canary ]]
-  # Existing files retain verified pre-upgrade snapshots. Budget for both
-  # those copies and another periodic snapshot before allowing lazy upgrades.
+  # Preserve the headroom required for separate offline upgrades and backups.
   data=/var/lib/church-store
   free=$(df -B1 --output=avail "$data" | tail -1)
   live=$(find "$data" -maxdepth 1 -type f \( -name '*.sqlite' -o -name '*.sqlite-wal' \) -printf '%s\n' | awk '{n+=$1} END {printf "%.0f",n}')
@@ -95,23 +94,15 @@ if [[ $phase == all ]]; then
 elif [[ $phase == pause ]]; then
   [[ $same == true ]]
 elif [[ $same == false ]]; then
-  # Only accept the original v2 worker or the exact first v3 canary release.
-  if [[ $current == canary || $current == pause ]]; then
-    sha256sum -c --quiet <<HASHES
+  # Only replace the pinned mixed-version reader. No request may convert
+  # an existing v2 file, including when rolling out a corrected canary.
+  [[ $phase == canary && ( $current == pause || $current == all || $current == canary ) ]]
+  sha256sum -c --quiet <<HASHES
 afd0231cfeef4931b290c05ee079fa158346c56a34609b136a942b60c6820500  store.cjs
-7a8fdd8168a73455409a644733004d0ac0f7b5607c89f91ebb6ad41cde86aa9d  lifecycle.cjs
+ada51c99dccea168067fe288cd81ed322f01c844ed51140f129035480a17c172  lifecycle.cjs
 60267a35dad07a4d5e103abff19e3e9444d2f0788ba95d01bc8e6c4102769beb  s3-backup.cjs
 50aec803fc05ddc69e5b1aae78ab36eb9dc1ab9e36b86df01d4095ad1ee3eeff  archive.cjs
 HASHES
-  else
-    [[ -z $current ]]
-    sha256sum -c --quiet <<HASHES
-4a14433f71b1f65a0b89980bbef677f04d1a8c0c54499f9f855cde4e257d54e3  store.cjs
-d8e6ac59fc3d5458a2575191c3cfa75d9f2b300fd235e752a96ec3e4bbf4fc46  lifecycle.cjs
-60267a35dad07a4d5e103abff19e3e9444d2f0788ba95d01bc8e6c4102769beb  s3-backup.cjs
-50aec803fc05ddc69e5b1aae78ab36eb9dc1ab9e36b86df01d4095ad1ee3eeff  archive.cjs
-HASHES
-  fi
 fi
 mkdir "$tmp/previous"
 for f in "${files[@]}"; do if [[ -f $f ]]; then cp -p "$f" "$tmp/previous/"; fi; done

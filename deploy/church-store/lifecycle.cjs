@@ -128,11 +128,15 @@ const schemaMigrations = [
   // transaction as the marker. Return the revised layout when changing DDL.
 ];
 
-// During promotion a current worker still reads v2. A pause never downgrades
-// any file already written in v3. Pilots can remain on their dedicated workers.
+// The phase selects the index layout for newly created files. Existing v2
+// and v3 files have the same logical schema. Never rebuild indexes on access.
 const indexPhase = process.env.STORE_INDEX_PHASE || (process.env.STORE_BACKUP_STAGE ? "pause" : "all");
 if (!["pause", "canary", "all"].includes(indexPhase)) throw Error("Invalid STORE_INDEX_PHASE");
 function targetSteps(current = 0, creating = "") {
+  // Defer only the optional v2 -> v3 transition. Future required releases
+  // must still reconcile all predecessors in their declared sequence.
+  if (schemaMigrations.length > 3) return schemaMigrations;
+  if (current === 2) return schemaMigrations.slice(0, 2);
   if (indexPhase === "all" || current >= 3 || (indexPhase === "canary" && /^IDX16[A-Za-z0-9_-]{6}$/.test(creating)))
     return schemaMigrations;
   return schemaMigrations.slice(0, 2);
@@ -472,13 +476,14 @@ function upgradeInTransaction(db, church, meta, desired, steps) {
   verify(db, church, steps);
 }
 
-async function migrate(target, church, desired, backups, steps = schemaMigrations) {
+async function migrate(target, church, desired, backups, explicitSteps) {
+  let steps = explicitSteps ?? schemaMigrations;
   if (!regular(target)) throw Error("Missing database");
   const db = new DatabaseSync(target);
   try {
     db.exec("PRAGMA trusted_schema=OFF; BEGIN");
     const meta = readManifest(db, church, steps);
-    if (steps === schemaMigrations) steps = targetSteps(meta.legacy ? 0 : meta.version);
+    if (explicitSteps === undefined) steps = targetSteps(meta.legacy ? 0 : meta.version);
     if (!needsUpgrade(church, meta, desired, steps)) {
       verifySchema(db, church, meta);
       return false;

@@ -223,7 +223,7 @@ function open(target, church) {
 }
 
 function configure(db, { layout, version, legacy, physicalVersion }, archived = false) {
-  // A read-only public view may still have v2 indexes. Upgrade on authenticated restore only.
+  // A valid v2 index layout stays readable across ordinary opens and restores.
   if (!(demoV1 && physicalVersion === 1) && (legacy || !(archived && version === 2) && version !== targetSteps(version).length))
     throw Error("Pending church schema migrations");
   const tables = new Map(layout.map((t) => [key(t.module, t.name, physicalVersion), t]));

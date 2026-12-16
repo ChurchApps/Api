@@ -98,7 +98,7 @@ try {
     assert.deepEqual(before, run(3));
     const file = join(root.path, size + "-2.sqlite");
     const start = performance.now();
-    assert(await lifecycle.migrate(file, church, layout, join(root.path, "backups")));
+    assert(await lifecycle.migrate(file, church, layout, join(root.path, "backups"), lifecycle.schemaMigrations));
     console.log("Local v2 upgrade with verified snapshot ms", Math.round(performance.now() - start));
     const migrated = new DatabaseSync(file, { readOnly: true });
     try {
