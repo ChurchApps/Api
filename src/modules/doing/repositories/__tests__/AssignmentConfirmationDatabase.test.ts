@@ -51,6 +51,7 @@ const { up: unify } = await import("../../../../../tools/migrations/doing/2026-0
 const { up: actions } = await import("../../../../../tools/migrations/doing/2026-06-08_workflow_automations.js");
 const { up: scheduling } = await import("../../../../../tools/migrations/doing/2026-06-11_auto_scheduling.js");
 const { up, down } = await import("../../../../../tools/migrations/doing/2026-10-22_assignment_confirmation_workflows.js");
+const { up: instructions } = await import("../../../../../tools/migrations/doing/2026-11-23_workflowSteps_instructions.js");
 const { up: declineReason } = await import("../../../../../tools/migrations/doing/2026-11-24_assignment_decline_reason.js");
 
 // The parts of mysql2's typeCast field this test reads (mysql2 does not export the type from its root).
@@ -76,11 +77,11 @@ describe("assignment confirmation migrations and repositories (MySQL 8)", () => 
     db = new Kysely({ dialect: new MysqlDialect({ pool: createPool({ ...config, database }) }) });
     getDbMock.mock.mockImplementation(() => db);
     for (const migration of [
-      initial, workflows, triggers, unify, actions, scheduling, up, declineReason
+      initial, workflows, triggers, unify, actions, scheduling, up, instructions, declineReason
     ]) await migration(db);
     await sql`insert into plans (id, churchId, name, serviceDate, prepared) values ('plan1', 'c1', 'Sample service', '2030-04-07', 0)`.execute(db);
     await sql`insert into positions (id, churchId, planId, name) values ('pos1', 'c1', 'plan1', 'Greeter')`.execute(db);
-  }, { timeout: 30000 });
+  }, { timeout: 180000 });
   after(async () => {
     if (!databaseTests) return;
     if (db) await db.destroy();
