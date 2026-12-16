@@ -19,8 +19,9 @@ if (cd rehearsal && chmod 755 node && timeout 100 ./node rehearsal.cjs) >rehears
 else
   rc=$?
   phase=$(sed -nE 's/^Automatic schema rehearsal failed (fixture|concurrent-write|idle-upgrade|restore|startup)$/\1/p' rehearsal.log | head -1)
-  # Return only a fixed step label and process status, never the log itself.
-  report "rehearsal ${phase:-startup} exit $rc"
+  counters=$(sed -nE 's/^Rehearsal counters (([0-9]{1,8} ){6}[0-9]{1,8})$/\1/p' rehearsal.log | tail -1)
+  worker=$(sed -nE 's/^Worker failure counters (([0-9]{1,8} ){3}[0-9]{1,8})$/\1/p' rehearsal.log | tail -1)
+  report "rehearsal ${phase:-startup} exit $rc counters ${counters:-0 0 0 0 0 0 0} worker ${worker:-0 0 0 0}"
   exit 1
 fi
 udevadm settle

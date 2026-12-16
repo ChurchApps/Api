@@ -18,7 +18,17 @@ const { execute, restoreChurch, startMaintenance } = require("./store.cjs");
 const layout = JSON.parse(fs.readFileSync(process.env.STORE_LAYOUT, "utf8"));
 const id = "AUTO0000001", control = "AUTO0000002";
 const target = path.join(root, id + ".sqlite");
-const health = async () => (await execute({ op: "health" })).schemaMaintenance;
+let last = {};
+const health = async () => {
+  last = (await execute({ op: "health" })).schemaMaintenance;
+  return last;
+};
+function failure(error) {
+  const line = Number(/rehearsal\.cjs:(\d+):/.exec(String(error?.stack))?.[1]) || 0;
+  console.error("Automatic schema rehearsal failed", phase);
+  console.error("Rehearsal counters", line, last.checked || 0, last.deferred || 0,
+    last.upgraded || 0, last.failed || 0, last.retries || 0, last.passes || 0);
+}
 const read = async church => (await execute({
   op: "query", church, module: "membership", sql: "SELECT id FROM people WHERE churchId=?", args: [church],
 })).rows.map(row => row.id).sort();
@@ -26,7 +36,7 @@ const write = (key, tx) => execute({
   op: "query", church: id, module: "membership", sql: "INSERT INTO people(id,churchId) VALUES(?,?)", args: [key, id], tx,
 });
 const timeout = setTimeout(() => {
-  console.error("Automatic schema rehearsal failed", phase);
+  failure();
   process.exit(1);
 }, 85000);
 let phase = "fixture";
@@ -69,6 +79,7 @@ async function main() {
   let requests = 0;
   let gap = 0;
   while (!(await health()).upgraded) {
+    assert.equal(last.failed, 0);
     const start = performance.now();
     assert.deepEqual(await read(control), []);
     requests++;
@@ -87,8 +98,8 @@ async function main() {
   console.log("Automatic schema rehearsal passed", { requests, maxGapMs: Math.ceil(gap) });
 }
 
-main().catch(() => {
-  console.error("Automatic schema rehearsal failed", phase);
+main().catch(error => {
+  failure(error);
   process.exitCode = 1;
 }).finally(() => {
   clearTimeout(timeout);
