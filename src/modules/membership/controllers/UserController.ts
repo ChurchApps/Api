@@ -546,7 +546,7 @@ export class UserController extends MembershipBaseController {
 
         // Create userChurch records for matching people in non-archived churches
         stepStart = Date.now();
-        const skippedChurches = await UserChurchHelper.createForNewUser(user.id, user.email);
+        const skippedChurches = await UserChurchHelper.createForNewUser(user.id, user.email, register.churchId);
         incompleteChurchLinking = !!skippedChurches?.size;
         console.log("Register: createForNewUser", Date.now() - stepStart, "ms");
 
