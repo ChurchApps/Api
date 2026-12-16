@@ -1,11 +1,10 @@
-# New church registrations
+# Production church storage
 
-Use **Production church registrations** from main to manage the default for
-future registrations. Use **status** to check the policy and directory.
-A missing storage assignment keeps an existing church on MySQL. Ironwood
-and the internal pilot retain their dedicated workers. Shared records stay
-on MySQL. Each new SQLite church gets its own file on the registrations
-worker, with changed files backed up every 15 minutes and one weekly copy.
+Production uses SQLite for both the [shared directory](../../prod-directory/README.md) and the individual church files. New churches use the registrations worker. Ironwood and the internal pilot retain their dedicated workers. A missing assignment blocks access. The former MySQL directory is stale.
+
+Changed church files are backed up every 15 minutes with one weekly copy. Use the shared directory runbook to verify the backend. The steps below describe the historical rollout. Do not apply legacy registration, migration or rollback commands to a live SQLite directory.
+
+## Historical registration rollout
 
 1. Run **prepare** once to provision the private worker and initialize the
    directory with MySQL as the default. Deploy the production API with

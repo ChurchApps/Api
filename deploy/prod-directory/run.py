@@ -184,10 +184,6 @@ def main():
     with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as root:
         configs = inventory()
         op = os.environ["OPERATION"]
-        if op == "backup-policy":
-            from storage import backup_policy
-
-            return backup_policy()
         if op == "metrics":
             from metrics import report
 

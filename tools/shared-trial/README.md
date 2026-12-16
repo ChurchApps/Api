@@ -1,6 +1,6 @@
 # Shared SQLite directory trial
 
-Run the manual **Shared SQLite demo trial** workflow on main. Select `snapshot_only` for the copy, rollback, search and in-process API checks without EC2 or Gateway resources. The isolated trial still reads the legacy MySQL source. That source stopped tracking demo changes when the [live demo switched to SQLite](demo-results.md). Production retains its shared MySQL directory. For current demo checks, use the [live directory workflow](../../deploy/demo-directory/README.md).
+Run the manual **Shared SQLite demo trial** workflow on main. Select `snapshot_only` for the copy, rollback, search and in-process API checks without EC2 or Gateway resources. The isolated trial still reads the legacy MySQL source. That source stopped tracking demo changes when the [live demo switched to SQLite](demo-results.md). Production also uses SQLite for the directory and church files. Use the [production runbook](../../deploy/prod-directory/README.md) for live checks and recovery. For current demo checks, use the [live directory workflow](../../deploy/demo-directory/README.md).
 
 ## Reproduce with Node 24
 
@@ -38,7 +38,7 @@ The replacement drill waits for the original synthetic EC2 instance to terminate
 
 ## Production demand and growth checks
 
-Run **Measure shared directory demand** from main to read aggregate production counts. The temporary VPC reader checks normalized identities and compares the non-archived routing namespace to site owners. It returns counts only. The job reads eight days of per-minute web and church worker Lambda metrics. Counts of invocations are not SQL query counts. The window includes the recent tenant rollout.
+Before the production switch, **Measure shared directory demand** read aggregate production counts from MySQL. Use the production runbook for current data. The temporary VPC reader checks normalized identities and compares the non-archived routing namespace to site owners. It returns counts only. The job reads eight days of per-minute web and church worker Lambda metrics. Counts of invocations are not SQL query counts. The window includes the recent tenant rollout.
 
 Use `node tools/shared-trial/growth.mjs 14459 30648 197` on a disk-backed checkout for the December 15 trial. The arguments are church count, user count and concurrent clients. The script measures 10%, 100% and 200% of the input population at 1, 8, 197 and 394 concurrent directory calls. Each 2,000-operation run includes 50% assignment probes, 10% each of email, membership, subdomain and ID lookups, and 10% access log inserts. Each user has a link. The final row count must match acknowledged inserts. A separate search test uses the reader pool. Input is synthetic. No network connection or production configuration is required.
 
