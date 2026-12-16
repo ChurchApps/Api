@@ -131,6 +131,8 @@ test("runner loss leaves a self-expiring package with byte-exact restoration on 
   const { dir, bytes } = fixture(t);
   const now = Date.now();
   prepare(dir, bytes, now);
+  const listing = execFileSync("unzip", ["-Z", "-l", join(dir, "close.zip")], { encoding: "utf8" });
+  assert.match(listing, /^-rw-r--r--.*index.js$/m);
   const temp = readFileSync(join(dir, "close.zip"));
   assert.throws(() => prepare(work(t), temp, now + 1000), /active temporary/);
   const next = work(t);

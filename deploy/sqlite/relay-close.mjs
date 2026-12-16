@@ -2,7 +2,7 @@
 // permissions, routes or worker requests are changed. Do not log AWS payloads.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync, unlinkSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, writeFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
@@ -39,6 +39,9 @@ export function prepare(dir, data, now) {
   check(unzip(prior).toString() === "index.js\n" && unzip(prior, "index.js").toString() === original,
     "Active relay code differs from reviewed source");
   writeFileSync(join(dir, "index.js"), temporarySource(now + ttl), { mode: 0o600 });
+  // The runner directory remains private. Both package members contain only
+  // reviewed source, and Lambda needs to read them as an unprivileged UID.
+  for (const path of [prior, join(dir, "index.js")]) chmodSync(path, 0o644);
   const zip = join(dir, "close.zip");
   check(!existsSync(zip), "Unexpected previous deployment");
   execFileSync("zip", ["-Xq", "close.zip", "index.js", "prior.zip"], { cwd: dir, stdio: "pipe" });
