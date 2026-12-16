@@ -181,7 +181,10 @@ function sortRows(rows, fields, locale) {
   });
 }
 
-export function adaptDirectorySql(sql, params, locale = requested.getStore() ?? directoryLocale) {
+export function currentLanguage() {
+  return requested.getStore() ?? directoryLocale;
+}
+export function adaptDirectorySql(sql, params, locale = currentLanguage()) {
   // Only the single-table UserRepo and ChurchRepo SELECTs use these comparisons.
   const table = /^select [^()]+? from [`"](users|churches)[`"](?=\s+(?:where|order by)\b|$)/iu
     .exec(sql)?.[1]

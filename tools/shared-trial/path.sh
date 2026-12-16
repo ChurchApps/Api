@@ -39,7 +39,7 @@ cleanup(){
 }
 trap cleanup EXIT
 mkdir "$dir/pack"
-git archive HEAD -- package.json tsconfig.json src deploy/church-store/{store,control,lifecycle,s3-backup}.cjs tools/shared-trial/{offline,exercise,language,schema}.mjs tools/shared-trial/{directory,tenants}-v1.json | tar -xf - -C "$dir/pack"
+git archive HEAD -- package.json tsconfig.json src deploy/church-store/{store,control,lifecycle,s3-backup}.cjs tools/shared-trial/{offline,exercise,language,schema,reader}.mjs tools/shared-trial/{directory,tenants}-v1.json | tar -xf - -C "$dir/pack"
 cp "$(command -v node)" "$dir/pack/node"
 tar --exclude='.env*' --exclude='*.sqlite*' --exclude='*.db' --exclude='*.pem' --exclude='*.key' --exclude='__tests__' -czf "$dir/worker.tgz" node_modules -C "$dir/pack" .
 sum=$(sha256sum "$dir/worker.tgz"|cut -d' ' -f1)
