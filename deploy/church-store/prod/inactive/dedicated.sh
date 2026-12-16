@@ -67,7 +67,11 @@ if [[ $same == false ]];then
     life=ff992f0be300b69988fabaef1b0f433dbe797f167b47e55d78dba664b86875fc
   else
     app=3d4ace0b4d5abf8fce9b515dc209587b0c1180f26d12315c886023330a706b0e
-    life=b673219579c103ca1e90f5883940e82747fb9feea6365d87a07d473c4c660768
+    # Ironwood was deployed on #664, then #665 removed the completed rename step.
+    life=f02a12a4647b46c0e2cd4d3c50fca768d1749a18598417473736e522bd53ebcb
+    if [[ $(sha256sum lifecycle.cjs |cut -d' ' -f1) == b673219579c103ca1e90f5883940e82747fb9feea6365d87a07d473c4c660768 ]];then
+      life=b673219579c103ca1e90f5883940e82747fb9feea6365d87a07d473c4c660768
+    fi
   fi
   sha256sum -c --quiet <<HASHES
 $app  store.cjs
