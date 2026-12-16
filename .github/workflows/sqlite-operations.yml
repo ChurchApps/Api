@@ -13,7 +13,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ${{ inputs.stage == 'Prod' && 'deploy-prod' || 'demo-church-store' }}
+  # A read-only metadata review must not cancel queued deployments.
+  group: ${{ inputs.operation == 'rds-consumers' && 'rds-consumer-review' || inputs.stage == 'Prod' && 'deploy-prod' || 'demo-church-store' }}
   cancel-in-progress: false
 jobs:
   maintain:

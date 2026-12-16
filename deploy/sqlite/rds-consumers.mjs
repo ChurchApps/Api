@@ -1,8 +1,9 @@
 // Manual retirement review. No database sessions, log reads, secret-store reads,
 // DNS lookups or changes. Only fixed labels and aggregate counts leave memory.
 import { execFileSync } from "node:child_process";
+import { setTimeout as wait } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
-import { GetFunctionConfigurationCommand, LambdaClient, paginateListAliases, paginateListVersionsByFunction } from "@aws-sdk/client-lambda";
+import { GetFunctionConfigurationCommand, LambdaClient, ListAliasesCommand, ListVersionsByFunctionCommand } from "@aws-sdk/client-lambda";
 
 const account = "428019619026";
 const region = "us-east-2";
@@ -108,7 +109,7 @@ function targets(aws, label, proxies, end) {
 }
 
 function counters() {
-  return { configurations: 0, unreadable: 0, mysqlUrl: 0, connectionSetting: 0,
+  return { configurations: 0, unreadable: 0, noEnvironment: 0, mysqlUrl: 0, connectionSetting: 0,
     ...Object.fromEntries(Object.keys(instances).map(k => [k, { instance: 0, cluster: 0, proxy: 0, directGroup: 0, proxyGroup: 0 }])) };
 }
 
@@ -117,8 +118,10 @@ function counters() {
 export function tally(counts, cfg, inventory) {
   counts.configurations++;
   const variables = cfg.Environment?.Variables;
-  if (!variables || cfg.Environment.Error) counts.unreadable++;
-  const values = Object.values(variables || {}).map(v => v.toLowerCase().replaceAll("\\/", "/"));
+  const raw = Object.values(variables || {});
+  if (cfg.Environment?.Error || raw.some(v => typeof v !== "string")) counts.unreadable++;
+  else if (!raw.length) counts.noEnvironment++;
+  const values = raw.filter(v => typeof v === "string").map(v => v.toLowerCase().replaceAll("\\/", "/"));
   if (values.some(v => /(?:mysql2?|mysql\+\w+|mariadb):\/\//.test(v))) counts.mysqlUrl++;
   if (Object.keys(variables || {}).some(k => /(?:^|_)connection_string$|^(?:mysql|rds)_host$/i.test(k)) ||
       values.some(v => /\/[a-z0-9_-]*connectionstring$/.test(v))) counts.connectionSetting++;
@@ -132,31 +135,104 @@ export function tally(counts, cfg, inventory) {
   }
 }
 
-async function scan(client, name, inventory, counts, current) {
-  phase = "project Lambda configurations";
-  const input = { FunctionName: name };
-  tally(current ? counts.latest : counts.additional, await client.send(new GetFunctionConfigurationCommand(input)), inventory);
+// Never include SDK messages or resource identifiers in diagnostics.
+export function errorLabel(error) {
+  const code = /An error occurred \(([a-zA-Z0-9]+)\)/.exec(String(error?.stderr || ""))?.[1] || error?.name;
+  const status = error?.$metadata?.httpStatusCode;
+  if (status === 429 || error?.$retryable?.throttling || ["TooManyRequestsException", "ThrottlingException", "Throttling"].includes(code)) return "throttled";
+  if (status === 404 || code === "ResourceNotFoundException") return "absent";
+  if (["KMSAccessDeniedException", "KMSDisabledException", "KMSNotFoundException", "KMSInvalidStateException"].includes(code)) return "encryption";
+  if (["ExpiredToken", "ExpiredTokenException", "CredentialsProviderError"].includes(code)) return "credentials";
+  if (status === 403 || ["AccessDenied", "AccessDeniedException", "UnauthorizedOperation"].includes(code)) return "denied";
+  if (["InvalidParameterValueException", "ValidationException", "ValidationError"].includes(code)) return "invalid request";
+  if (["TimeoutError", "AbortError"].includes(code)) return "timeout";
+  if (code === "TypeError") return "unexpected response";
+  if (status >= 500 && status < 600) return "service";
+  return "unknown";
+}
+
+async function scan(client, name, inventory, counts, current, warn, sleep) {
+  // Retry a throttled metadata read, never the whole scan or a page already counted.
+  async function lookup(step, Command, parameters = {}) {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const data = await client.send(new Command({ FunctionName: name, ...parameters }));
+        if (attempt) warn(step, "recovered throttle", false);
+        return data;
+      } catch (error) {
+        const label = errorLabel(error);
+        if (label === "throttled" && attempt < 4) {
+          const backoff = Math.min(5, Number(error?.retryAfterSeconds) || 0) * 1000;
+          await sleep(Math.max(backoff, 300 * 2 ** attempt) + Math.floor(Math.random() * 200));
+          continue;
+        }
+        warn(step, label);
+        return null;
+      }
+    }
+  }
+  async function pages(step, Command, visit) {
+    const seen = new Set();
+    let Marker;
+    do {
+      const page = await lookup(step, Command, { Marker });
+      if (!page) return false;
+      visit(page);
+      Marker = page.NextMarker;
+      if (Marker && seen.has(Marker)) {
+        warn(step, "repeated page");
+        return false;
+      }
+      seen.add(Marker);
+    } while (Marker);
+    return true;
+  }
+  const latest = await lookup("latest", GetFunctionConfigurationCommand);
+  if (latest) tally(current ? counts.latest : counts.additional, latest, inventory);
   const routed = new Set();
-  for await (const page of paginateListAliases({ client }, input)) {
+  const indexed = await pages("aliases", ListAliasesCommand, page => {
     for (const alias of page.Aliases || []) {
       routed.add(alias.FunctionVersion);
       for (const [v, weight] of Object.entries(alias.RoutingConfig?.AdditionalVersionWeights || {})) if (weight > 0) routed.add(v);
     }
-  }
-  for await (const page of paginateListVersionsByFunction({ client }, { FunctionName: name })) {
+  });
+  routed.delete("$LATEST");
+  const seen = new Set();
+  await pages("published versions", ListVersionsByFunctionCommand, page => {
     for (const cfg of page.Versions || []) {
-      if (cfg.Version !== "$LATEST") tally(routed.delete(cfg.Version) ? counts.alias : counts.otherPublished, cfg, inventory);
+      if (cfg.Version === "$LATEST") continue;
+      if (!/^[0-9]+$/.test(cfg.Version) || seen.has(cfg.Version)) {
+        warn("published versions", "invalid or duplicate version");
+        continue;
+      }
+      seen.add(cfg.Version);
+      const bucket = routed.delete(cfg.Version) ? counts.alias : indexed ? counts.otherPublished : counts.routingUnknown;
+      tally(bucket, cfg, inventory);
     }
+  });
+  // An alias can change during pagination. Check missing targets directly.
+  for (const version of routed) {
+    if (!/^[0-9]+$/.test(version)) {
+      warn("alias target", "invalid version");
+      continue;
+    }
+    const cfg = await lookup("alias target", GetFunctionConfigurationCommand, { Qualifier: version });
+    if (!cfg) continue;
+    if (cfg.Version !== version) {
+      warn("alias target", "stale version");
+      continue;
+    }
+    tally(counts.alias, cfg, inventory);
+    warn("alias target", "recovered separately", false);
   }
-  if (routed.size) throw Error("Lambda version inventory changed");
 }
 
-export async function inspect(aws, client, now = Date.now()) {
+export async function inspect(aws, client, now = Date.now(), sleep = wait) {
   const end = Math.floor(now / minute) * minute;
   const proxies = aws("rds", "describe-db-proxies", "--query",
     "DBProxies[?EngineFamily=='MYSQL'].{name:DBProxyName,vpc:VpcId,host:Endpoint,groups:VpcSecurityGroupIds}");
   const inventory = {};
-  const output = { windowEndExclusiveUtc: new Date(end).toISOString(), applications: {} };
+  const output = { windowEndExclusiveUtc: new Date(end).toISOString(), applications: {}, warnings: {}, complete: true };
   for (const label of Object.keys(instances)) {
     inventory[label] = targets(aws, label, proxies, end);
     output[label] = inventory[label].stats;
@@ -170,32 +246,54 @@ export async function inspect(aws, client, now = Date.now()) {
       "StackResourceSummaries[?ResourceType=='AWS::Lambda::Function' && ResourceStatus!='DELETE_COMPLETE'].PhysicalResourceId");
     const allowed = n => n.startsWith(stack + "-") && /^[a-zA-Z0-9_-]+$/.test(n);
     if (!live.length || !live.every(allowed)) throw Error("Review function scope");
-    const summary = { latest: counters(), additional: counters(), alias: counters(), otherPublished: counters() };
+    const summary = { latest: counters(), additional: counters(), alias: counters(), otherPublished: counters(), routingUnknown: counters() };
     const functions = new Set([...live, ...names.filter(allowed)]);
     output.applications[stack] = summary;
-    for (const name of functions) await scan(client, name, inventory, summary, live.includes(name));
+    const warn = (step, label, gap = true) => {
+      const key = [stack, step, label].join(" ");
+      output.warnings[key] = (output.warnings[key] || 0) + 1;
+      if (gap) output.complete = false;
+    };
+    for (const name of functions) {
+      try {
+        const current = live.includes(name);
+        const scope = current ? "stack " : "additional ";
+        await scan(client, name, inventory, summary, current, (step, label, gap) => warn(scope + step, label, gap), sleep);
+      } catch (error) {
+        warn("configuration processing", errorLabel(error));
+      }
+    }
+    for (const [bucket, counts] of Object.entries(summary)) {
+      if (counts.unreadable) warn(bucket, "environment unreadable");
+      if (counts.noEnvironment) warn(bucket, "environment absent", bucket === "latest");
+    }
   }
   return output;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const client = new LambdaClient({ region });
+  const client = new LambdaClient({ region, maxAttempts: 1 });
   try {
     const { GITHUB_ACTIONS, GITHUB_REPOSITORY, GITHUB_REF, AWS_REGION, STAGE, OPERATION } = process.env;
     if (GITHUB_ACTIONS !== "true" || GITHUB_REPOSITORY !== "ChurchApps/Api" || GITHUB_REF !== "refs/heads/main" ||
       AWS_REGION !== region || STAGE !== "Prod" || OPERATION !== "rds-consumers" ||
       read("sts", "get-caller-identity", "--query", "Account") !== account) throw Error();
-    const { applications, ...resources } = await inspect(read, client);
+    const { applications, warnings, complete, ...resources } = await inspect(read, client);
     console.log("RDS metadata, 1440 one-minute intervals", JSON.stringify(resources));
     for (const [stack, groups] of Object.entries(applications)) {
       for (const [bucket, counts] of Object.entries(groups)) {
         if (counts.configurations) console.log(stack, bucket, JSON.stringify(counts));
       }
     }
+    for (const [label, count] of Object.entries(warnings)) console.warn("::warning::RDS review " + label + " (" + count + ")");
+    if (!complete) {
+      console.error("RDS review incomplete. Preserve the partial counts and resolve metadata gaps before retirement.");
+      process.exitCode = 1;
+    }
     console.log("Configuration references and group associations identify candidates only. Missing data is inconclusive.");
-  } catch {
+  } catch (error) {
     // CLI and SDK errors may include resource names, endpoints or configuration.
-    console.error("RDS client metadata incomplete during", phase + ". Check scope, resource membership and read permissions.");
+    console.error("RDS client metadata incomplete during", phase, errorLabel(error));
     process.exitCode = 1;
   } finally { client.destroy(); }
 }
