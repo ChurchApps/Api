@@ -423,6 +423,32 @@ def status(work, web):
             scan,
             call(work, web, dict(op="query", module="membership", sql=candidates, args=[scan]))["rows"][0]["n"],
         )
+    # Query completed jobs as well as invocation metrics. JobRunHelper handles
+    # individual failures, so the enclosing Lambda can still return success.
+    import re
+
+    source = pathlib.Path("src/lambda/timer-handler.ts").read_text()
+    jobs = sorted(set(re.findall(r'(?:runChurchJob|JobRunHelper\.run)\("([a-zA-Z]+)"', source)))
+    check(len(jobs) >= 10, "Expected scheduled job names")
+    query = (
+        "SELECT jobName, COUNT(*) AS completed, SUM(status='failed') AS failures, "
+        "MAX(durationMs) AS maxMs FROM jobRuns "
+        "WHERE startedAt>=datetime('now','-30 minutes') AND jobName IN ("
+        + ",".join("?" for _ in jobs)
+        + ") GROUP BY jobName"
+    )
+    rows = call(work, web, dict(op="query", module="membership", sql=query, args=jobs))["rows"]
+    for row in rows:
+        if row["jobName"] in jobs:
+            print(
+                "Completed job",
+                row["jobName"],
+                int(row["completed"]),
+                "failed",
+                int(row["failures"]),
+                "max ms",
+                int(row["maxMs"] or 0),
+            )
 
 
 def refresh(work, web):
