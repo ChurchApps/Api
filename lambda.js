@@ -1,6 +1,5 @@
 import { discoverIronwood } from "./dist/shared/infrastructure/demo/ironwood.js";
 import serverlessExpress from "@codegenie/serverless-express";
-import { drainDemoSessions } from "./dist/shared/infrastructure/demo/idleMysql.js";
 import { Environment } from "./dist/shared/helpers/Environment.js";
 import { createApp } from "./dist/app.js";
 import { handleSocket } from "./dist/lambda/socket-handler.js";
@@ -23,7 +22,7 @@ const initializeEnvironment = async () => {
       Environment.currentEnvironment = undefined;
       throw err;
     }
-    console.debug("Environment initialized, connection strings loaded");
+    console.debug("Environment initialized");
 
     // Pools now auto-initialize on first use
   }
@@ -66,8 +65,6 @@ export const web = async function (event, context) {
         timestamp: new Date().toISOString()
       })
     };
-  } finally {
-    drainDemoSessions();
   }
 };
 

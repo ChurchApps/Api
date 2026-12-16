@@ -80,7 +80,9 @@ jobs:
         run: yarn build
 
       - name: Prepare Lambda Layer
-        run: yarn build-layer
+        run: |
+          yarn build-layer
+          node tools/check-lambda.mjs
 
       - name: Run security checks
         run: |
