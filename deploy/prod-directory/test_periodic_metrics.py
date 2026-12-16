@@ -18,7 +18,7 @@ def sample(record, minutes=9):
 
 
 def system(status, duration, kind="platform.report"):
-    return {"type": kind, "record": {"status": status, "errorType": PRIVATE, "metrics": {"durationMs": duration}}}
+    return {"type": kind, "record": {"status": status, "requestId": PRIVATE, "errorType": PRIVATE, "metrics": {"durationMs": duration}}}
 
 
 class PeriodicMetricsTests(unittest.TestCase):
@@ -31,6 +31,11 @@ class PeriodicMetricsTests(unittest.TestCase):
             pattern = args[args.index("--filter-pattern")+1]
             group = args[args.index("--log-group-name")+1]
             if group == "/aws/lambda/api-Prod-web":
+                if "SLOW_MANIFEST_PENDING" in pattern:
+                    return {"events": [
+                        sample({"message": "SLOW_MANIFEST_PENDING 20000ms waiting=files:" + PRIVATE}, 10),
+                        sample({"message": PRIVATE}),
+                    ]}
                 self.assertIn("platform.report", pattern)
                 self.assertNotIn("ERROR", pattern)
                 return {"events": [
@@ -58,6 +63,9 @@ class PeriodicMetricsTests(unittest.TestCase):
             "Completion metrics web partial False",
             "Completion 2026-12-16T22:21Z web {'error': 1, 'failure': 1, 'maxMs': 14}",
             "Completion 2026-12-16T22:51Z web {'timeout': 2, 'maxMs': 30000}",
+            "Completion metrics manifest partial False",
+            "Completion 2026-12-16T22:50Z manifest {'waiting': 1}",
+            "Completion 2026-12-16T22:51Z manifest {'timeout': 1}",
             "Completion metrics timer15Min partial True",
             "Completion 2026-12-16T22:51Z scanReminders {'success': 1, 'maxMs': 1500, 'failed': 1}",
         ])

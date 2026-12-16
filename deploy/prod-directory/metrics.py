@@ -93,13 +93,16 @@ def periodic_health(end):
     start = end - timedelta(hours=2)
     # Non-success system reports are WARN with JSON logging. They can be
     # absent from the ERROR filter. Count only report, never runtimeDone too.
+    timed_out = {}
     for suffix, pattern in (
         ("web", '{ ($.type = "platform.report") && ($.record.status != "success") }'),
+        ("web", '"SLOW_MANIFEST_PENDING"'),
         ("timer15Min", '"[job]"'),
     ):
         result = aws("logs", "filter-log-events", "--log-group-name", "/aws/lambda/api-Prod-" + suffix,
                      "--start-time", str(int(start.timestamp() * 1000)), "--end-time", str(int(end.timestamp() * 1000)),
                      "--filter-pattern", pattern, "--max-items", "3000")
+        manifest = "SLOW_MANIFEST_PENDING" in pattern
         rows = defaultdict(Counter)
         for item in result.get("events", []):
             try:
@@ -110,6 +113,16 @@ def periodic_health(end):
             if not start <= stamp < end or not isinstance(event, dict):
                 continue
             minute = stamp.strftime("%Y-%m-%dT%H:%MZ")
+            if manifest:
+                # Match in memory only. Never output IDs, messages or provider details.
+                message = event.get("message")
+                if not isinstance(message, str) or not message.startswith("SLOW_MANIFEST_PENDING "):
+                    continue
+                rows[minute, "manifest"]["waiting"] += 1
+                request = event.get("requestId")
+                if isinstance(request, str) and request in timed_out:
+                    rows[timed_out.pop(request), "manifest"]["timeout"] += 1
+                continue
             if suffix == "web":
                 record = event.get("record")
                 if event.get("type") != "platform.report" or not isinstance(record, dict):
@@ -120,6 +133,9 @@ def periodic_health(end):
                 details = record.get("metrics")
                 duration = details.get("durationMs") if isinstance(details, dict) else None
                 counts = rows[minute, "web"]
+                request = record.get("requestId")
+                if status == "timeout" and isinstance(request, str) and request:
+                    timed_out[request] = minute
             else:
                 # Only INFO or ERROR completions may be present. Ignore
                 # everything after the duration, including any result payload.
@@ -132,7 +148,7 @@ def periodic_health(end):
             counts[status] += 1
             if type(duration) in (int, float) and 0 <= duration <= 1000000 and math.isfinite(duration):
                 counts["maxMs"] = max(counts["maxMs"], math.ceil(duration))
-        print("Completion metrics", suffix, "partial", bool(result.get("NextToken")))
+        print("Completion metrics", "manifest" if manifest else suffix, "partial", bool(result.get("NextToken")))
         for (minute, category), counts in sorted(rows.items()):
             print("Completion", minute, category, dict(counts))
 
