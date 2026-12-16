@@ -155,11 +155,37 @@ function stage({ paths, active, env }) {
   console.log("Staged slot " + slot + ". Production traffic remains on " + active);
 }
 
+// An unweighted alias of $LATEST follows the signed configuration we just
+// checked. Pinned or weighted targets have a separate lifecycle and require
+// review, even when they have received no traffic in the last hour.
+export function inspectAliases(config, call = aws) {
+  const name = config.FunctionName;
+  const result = call("lambda", "list-aliases", "--function-name", name);
+  requireSafe(Array.isArray(result.Aliases) && !result.NextMarker, "Incomplete application alias list");
+  for (const alias of result.Aliases) {
+    const version = alias.FunctionVersion;
+    const weighted = Object.keys(alias.RoutingConfig?.AdditionalVersionWeights ?? {}).length > 0;
+    const pinned = /^[1-9][0-9]*$/.test(version);
+    const latest = version === "$LATEST";
+    requireSafe((latest || pinned) && config.Version === "$LATEST" && config.Role === runtimeRole
+      && config.FunctionArn === fnArn(name) && alias.AliasArn === config.FunctionArn + ":" + alias.Name
+      && /^[A-Za-z0-9_-]+$/.test(alias.Name) && alias.RevisionId, "Unexpected application alias");
+    const target = latest ? config : call("lambda", "get-function-configuration", "--function-name", name, "--qualifier", version);
+    const env = target.Environment?.Variables;
+    const current = config.Environment.Variables;
+    const sameSigning = !!current.SQLITE_SIGNING_KEY && current.SQLITE_SIGNING_SLOT === env?.SQLITE_SIGNING_SLOT
+      && current.SQLITE_SIGNING_KEY === env?.SQLITE_SIGNING_KEY && target.Role === runtimeRole;
+    console.log("Application alias review", name, "version", version, "weighted", weighted,
+      "sameCode", target.CodeSha256 === config.CodeSha256, "sameSigning", sameSigning,
+      "runtimeRole", target.Role === runtimeRole);
+    requireSafe(latest && !weighted && sameSigning, "Review pinned, weighted or incompatible application alias before retiring access");
+  }
+}
+
 export function drain(configs, names, call = aws, now = Date.now(), minutes = 10) {
   for (const c of configs) {
     requireSafe(Date.parse(c.LastModified) <= now - 20 * 60_000, "Wait 20 minutes after the API deployment");
-    requireSafe(call("lambda", "list-aliases", "--function-name", c.FunctionName).Aliases.length === 0,
-      "Review application aliases before retiring access");
+    inspectAliases(c, call);
   }
   const end = new Date(now - 3 * 60_000).toISOString();
   const start = new Date(now - (minutes + 3) * 60_000).toISOString();
@@ -203,6 +229,7 @@ async function run() {
   check(active, env);
   if (OPERATION === "signing-check") {
     for (const slot of paths) if (slot !== active) check(slot, env);
+    if (active !== "legacy") for (const cfg of configs) inspectAliases(cfg);
     return;
   }
   if (OPERATION === "signing-restrict") {

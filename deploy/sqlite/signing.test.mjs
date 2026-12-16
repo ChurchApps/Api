@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { createRequire } from "node:module";
 import { signingSlot, storageAuth, storageEnvelope, storageRelay } from "../../src/shared/infrastructure/demo/storageSigning.ts";
 import { configureSigning, guardRelease, kinds, liveSigning, privateFiles, probeSigning, runtimeRole } from "./signing.mjs";
-import { drain, legacyDeny, relayStack, verifyDecisions } from "./rotation.mjs";
+import { drain, inspectAliases, legacyDeny, relayStack, verifyDecisions } from "./rotation.mjs";
 
 const legacy = { JWT_SECRET: "fixture-only", SQLITE_SIGNING_SLOT: "legacy" };
 const signed = { ...legacy, SQLITE_SIGNING_SLOT: "a", SQLITE_SIGNING_KEY: "c".repeat(64) };
@@ -179,4 +179,18 @@ test("relay authorization verifies individual IAM results even when the aggregat
   assert.throws(() => verifyDecisions(arns, grouped(rows), denied), /Unexpected/);
   rows[0].EvalResourceDecision = "allowed";
   verifyDecisions(arns, grouped(rows), ["allowed"]);
+});
+
+test("alias checks allow only unweighted latest on a signed application and reject incomplete inventory", () => {
+  const FunctionName = "api-Prod-web";
+  const FunctionArn = "arn:aws:lambda:us-east-2:428019619026:function:" + FunctionName;
+  const c = { ...configs(signed)[0], FunctionName, FunctionArn, Version: "$LATEST", CodeSha256: "abc" };
+  const entry = { Name: "current", AliasArn: FunctionArn + ":current", FunctionVersion: "$LATEST", RevisionId: "test" };
+  const list = (alias, extra = {}) => (_, action) => action === "list-aliases" ? { Aliases: [alias], ...extra } : c;
+  inspectAliases(c, list(entry));
+  assert.throws(() => inspectAliases(c, list(entry, { NextMarker: "next" })));
+  assert.throws(() => inspectAliases(c, list({ ...entry, FunctionVersion: "3" })));
+  assert.throws(() => inspectAliases(c, list({ ...entry, RoutingConfig: { AdditionalVersionWeights: { "2": 0.3 } } })));
+  assert.throws(() => inspectAliases(c, list({ ...entry, AliasArn: "unknown" })));
+  assert.throws(() => inspectAliases({ ...c, Environment: configs(legacy)[0].Environment }, list(entry)));
 });
