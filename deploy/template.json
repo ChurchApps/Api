@@ -11,38 +11,6 @@
         "Path": "/{EnvLower}/encryptionKey",
         "Default": ""
       },
-      "SsmMembershipApiConnectionString": {
-        "Path": "/{EnvLower}/membershipApi/connectionString",
-        "Default": ""
-      },
-      "SsmAttendanceApiConnectionString": {
-        "Path": "/{EnvLower}/attendanceApi/connectionString",
-        "Default": ""
-      },
-      "SsmContentApiConnectionString": {
-        "Path": "/{EnvLower}/contentApi/connectionString",
-        "Default": ""
-      },
-      "SsmGivingApiConnectionString": {
-        "Path": "/{EnvLower}/givingApi/connectionString",
-        "Default": ""
-      },
-      "SsmMessagingApiConnectionString": {
-        "Path": "/{EnvLower}/messagingApi/connectionString",
-        "Default": ""
-      },
-      "SsmDoingApiConnectionString": {
-        "Path": "/{EnvLower}/doingApi/connectionString",
-        "Default": ""
-      },
-      "SsmReportingApiConnectionString": {
-        "Path": "/{EnvLower}/reportingApi/connectionString",
-        "Default": ""
-      },
-      "SsmCommonsApiConnectionString": {
-        "Path": "/{EnvLower}/commonsApi/connectionString",
-        "Default": ""
-      },
       "SsmCommonsLicenseGrants": {
         "Path": "/{EnvLower}/commonsLicenseGrants",
         "Default": ""
@@ -189,54 +157,6 @@
       "NoEcho": true,
       "Default": "",
       "Description": "SSM /<EnvLower>/encryptionKey (read by deploy/deploy.mjs)"
-    },
-    "SsmMembershipApiConnectionString": {
-      "Type": "String",
-      "NoEcho": true,
-      "Default": "",
-      "Description": "SSM /<EnvLower>/membershipApi/connectionString (read by deploy/deploy.mjs)"
-    },
-    "SsmAttendanceApiConnectionString": {
-      "Type": "String",
-      "NoEcho": true,
-      "Default": "",
-      "Description": "SSM /<EnvLower>/attendanceApi/connectionString (read by deploy/deploy.mjs)"
-    },
-    "SsmContentApiConnectionString": {
-      "Type": "String",
-      "NoEcho": true,
-      "Default": "",
-      "Description": "SSM /<EnvLower>/contentApi/connectionString (read by deploy/deploy.mjs)"
-    },
-    "SsmGivingApiConnectionString": {
-      "Type": "String",
-      "NoEcho": true,
-      "Default": "",
-      "Description": "SSM /<EnvLower>/givingApi/connectionString (read by deploy/deploy.mjs)"
-    },
-    "SsmMessagingApiConnectionString": {
-      "Type": "String",
-      "NoEcho": true,
-      "Default": "",
-      "Description": "SSM /<EnvLower>/messagingApi/connectionString (read by deploy/deploy.mjs)"
-    },
-    "SsmDoingApiConnectionString": {
-      "Type": "String",
-      "NoEcho": true,
-      "Default": "",
-      "Description": "SSM /<EnvLower>/doingApi/connectionString (read by deploy/deploy.mjs)"
-    },
-    "SsmReportingApiConnectionString": {
-      "Type": "String",
-      "NoEcho": true,
-      "Default": "",
-      "Description": "SSM /<EnvLower>/reportingApi/connectionString (read by deploy/deploy.mjs)"
-    },
-    "SsmCommonsApiConnectionString": {
-      "Type": "String",
-      "NoEcho": true,
-      "Default": "",
-      "Description": "SSM /<EnvLower>/commonsApi/connectionString (read by deploy/deploy.mjs)"
     },
     "SsmCommonsLicenseGrants": {
       "Type": "String",
@@ -633,30 +553,6 @@
             "ENCRYPTION_KEY": {
               "Ref": "SsmEncryptionKey"
             },
-            "MEMBERSHIP_CONNECTION_STRING": {
-              "Ref": "SsmMembershipApiConnectionString"
-            },
-            "ATTENDANCE_CONNECTION_STRING": {
-              "Ref": "SsmAttendanceApiConnectionString"
-            },
-            "CONTENT_CONNECTION_STRING": {
-              "Ref": "SsmContentApiConnectionString"
-            },
-            "GIVING_CONNECTION_STRING": {
-              "Ref": "SsmGivingApiConnectionString"
-            },
-            "MESSAGING_CONNECTION_STRING": {
-              "Ref": "SsmMessagingApiConnectionString"
-            },
-            "DOING_CONNECTION_STRING": {
-              "Ref": "SsmDoingApiConnectionString"
-            },
-            "REPORTING_CONNECTION_STRING": {
-              "Ref": "SsmReportingApiConnectionString"
-            },
-            "COMMONS_CONNECTION_STRING": {
-              "Ref": "SsmCommonsApiConnectionString"
-            },
             "COMMONS_LICENSE_GRANTS": {
               "Ref": "SsmCommonsLicenseGrants"
             },
@@ -811,30 +707,6 @@
             "ENCRYPTION_KEY": {
               "Ref": "SsmEncryptionKey"
             },
-            "MEMBERSHIP_CONNECTION_STRING": {
-              "Ref": "SsmMembershipApiConnectionString"
-            },
-            "ATTENDANCE_CONNECTION_STRING": {
-              "Ref": "SsmAttendanceApiConnectionString"
-            },
-            "CONTENT_CONNECTION_STRING": {
-              "Ref": "SsmContentApiConnectionString"
-            },
-            "GIVING_CONNECTION_STRING": {
-              "Ref": "SsmGivingApiConnectionString"
-            },
-            "MESSAGING_CONNECTION_STRING": {
-              "Ref": "SsmMessagingApiConnectionString"
-            },
-            "DOING_CONNECTION_STRING": {
-              "Ref": "SsmDoingApiConnectionString"
-            },
-            "REPORTING_CONNECTION_STRING": {
-              "Ref": "SsmReportingApiConnectionString"
-            },
-            "COMMONS_CONNECTION_STRING": {
-              "Ref": "SsmCommonsApiConnectionString"
-            },
             "COMMONS_LICENSE_GRANTS": {
               "Ref": "SsmCommonsLicenseGrants"
             },
@@ -974,30 +846,6 @@
             },
             "ENCRYPTION_KEY": {
               "Ref": "SsmEncryptionKey"
-            },
-            "MEMBERSHIP_CONNECTION_STRING": {
-              "Ref": "SsmMembershipApiConnectionString"
-            },
-            "ATTENDANCE_CONNECTION_STRING": {
-              "Ref": "SsmAttendanceApiConnectionString"
-            },
-            "CONTENT_CONNECTION_STRING": {
-              "Ref": "SsmContentApiConnectionString"
-            },
-            "GIVING_CONNECTION_STRING": {
-              "Ref": "SsmGivingApiConnectionString"
-            },
-            "MESSAGING_CONNECTION_STRING": {
-              "Ref": "SsmMessagingApiConnectionString"
-            },
-            "DOING_CONNECTION_STRING": {
-              "Ref": "SsmDoingApiConnectionString"
-            },
-            "REPORTING_CONNECTION_STRING": {
-              "Ref": "SsmReportingApiConnectionString"
-            },
-            "COMMONS_CONNECTION_STRING": {
-              "Ref": "SsmCommonsApiConnectionString"
             },
             "COMMONS_LICENSE_GRANTS": {
               "Ref": "SsmCommonsLicenseGrants"
@@ -1156,30 +1004,6 @@
             "ENCRYPTION_KEY": {
               "Ref": "SsmEncryptionKey"
             },
-            "MEMBERSHIP_CONNECTION_STRING": {
-              "Ref": "SsmMembershipApiConnectionString"
-            },
-            "ATTENDANCE_CONNECTION_STRING": {
-              "Ref": "SsmAttendanceApiConnectionString"
-            },
-            "CONTENT_CONNECTION_STRING": {
-              "Ref": "SsmContentApiConnectionString"
-            },
-            "GIVING_CONNECTION_STRING": {
-              "Ref": "SsmGivingApiConnectionString"
-            },
-            "MESSAGING_CONNECTION_STRING": {
-              "Ref": "SsmMessagingApiConnectionString"
-            },
-            "DOING_CONNECTION_STRING": {
-              "Ref": "SsmDoingApiConnectionString"
-            },
-            "REPORTING_CONNECTION_STRING": {
-              "Ref": "SsmReportingApiConnectionString"
-            },
-            "COMMONS_CONNECTION_STRING": {
-              "Ref": "SsmCommonsApiConnectionString"
-            },
             "COMMONS_LICENSE_GRANTS": {
               "Ref": "SsmCommonsLicenseGrants"
             },
@@ -1336,30 +1160,6 @@
             },
             "ENCRYPTION_KEY": {
               "Ref": "SsmEncryptionKey"
-            },
-            "MEMBERSHIP_CONNECTION_STRING": {
-              "Ref": "SsmMembershipApiConnectionString"
-            },
-            "ATTENDANCE_CONNECTION_STRING": {
-              "Ref": "SsmAttendanceApiConnectionString"
-            },
-            "CONTENT_CONNECTION_STRING": {
-              "Ref": "SsmContentApiConnectionString"
-            },
-            "GIVING_CONNECTION_STRING": {
-              "Ref": "SsmGivingApiConnectionString"
-            },
-            "MESSAGING_CONNECTION_STRING": {
-              "Ref": "SsmMessagingApiConnectionString"
-            },
-            "DOING_CONNECTION_STRING": {
-              "Ref": "SsmDoingApiConnectionString"
-            },
-            "REPORTING_CONNECTION_STRING": {
-              "Ref": "SsmReportingApiConnectionString"
-            },
-            "COMMONS_CONNECTION_STRING": {
-              "Ref": "SsmCommonsApiConnectionString"
             },
             "COMMONS_LICENSE_GRANTS": {
               "Ref": "SsmCommonsLicenseGrants"
@@ -1518,30 +1318,6 @@
             "ENCRYPTION_KEY": {
               "Ref": "SsmEncryptionKey"
             },
-            "MEMBERSHIP_CONNECTION_STRING": {
-              "Ref": "SsmMembershipApiConnectionString"
-            },
-            "ATTENDANCE_CONNECTION_STRING": {
-              "Ref": "SsmAttendanceApiConnectionString"
-            },
-            "CONTENT_CONNECTION_STRING": {
-              "Ref": "SsmContentApiConnectionString"
-            },
-            "GIVING_CONNECTION_STRING": {
-              "Ref": "SsmGivingApiConnectionString"
-            },
-            "MESSAGING_CONNECTION_STRING": {
-              "Ref": "SsmMessagingApiConnectionString"
-            },
-            "DOING_CONNECTION_STRING": {
-              "Ref": "SsmDoingApiConnectionString"
-            },
-            "REPORTING_CONNECTION_STRING": {
-              "Ref": "SsmReportingApiConnectionString"
-            },
-            "COMMONS_CONNECTION_STRING": {
-              "Ref": "SsmCommonsApiConnectionString"
-            },
             "COMMONS_LICENSE_GRANTS": {
               "Ref": "SsmCommonsLicenseGrants"
             },
@@ -1699,30 +1475,6 @@
             "ENCRYPTION_KEY": {
               "Ref": "SsmEncryptionKey"
             },
-            "MEMBERSHIP_CONNECTION_STRING": {
-              "Ref": "SsmMembershipApiConnectionString"
-            },
-            "ATTENDANCE_CONNECTION_STRING": {
-              "Ref": "SsmAttendanceApiConnectionString"
-            },
-            "CONTENT_CONNECTION_STRING": {
-              "Ref": "SsmContentApiConnectionString"
-            },
-            "GIVING_CONNECTION_STRING": {
-              "Ref": "SsmGivingApiConnectionString"
-            },
-            "MESSAGING_CONNECTION_STRING": {
-              "Ref": "SsmMessagingApiConnectionString"
-            },
-            "DOING_CONNECTION_STRING": {
-              "Ref": "SsmDoingApiConnectionString"
-            },
-            "REPORTING_CONNECTION_STRING": {
-              "Ref": "SsmReportingApiConnectionString"
-            },
-            "COMMONS_CONNECTION_STRING": {
-              "Ref": "SsmCommonsApiConnectionString"
-            },
             "COMMONS_LICENSE_GRANTS": {
               "Ref": "SsmCommonsLicenseGrants"
             },
@@ -1876,30 +1628,6 @@
             },
             "ENCRYPTION_KEY": {
               "Ref": "SsmEncryptionKey"
-            },
-            "MEMBERSHIP_CONNECTION_STRING": {
-              "Ref": "SsmMembershipApiConnectionString"
-            },
-            "ATTENDANCE_CONNECTION_STRING": {
-              "Ref": "SsmAttendanceApiConnectionString"
-            },
-            "CONTENT_CONNECTION_STRING": {
-              "Ref": "SsmContentApiConnectionString"
-            },
-            "GIVING_CONNECTION_STRING": {
-              "Ref": "SsmGivingApiConnectionString"
-            },
-            "MESSAGING_CONNECTION_STRING": {
-              "Ref": "SsmMessagingApiConnectionString"
-            },
-            "DOING_CONNECTION_STRING": {
-              "Ref": "SsmDoingApiConnectionString"
-            },
-            "REPORTING_CONNECTION_STRING": {
-              "Ref": "SsmReportingApiConnectionString"
-            },
-            "COMMONS_CONNECTION_STRING": {
-              "Ref": "SsmCommonsApiConnectionString"
             },
             "COMMONS_LICENSE_GRANTS": {
               "Ref": "SsmCommonsLicenseGrants"
@@ -2057,30 +1785,6 @@
             },
             "ENCRYPTION_KEY": {
               "Ref": "SsmEncryptionKey"
-            },
-            "MEMBERSHIP_CONNECTION_STRING": {
-              "Ref": "SsmMembershipApiConnectionString"
-            },
-            "ATTENDANCE_CONNECTION_STRING": {
-              "Ref": "SsmAttendanceApiConnectionString"
-            },
-            "CONTENT_CONNECTION_STRING": {
-              "Ref": "SsmContentApiConnectionString"
-            },
-            "GIVING_CONNECTION_STRING": {
-              "Ref": "SsmGivingApiConnectionString"
-            },
-            "MESSAGING_CONNECTION_STRING": {
-              "Ref": "SsmMessagingApiConnectionString"
-            },
-            "DOING_CONNECTION_STRING": {
-              "Ref": "SsmDoingApiConnectionString"
-            },
-            "REPORTING_CONNECTION_STRING": {
-              "Ref": "SsmReportingApiConnectionString"
-            },
-            "COMMONS_CONNECTION_STRING": {
-              "Ref": "SsmCommonsApiConnectionString"
             },
             "COMMONS_LICENSE_GRANTS": {
               "Ref": "SsmCommonsLicenseGrants"

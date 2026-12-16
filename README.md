@@ -7,6 +7,8 @@
 
 This is the consolidated Core APIs modular monolith for the church management system, migrated from 6 separate microservices. It powers the [B1](https://github.com/ChurchApps/B1Admin) family of free, open-source church software.
 
+Hosted production and demo use [SQLite storage](deploy/sqlite/README.md). The MySQL instructions below cover local development and legacy migration tests.
+
 ## Overview
 
 The Core APIs combine the following modules into a single deployable monolith:

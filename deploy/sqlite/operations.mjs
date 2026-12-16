@@ -76,6 +76,13 @@ try {
     for (const instance of instances) {
       const count = functions.filter(f => Object.values(f.Environment?.Variables || {}).some(value =>
         value.includes(instance.Endpoint.Address))).length;
+      const end = Date.now();
+      const { Datapoints } = aws("cloudwatch", "get-metric-statistics", "--namespace", "AWS/RDS",
+        "--metric-name", "DatabaseConnections", "--dimensions", "Name=DBInstanceIdentifier,Value=" + instance.DBInstanceIdentifier,
+        "--start-time", new Date(end - 7 * 86400000).toISOString(), "--end-time", new Date(end).toISOString(),
+        "--period", "3600", "--statistics", "Maximum");
+      console.log("RDS weekly hourly samples", Datapoints.length, "peak connections",
+        Datapoints.length ? Math.max(...Datapoints.map(d => d.Maximum)) : "unknown");
       console.log("Lambda functions referencing one RDS instance", count, "deletion protection", !!instance.DeletionProtection);
     }
   }

@@ -54,6 +54,12 @@ function coldStorage(root, backups, desired, io = s3) {
     const record = state(id);
     if (!record || !frozen(id)) throw Error("Church is not archived");
     if (!views.has(id)) {
+      // Bound both concurrent downloads and temporary files across crawlers.
+      if (views.size >= 16) {
+        const oldest = Array.from(views).find(([, entry]) => entry.file);
+        if (!oldest) throw Error("Archive cache is busy");
+        discard(oldest[0]);
+      }
       const entry = {};
       entry.ready = download(id, record).then(file => {
         entry.file = file;
@@ -67,6 +73,7 @@ function coldStorage(root, backups, desired, io = s3) {
   async function archive(id, token) {
     const previous = state(id);
     if (previous && !fs.existsSync(live(id))) {
+      if (previous.active) throw Error("Missing active church file");
       if (previous.token !== token) throw Error("Archive generation mismatch");
       return previous.digest;
     }
@@ -108,6 +115,7 @@ function coldStorage(root, backups, desired, io = s3) {
     const record = state(id);
     if (record && record.token !== token && !fs.existsSync(live(id))) throw Error("Archive generation mismatch");
     if (!fs.existsSync(live(id))) {
+      if (record?.active) throw Error("Missing active church file");
       // A replacement host can reconstruct the receipt from the directory.
       if (!record && !digest) throw Error("No verified archive receipt");
       if (record && digest && record.digest !== digest) throw Error("Archive checksum changed");

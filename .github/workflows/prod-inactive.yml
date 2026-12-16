@@ -1,12 +1,12 @@
-name: Migrate churches to SQLite
+name: Production church storage capacity
 on:
   workflow_dispatch:
     inputs:
       action:
-        description: Upgrade the SQLite worker, rehearse or run a bounded transfer
+        description: Check capacity or expand the SQLite data volume
         type: choice
-        options: [rehearse, upgrade, capacity, grow, first, pilot, expand, remaining, refresh, month, month-refresh, week, week-refresh, all-check, all, all-refresh]
-        default: rehearse
+        options: [capacity, grow]
+        default: capacity
 permissions:
   contents: read
 concurrency:
@@ -18,20 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       ACTION: ${{ inputs.action }}
-    timeout-minutes: 345
-    services:
-      mysql:
-        image: mysql:8.4
-        env:
-          MYSQL_ROOT_PASSWORD: scratch
-          MYSQL_ROOT_HOST: "%"
-        ports:
-          - 127.0.0.1:13306:3306
-        options: >-
-          --health-cmd="mysqladmin ping -h localhost"
-          --health-interval=5s
-          --health-timeout=5s
-          --health-retries=30
+    timeout-minutes: 60
     steps:
       - name: Checkout
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
@@ -73,25 +60,6 @@ jobs:
           node --import tsx --test deploy/church-store/prod/registrations/*.test.cjs
           for script in deploy/church-store/prod/registrations/*.sh; do bash -n "$script"; done
 
-      - name: Build only the synthetic layout on a disposable local MySQL service
-        if: inputs.action != 'upgrade'
-        run: |
-          set -euo pipefail
-          test ! -e .env
-          for module in membership attendance content giving messaging doing; do
-            export "${module^^}_CONNECTION_STRING=mysql://root:scratch@127.0.0.1:13306/${module}_sqvalprodprep"
-          done
-          export ENVIRONMENT=dev
-          node --import tsx tools/initdb.ts --schema-only
-          node --import tsx deploy/church-store/prod/metadata.ts "$RUNNER_TEMP/synthetic-layout.json"
-
-      - name: Bundle fixed metadata reader without credentials
-        if: inputs.action != 'upgrade'
-        run: |
-          bash deploy/church-store/prod/build-compare.sh
-          dir=$(mktemp -d)
-          node_modules/.bin/esbuild deploy/church-store/prod/inactive/batch.mjs --bundle --platform=node --target=node24 --define:import.meta.url=undefined --outfile="$dir/index.js"
-          (cd "$dir" && zip -q "$RUNNER_TEMP/inactive.zip" index.js)
       - name: Configure AWS Credentials
         uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
@@ -99,40 +67,8 @@ jobs:
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: us-east-2
 
-      - name: Compare production metadata and remove temporary reader
-        if: inputs.action != 'upgrade'
-        env:
-          PRIVATE_CANARY: "true"
-        run: bash deploy/church-store/prod/compare.sh
-
-      - name: Mirror the selected live definitions only on loopback and seed disposable fixtures
-        if: inputs.action != 'upgrade'
-        run: |
-          env -i PATH="$PATH" ENVIRONMENT=dev bash -euc '
-            test ! -e .env
-            for module in membership attendance content giving messaging doing; do
-              export "${module^^}_CONNECTION_STRING=mysql://root:scratch@127.0.0.1:13306/${module}_sqvalprodprep"
-            done
-            node --import tsx deploy/church-store/prod/mirror.mjs "$1"
-            node --import tsx deploy/church-store/prod/inactive/loopback.mjs "$1/mirror.json"
-            node --import tsx deploy/church-store/prod/inactive/loopback.mjs "$1/mirror.json" numeric
-          ' mirror "$RUNNER_TEMP" "$ACTION"
-
-      - name: Verify SQLite cutover and update only the private worker service
-        if: inputs.action == 'upgrade'
-        run: |
-          set -euo pipefail
-          aws lambda get-function-configuration --function-name api-Prod-web |
-            jq -e '.LastUpdateStatus=="Successful" and (.Environment.Variables |
-              .STAGE=="Prod" and .PROD_DIRECTORY_SQLITE=="1" and
-              ([keys[] | select(endswith("_CONNECTION_STRING"))] | length)==0)' >/dev/null
-          ACTION=audit bash deploy/church-store/prod/registrations/worker.sh
-          bash deploy/church-store/prod/inactive/upgrade.sh
       - name: Audit current private production worker
         run: ACTION=audit bash deploy/church-store/prod/registrations/worker.sh
       - name: Check registration volume capacity or grow the retained data volume
         if: inputs.action == 'grow' || inputs.action == 'capacity'
         run: bash deploy/church-store/prod/inactive/upgrade.sh
-      - name: Run guarded production transfer and remove temporary resources
-        if: inputs.action != 'upgrade' && inputs.action != 'capacity' && inputs.action != 'grow'
-        run: bash deploy/church-store/prod/inactive/run.sh

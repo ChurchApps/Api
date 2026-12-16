@@ -1,3 +1,5 @@
+See [hosted SQLite operations](../sqlite/README.md) for current instructions. The mixed-storage pilot below is historical.
+
 # Mixed church storage on demo
 
 This pilot runs only in the demo API Lambdas in us-east-2. The separate

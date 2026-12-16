@@ -5,7 +5,7 @@ on:
       action:
         type: choice
         description: "Internal church 2ZSd14aDYE4 only"
-        options: [audit, provision, activate, verify, status]
+        options: [audit, verify, status]
         default: audit
 permissions:
   contents: read

@@ -207,14 +207,11 @@ function templateProductionDirectory(template) {
 }
 
 function renderSqliteEnvironment(source, flag) {
+  if (Object.values(source.Metadata.SsmParameters).some(spec => /connectionString/i.test(spec.Path)))
+    fail("Hosted releases cannot request database credentials");
   for (const resource of lambdaFunctions(source)) {
     const variables = resource.Properties.Environment.Variables;
-    for (const key of connectionKeys(variables)) {
-      const parameter = variables[key].Ref;
-      delete variables[key];
-      delete source.Metadata.SsmParameters[parameter];
-      delete source.Parameters[parameter];
-    }
+    if (connectionKeys(variables).length) fail("Hosted releases require SQLite");
     variables[flag] = "1";
   }
 }
@@ -363,8 +360,7 @@ const publicParams = (params) => Object.fromEntries(Object.entries(params).filte
 
 function buildRelease(stage, { offline = false } = {}) {
   const source = loadSource();
-  // Both hosted stages have completed cutover. Strip the legacy SSM references
-  // before reading any parameter, including offline packaging and demo builds.
+  // Fail before any SSM lookup if a legacy database reference returns.
   renderSqliteEnvironment(source, stage === "Prod" ? PROD_DIRECTORY_FLAG : "DEMO_DIRECTORY_SQLITE");
   if (!offline) {
     const current = aws(["lambda", "get-function-configuration", "--function-name", "api-" + stage + "-web"]);
