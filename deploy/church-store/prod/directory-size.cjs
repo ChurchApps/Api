@@ -85,7 +85,15 @@ exports.handler = async (event) => {
       "SELECT /*+ MAX_EXECUTION_TIME(8000) */ churchId AS id,routeKey AS value FROM demoOwnedRoutes WHERE kind='site' LIMIT 200001",
     );
     assert(sites.length <= 200000);
-    if (JSON.parse(event).routes === true) {
+    const { routes, confirm } = JSON.parse(event);
+    if (confirm) {
+      phase = "review";
+      assert(routes === false);
+      const preview = await require("./subdomain-plan.cjs").preview(db, churches, sites);
+      phase = "verify-and-apply";
+      return await require("./number-subdomains.cjs")(db, preview, confirm);
+    }
+    if (routes === true) {
       phase = "owners";
       return await require("./subdomain-plan.cjs").preview(db, churches, sites);
     }
