@@ -64,6 +64,9 @@ jobs:
         run: node deploy/sqlite/worker-plan.mjs plan
 
   directory:
+    concurrency:
+      group: ${{ inputs.stage == 'demo' && 'demo-church-store' || 'prod-storage-directory' }}
+      cancel-in-progress: false
     needs: changes
     if: needs.changes.outputs.directory == 'true'
     runs-on: ubuntu-latest

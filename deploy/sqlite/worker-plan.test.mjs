@@ -36,3 +36,10 @@ test("unpaginated empty, populated and ambiguous S3 receipt responses", () => {
   assert.throws(() => receipt({ ...one, KeyCount: 0 }, "release"));
   assert.throws(() => receipt(one, "other"));
 });
+
+test("a changed installer exercises the live demo image without restarting a current production directory", () => {
+  const change = (...args) => args.includes("deploy/directory-upgrade/install.sh") ? "changed" : "";
+  const run = stage => plan("1".repeat(40),"2".repeat(40),["tools/shared-trial/schema.mjs"],change,stage);
+  assert.deepEqual(run("demo"), { church: false, directory: true });
+  assert.deepEqual(run("Prod"), { church: false, directory: false });
+});

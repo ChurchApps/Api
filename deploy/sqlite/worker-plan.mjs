@@ -10,13 +10,19 @@ const church = ["store", "lifecycle", "archive", "s3-backup", "automatic", "iron
   .map(name => "deploy/church-store/" + name + ".cjs");
 const revision = /^[a-f0-9]{40}$/;
 const git = (...args) => execFileSync("git", args, { encoding: "utf8", stdio: "pipe" }).trim();
-export function plan(previous, current, directory, run = git) {
+export function plan(previous, current, directory, run = git, stage = "Prod") {
   guard(revision.test(previous) && revision.test(current), "Unknown worker receipt");
   run("merge-base", "--is-ancestor", previous, current);
   const changed = paths => Boolean(run("diff", "--name-only", previous, current, "--", ...paths));
   guard(Array.isArray(directory) && directory.includes("tools/shared-trial/schema.mjs") &&
     directory.every(path => /^[A-Za-z0-9_./-]+$/.test(path) && !path.includes("..")), "Unexpected directory manifest");
-  return { church: changed(church), directory: changed(directory) };
+  // Exercise changes to private upgrade tooling on demo even if the version
+  // in Git was already newer than a previous demo image. Production only
+  // receives actual directory package changes.
+  const installation = stage === "demo"
+    ? ["install.sh", "update.sh", "preflight.mjs", "sources.json"].map(file => "deploy/directory-upgrade/" + file)
+    : [];
+  return { church: changed(church), directory: changed([...directory, ...installation]) };
 }
 
 export function verifyDemo(runs, sha) {
@@ -52,7 +58,7 @@ function main(action) {
     aws("s3api", "get-object", ...dest, "--if-match", etag, path);
     return readFileSync(path, "utf8");
   });
-  const changes = plan(previous, current, JSON.parse(readFileSync("deploy/directory-upgrade/sources.json")));
+  const changes = plan(previous, current, JSON.parse(readFileSync("deploy/directory-upgrade/sources.json")), git, stage);
   const needed = changes.church || changes.directory;
   console.log("Worker changes", changes);
   if (action === "plan") {
