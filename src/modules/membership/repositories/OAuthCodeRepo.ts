@@ -3,7 +3,6 @@ import { sql } from "kysely";
 import { getDb } from "../db/index.js";
 import { UniqueIdHelper } from "@churchapps/apihelper";
 import { OAuthCode } from "../models/index.js";
-import { DateHelper } from "../helpers/index.js";
 
 @injectable()
 export class OAuthCodeRepo {
@@ -13,7 +12,6 @@ export class OAuthCodeRepo {
 
   private async create(authCode: OAuthCode): Promise<OAuthCode> {
     authCode.id = UniqueIdHelper.shortId();
-    const expiresAt = DateHelper.toMysqlDate(authCode.expiresAt);
     await getDb().insertInto("oAuthCodes").values({
       id: authCode.id,
       code: authCode.code,
@@ -23,21 +21,20 @@ export class OAuthCodeRepo {
       scopes: authCode.scopes,
       codeChallenge: authCode.codeChallenge,
       codeChallengeMethod: authCode.codeChallengeMethod,
-      expiresAt: sql<Date>`${expiresAt}`,
+      expiresAt: authCode.expiresAt ?? null,
       createdAt: sql<Date>`NOW()`
     }).execute();
     return authCode;
   }
 
   private async update(authCode: OAuthCode): Promise<OAuthCode> {
-    const expiresAt = DateHelper.toMysqlDate(authCode.expiresAt);
     await getDb().updateTable("oAuthCodes").set({
       code: authCode.code,
       clientId: authCode.clientId,
       userChurchId: authCode.userChurchId,
       redirectUri: authCode.redirectUri,
       scopes: authCode.scopes,
-      expiresAt: sql<Date>`${expiresAt}`
+      expiresAt: authCode.expiresAt ?? null
     }).where("id", "=", authCode.id).execute();
     return authCode;
   }

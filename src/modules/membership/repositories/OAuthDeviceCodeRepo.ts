@@ -3,7 +3,6 @@ import { sql } from "kysely";
 import { getDb } from "../db/index.js";
 import { UniqueIdHelper } from "@churchapps/apihelper";
 import { OAuthDeviceCode } from "../models/index.js";
-import { DateHelper } from "../helpers/index.js";
 import crypto from "crypto";
 
 @injectable()
@@ -14,14 +13,13 @@ export class OAuthDeviceCodeRepo {
 
   private async create(deviceCode: OAuthDeviceCode): Promise<OAuthDeviceCode> {
     deviceCode.id = UniqueIdHelper.shortId();
-    const expiresAt = DateHelper.toMysqlDate(deviceCode.expiresAt);
     await getDb().insertInto("oAuthDeviceCodes").values({
       id: deviceCode.id,
       deviceCode: deviceCode.deviceCode,
       userCode: deviceCode.userCode,
       clientId: deviceCode.clientId,
       scopes: deviceCode.scopes,
-      expiresAt: sql<Date>`${expiresAt}`,
+      expiresAt: deviceCode.expiresAt ?? null,
       pollInterval: deviceCode.pollInterval || 5,
       status: deviceCode.status || "pending",
       createdAt: sql<Date>`NOW()`
@@ -30,14 +28,13 @@ export class OAuthDeviceCodeRepo {
   }
 
   private async update(deviceCode: OAuthDeviceCode): Promise<OAuthDeviceCode> {
-    const expiresAt = DateHelper.toMysqlDate(deviceCode.expiresAt);
     await getDb().updateTable("oAuthDeviceCodes").set({
       status: deviceCode.status,
       approvedByUserId: deviceCode.approvedByUserId,
       userChurchId: deviceCode.userChurchId,
       churchId: deviceCode.churchId,
       planTypeId: deviceCode.planTypeId,
-      expiresAt: sql<Date>`${expiresAt}`
+      expiresAt: deviceCode.expiresAt ?? null
     }).where("id", "=", deviceCode.id).execute();
     return deviceCode;
   }

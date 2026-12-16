@@ -65,7 +65,16 @@ test("real repositories, directory transactions, files and login over serialized
     if (checkingLogin && req.op === "query" && /^select .*loginAttempts/i.test(req.sql)) limitQueries++;
     return wire(await execute(wire(req)));
   });
-  await exercise(db, dir, (phase) => { checkingLogin = phase === "login"; }, layout, undefined, pool, legacy);
+  // SQLite stores instants as UTC, even on self-hosted servers west of UTC.
+  // A wall-clock conversion would make a new OAuth code expire immediately.
+  const tz = process.env.TZ;
+  try {
+    process.env.TZ = "America/Chicago";
+    await exercise(db, dir, (phase) => { checkingLogin = phase === "login"; }, layout, undefined, pool, legacy);
+  } finally {
+    if (tz === undefined) delete process.env.TZ;
+    else process.env.TZ = tz;
+  }
   // One quota check per password sign-in, irrespective of bucket count.
   assert.equal(limitQueries, 3);
 });
