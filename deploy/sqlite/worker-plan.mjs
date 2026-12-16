@@ -25,6 +25,17 @@ export function verifyDemo(runs, sha) {
   "A successful Deploy Demo run on this exact main commit is required before production worker updates");
 }
 
+// Ask for one raw page. The CLI paginator omits KeyCount and IsTruncated
+// when it combines pages, including when a deployment has no prior receipt.
+export function receipt(listing, key) {
+  const items = listing.Contents ?? [];
+  guard(listing.IsTruncated === false && Array.isArray(items) && items.length <= 1 &&
+    listing.KeyCount === items.length, "Unknown worker receipt inventory");
+  if (!items.length) return;
+  guard(items[0].Key === key && items[0].Size === 40 && !!items[0].ETag, "Unknown worker receipt object");
+  return items[0].ETag;
+}
+
 function main(action) {
   const { STAGE: stage, GITHUB_SHA: current, GITHUB_REPOSITORY, GITHUB_REF, GITHUB_ACTIONS, GITHUB_OUTPUT } = process.env;
   guard(["demo", "Prod"].includes(stage) && ["plan", "record"].includes(action) && GITHUB_ACTIONS === "true"
@@ -34,11 +45,9 @@ function main(action) {
     "--logical-resource-id", "ServerlessDeploymentBucket").StackResourceDetail.PhysicalResourceId;
   const key = "cfn/api/" + stage + "/storage/worker-commit.txt";
   const dest = ["--bucket", bucket, "--key", key];
-  const listing = aws("s3api", "list-objects-v2", "--bucket", bucket, "--prefix", key);
-  guard(!listing.IsTruncated && listing.KeyCount <= 1, "Unknown worker receipt inventory");
-  const etag = listing.Contents?.[0]?.ETag;
-  if (listing.KeyCount) guard(listing.Contents[0].Key === key && listing.Contents[0].Size === 40 && !!etag, "Unknown worker receipt object");
-  const previous = !listing.KeyCount ? baseline : privateFiles(file => {
+  const listing = aws("s3api", "list-objects-v2", "--bucket", bucket, "--prefix", key, "--no-paginate", "--max-keys", "2");
+  const etag = receipt(listing, key);
+  const previous = !etag ? baseline : privateFiles(file => {
     const path = file("receipt");
     aws("s3api", "get-object", ...dest, "--if-match", etag, path);
     return readFileSync(path, "utf8");
