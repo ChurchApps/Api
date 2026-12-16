@@ -1,6 +1,6 @@
 # Shared SQLite directory trial
 
-Run the manual **Shared SQLite demo trial** workflow on main. Select `snapshot_only` for the copy, rollback, search and in-process API checks without EC2 or Gateway resources. Production and the live demo retain their MySQL directory. This trial has no public signup endpoint, real client traffic or production switch.
+Run the manual **Shared SQLite demo trial** workflow on main. Select `snapshot_only` for the copy, rollback, search and in-process API checks without EC2 or Gateway resources. The isolated trial still reads the legacy MySQL source. That source stopped tracking demo changes when the [live demo switched to SQLite](demo-results.md). Production retains its shared MySQL directory. For current demo checks, use the [live directory workflow](../../deploy/demo-directory/README.md).
 
 ## Reproduce with Node 24
 
