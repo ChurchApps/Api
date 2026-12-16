@@ -203,7 +203,18 @@ function physicalVersion(db, steps = schemaMigrations) {
 function readManifest(db, church, steps = schemaMigrations) {
   const rows = db.prepare("SELECT church, layout FROM manifest").all();
   if (rows.length !== 1 || rows[0].church !== church) throw Error("Church mismatch");
-  return { layout: JSON.parse(rows[0].layout), ...readHistory(db, steps) };
+  const meta = { layout: JSON.parse(rows[0].layout), ...readHistory(db, steps) };
+  // Unmarked snapshots have an arbitrary counter. Identify their physical
+  // table names by the entire verified schema, never by the destination host.
+  if (meta.legacy && steps.length > 1) {
+    meta.physicalVersion = 2;
+    try { verifySchema(db, church, meta); }
+    catch {
+      meta.physicalVersion = 1;
+      verifySchema(db, church, meta);
+    }
+  }
+  return meta;
 }
 
 function validateLayout(layout, version = 2) {
@@ -316,6 +327,11 @@ function verifySchema(db, church, { layout, legacy, physicalVersion: version }) 
       .map((entry) => [entry.name, entry.sql]),
   );
   if (!legacy) actual.delete("schema_migrations");
+  if (legacy || version === 1) {
+    const manifest = db.prepare("SELECT sql FROM sqlite_schema WHERE type='table' AND name='manifest'").get();
+    if (!manifest || schemaTokens(manifest.sql) !== schemaTokens("CREATE TABLE manifest (church TEXT PRIMARY KEY,layout TEXT NOT NULL)"))
+      throw Error("Unexpected legacy manifest");
+  }
   for (const t of layout) {
     const name = physical(t.module, t.name, version);
     const expected = [
@@ -517,7 +533,6 @@ function upgradeInTransaction(db, church, meta, desired, steps) {
   let current = meta.layout;
   const version = physicalVersionForSteps(steps);
   if (meta.legacy) {
-    if (meta.physicalVersion === 1) throw Error("Legacy demo file requires an explicit conversion");
     db.exec(historySql);
     db.exec("PRAGMA application_id=" + applicationId);
   }
@@ -542,14 +557,37 @@ function upgradeInTransaction(db, church, meta, desired, steps) {
   return verify(db, church, steps);
 }
 
-function requiredSteps(meta, steps = schemaMigrations) {
-  return targetSteps(meta.legacy ? 0 : meta.physicalVersion, "", steps);
+// Reconcile verified physical names without rewriting any rows. Old and
+// new names may overlap, so stage all renamed objects before final naming.
+function reconcileNames({ db, layout }) {
+  validateLayout(layout);
+  const changes = layout.map(table => ({
+    table, from: physical(table.module, table.name, 1), to: physical(table.module, table.name, 2)
+  })).filter(change => change.from !== change.to);
+  for (const change of changes) {
+    for (const name of physicalIndexes(change.table, 1).keys()) db.exec("DROP INDEX " + quote(name));
+    change.temp = quote("_rename_" + randomUUID().replaceAll("-", ""));
+    db.exec("ALTER TABLE " + quote(change.from) + " RENAME TO " + change.temp);
+  }
+  for (const { table, temp, to } of changes) {
+    db.exec("ALTER TABLE " + temp + " RENAME TO " + quote(to));
+    for (const sql of physicalIndexes(table, 2).values()) db.exec(sql);
+  }
+}
+
+function requiredSteps(meta, steps, desired, { indexes = false, recovery = false } = {}) {
+  const current = meta.physicalVersion === 1 ? 2 : meta.legacy ? 0 : meta.physicalVersion;
+  const selected = indexes ? steps : targetSteps(current, "", steps);
+  if (meta.physicalVersion !== 1 || !selected[1]?.baseline) return selected;
+  // Current workers leave direct legacy reads alone. Allow normalization
+  // only on verified recovery copies or when a later release requires it.
+  if (!desired || (!recovery && selected.length <= 3)) throw Error("Snapshot predates the worker baseline");
+  return selected.with(1, { version: 2, name: selected[1].name, up: reconcileNames });
 }
 
 function pendingUpgrade(db, church, desired, { indexes = false, steps = schemaMigrations } = {}) {
   const meta = readManifest(db, church, steps);
-  if (meta.physicalVersion === 1) return false;
-  return needsUpgrade(church, meta, desired, indexes ? steps : requiredSteps(meta, steps));
+  return needsUpgrade(church, meta, desired, requiredSteps(meta, steps, desired, { indexes, recovery: true }));
 }
 
 async function confirmBackup(previous, locked, desired, steps, church) {
@@ -562,19 +600,62 @@ async function confirmBackup(previous, locked, desired, steps, church) {
   if (!existing || existing.sha256 !== await snapshotDigest(previous)) await upload(previous, church);
 }
 
+// The owner excludes the scheduled sweep for the lifetime of this job.
+// Only a verified active file can refresh stable keys. Neither restore nor
+// archive reads may replace the current backup with a historical version.
+async function protectPrepared(copy, target, church, backups, current, prior, desired, selected) {
+  if (path.basename(target) !== church + ".sqlite") throw Error("Unexpected active source");
+  const dir = path.join(backups, church);
+  fs.mkdirSync(dir, { mode: 0o700, recursive: true });
+  const sha = await snapshotDigest(copy);
+  const destination = rollingDestination();
+  if (destination) {
+    if (!desired) throw Error("Missing approved layout");
+    const saved = rollingReceipt(dir, destination);
+    const weeklyDue = !saved.weekly || Date.now() - Date.parse(saved.weekly.uploadedAt) >= offHostRefreshMs;
+    for (const slot of ["current", "weekly"]) {
+      if (!current()) return false;
+      if (slot === "current" ? saved.current?.sha256 !== sha : weeklyDue)
+        await uploadRolling(copy, church, destination, slot, sha, dir);
+    }
+    const receipt = rollingReceipt(dir, destination);
+    if (receipt.current?.sha256 !== sha || !receipt.weekly || (weeklyDue && receipt.weekly.sha256 !== sha))
+      throw Error("Missing rolling upgrade confirmation");
+  }
+  // A cancellation just before the final owner fence may leave a verified
+  // pre-upgrade snapshot. Reuse matching bytes on retry, never prune history.
+  const last = fs.readdirSync(dir).filter(name => backupPattern.exec(name)?.[1] === "pre-upgrade").sort().at(-1);
+  const existing = last && path.join(dir, last);
+  let previous;
+  if (existing && regular(existing)) {
+    assertStandalone(existing);
+    if (await snapshotDigest(existing) === sha) previous = existing;
+  }
+  if (!current()) return false;
+  if (!previous) {
+    previous = path.join(dir, path.basename(copy));
+    fs.linkSync(copy, previous);
+    syncPath(dir);
+    syncPath(backups);
+  }
+  if (!destination) await confirmBackup(previous, prior, desired, selected, church);
+  return current();
+}
+
 // Called on a background thread. Never write the live file or hold a source
 // write lock. The owner must recheck generation and drain handles before swap.
 async function prepareUpgrade(target, church, desired, backups, temp,
   { indexes = false, steps = schemaMigrations, current = () => true, readOnlyView = false } = {}) {
-  if (!idPattern.test(church) || !regular(target) || regular(temp) || !path.isAbsolute(temp))
+  if (typeof church !== "string" || !idPattern.test(church) || !regular(target) || regular(temp) || !path.isAbsolute(temp))
     throw Error("Invalid working copy");
   assertStandalone(temp);
   const source = new DatabaseSync(target, { readOnly: true });
   try {
     source.exec("PRAGMA trusted_schema=OFF; BEGIN");
     const meta = readManifest(source, church, steps);
-    if (meta.physicalVersion === 1 || !needsUpgrade(church, meta, desired, indexes ? steps : requiredSteps(meta, steps))) {
-      verifySchema(source, church, meta);
+    if (!needsUpgrade(church, meta, desired, requiredSteps(meta, steps, desired, { indexes, recovery: true }))) {
+      if (readOnlyView) verify(source, church, steps);
+      else verifySchema(source, church, meta);
       return { changed: false, version: meta.version, physicalVersion: meta.physicalVersion };
     }
   } finally { source.close(); }
@@ -597,8 +678,7 @@ async function prepareUpgrade(target, church, desired, backups, temp,
     try {
       db.exec("PRAGMA trusted_schema=OFF; BEGIN IMMEDIATE");
       prior = readManifest(db, church, steps);
-      if (prior.physicalVersion === 1) throw Error("Unexpected legacy source");
-      selected = indexes ? steps : requiredSteps(prior, steps);
+      selected = requiredSteps(prior, steps, desired, { indexes, recovery: true });
       if (!needsUpgrade(church, prior, desired, selected)) return stale;
       result = upgradeInTransaction(db, church, prior, desired, selected);
       db.exec("COMMIT");
@@ -611,16 +691,8 @@ async function prepareUpgrade(target, church, desired, backups, temp,
     assertStandalone(temp);
     syncPath(temp);
     if (!current()) return stale;
-    if (!readOnlyView) {
-      const dir = path.join(backups, church);
-      fs.mkdirSync(dir, { mode: 0o700, recursive: true });
-      const previous = path.join(dir, path.basename(copy));
-      fs.linkSync(copy, previous);
-      syncPath(dir);
-      syncPath(backups);
-      await confirmBackup(previous, prior, desired, selected, church);
-      if (!current()) return stale;
-    }
+    if (!readOnlyView && !await protectPrepared(copy, target, church, backups, current, prior, desired, selected))
+      return stale;
     ready = true;
     return { changed: true, version: result.version, physicalVersion: result.physicalVersion };
   } finally {
@@ -629,14 +701,17 @@ async function prepareUpgrade(target, church, desired, backups, temp,
   }
 }
 
-async function migrate(target, church, desired, backups, explicitSteps) {
+// Legacy callers explicitly requesting the full v3 sequence are the pinned
+// offline index installer and the two dedicated release tools. New releases
+// default to applying only mandatory changes, even with an injected sequence.
+async function migrate(target, church, desired, backups, explicitSteps, { indexes = explicitSteps?.length === 3 } = {}) {
   let steps = explicitSteps ?? schemaMigrations;
   if (!regular(target)) throw Error("Missing database");
   const db = new DatabaseSync(target);
   try {
     db.exec("PRAGMA trusted_schema=OFF; BEGIN");
     const meta = readManifest(db, church, steps);
-    if (explicitSteps === undefined) steps = requiredSteps(meta);
+    steps = requiredSteps(meta, steps, desired, { indexes });
     if (!needsUpgrade(church, meta, desired, steps)) {
       verifySchema(db, church, meta);
       return false;
@@ -864,7 +939,7 @@ async function restoreLocked(root, backups, desired, church, source, steps = sch
     const db = new DatabaseSync(temp);
     try {
       const meta = verify(db, church, steps);
-      const target = requiredSteps(meta, steps);
+      const target = requiredSteps(meta, steps, desired, { recovery: true });
       if (needsUpgrade(church, meta, desired, target)) {
         db.exec("BEGIN IMMEDIATE");
         upgradeInTransaction(db, church, meta, desired, target);

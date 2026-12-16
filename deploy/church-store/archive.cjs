@@ -39,11 +39,12 @@ function coldStorage(root, backups, desired, io = s3) {
       fs.rmSync(view.file, { force: true });
     }
   }
-  async function download(id, record) {
+  async function download(id, record, viewOnly = false) {
     const file = path.join(root, ".cold-view-" + randomUUID());
     try {
       await io.fetchArchive(file, id, record.digest);
-      inspect(file, id);
+      // A public view verifies the full file on its preparation thread.
+      if (!viewOnly) inspect(file, id);
       return file;
     } catch (error) {
       fs.rmSync(file, { force: true });
@@ -61,7 +62,7 @@ function coldStorage(root, backups, desired, io = s3) {
         discard(oldest[0]);
       }
       const entry = {};
-      entry.ready = download(id, record).then(async file => {
+      entry.ready = download(id, record, true).then(async file => {
         // Migrate only a private disposable view. Never rewrite the S3
         // object, its verified digest, or the bytes used for reactivation.
         const temp = path.join(root, ".cold-view-" + randomUUID());
