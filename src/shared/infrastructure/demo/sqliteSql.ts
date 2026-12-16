@@ -11,6 +11,9 @@ export function sqliteSql(sql: string) {
     .replace(/\bCURDATE\(\)\s*([+-])\s*INTERVAL\s+(\d+)\s+DAY\b/gi, "date(CURDATE(), '$1$2 days')")
     .replace(/\bTIMESTAMPDIFF\(YEAR,\s*([\w.]+),\s*CURDATE\(\)\)/gi,
       "(year(CURDATE()) - year($1) - (strftime('%m%d', CURDATE()) < strftime('%m%d', $1)))")
+    // MySQL day-of-week numbers Sunday as 1. substr keeps strftime working on stored datetimes.
+    .replace(/\bDAYOFMONTH\(([\w.]+)\)/gi, "cast(day($1) as integer)")
+    .replace(/\bDAYOFWEEK\(([\w.]+)\)/gi, "(cast(strftime('%w', substr($1, 1, 10)) as integer) + 1)")
     .replace(/\bNOW\(3\)/gi, "strftime('%Y-%m-%d %H:%M:%f','now')")
     .replace(/\bFROM\s+dual\s+WHERE\b/gi, "WHERE")
     .replace(/\binsert ignore into\b/gi, "insert or ignore into")

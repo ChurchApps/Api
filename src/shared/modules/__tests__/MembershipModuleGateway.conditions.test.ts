@@ -68,3 +68,47 @@ describe("MembershipModuleGateway.loadIdsMatchingCondition text operators", () =
     await assert.rejects(run("; DROP", "x"), (e: Error) => e.message.includes("Invalid condition operator"));
   });
 });
+
+describe("MembershipModuleGateway.loadIdsMatchingCondition date parts on the per-church SQLite store", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { sqliteSql } = await import("../../infrastructure/demo/sqliteSql.js");
+
+  // Same date functions as deploy/church-store/store.cjs registers.
+  const openStore = () => {
+    const db = new DatabaseSync(":memory:");
+    db.function("curdate", () => "2026-12-16");
+    db.function("year", (x) => (x == null ? null : Number(String(x).slice(0, 4))));
+    db.function("month", (x) => (x == null ? null : Number(String(x).slice(5, 7))));
+    db.function("day", (x) => (x == null ? null : Number(String(x).slice(8, 10))));
+    db.exec(`create table people(id text, churchId text, removed integer, anniversary text);
+      insert into people values ('match','c1',0,'2010-12-16'),('other','c1',0,'2011-03-02'),('blank','c1',0,null);`);
+    return db;
+  };
+
+  const run = async (datePart: string, value: string) => {
+    const { db, queries } = capturingDb();
+    getDbMock.mock.mockImplementation(() => db);
+    await getMembershipModuleGateway().loadIdsMatchingCondition({ churchId: "c1", field: "anniversary", operator: "=", value, fieldData: JSON.stringify({ datePart }) });
+    const store = openStore();
+    try {
+      return store.prepare(sqliteSql(queries[0].sql)).all(...(queries[0].parameters as (string | number | null)[])).map((r) => r.id);
+    } finally {
+      store.close();
+    }
+  };
+
+  // 2010-12-16 is a Thursday: MySQL DAYOFWEEK gives 5 (Sunday = 1).
+  for (const [datePart, value] of [["dayOfMonth", "16"], ["dayOfWeek", "5"], ["month", "12"], ["years", "16"]]) {
+    it(`${datePart} = ${value} matches the person whose date has it`, async () => {
+      assert.deepEqual(await run(datePart, value), ["match"]);
+    });
+  }
+
+  it("a value that is not a number matches nobody", async () => {
+    const { db, queries } = capturingDb();
+    getDbMock.mock.mockImplementation(() => db);
+    const ids = await getMembershipModuleGateway().loadIdsMatchingCondition({ churchId: "c1", field: "anniversary", operator: "=", value: "abc", fieldData: JSON.stringify({ datePart: "month" }) });
+    assert.deepEqual(ids, []);
+    assert.equal(queries.length, 0);
+  });
+});
