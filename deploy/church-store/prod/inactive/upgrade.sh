@@ -110,7 +110,7 @@ if [[ $ACTION == dedicated-audit || $ACTION == dedicated-upgrade ]];then
   exit 0
 fi
 [[ $ACTION == upgrade ]]
-tar czf "$dir/worker.tgz" -C "$base/../.." store.cjs lifecycle.cjs s3-backup.cjs archive.cjs
+tar czf "$dir/worker.tgz" -C "$base/../.." store.cjs lifecycle.cjs s3-backup.cjs archive.cjs prod/inactive/idle.py
 remote upgrade
     installed=$(sed -nE 's/^Installed release ([a-f0-9]{40})$/\1/p' "$dir/installed")
     [[ $installed =~ ^[a-f0-9]{40}$ ]]
