@@ -9,6 +9,7 @@ const {
   beginNewChurch,
   configuredLayout,
   createTables,
+  currentManifest,
   idPattern,
   initializeSchema,
   schemaMigrations,
@@ -28,6 +29,7 @@ const {
 const root = process.env.STORE_DIR || "/var/lib/church-store";
 const backups = process.env.STORE_BACKUPS || path.join(root, "backups");
 const desired = configuredLayout(process.env.STORE_LAYOUT);
+const serializedLayout = JSON.stringify(desired);
 const pilot = process.env.STORE_SINGLE_PILOT;
 const canonicalCreate = process.env.STORE_CANONICAL_CREATE === "true";
 if (canonicalCreate && (!desired || pilot)) throw Error("Dedicated registration worker requires a local layout");
@@ -207,75 +209,78 @@ function open(target, church) {
   const db = new DatabaseSync(target, { enableDoubleQuotedStringLiterals: false });
   try {
     db.exec("PRAGMA trusted_schema=OFF");
-    const { layout, version, legacy, physicalVersion } = readManifest(db, church);
-    if (!(demoV1 && physicalVersion === 1) && (legacy || version !== schemaMigrations.at(-1).version))
-      throw Error("Pending church schema migrations");
-    const tables = new Map(layout.map((t) => [key(t.module, t.name, physicalVersion), t]));
-    const logicalNames = new Map();
-    for (const { module, name } of layout) {
-      if (!logicalNames.has(module)) logicalNames.set(module, new Map());
-      logicalNames.get(module).set(name.toLowerCase(), physical(module, name, physicalVersion));
-    }
-    db.exec("PRAGMA synchronous=FULL;");
-    db.function("now", () => new Date().toISOString().slice(0, 19).replace("T", " "));
-    db.function("curdate", () => new Date().toISOString().slice(0, 10));
-    db.function("utc_timestamp", () => new Date().toISOString().slice(0, 19).replace("T", " "));
-    db.function("if", (cond, a, b) => (cond ? a : b));
-    db.function("char_length", (x) => (x == null ? null : String(x).length));
-    db.function("year", (x) => (x == null ? null : Number(String(x).slice(0, 4))));
-    db.function("month", (x) => (x == null ? null : Number(String(x).slice(5, 7))));
-    db.function("day", (x) => (x == null ? null : Number(String(x).slice(8, 10))));
-    db.function("find_in_set", (needle, haystack) => String(haystack).split(",").indexOf(String(needle)) + 1);
-    db.function("has_tag", (tags, tag) => {
-      if (!tags || !tag) return 0;
-      const key = String(tag).trim().toLowerCase();
-      return Number(
-        String(tags)
-          .split(",")
-          .some((item) => item.trim().toLowerCase() === key),
-      );
-    });
-    db.function("date_format", (input, fmt) => {
-      if (!input) return null;
-      const s = String(input);
-      const parts = {
-        Y: s.slice(0, 4),
-        m: s.slice(5, 7),
-        d: s.slice(8, 10),
-        H: s.slice(11, 13),
-        i: s.slice(14, 16),
-        s: s.slice(17, 19),
-      };
-      return fmt.replace(/%([YmdHis])/g, (_, k) => parts[k]);
-    });
-    let writes = false;
-    let activeModule;
-    const authorize = (op, table, fn) => {
-      if (op === C.SQLITE_SELECT || op === C.SQLITE_RECURSIVE) return C.SQLITE_OK;
-      if (op === C.SQLITE_FUNCTION && !["load_extension", "writefile", "readfile"].includes(String(fn).toLowerCase()))
-        return C.SQLITE_OK;
-      if (
-        [C.SQLITE_READ, C.SQLITE_INSERT, C.SQLITE_UPDATE, C.SQLITE_DELETE].includes(op) &&
-        tables.get(String(table).toLowerCase())?.module === activeModule &&
-        activeModule
-      ) {
-        writes ||= op !== C.SQLITE_READ;
-        return C.SQLITE_OK;
-      }
-      return C.SQLITE_DENY;
-    };
-    db.setAuthorizer(authorize);
-    const prepare = (sql, module) => {
-      activeModule = module;
-      writes = false;
-      const stmt = db.prepare(rewriteTables(sql, logicalNames.get(module)));
-      return { stmt, writes };
-    };
-    return { db, tables, authorize, prepare };
+    return configure(db, readManifest(db, church));
   } catch (err) {
     db.close();
     throw err;
   }
+}
+
+function configure(db, { layout, version, legacy, physicalVersion }) {
+  if (!(demoV1 && physicalVersion === 1) && (legacy || version !== schemaMigrations.at(-1).version))
+    throw Error("Pending church schema migrations");
+  const tables = new Map(layout.map((t) => [key(t.module, t.name, physicalVersion), t]));
+  const logicalNames = new Map();
+  for (const { module, name } of layout) {
+    if (!logicalNames.has(module)) logicalNames.set(module, new Map());
+    logicalNames.get(module).set(name.toLowerCase(), physical(module, name, physicalVersion));
+  }
+  db.exec("PRAGMA synchronous=FULL;");
+  db.function("now", () => new Date().toISOString().slice(0, 19).replace("T", " "));
+  db.function("curdate", () => new Date().toISOString().slice(0, 10));
+  db.function("utc_timestamp", () => new Date().toISOString().slice(0, 19).replace("T", " "));
+  db.function("if", (cond, a, b) => (cond ? a : b));
+  db.function("char_length", (x) => (x == null ? null : String(x).length));
+  db.function("year", (x) => (x == null ? null : Number(String(x).slice(0, 4))));
+  db.function("month", (x) => (x == null ? null : Number(String(x).slice(5, 7))));
+  db.function("day", (x) => (x == null ? null : Number(String(x).slice(8, 10))));
+  db.function("find_in_set", (needle, haystack) => String(haystack).split(",").indexOf(String(needle)) + 1);
+  db.function("has_tag", (tags, tag) => {
+    if (!tags || !tag) return 0;
+    const key = String(tag).trim().toLowerCase();
+    return Number(
+      String(tags)
+        .split(",")
+        .some((item) => item.trim().toLowerCase() === key),
+    );
+  });
+  db.function("date_format", (input, fmt) => {
+    if (!input) return null;
+    const s = String(input);
+    const parts = {
+      Y: s.slice(0, 4),
+      m: s.slice(5, 7),
+      d: s.slice(8, 10),
+      H: s.slice(11, 13),
+      i: s.slice(14, 16),
+      s: s.slice(17, 19),
+    };
+    return fmt.replace(/%([YmdHis])/g, (_, k) => parts[k]);
+  });
+  let writes = false;
+  let activeModule;
+  const authorize = (op, table, fn) => {
+    if (op === C.SQLITE_SELECT || op === C.SQLITE_RECURSIVE) return C.SQLITE_OK;
+    if (op === C.SQLITE_FUNCTION && !["load_extension", "writefile", "readfile"].includes(String(fn).toLowerCase()))
+      return C.SQLITE_OK;
+    if (
+      [C.SQLITE_READ, C.SQLITE_INSERT, C.SQLITE_UPDATE, C.SQLITE_DELETE].includes(op) &&
+      tables.get(String(table).toLowerCase())?.module === activeModule &&
+      activeModule
+    ) {
+      writes ||= op !== C.SQLITE_READ;
+      return C.SQLITE_OK;
+    }
+    return C.SQLITE_DENY;
+  };
+  db.setAuthorizer(authorize);
+  const prepare = (sql, module) => {
+    activeModule = module;
+    writes = false;
+    const stmt = db.prepare(rewriteTables(sql, logicalNames.get(module)));
+    return { stmt, writes };
+  };
+  return { db, tables, authorize, prepare };
 }
 
 const cached = new Map();
@@ -344,7 +349,8 @@ function claimWrite(church) {
 async function prepareFile(target, church) {
   if (!fs.lstatSync(target, { throwIfNoEntry: false })?.isFile()) throw Error("Missing database");
   const deadline = performance.now() + 2000;
-  const db = new DatabaseSync(target);
+  const db = new DatabaseSync(target, { enableDoubleQuotedStringLiterals: false });
+  let retained = false;
   try {
     db.exec("PRAGMA trusted_schema=OFF");
     if (db.prepare("PRAGMA journal_mode").get().journal_mode !== "wal") {
@@ -359,13 +365,25 @@ async function prepareFile(target, church) {
         }
       }
     }
+    // Reuse the verified handle. Pending migrations still use the normal
+    // exclusive lock and backup path after closing this read transaction.
+    if (desired) {
+      db.exec("BEGIN");
+      const meta = currentManifest(db, church, desired, serializedLayout);
+      db.exec("COMMIT");
+      if (meta) {
+        cachedConnection(target, church, configure(db, meta));
+        retained = true;
+        return;
+      }
+    }
     // Existing demo files keep their original table names and version.
     if (demoV1 && readManifest(db, church).physicalVersion === 1) {
       verify(db, church);
       return;
     }
   } finally {
-    db.close();
+    if (!retained) db.close();
   }
   await migrate(target, church, desired, backups);
 }
@@ -402,10 +420,10 @@ function endTransaction(id, commit) {
   }
 }
 
-function cachedConnection(target, church) {
+function cachedConnection(target, church, prepared) {
   let entry = cached.get(church);
   if (entry) cached.delete(church);
-  else entry = open(target, church);
+  else entry = prepared ?? open(target, church);
   cached.set(church, entry);
   if (cached.size > 32) {
     const first = cached.keys().next().value;

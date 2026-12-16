@@ -264,12 +264,29 @@ function verifySchema(db, church, { layout, legacy, physicalVersion: version }) 
       ...t.indexes.map((index, i) => [indexName(name, i), createIndex(t, index, i, version)]),
     ];
     for (const [object, sql] of expected) {
-      if (!actual.has(object) || schemaTokens(actual.get(object)) !== schemaTokens(sql))
+      const stored = actual.get(object);
+      // CREATE statements usually round-trip byte for byte. Only tokenize
+      // when SQLite may have reformatted the SQL (e.g. ALTER TABLE).
+      if (typeof stored !== "string" || (stored !== sql && schemaTokens(stored) !== schemaTokens(sql)))
         throw Error("Unexpected database schema: " + object);
       actual.delete(object);
     }
   }
   if (actual.size) throw Error("Unexpected database objects");
+}
+
+// Skip the additive planner only for the exact worker layout serialized at boot.
+// Check the on-disk SQL and full migration history on every cold open.
+function currentManifest(db, church, layout, serialized) {
+  const rows = db.prepare("SELECT church, layout FROM manifest").all();
+  if (rows.length !== 1 || rows[0].church !== church) throw Error("Church mismatch");
+  const history = readHistory(db, schemaMigrations);
+  if (history.legacy || history.version !== schemaMigrations.length) return null;
+  const exact = rows[0].layout === serialized;
+  const meta = { layout: exact ? layout : JSON.parse(rows[0].layout), ...history };
+  if (!exact && planUpgrade(church, meta.layout, layout)) return null;
+  verifySchema(db, church, meta);
+  return meta;
 }
 
 function verify(db, church, steps = schemaMigrations) {
@@ -657,6 +674,7 @@ module.exports = {
   beginNewChurch,
   configuredLayout,
   createTables,
+  currentManifest,
   idPattern,
   key,
   initializeSchema,
