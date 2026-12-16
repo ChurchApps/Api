@@ -163,7 +163,10 @@ export class UserController extends MembershipBaseController {
     if (!inPilot()) MauticHelper.trackLogin(user.email, appName).catch(() => {});
     const selectedChurch = userChurches[0];
     if (selectedChurch) {
-      AuditLogHelper.logLogin(this.repos, selectedChurch.church.id, user.id, true, ip, { email: user.email, ...auditDetails });
+      const audit = AuditLogHelper.logLogin(this.repos, selectedChurch.church.id, user.id, true, ip, { email: user.email, ...auditDetails });
+      // Lambda can suspend the directory lookup before the church audit insert.
+      // AuditLogHelper still handles failures independently of authentication.
+      if (store?.sqliteDirectory) await audit;
     }
     const availability = {
       ...(unavailableChurchIds.length ? { unavailableChurchIds } : {}),

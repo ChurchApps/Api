@@ -12,7 +12,9 @@ const assigned = new Set([unavailable, healthy]);
 const current = new AsyncLocalStorage<{ church: string; sqlite: boolean }>();
 let failingChurch: string | undefined = unavailable;
 let failureAt: "person" | "logo" = "person";
+const logLogin = mock.fn(async () => {});
 const store = {
+  sqliteDirectory: false,
   assigned: async (id: string) => assigned.has(id),
   current: () => current.getStore(),
   run: <T>(id: string, fn: () => Promise<T>) => current.run({ church: id, sqlite: assigned.has(id) }, fn)
@@ -78,7 +80,7 @@ mock.module("../../helpers/index.js", {
     UniqueIdHelper: { secret: () => "generated-password" },
     Environment: { isMailConfigured: false },
     Permissions: {},
-    AuditLogHelper: { logLogin: () => {} },
+    AuditLogHelper: { logLogin },
     MauticHelper: { trackLogin: async () => {}, registerUser: async () => {} },
     ChurchHelper: { appendLogos: async () => {} },
     AuthGuidHelper: { mint: () => ({ raw: "raw-guid", stored: "stored-guid" }) },
@@ -166,4 +168,22 @@ test("signup preserves MySQL and healthy SQLite links and reports an incomplete 
   const skipped = await UserChurchHelper.createForNewUser(user.id, user.email);
   assert.equal(skipped.size, 0);
   assert.deepEqual(links.map((link) => link.personId), ["legacy", "sqlite-" + healthy, "sqlite-" + unavailable]);
+});
+
+test("the SQLite directory sign-in waits for the church audit before returning to Lambda", async (t) => {
+  const previous = failingChurch;
+  t.after(() => {
+    store.sqliteDirectory = false;
+    failingChurch = previous;
+    logLogin.mock.restore();
+  });
+  store.sqliteDirectory = true;
+  failingChurch = undefined;
+  let persisted = false;
+  logLogin.mock.mockImplementationOnce(async () => {
+    await new Promise(resolve => setImmediate(resolve));
+    persisted = true;
+  });
+  await controller()["completeLogin"](user, "B1", "127.0.0.1", null);
+  assert.equal(persisted, true);
 });
