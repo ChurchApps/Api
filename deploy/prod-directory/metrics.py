@@ -75,6 +75,33 @@ def report():
     login_health(end)
 
 
+def access_categories(message):
+    # Fixed labels only. Never emit a resource, parameter, key, principal,
+    # endpoint, request ID, message or other value extracted from a log.
+    if not any(x in message for x in ("AccessDenied", "not authorized to perform")):
+        return []
+    operations = (
+        "ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath",
+        "kms:Decrypt", "lambda:InvokeFunction", "execute-api:ManageConnections",
+        "s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:ListBucket",
+        "ses:SendEmail", "ses:SendRawEmail", "polly:SynthesizeSpeech",
+        "sns:Publish", "sqs:SendMessage", "logs:PutLogEvents", "xray:PutTraceSegments",
+    )
+    import re
+    op = next((key for key in operations if re.search(re.escape(key) + r"\b", message, re.I)), "unknown action")
+    labels = [op, "API runtime" if "api-Prod-sqlite-runtime" in message else "other or unspecified role"]
+    for token in (
+        "gocurriculumClientSecret", "gocurriculumFeeds", "googleDriveClientSecret",
+        "onedriveClientSecret", "connectionString", "jwtSecret", "encryptionKey",
+        "api-Prod-directory", "api-Prod-church-store", "api-Prod-ironwood-store",
+        "api-Prod-church-pilot", "churchapps-content", "@connections", "AwsHelper.readParameter",
+        "SsmParameters", "S3Client", "AccessDeniedException", "AccessDeniedError",
+    ):
+        if token in message:
+            labels.append(token)
+    return labels
+
+
 def handler_health():
     from collections import Counter
 
@@ -84,6 +111,7 @@ def handler_health():
     controllers = {path.stem for path in Path("src/modules").glob("*/controllers/*Controller.ts")}
     for suffix in ["timerWebhooks", "timer15Min", "timerScheduledTasks", "sesFeedback", "web"]:
         totals = Counter()
+        denied = Counter()
         # Only fixed category names and counts leave the private runner.
         markers = {
             "timeout": ["Task timed out", "Status: timeout", "Runtime.TimeoutError"],
@@ -142,6 +170,7 @@ def handler_health():
         )
         for item in result.get("events", []):
             msg = item["message"]
+            denied.update(access_categories(msg))
             if "Unhandled error:" in msg or "DIRECTORY_ERROR" in msg or "Tenant job failed" in msg:
                 for name in controllers:
                     if name + "." in msg:
@@ -149,6 +178,8 @@ def handler_health():
             for key, strings in markers.items():
                 if any(marker in msg for marker in strings):
                     totals[key] += 1
+        if denied:
+            print("Denied actions", suffix, dict(denied))
         print("Handler categories", suffix, dict(totals), "partial", bool(result.get("NextToken")))
 
 
