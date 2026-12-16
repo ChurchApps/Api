@@ -47,10 +47,10 @@ def invoke(work, source, web, extra=None):
     (work/'event').write_text(json.dumps(body))
     with zipfile.ZipFile(work/'bundle.zip','w',zipfile.ZIP_DEFLATED) as f:
         f.write(pathlib.Path(os.environ['RUNNER_TEMP'])/(source+'.cjs'),'index.js')
-    aws('lambda','create-function','--function-name',fn,'--role',role,'--runtime','nodejs24.x','--handler','index.handler','--timeout','600','--memory-size','4096','--ephemeral-storage','Size=8192','--zip-file','fileb://'+str(work/'bundle.zip'),'--vpc-config',json.dumps({k:web['VpcConfig'][k] for k in ['SecurityGroupIds','SubnetIds']}),'--environment',f'Variables={{CHALLENGE={digest},EXPIRES={int(time.time()*1000)+300000}}}','--publish')
+    aws('lambda','create-function','--function-name',fn,'--role',role,'--runtime','nodejs24.x','--handler','index.handler','--timeout','900','--memory-size','6144','--ephemeral-storage','Size=10240','--zip-file','fileb://'+str(work/'bundle.zip'),'--vpc-config',json.dumps({k:web['VpcConfig'][k] for k in ['SecurityGroupIds','SubnetIds']}),'--environment',f'Variables={{CHALLENGE={digest},EXPIRES={int(time.time()*1000)+300000}}}','--publish')
     try:
         aws('lambda','wait','function-active-v2','--function-name',fn)
-        result=aws('lambda','invoke','--function-name',fn,'--qualifier','1','--cli-read-timeout','660','--payload','fileb://'+str(work/'event'),str(work/'out'))
+        result=aws('lambda','invoke','--function-name',fn,'--qualifier','1','--cli-read-timeout','930','--payload','fileb://'+str(work/'event'),str(work/'out'))
         check(result.get('StatusCode')==200 and 'FunctionError' not in result,'Transfer invocation failed')
         answer=json.loads((work/'out').read_text())
         print(json.dumps(answer),flush=True)
@@ -65,7 +65,14 @@ def main():
     with tempfile.TemporaryDirectory(dir=os.environ['RUNNER_TEMP']) as root:
         configs=inventory()
         op=os.environ['OPERATION']
-        check(op in ['inventory','rehearse'],'Unknown operation')
-        invoke(pathlib.Path(root),'inventory' if op=='inventory' else 'export',configs['api-Prod-web'])
+        from storage import stage,verify
+        web=configs['api-Prod-web']
+        if op=='verify':
+            return verify(pathlib.Path(root),web,web['Environment']['Variables'].get('PROD_DIRECTORY_SQLITE')=='1')
+        check(all('PROD_DIRECTORY_SQLITE' not in c['Environment']['Variables'] and c['Environment']['Variables']['JWT_SECRET']==web['Environment']['Variables']['JWT_SECRET'] for c in configs.values()),'Not on shared MySQL or signing configuration differs')
+        if op=='stage':
+            return stage(pathlib.Path(root),web)
+        check(op in ['inventory','rehearse','verses'],'Unknown operation')
+        invoke(pathlib.Path(root),'inventory' if op=='inventory' else 'export',configs['api-Prod-web'],{'verses':op=='verses'})
 if __name__=='__main__':
     main()

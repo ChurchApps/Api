@@ -2,10 +2,19 @@
 // This worker never receives user-supplied SQL. The database is opened read-only.
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
 import { DatabaseSync } from "node:sqlite";
+import { pathToFileURL } from "node:url";
 import { registerLanguage, adaptDirectorySql, withLanguage } from "./language.mjs";
 import assert from "node:assert/strict";
+
+export function attachVerseText(db, file, mode) {
+  const uri = pathToFileURL(file);
+  uri.searchParams.set("mode", mode);
+  db.prepare("ATTACH DATABASE ? AS verses").run(uri.href);
+}
+
 if (!isMainThread && workerData?.directoryReader) {
   const db = new DatabaseSync(workerData.file, { readOnly: true });
+  if (workerData.verses) attachVerseText(db, workerData.verses, "ro");
   registerLanguage(db);
   db.exec("PRAGMA query_only=ON; PRAGMA busy_timeout=2000");
   parentPort.on("message", ({ id, sql, params, locale }) => {
@@ -26,7 +35,7 @@ if (!isMainThread && workerData?.directoryReader) {
     }
   });
 }
-export function directoryReader(file) {
+export function directoryReader(file, verses) {
   const pending = new Map();
   let serial = 0,
     closed = false;
@@ -34,7 +43,7 @@ export function directoryReader(file) {
     { length: 2 },
     () =>
       new Worker(new URL(import.meta.url), {
-        workerData: { directoryReader: true, file },
+        workerData: { directoryReader: true, file, verses },
         execArgv: [],
         env: {},
       }),

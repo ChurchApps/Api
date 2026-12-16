@@ -70,6 +70,77 @@ function declaration(c) {
 }
 const line = (row) =>
   JSON.stringify(row, (_k, x) => (x instanceof Uint8Array ? { bytes: Buffer.from(x).toString("hex") } : x)) + "\n";
+const verseTable = "bibleVerseTexts";
+const readColumns = `
+  SELECT c.TABLE_NAME t,c.COLUMN_NAME c,c.DATA_TYPE k,c.COLUMN_DEFAULT d,c.IS_NULLABLE nullable,c.COLLATION_NAME coll
+  FROM information_schema.COLUMNS c
+  JOIN information_schema.TABLES b ON b.TABLE_SCHEMA=c.TABLE_SCHEMA AND b.TABLE_NAME=c.TABLE_NAME
+  WHERE c.TABLE_SCHEMA=DATABASE() AND b.TABLE_TYPE='BASE TABLE'
+`;
+
+async function readSource(config) {
+  const db = await mysql.createConnection({
+    ...config,
+    charset: "utf8mb4",
+    dateStrings: true,
+    timezone: "Z",
+    supportBigNumbers: true,
+    bigNumberStrings: true,
+    jsonStrings: true,
+    connectTimeout: 12000,
+  });
+  try {
+    await db.query("SET time_zone='+00:00'");
+    await db.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+    await db.query("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY");
+    return db;
+  } catch (error) {
+    db.destroy();
+    throw error;
+  }
+}
+
+async function* readRows(db, table, cols, suffix) {
+  const sql = "SELECT " + cols.map(({ c }) => "`" + c + "`").join(",") + " FROM `" + table + "`" + suffix;
+  const stream = db.connection.query({ sql, rowsAsArray: true }).stream({ highWaterMark: 128 });
+  for await (const row of stream) {
+    yield row.map((v, i) => {
+      if (v === null) return null;
+      if (cols[i].k === "bit") {
+        assert(v.length === 1);
+        return v[0];
+      }
+      if (cols[i].k === "bigint") {
+        assert(Number.isSafeInteger(Number(v)));
+        return Number(v);
+      }
+      if (Buffer.isBuffer(v)) return new Uint8Array(v);
+      return v;
+    });
+  }
+}
+
+const verseOrder = " ORDER BY `id`";
+const verseHash = (cols) => createHash("sha256").update(line(cols.map(({ c, k }) => [c, k])));
+
+export async function verifyVerseSource(config, expected) {
+  assert(Number.isSafeInteger(expected?.count) && expected.count >= 0 && /^[a-f0-9]{64}$/.test(expected.digest), "Invalid verse digest");
+  const db = await readSource(config);
+  try {
+    const [cols] = await db.query(readColumns + " AND c.TABLE_NAME=? ORDER BY c.ORDINAL_POSITION", [verseTable]);
+    assert(cols.some(({ c }) => c === "id"), "Missing verse table or ID");
+    const hash = verseHash(cols);
+    let count = 0;
+    for await (const row of readRows(db, verseTable, cols, verseOrder)) {
+      hash.update(line(row));
+      count++;
+    }
+    await db.rollback();
+    assert(count === expected.count && hash.digest("hex") === expected.digest, "MySQL Bible verse texts changed after export");
+  } finally {
+    db.destroy();
+  }
+}
 
 async function checkLegacyLogins(db, sqlite, emails) {
   if (!emails.length) return;
@@ -98,41 +169,22 @@ async function checkActiveChurchRoutes(db) {
   assert(duplicates.length === 0, "Ambiguous active church route in MySQL");
 }
 
-async function copyTable(db, sqlite, name, table, cols, indexes, pending = false) {
+async function copyTable(db, sqlite, name, table, cols, indexes, pending, orderedVerses) {
   const physical = ident(table.startsWith("kysely_") ? name + "_" + table : table);
   const ddl = cols.map(declaration);
   const primary = indexes.filter((i) => i.k === "PRIMARY").map((i) => ident(i.c));
+  if (orderedVerses) assert(primary.length === 1 && primary[0] === ident("id"), "Unexpected verse primary key");
   if (primary.length) ddl.push("PRIMARY KEY (" + primary.join(",") + ")");
   if (pending) ddl.push("CHECK " + pendingDevices);
   sqlite.exec("CREATE TABLE " + physical + " (" + ddl.join(",") + ")");
   const insert = sqlite.prepare("INSERT INTO " + physical + " VALUES (" + cols.map(() => "?").join(",") + ")");
-  const sql =
-    "SELECT " +
-    cols.map((c) => "\x60" + c.c + "\x60").join(",") +
-    " FROM \x60" +
-    table +
-    "\x60" +
-    (pending ? " WHERE " + pendingDevices : sharedTable(name, table) ? "" : " WHERE churchId='0'");
-  const before = createHash("sha256"),
-    after = createHash("sha256");
+  const scope = pending ? " WHERE " + pendingDevices : sharedTable(name, table) ? "" : " WHERE churchId='0'";
+  const before = orderedVerses ? verseHash(cols) : createHash("sha256");
+  const after = orderedVerses ? verseHash(cols) : createHash("sha256");
   const emailColumn = name === "membership" && table === "users" ? cols.findIndex((c) => c.c === "email") : -1;
   const legacyEmails = [];
   let n = 0;
-  const stream = db.connection.query({ sql, rowsAsArray: true }).stream({ highWaterMark: 128 });
-  for await (const row of stream) {
-    const normalized = row.map((v, i) => {
-      if (v === null) return null;
-      if (cols[i].k === "bit") {
-        assert(v.length === 1);
-        return v[0];
-      }
-      if (cols[i].k === "bigint") {
-        assert(Number.isSafeInteger(Number(v)));
-        return Number(v);
-      }
-      if (Buffer.isBuffer(v)) return new Uint8Array(v);
-      return v;
-    });
+  for await (const normalized of readRows(db, table, cols, scope + (orderedVerses ? verseOrder : ""))) {
     before.update(line(normalized));
     insert.run(...normalized);
     const email = normalized[emailColumn];
@@ -147,7 +199,8 @@ async function copyTable(db, sqlite, name, table, cols, indexes, pending = false
     seen++;
   }
   assert.equal(seen, n);
-  assert(before.digest().equals(after.digest()), "row digest");
+  const digest = before.digest("hex");
+  assert(digest === after.digest("hex"), "row digest");
   await checkLegacyLogins(db, sqlite, legacyEmails);
   if (name === "membership" && table === "churches") await checkActiveChurchRoutes(db);
   for (const key of new Set(indexes.map((i) => i.k))) {
@@ -166,13 +219,15 @@ async function copyTable(db, sqlite, name, table, cols, indexes, pending = false
         ")"
     );
   }
-  return n;
+  return { count: n, digest };
 }
-export async function copy(sqlite, demo, phase, layout, rollbackDdl, getConfig = sourceConfig, manifest) {
+export async function copy(sqlite, demo, phase, layout, rollbackDdl, getConfig = sourceConfig, manifest, { verses } = {}) {
+  assert(verses === undefined || verses === "skip" || verses === "only", "Unknown verse copy mode");
   let total = 0,
     tables = 0;
+  let verseDigest;
   const seen = new Set();
-  for (const name of schemas) {
+  for (const name of verses === "only" ? ["content"] : schemas) {
     phase("connect." + name);
     const config = getConfig(name, demo);
     const key = config.host + ":" + config.port + "/" + config.database;
@@ -183,22 +238,10 @@ export async function copy(sqlite, demo, phase, layout, rollbackDdl, getConfig =
     }
     let db;
     try {
-      db = await mysql.createConnection({
-        ...config,
-        charset: "utf8mb4",
-        dateStrings: true,
-        timezone: "Z",
-        supportBigNumbers: true,
-        bigNumberStrings: true,
-        jsonStrings: true,
-        connectTimeout: 12000,
-      });
+      db = await readSource(config);
       seen.add(key);
-      await db.query("SET time_zone='+00:00'");
-      await db.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
-      await db.query("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY");
       const [columns] = await db.query(
-        "SELECT c.TABLE_NAME t,c.COLUMN_NAME c,c.DATA_TYPE k,c.COLUMN_DEFAULT d,c.IS_NULLABLE nullable,c.COLLATION_NAME coll FROM information_schema.COLUMNS c JOIN information_schema.TABLES b ON b.TABLE_SCHEMA=c.TABLE_SCHEMA AND b.TABLE_NAME=c.TABLE_NAME WHERE c.TABLE_SCHEMA=DATABASE() AND b.TABLE_TYPE='BASE TABLE' ORDER BY c.TABLE_NAME,c.ORDINAL_POSITION"
+        readColumns + " ORDER BY c.TABLE_NAME,c.ORDINAL_POSITION"
       );
       const [indexes] = await db.query(
         "SELECT TABLE_NAME t,INDEX_NAME k,COLUMN_NAME c,NON_UNIQUE nonunique,SUB_PART prefix FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() ORDER BY TABLE_NAME,INDEX_NAME,SEQ_IN_INDEX"
@@ -207,6 +250,8 @@ export async function copy(sqlite, demo, phase, layout, rollbackDdl, getConfig =
       let count = 0,
         rows = 0;
       for (const table of new Set(columns.map((c) => c.t))) {
+        const isVerse = name === "content" && table === verseTable;
+        if ((verses === "skip" && isVerse) || (verses === "only" && !isVerse)) continue;
         const pending = name === "messaging" && table === "devices";
         if (!sharedTable(name, table)) {
           const cols = columns.filter((c) => c.t === table);
@@ -255,15 +300,18 @@ export async function copy(sqlite, demo, phase, layout, rollbackDdl, getConfig =
           rollbackDdl.set(table, ddl["Create Table"]);
         }
         const cols = columns.filter((c) => c.t === table);
-        rows += await copyTable(
+        const result = await copyTable(
           db,
           sqlite,
           name,
           table,
           cols,
           indexes.filter((i) => i.t === table),
-          pending
+          pending,
+          verses === "only"
         );
+        rows += result.count;
+        if (verses === "only") verseDigest = result;
         if (manifest && !table.startsWith("kysely_")) {
           manifest.push({
             module: name,
@@ -287,6 +335,10 @@ export async function copy(sqlite, demo, phase, layout, rollbackDdl, getConfig =
     } finally {
       db?.destroy();
     }
+  }
+  if (verses === "only") {
+    assert(verseDigest && tables === 1, "Missing verse table");
+    return { total, tables, verseDigest };
   }
   return { total, tables };
 }

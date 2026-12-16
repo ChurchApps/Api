@@ -59,7 +59,7 @@ function sqliteFixture(t) {
   return { sqlite, file };
 }
 
-async function setup(t) {
+async function setup(t, { scopedAccounts = false } = {}) {
   const source = new URL(fixtureUrl);
   assert.equal(source.protocol, "mysql:");
   assert(["localhost", "127.0.0.1"].includes(source.hostname));
@@ -77,8 +77,10 @@ async function setup(t) {
     { ...endpoint, database: "shared_rev_" + suffix + "_" + module },
   ]));
   const created = [];
+  const accounts = [];
   t.after(async () => {
     try {
+      for (const account of accounts) await admin.query("DROP USER ?@'%'", [account]);
       for (const database of created) await admin.query("DROP DATABASE ??", [database]);
     } finally {
       await admin.end();
@@ -87,6 +89,17 @@ async function setup(t) {
   for (const { database } of Object.values(configs)) {
     await admin.query("CREATE DATABASE ?? CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci", [database]);
     created.push(database);
+  }
+  if (scopedAccounts) {
+    for (const [module, config] of Object.entries(configs)) {
+      const account = "rev_" + suffix + "_" + module.slice(0, 6);
+      const password = randomBytes(18).toString("hex");
+      await admin.query("CREATE USER ?@'%' IDENTIFIED BY ?", [account, password]);
+      accounts.push(account);
+      await admin.query("GRANT SELECT,INSERT,UPDATE,DELETE,TRIGGER ON ??.* TO ?@'%'", [config.database, account]);
+      config.user = account;
+      config.password = password;
+    }
   }
   const tables = manifest();
   const tableName = (module, name) => "`" + configs[module].database + "`.`" + name + "`";
@@ -213,4 +226,79 @@ test("reverse sync rejects destination drift, triggers, and multiple endpoints",
   await assert.rejects(reverseShared(sqlite, configs, baseline), /has triggers or foreign keys for commons.assets/);
   configs.commons.host = "other.invalid";
   await assert.rejects(reverseShared(sqlite, configs, baseline, { dryRun: false }), /requires one MySQL endpoint/);
+});
+
+test("reverse sync holds every scoped account's changes until the last schema validates", options, async (t) => {
+  const { sqlite, configs, baseline, run } = await setup(t, { scopedAccounts: true });
+  sqlite.exec(`
+    UPDATE users SET name='Unsafe to commit alone';
+    INSERT INTO assets VALUES ('asset2','cote'),('asset3','côté');
+  `);
+  await assert.rejects(reverseShared(sqlite, configs, baseline), /MySQL column definitions differ/);
+  await assert.rejects(
+    reverseShared(sqlite, configs, baseline, { dryRun: false, perSchema: true }),
+    { code: "ER_DUP_ENTRY" },
+  );
+  assert.equal((await run("membership", "users", "SELECT name FROM %table%"))[0][0].name, "Old account");
+  assert.equal((await run("commons", "assets", "SELECT name FROM %table%"))[0][0].name, "Old asset");
+});
+
+test("fenced recovery resumes an ambiguous commit across scoped accounts and checks attached SQLite", options, async (t) => {
+  const { sqlite, file, configs, baseline, run } = await setup(t, { scopedAccounts: true });
+  const attachedFile = file + ".verses";
+  sqlite.prepare("ATTACH DATABASE ? AS verses").run(attachedFile);
+  sqlite.exec("CREATE TABLE verses.globalContent(id TEXT, name TEXT)");
+  baseline.tables.find(({ name }) => name === "globalContent").sqliteSchema = "verses";
+  const attachedBaseline = captureReverseBaseline(sqlite, baseline.tables);
+  assert.deepEqual(attachedBaseline, baseline);
+  sqlite.exec(`
+    UPDATE users SET name='Restored account';
+    UPDATE demoOwnedRoutes SET routeKey='restored';
+    INSERT INTO globalAttendance VALUES ('restored','Attendance from SQLite');
+    INSERT INTO verses.globalContent VALUES ('restored','Content from attached SQLite');
+    INSERT INTO assets VALUES ('asset2','New asset');
+  `);
+
+  const otherWriter = new DatabaseSync(attachedFile, { timeout: 0 });
+  t.after(() => otherWriter.close());
+  const connect = mysql.createConnection;
+  const mock = t.mock.method(mysql, "createConnection", async (config) => {
+    const db = await connect(config);
+    if (config.user === configs.attendance.user) {
+      const commit = db.commit.bind(db);
+      db.commit = async () => {
+        await commit();
+        throw new Error("Fixture lost the acknowledgement");
+      };
+    }
+    return db;
+  });
+  const apply = { dryRun: false, perSchema: true };
+  const interrupted = reverseShared(sqlite, configs, baseline, apply);
+  assert.throws(() => otherWriter.exec("UPDATE globalContent SET name='concurrent'"), (error) => error.errcode === 5);
+  await assert.rejects(interrupted, {
+    code: "REVERSE_COMMIT_UNCERTAIN",
+    committedSchemas: [configs.membership.database],
+    uncertainSchemas: [configs.attendance.database],
+  });
+  mock.mock.restore();
+  assert.equal((await run("membership", "users", "SELECT name FROM %table%"))[0][0].name, "Restored account");
+  assert.equal((await run("attendance", "globalAttendance", "SELECT name FROM %table%"))[0].length, 1);
+  assert.equal((await run("content", "globalContent", "SELECT name FROM %table%"))[0].length, 0);
+  assert.equal((await run("commons", "assets", "SELECT name FROM %table%"))[0].length, 1);
+
+  await run("membership", "users", "UPDATE %table% SET name='Old account'");
+  await assert.rejects(reverseShared(sqlite, configs, baseline, apply), /MySQL changed after the baseline in membership.demoOwnedRoutes/);
+  await run("membership", "users", "UPDATE %table% SET name='Restored account'");
+  await run("commons", "assets", "UPDATE %table% SET name='Out of band'");
+  await assert.rejects(reverseShared(sqlite, configs, baseline, apply), /MySQL changed after the baseline in commons.assets/);
+  await run("commons", "assets", "UPDATE %table% SET name='Old asset'");
+
+  const preview = await reverseShared(sqlite, configs, baseline, { perSchema: true });
+  const resumed = await reverseShared(sqlite, configs, baseline, apply);
+  assert.deepEqual(resumed.changedTables, ["content.globalContent", "commons.assets"]);
+  assert.deepEqual(resumed.changedTables, preview.changedTables);
+  const verified = await reverseShared(sqlite, configs, baseline, { perSchema: true });
+  assert.equal(verified.alreadyApplied, true);
+  assert.deepEqual(verified.changedTables, []);
 });
