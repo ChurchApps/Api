@@ -85,7 +85,8 @@ endpoint=$(aws cloudformation describe-stacks --stack-name "$stack" --query 'Sta
 
 aws ec2-instance-connect send-ssh-public-key --instance-id "$instance" --instance-os-user ec2-user \
  --ssh-public-key "file://$dir/key.pub" --query Success --output json |jq -e '.==true' >/dev/null
-file=deploy/demo-directory/worker.mjs
+file="$dir/worker.tgz"
+tar -czf "$file" -C deploy/demo-directory worker.mjs gateway-host.mjs
 {
   printf 'payload=%q\ndigest=%q\n' "$(base64 -w0 "$file")" "$(sha256sum "$file"|cut -d' ' -f1)"
   cat <<'REMOTE'
@@ -94,12 +95,16 @@ umask 077
 mountpoint -q /var/lib/directory
 cd /opt/directory/deploy/demo-directory
 grep -Eq '^DIRECTORY_PREFIX=bootstrap/[0-9a-f]{32}/test$' /etc/prod-directory
-printf %s "$payload"|base64 -d >worker.next.mjs
-echo "$digest  worker.next.mjs" |sha256sum --check -
-/opt/directory/node --check worker.next.mjs
-chown root:directory worker.next.mjs
-chmod 0640 worker.next.mjs
-mv worker.next.mjs worker.mjs
+printf %s "$payload"|base64 -d >worker.next.tgz
+echo "$digest  worker.next.tgz" |sha256sum --check -
+mkdir -p next
+tar -xzf worker.next.tgz -C next worker.mjs gateway-host.mjs
+for file in worker.mjs gateway-host.mjs; do
+  /opt/directory/node --check next/"$file"
+  install -o root -g directory -m 0640 next/"$file" "$file"
+done
+rm -f worker.next.tgz next/{worker,gateway-host}.mjs
+rmdir next
 systemctl restart prod-directory
 echo 'Restarted staged directory worker'
 REMOTE

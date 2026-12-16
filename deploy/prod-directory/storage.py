@@ -10,7 +10,7 @@ relay = "api-Prod-directory"
 files = [
     "package.json",
     "src/shared/infrastructure/demo/sqliteSql.ts",
-    *["deploy/demo-directory/" + s + ".mjs" for s in ["worker", "service"]],
+    *["deploy/demo-directory/" + s + ".mjs" for s in ["worker", "service", "gateway", "gateway-host"]],
     *["tools/shared-trial/" + s + ".mjs" for s in ["language", "schema", "reader"]],
     "tools/shared-trial/directory-v1.json",
     "tools/shared-trial/tenants-v1.json",
