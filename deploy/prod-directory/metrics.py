@@ -55,6 +55,22 @@ def report():
                 minutes.setdefault(timestamp, {})[label] = int(n)
     for stamp, counts in sorted(minutes.items()):
         print("Traffic", stamp, counts)
+    # Nightly tasks can fall entirely inside a maintenance window. Include
+    # their most recent cycle independently of the short traffic interval.
+    nightly = [q for q in queries if q["Label"].startswith(("timerMidnight.", "timerScheduledTasks."))]
+    daily = aws(
+        "cloudwatch",
+        "get-metric-data",
+        "--start-time",
+        (end - timedelta(hours=25)).isoformat(),
+        "--end-time",
+        end.isoformat(),
+        "--metric-data-queries",
+        json.dumps(nightly),
+    )
+    for series in daily["MetricDataResults"]:
+        for stamp, count in zip(series["Timestamps"], series["Values"]):
+            print("Daily timer", stamp, queries[int(series["Id"][1:])]["Label"], int(count))
     handler_health()
 
 
