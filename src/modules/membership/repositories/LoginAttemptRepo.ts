@@ -12,6 +12,21 @@ import { LoginAttempt } from "../models/index.js";
  */
 @injectable()
 export class LoginAttemptRepo {
+  /** Evaluate each ceiling in the database so key comparisons use the same collation as the upsert. */
+  public async exceedsLimit(buckets: { key: string; max: number }[], windowSeconds: number): Promise<boolean> {
+    if (!buckets.length) return false;
+    const row = await getDb().selectFrom("loginAttempts")
+      .select("id")
+      .where("windowStart", ">", sql<Date>`DATE_SUB(NOW(), INTERVAL ${windowSeconds} SECOND)`)
+      .where((eb) => eb.or(buckets.map(({ key, max }) => eb.and([
+        eb("attemptKey", "=", key),
+        eb("attemptCount", ">=", max)
+      ]))))
+      .limit(1)
+      .executeTakeFirst();
+    return !!row;
+  }
+
   /** Attempts recorded for this key inside the current window; rows older than the window count as 0. */
   public async loadCount(attemptKey: string, windowSeconds: number): Promise<number> {
     const row = await getDb()

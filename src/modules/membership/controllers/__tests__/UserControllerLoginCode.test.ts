@@ -60,7 +60,7 @@ function harness(opts: { user?: User | null; mfa?: boolean } = {}) {
   const repos = {
     user: {
       loadByEmail: mock.fn(async (email: string) => (row && row.email === email ? { ...row } : null)),
-      save: mock.fn(async (u: User) => u),
+      recordLogin: mock.fn(async () => {}),
       updateVerification: mock.fn(async (_id: string, hash: string, expires: Date) => { Object.assign(row, { verificationCode: hash, verificationExpires: expires, verificationAttempts: 0 }); }),
       incrementVerificationAttempts: mock.fn(async () => { row.verificationAttempts = (row.verificationAttempts || 0) + 1; return row.verificationAttempts; }),
       clearVerification: mock.fn(async () => { Object.assign(row, { verificationCode: null, verificationExpires: null, verificationAttempts: 0 }); }),
@@ -72,7 +72,7 @@ function harness(opts: { user?: User | null; mfa?: boolean } = {}) {
     },
     userMfa: { isEnabled: mock.fn(async () => !!opts.mfa) },
     loginAttempt: {
-      loadCount: mock.fn(async (key: string) => counts[key] ?? 0),
+      exceedsLimit: mock.fn(async (buckets: { key: string; max: number }[]) => buckets.some(({ key, max }) => (counts[key] ?? 0) >= max)),
       increment: mock.fn(async (key: string) => { counts[key] = (counts[key] ?? 0) + 1; }),
       clear: mock.fn(async (keys: string[]) => { keys.forEach((k) => delete counts[k]); })
     }

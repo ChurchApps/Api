@@ -64,3 +64,21 @@ test("Changed Unicode rules rebuild indexes or refuse conflicting accounts witho
     db.exec("DROP INDEX shared_users_email");
     assert.throws(() => upgrade(db), /Missing or modified/);
   }));
+test("v5 placement upgrade indexes case-insensitive probes without changing stored IDs", () =>
+  probe((db) => {
+    upgrade(db);
+    db.exec(`DROP INDEX shared_placement_nocase; DROP INDEX shared_role_lookup;
+      DELETE FROM directoryMigrations WHERE version=6;
+      PRAGMA user_version=5;
+      INSERT INTO demoChurchStorage(churchId,engine) VALUES('ABcd','sqlite2')`);
+    const sql = "SELECT churchId,engine FROM demoChurchStorage WHERE churchId COLLATE NOCASE=?";
+    const plan = () => db.prepare("EXPLAIN QUERY PLAN " + sql).get("abcd").detail;
+    assert.match(plan(), /SCAN/);
+    upgrade(db);
+    assert.match(plan(), /SEARCH .*shared_placement_nocase/);
+    assert.equal(db.prepare(sql).get("abcd").churchId, "ABcd");
+    const rolePlan = db
+      .prepare("EXPLAIN QUERY PLAN SELECT churchId FROM demoOwnedRoutes WHERE kind='roleUser' AND entityId=?")
+      .get("u1");
+    assert.match(rolePlan.detail, /SEARCH .*shared_role_lookup/);
+  }));

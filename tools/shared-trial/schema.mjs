@@ -34,6 +34,12 @@ const steps = [
     "CREATE INDEX IF NOT EXISTS shared_devices_deviceId ON devices(deviceId)",
     "CREATE INDEX IF NOT EXISTS shared_devices_pairingCode ON devices(pairingCode)",
   ],
+  // The router checks case-insensitively, then verifies the canonical spelling.
+  // The binary primary key on a fresh registry cannot serve that lookup.
+  [
+    "CREATE INDEX shared_placement_nocase ON demoChurchStorage(churchId COLLATE NOCASE)",
+    "CREATE INDEX shared_role_lookup ON demoOwnedRoutes(entityId,kind,churchId)",
+  ],
 ];
 export const latest = steps.length;
 const digest = (v) =>

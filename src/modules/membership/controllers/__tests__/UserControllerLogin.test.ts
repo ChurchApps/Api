@@ -62,7 +62,7 @@ const res = {} as express.Response;
 const anon = (_req: express.Request, _res: express.Response, action: () => unknown) => action();
 interface AttemptStore {
   counts: Record<string, number>;
-  repo: { loadCount: Mock<(key: string) => Promise<number>>; increment: Mock<(key: string) => Promise<void>>; clear: Mock<(keys: string[]) => Promise<void>> };
+  repo: { exceedsLimit: Mock<(buckets: { key: string; max: number }[]) => Promise<boolean>>; increment: Mock<(key: string) => Promise<void>>; clear: Mock<(keys: string[]) => Promise<void>> };
 }
 
 interface ControllerOpts {
@@ -80,7 +80,7 @@ function attemptStore(): AttemptStore {
   return {
     counts,
     repo: {
-      loadCount: mock.fn(async (key: string) => counts[key] ?? 0),
+      exceedsLimit: mock.fn(async (buckets: { key: string; max: number }[]) => buckets.some(({ key, max }) => (counts[key] ?? 0) >= max)),
       increment: mock.fn(async (key: string) => { counts[key] = (counts[key] ?? 0) + 1; }),
       clear: mock.fn(async (keys: string[]) => { keys.forEach((k) => delete counts[k]); })
     }
@@ -95,7 +95,7 @@ function userController(opts: ControllerOpts = {}) {
       loadByEmail: mock.fn(async () => existing),
       loadByAuthGuid: mock.fn(async () => opts.authUser ?? null),
       load: mock.fn(async () => existing),
-      save: mock.fn(async (u: User) => u)
+      recordLogin: mock.fn(async (_userId: string, _timestamp: Date) => {})
     },
     userMfa: opts.userMfa ?? { isEnabled: mock.fn(async () => false) },
     rolePermission: { loadForUser: mock.fn(async () => opts.userChurches ?? [{ church: { id: "c1", name: "Test Church" } }]) },
@@ -187,7 +187,9 @@ describe("UserController.login", () => {
     const result = await controller.login(credReq(), res) as Result;
     assert.equal(result.status, 200);
     assert.equal(result.obj.user.email, "a@b.c");
-    assert.ok(repos.user.save.mock.callCount() > 0);
+    assert.equal(repos.user.recordLogin.mock.callCount(), 1);
+    assert.equal(repos.user.recordLogin.mock.calls[0].arguments[0], "u1");
+    assert.ok(repos.user.recordLogin.mock.calls[0].arguments[1] instanceof Date);
     assert.ok(authLogin.mock.callCount() > 0);
   });
 });
