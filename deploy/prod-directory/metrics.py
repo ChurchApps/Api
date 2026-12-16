@@ -6,6 +6,10 @@ from run import aws, names
 
 
 def report():
+    from storage import signing
+    from run import config
+    directory = signing(config("api-Prod-web"))[0]
+    relays = [directory, directory.replace("directory", "church-store")]
     queries = []
 
     def add(namespace, metric, dimension, value, stat="Sum"):
@@ -25,12 +29,12 @@ def report():
             )
         )
 
-    for name in names + ["api-Prod-directory", "api-Prod-church-store"]:
+    for name in names + relays:
         for key in ["Invocations", "Errors", "Throttles"]:
             add("Lambda", key, "FunctionName", name)
         if name.startswith("api-Prod-timer") or name == "api-Prod-sesFeedback":
             add("Lambda", "Duration", "FunctionName", name, "Maximum")
-    for name in ["api-Prod-directory", "api-Prod-church-store"]:
+    for name in relays:
         add("Lambda", "Duration", "FunctionName", name, "p95")
     for key in ["Count", "5XXError"]:
         add("ApiGateway", key, "ApiName", "Prod-api", "SampleCount" if key == "Count" else "Sum")
@@ -95,7 +99,7 @@ def access_categories(message):
         "gocurriculumClientSecret", "gocurriculumFeeds", "googleDriveClientSecret",
         "onedriveClientSecret", "connectionString", "jwtSecret", "encryptionKey",
         "api-Prod-directory", "api-Prod-church-store", "api-Prod-ironwood-store",
-        "api-Prod-church-pilot", "churchapps-content", "@connections", "AwsHelper.readParameter",
+        "api-Prod-church-pilot", "api-Prod-signed-", "churchapps-content", "@connections", "AwsHelper.readParameter",
         "SsmParameters", "S3Client", "AccessDeniedException", "AccessDeniedError",
         "ssm:", "lambda:", "logs:", "s3:", "ses:", "execute-api:", "sns:", "kms:",
         "xray:", "cloudwatch:", "sqs:", "secretsmanager:", "sts:", "dynamodb:",

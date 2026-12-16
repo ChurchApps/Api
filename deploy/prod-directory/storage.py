@@ -1,6 +1,6 @@
 """Verify live directory operations and recovery from both retained generations."""
 
-import hmac, json, pathlib, subprocess, time
+import re, hmac, json, pathlib, subprocess, time
 from run import aws, check, invoke_restore, account
 
 base = pathlib.Path("deploy/prod-directory")
@@ -9,8 +9,19 @@ bucket = f"{stack}-{account}-us-east-2"
 relay = "api-Prod-directory"
 
 
+def signing(web):
+    env = web["Environment"]["Variables"]
+    slot = env.get("SQLITE_SIGNING_SLOT", "legacy")
+    if slot == "legacy" and "SQLITE_SIGNING_KEY" not in env:
+        return relay, env["JWT_SECRET"]
+    key = env.get("SQLITE_SIGNING_KEY", "")
+    check(slot in ("a", "b") and re.fullmatch("[0-9a-f]{64}", key) and key != env.get("JWT_SECRET"),
+          "Invalid directory signing configuration")
+    return "api-Prod-signed-" + slot + "-directory", key
+
+
 def auth(web):
-    secret = web["Environment"]["Variables"]["JWT_SECRET"]
+    _, secret = signing(web)
     check(len(secret) > 10, "Missing production relay secret")
     return hmac.digest(secret.encode(), b"api-Prod-directory/v1", "sha256").hex()
 
@@ -22,7 +33,7 @@ def call(work, web, request):
         json.dumps({"body": body, "mac": hmac.digest(auth(web).encode(), body.encode(), "sha256").hex()})
     )
     reply = work / "probe-result"
-    result = aws("lambda", "invoke", "--function-name", relay, "--payload", "fileb://" + str(req), str(reply))
+    result = aws("lambda", "invoke", "--function-name", signing(web)[0], "--payload", "fileb://" + str(req), str(reply))
     check("FunctionError" not in result, "Directory relay request failed")
     data = json.loads(reply.read_text())
     check(data.get("ok") is True, "Directory reply failed")

@@ -28,6 +28,8 @@ function productionEnvironment(t: { after: (fn: () => void) => void }, sqlite = 
     AWS_LAMBDA_FUNCTION_NAME: "api-Prod-web",
     CHURCH_STORE_REGISTRATIONS: "1",
     JWT_SECRET: "test-directory-key",
+    SQLITE_SIGNING_SLOT: undefined,
+    SQLITE_SIGNING_KEY: undefined,
     PROD_DIRECTORY_SQLITE: sqlite ? "1" : undefined,
     DEMO_DIRECTORY_SQLITE: undefined,
     ...Object.fromEntries(Object.keys(process.env).filter((key) => key.endsWith("_CONNECTION_STRING")).map((key) => [key, undefined])),
@@ -81,9 +83,9 @@ test("production directory transport signs the private relay request", async (t)
     constructor(readonly input: { FunctionName: string; Payload: Buffer }) {}
   }
   const send = t.mock.fn(async ({ input }: InvokeCommand) => {
-    assert.equal(input.FunctionName, "api-Prod-directory");
+    assert.equal(input.FunctionName, process.env.SQLITE_SIGNING_SLOT ? "api-Prod-signed-a-directory" : "api-Prod-directory");
     const { body, mac } = JSON.parse(input.Payload.toString("utf8"));
-    const key = createHmac("sha256", process.env.JWT_SECRET).update("api-Prod-directory/v1").digest("hex");
+    const key = createHmac("sha256", process.env.SQLITE_SIGNING_KEY || process.env.JWT_SECRET).update("api-Prod-directory/v1").digest("hex");
     assert.equal(mac, createHmac("sha256", key).update(body).digest("hex"));
     const request = JSON.parse(body);
     assert.deepEqual(request.input, { op: "query", module: "membership", sql: "select 1", args: [] });
@@ -96,7 +98,12 @@ test("production directory transport signs the private relay request", async (t)
   const db = new Kysely({ dialect: new MysqlDialect({ pool: createDemoDirectoryPool() }) });
   t.after(() => db.destroy());
   assert.deepEqual((await sql`select 1`.execute(db)).rows, [{ ok: 1 }]);
-  assert.equal(send.mock.callCount(), 1);
+  process.env.SQLITE_SIGNING_SLOT = "a";
+  process.env.SQLITE_SIGNING_KEY = "c".repeat(64);
+  assert.deepEqual((await sql`select 1`.execute(db)).rows, [{ ok: 1 }]);
+  delete process.env.SQLITE_SIGNING_KEY;
+  await assert.rejects(sql`select 1`.execute(db));
+  assert.equal(send.mock.callCount(), 2);
 });
 
 test("production SQLite routes canonical assignments and preserves the isolated pilot scope", async (t) => {

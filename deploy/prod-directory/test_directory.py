@@ -21,6 +21,23 @@ class DirectoryTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Unexpected SQLite API runtime"):
                 run.verify_runtime({"web": config(), "timer": other})
 
+    def test_storage_signing_matches_the_active_slot(self):
+        import storage
+
+        env = {"JWT_SECRET": "fixture-user-secret"}
+        web = {"Environment": {"Variables": env}}
+        self.assertEqual(storage.signing(web)[0], "api-Prod-directory")
+        previous = storage.auth(web)
+        env.update(SQLITE_SIGNING_SLOT="a", SQLITE_SIGNING_KEY="d" * 64)
+        self.assertEqual(storage.signing(web)[0], "api-Prod-signed-a-directory")
+        signed = storage.auth(web)
+        self.assertNotEqual(previous, signed)
+        env["JWT_SECRET"] = "fixture-rotated-secret"
+        self.assertEqual(signed, storage.auth(web))
+        del env["SQLITE_SIGNING_KEY"]
+        with self.assertRaisesRegex(RuntimeError, "Invalid directory signing"):
+            storage.auth(web)
+
     def test_worker_destinations(self):
         template = Path("deploy/prod-directory/stack.yml").read_text()
         worker = template.split("  WorkerRole:", 1)[1].split("  Profile:", 1)[0]

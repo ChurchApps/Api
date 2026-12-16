@@ -146,8 +146,7 @@ release=$(jq -er '.Tags[] | select(.Key=="Release") | .Value' <<<"$host")
 echo "Verified the private registrations worker, write-only backup role and retained encrypted gp3 disk"
 
 step="checking the pinned registrations relay"
-aws lambda get-function-configuration --function-name api-Prod-web --query 'Environment.Variables.JWT_SECRET' |
-  node -e 'const key=JSON.parse(require("node:fs").readFileSync(0));if(typeof key!=="string"||!key)process.exit(1);process.stdout.write(require("node:crypto").createHmac("sha256",key).update("api-Prod-church-store/v1").digest("hex"))' >"$dir/auth"
+node deploy/sqlite/worker-auth.mjs "$dir" "$fn" "$ACTION"
 cp "$base/relay.cjs" "$dir/index.js"
 chmod 0644 "$dir/index.js"
 TZ=UTC touch -t 200001010000 "$dir/index.js"
@@ -193,10 +192,10 @@ fi
 aws lambda get-function-configuration --function-name "$fn" --qualifier 4 >"$dir/relay"
 # Legacy API callers remain pinned to the original v4 binary.
 jq -e --arg hash "08mEv5Sx2tZZnfsNSU7LbMHiF9HoG9fwWlNRD8HTe04=" --arg ip "$ip" --arg sg "$source" --arg subnet "$subnet" --arg vpc "$vpc" \
-  --arg role "$web_role" --rawfile auth "$dir/auth" '
+  --arg role "$web_role" --rawfile auth "$dir/auth" --rawfile target "$dir/target" '
   .Version=="4" and .State=="Active" and .Runtime=="nodejs24.x" and .Handler=="index.handler" and .CodeSha256==$hash and
   .VpcConfig.SecurityGroupIds==[$sg] and .VpcConfig.SubnetIds==[$subnet] and .VpcConfig.VpcId==$vpc and .Role==$role and
-  (.Environment.Variables | keys==["AUTH","TLS","WORKER_IP"] and .WORKER_IP==$ip and .AUTH==$auth)' "$dir/relay" >/dev/null
+  (.Environment.Variables | keys==["AUTH","TLS","WORKER_IP"] and .WORKER_IP==$ip and (.AUTH==$auth or ($target|startswith("api-Prod-signed-"))))' "$dir/relay" >/dev/null
 
 step="verifying registrations mTLS certificates"
 jq -er '.Environment.Variables.TLS | fromjson | .server' "$dir/relay" >"$dir/verified-server.pem"

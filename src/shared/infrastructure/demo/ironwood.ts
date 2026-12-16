@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createHmac } from "node:crypto";
+import { storageEnvelope } from "./storageSigning.js";
 import { inPilot, productionChurchRuntime } from "./productionPilot.js";
 
 export const ironwoodId = "Hchi650pfrH";
@@ -24,7 +24,5 @@ export function discoverIronwood<T>(work: () => T) {
 
 export function ironwoodEnvelope(input: { church: string; op: string }) {
   if (!inIronwoodScope() || input.church !== ironwoodId || !["begin", "commit", "rollback", "query"].includes(input.op)) throw Error("Outside Ironwood storage");
-  const key = createHmac("sha256", process.env.JWT_SECRET).update("api-Prod-ironwood-store/" + ironwoodId + "/v1").digest("hex");
-  const body = JSON.stringify({ input, until: Date.now() + 25000 });
-  return { body, mac: createHmac("sha256", key).update(body).digest("hex") };
+  return storageEnvelope("ironwood-store", input);
 }

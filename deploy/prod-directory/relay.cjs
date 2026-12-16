@@ -4,7 +4,7 @@ exports.handler = async ({ body, mac }) => {
   try {
     if (typeof body !== "string" || Buffer.byteLength(body) > 5000000 || !/^[a-f0-9]{64}$/.test(mac)) throw Error();
     const expected = createHmac("sha256", process.env.AUTH).update(body).digest();
-    if (!timingSafeEqual(expected, Buffer.from(mac, "hex"))) throw Error();
+    if (!timingSafeEqual(expected, Buffer.from(mac, "hex"))) return { ok: false, code: "DIRECTORY_REJECTED" };
     const { input, until } = JSON.parse(body);
     if (!Number.isSafeInteger(until) || until <= Date.now() || until > Date.now() + 30000) throw Error();
     const address = process.env.WORKER_IP;

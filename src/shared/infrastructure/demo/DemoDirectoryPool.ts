@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createHmac, randomUUID } from "node:crypto";
+import { storageEnvelope, storageRelay } from "./storageSigning.js";
+import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import type { MysqlDialectConfig } from "kysely";
 import { demoDirectorySqliteEnabled } from "./ChurchStore.js";
@@ -38,16 +39,9 @@ export function demoDirectoryLanguage() {
 
 async function invoke(input: DirectoryRequest): Promise<DirectoryReply> {
   const production = productionDirectorySqliteEnabled();
-  const relay = production ? "api-Prod-directory" : demoDirectorySqliteEnabled() ? "api-demo-directory" : undefined;
+  const relay = production ? storageRelay("directory") : demoDirectorySqliteEnabled() ? "api-demo-directory" : undefined;
   if (!relay) throw new Error("SQLite directory is disabled");
-  let payload = JSON.stringify(input);
-  if (production) {
-    const secret = process.env.JWT_SECRET;
-    if (!secret) throw new Error("Missing signing secret for the production directory");
-    const key = createHmac("sha256", secret).update("api-Prod-directory/v1").digest("hex");
-    const body = JSON.stringify({ input, until: Date.now() + 25000 });
-    payload = JSON.stringify({ body, mac: createHmac("sha256", key).update(body).digest("hex") });
-  }
+  const payload = JSON.stringify(production ? storageEnvelope("directory", input) : input);
   const sdk = createRequire(import.meta.url)("@aws-sdk/client-lambda") as RelaySdk;
   client ??= new sdk.LambdaClient({ region: "us-east-2", maxAttempts: 1 });
   const reply = await client.send(new sdk.InvokeCommand({

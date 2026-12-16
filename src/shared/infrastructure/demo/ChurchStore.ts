@@ -1,3 +1,4 @@
+import { signingSlot, storageRelay } from "./storageSigning.js";
 import { localDirectory } from "../localSQLite.js";
 import { directoryNames, directoryTables } from "./directoryTables.js";
 import { demoTenantLayout } from "./demoTenantLayout.js";
@@ -99,10 +100,12 @@ async function invoke(input: Request, target: keyof typeof transports = "demo"):
   const { name, envelope } = transports[target];
   // Keep existing callers on their pinned versions. Only a placed legacy
   // numeric church needs the new relay.
-  const relay = target === "production" && ["archive", "reactivate"].includes(input.op) ? "api-Prod-church-store:lifecycle"
+  const legacy = target === "production" && ["archive", "reactivate"].includes(input.op) ? "api-Prod-church-store:lifecycle"
     : target === "production" && input.church.length <= 3 && input.church.length !== 2 ? "api-Prod-church-store:4"
       : target === "production" && input.church.length === 2 ? "api-Prod-church-store:3"
         : target === "production" && input.church.length === 8 ? "api-Prod-church-store:2" : name;
+  const relay = target === "demo" || signingSlot() === "legacy" ? legacy
+    : storageRelay(target === "pilot" ? "church-pilot" : target === "ironwood" ? "ironwood-store" : "church-store");
   const payload = Buffer.from(JSON.stringify(envelope(input)));
   // Load the Node Lambda runtime's SDK only for requests using remote storage. Never replay a write on transport failure.
   const sdk = createRequire(import.meta.url)("@aws-sdk/client-lambda") as Lambda;

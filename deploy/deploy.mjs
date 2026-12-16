@@ -16,6 +16,7 @@
 // Zips, templates and release records go to the stack's own ServerlessDeploymentBucket under cfn/api/<Stage>/.
 // The ${ssm:...} values Serverless resolved at deploy time are read here (aws ssm get-parameter, decrypted) and
 // passed as NoEcho stack parameters; their values are never printed or stored in release records.
+import { configureSigning, guardRelease, probeSigning, runtimeStack } from "./sqlite/signing.mjs";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -54,7 +55,6 @@ const fail = (msg) => {
 };
 const log = (msg) => console.log(`[deploy] ${msg}`);
 const sha256 = (buf, enc = "hex") => createHash("sha256").update(buf).digest(enc);
-const inCI = process.env.GITHUB_ACTIONS === "true";
 
 function aws(args, { json = true, allowFail = false } = {}) {
   try {
@@ -66,7 +66,7 @@ function aws(args, { json = true, allowFail = false } = {}) {
     return json && out.trim() ? JSON.parse(out) : out;
   } catch (e) {
     if (allowFail) return null;
-    fail(`aws ${args.slice(0, 2).join(" ")} failed:\n${(e.stderr || e.message).toString().trim()}`);
+    fail(`aws ${args.slice(0, 2).join(" ")} failed`);
   }
 }
 
@@ -159,20 +159,14 @@ function packageArtifacts() {
 const loadSource = () => JSON.parse(readFileSync(join(ROOT, "deploy/template.json"), "utf8"));
 const envLower = (t, stage) => t.Mappings.StageConfig[stage].EnvLower;
 
-function productionDirectoryState(configs, mysqlMembership) {
-  const modes = new Set();
+function productionDirectoryState(configs, live = false) {
   for (const [name, env] of configs) {
-    if (env.DEMO_DIRECTORY_SQLITE !== undefined) fail(`unexpected demo directory setting on ${name}`);
-    if (env[PROD_DIRECTORY_FLAG] === "1" && !connectionKeys(env).length) {
-      modes.add("sqlite");
-    } else if (env[PROD_DIRECTORY_FLAG] === undefined && mysqlMembership(env.MEMBERSHIP_CONNECTION_STRING)) {
-      modes.add("mysql");
-    } else {
-      fail(`invalid production directory configuration on ${name}`);
-    }
+    if (env.DEMO_DIRECTORY_SQLITE !== undefined || env[PROD_DIRECTORY_FLAG] !== "1" || connectionKeys(env).length)
+      fail(`invalid production SQLite directory configuration on ${name}`);
+    if (live && !/-(?:mcpAuthorizer|migrate)$/.test(name) && env.CHURCH_STORE_REGISTRATIONS !== "1")
+      fail(`production church storage is disabled on ${name}`);
   }
-  if (modes.size !== 1) fail("production functions disagree on the directory backend");
-  return modes.values().next().value;
+  return "sqlite";
 }
 
 function prodFunctionNames() {
@@ -180,30 +174,25 @@ function prodFunctionNames() {
   return lambdaFunctions(loadSource()).map((resource) => resource.Properties.FunctionName["Fn::Sub"].replace("${Stage}", "Prod"));
 }
 
-function liveProductionDirectory() {
+function verifyProductionRelease(template, params, promotion, probe) {
   if (REGION !== "us-east-2") fail("production directory must be in us-east-2");
-  const configs = prodFunctionNames().map((name) => {
-    const config = aws(["lambda", "get-function-configuration", "--function-name", name]);
-    const env = config.Environment?.Variables;
-    if (config.LastUpdateStatus !== "Successful" || config.State !== "Active" || env?.STAGE !== "Prod" || env?.ENVIRONMENT !== "Prod") {
-      fail(`unexpected deployment state for ${name}`);
-    }
-    return [name, env];
-  });
-  const mode = productionDirectoryState(configs, (value) => typeof value === "string" && value.startsWith("mysql://"));
-  if (mode === "sqlite") {
-    for (const [name, env] of configs) {
-      if (!/-(?:mcpAuthorizer|migrate)$/.test(name) && env.CHURCH_STORE_REGISTRATIONS !== "1") {
-        fail(`production church storage is disabled on ${name}`);
-      }
-    }
-  }
-  return mode;
+  const configs = prodFunctionNames().map(name => aws(["lambda", "get-function-configuration", "--function-name", name]));
+  productionDirectoryState(configs.map(cfg => [cfg.FunctionName, cfg.Environment.Variables]), true);
+  productionDirectoryState(lambdaFunctions(resolve(template, template, params)).map(fn => [fn.Properties.FunctionName, fn.Properties.Environment.Variables]), true);
+  const { TemplateBody } = aws(["cloudformation", "get-template", "--stack-name", "api-Prod"]);
+  const active = typeof TemplateBody === "string" ? JSON.parse(TemplateBody) : TemplateBody;
+  templateProductionDirectory(active);
+  if (lambdaFunctions(active).some(r => r.Properties.Environment.Variables.SQLITE_SIGNING_SLOT !== configs[0].Environment.Variables.SQLITE_SIGNING_SLOT))
+    fail("CloudFormation and live SQLite signing routes differ");
+  const stack = (promotion || configs[0].Environment.Variables.SQLITE_SIGNING_KEY)
+    ? aws(["cloudformation", "describe-stacks", "--stack-name", runtimeStack]).Stacks[0] : undefined;
+  const candidate = guardRelease(configs, template, params, promotion, stack);
+  if (candidate && probe) probeSigning(candidate);
 }
 
 function templateProductionDirectory(template) {
   const configs = lambdaFunctions(template).map(({ Properties }) => [Properties.FunctionName["Fn::Sub"], Properties.Environment?.Variables || {}]);
-  return productionDirectoryState(configs, Boolean);
+  return productionDirectoryState(configs);
 }
 
 function renderSqliteEnvironment(source, flag) {
@@ -330,7 +319,7 @@ function readSsm(source, stage) {
         });
         p = JSON.parse(out).Parameter;
       } catch (e) {
-        if (!/ParameterNotFound/.test(String(e.stderr))) fail(`aws ssm get-parameter ${path} failed:\n${String(e.stderr || e.message).trim()}`);
+        if (!/ParameterNotFound/.test(String(e.stderr))) fail(`aws ssm get-parameter ${path} failed`);
       }
       if (p) {
         // Serverless turned StringList into an array and JSON-looking SecureStrings into objects: neither works as a
@@ -342,7 +331,7 @@ function readSsm(source, stage) {
             fail(`${path} is a JSON SecureString; Serverless would have passed an object`);
           } catch {}
         }
-        if (inCI) for (const line of p.Value.split("\n")) if (line.trim().length >= 6) console.log(`::add-mask::${line}`);
+        if (param === "SsmSqliteSigning" && p.Type !== "SecureString") fail("SQLite signing requires SecureString");
       }
       cache[path] = p ? p.Value : null;
     }
@@ -366,6 +355,7 @@ function buildRelease(stage, { offline = false } = {}) {
     const current = aws(["lambda", "get-function-configuration", "--function-name", "api-" + stage + "-web"]);
     const flag = stage === "Prod" ? PROD_DIRECTORY_FLAG : "DEMO_DIRECTORY_SQLITE";
     if (current.Environment?.Variables?.[flag] !== "1") fail("SQLite directory is required for hosted API releases");
+    if (stage === "Prod") configureSigning(source, current.Environment.Variables, process.env.SIGNING_PROMOTION);
     const dedicated = "arn:aws:iam::428019619026:role/api-" + stage + "-sqlite-runtime";
     if (process.env.DEDICATED_ROLE === "true" || current.Role === dedicated) {
       const stack = aws(["cloudformation", "describe-stacks", "--stack-name", "api-" + stage + "-runtime-access"]).Stacks[0];
@@ -624,9 +614,8 @@ function prune(stage, bucket) {
 function planOrDeploy(stage, release, { execute, record, allowList }) {
   const { template, params } = release;
   const prodDirectory = stage === "Prod" ? templateProductionDirectory(template) : undefined;
-  if (prodDirectory && prodDirectory !== liveProductionDirectory()) {
-    fail("the release targets a different directory backend from the live production functions");
-  }
+  const promotion = cmd === "rollback" ? undefined : process.env.SIGNING_PROMOTION;
+  if (prodDirectory) verifyProductionRelease(template, params, promotion, true);
   const stack = stackName(stage);
   const bucket = deploymentBucket(stage);
   log(`stack ${stack}, deployment bucket ${bucket}`);
@@ -643,7 +632,7 @@ function planOrDeploy(stage, release, { execute, record, allowList }) {
       if (checkFunctions(stage, release)) fail("live function configuration differs from this build although the stack has no changes");
       return;
     }
-    fail(`change set failed: ${cs.reason}`);
+    fail("change set failed");
   }
   const problems = reviewChanges(cs.changes, allowList);
   if (problems.length) {
@@ -657,31 +646,18 @@ function planOrDeploy(stage, release, { execute, record, allowList }) {
     log(`plan only: change set not executed${diffs ? ` (${diffs} live difference(s) above would be applied)` : ""}`);
     return;
   }
-  let changingDirectory = false;
   if (prodDirectory) {
-    if (prodDirectory !== liveProductionDirectory()) {
-      deleteChangeSet(stage, cs.name);
-      fail("production directory backend changed while planning");
-    }
-    const { TemplateBody } = aws(["cloudformation", "get-template", "--stack-name", stack]);
-    const activeTemplate = typeof TemplateBody === "string" ? JSON.parse(TemplateBody) : TemplateBody;
-    changingDirectory = prodDirectory !== templateProductionDirectory(activeTemplate);
-    if (changingDirectory && prodFunctionNames().some((name) => {
-      const concurrency = aws(["lambda", "get-function-concurrency", "--function-name", name]);
-      return concurrency.ReservedConcurrentExecutions !== 0;
-    })) {
-      deleteChangeSet(stage, cs.name);
-      fail("synchronizing the production directory backend with CloudFormation requires all API functions to be paused");
-    }
+    // Recheck before execution. Do not disable CloudFormation rollback.
+    try { verifyProductionRelease(template, params, promotion, false); }
+    catch (error) { deleteChangeSet(stage, cs.name); throw error; }
   }
   const started = new Date(Date.now() - 5000);
-  aws(["cloudformation", "execute-change-set", "--stack-name", stack, "--change-set-name", cs.name,
-    ...(changingDirectory ? ["--disable-rollback"] : [])], { json: false });
+  aws(["cloudformation", "execute-change-set", "--stack-name", stack, "--change-set-name", cs.name], { json: false });
   log("executing change set, waiting for the stack update");
   const waited = aws(["cloudformation", "wait", "stack-update-complete", "--stack-name", stack], { json: false, allowFail: true });
   const status = aws(["cloudformation", "describe-stacks", "--stack-name", stack]).Stacks[0];
   for (const e of stackEvents(stage, started)) {
-    console.log(`  ${e.Timestamp} ${e.LogicalResourceId} ${e.ResourceStatus}${e.ResourceStatusReason ? ` (${e.ResourceStatusReason})` : ""}`);
+    console.log(`  ${e.Timestamp} ${e.LogicalResourceId} ${e.ResourceStatus}`);
   }
   if (waited === null || status.StackStatus !== "UPDATE_COMPLETE") fail(`stack ended in ${status.StackStatus}`);
   if (record) {
