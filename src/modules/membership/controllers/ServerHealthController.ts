@@ -1,10 +1,9 @@
-import { controller, httpGet, httpPost } from "inversify-express-utils";
+import { controller, httpGet } from "inversify-express-utils";
 import express from "express";
 import { MembershipBaseController } from "./MembershipBaseController.js";
 import { Permissions } from "../helpers/index.js";
 import { Environment } from "../../../shared/helpers/Environment.js";
 import { EnvironmentBase } from "@churchapps/apihelper";
-import { MigrationRunner } from "../../../shared/helpers/MigrationRunner.js";
 
 interface ConfigItem {
   key: string;
@@ -31,54 +30,12 @@ export class ServerHealthController extends MembershipBaseController {
     });
   }
 
-  /** Applied and pending database migrations for every module, read from this environment's databases. */
+  /** SQLite workers upgrade databases on open. Keep the status response for existing admin clients. */
   @httpGet("/migrations")
   public async getMigrations(req: express.Request, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
       if (!au.checkAccess(Permissions.server.admin)) return this.json({}, 401);
-      return { environment: Environment.currentEnvironment, modules: await MigrationRunner.statusAll() };
-    });
-  }
-
-  /**
-   * Apply one module's pending migrations. One module per request keeps each call
-   * well inside the API Gateway timeout; the admin page walks the modules in order.
-   */
-  @httpPost("/migrations/:module/run")
-  public async runMigrations(req: express.Request<{ module: string }>, res: express.Response): Promise<unknown> {
-    return this.actionWrapper(req, res, async (au) => {
-      if (!au.checkAccess(Permissions.server.admin)) return this.json({}, 401);
-      const moduleName = req.params.module;
-      if (!MigrationRunner.isModule(moduleName)) return this.json({ error: "Unknown module" }, 400);
-      const run = await MigrationRunner.run(moduleName);
-      return { ...run, status: await MigrationRunner.status(moduleName) };
-    });
-  }
-
-  /** For a module with no migration history: which migrations its live schema already reflects. Read-only. */
-  @httpGet("/migrations/:module/detect")
-  public async detectMigrations(req: express.Request<{ module: string }>, res: express.Response): Promise<unknown> {
-    return this.actionWrapper(req, res, async (au) => {
-      if (!au.checkAccess(Permissions.server.admin)) return this.json({}, 401);
-      if (!MigrationRunner.isModule(req.params.module)) return this.json({ error: "Unknown module" }, 400);
-      const rerun = String(req.query.rerun || "").split(",").map((s) => s.trim()).filter(Boolean);
-      return await MigrationRunner.detect(req.params.module, rerun);
-    });
-  }
-
-  /**
-   * Record the detected migrations as applied without running them. Body: { names, rerun? } —
-   * names exactly as detect (with the same rerun list) suggested.
-   */
-  @httpPost("/migrations/:module/baseline")
-  public async baselineMigrations(req: express.Request<{ module: string }>, res: express.Response): Promise<unknown> {
-    return this.actionWrapper(req, res, async (au) => {
-      if (!au.checkAccess(Permissions.server.admin)) return this.json({}, 401);
-      if (!MigrationRunner.isModule(req.params.module)) return this.json({ error: "Unknown module" }, 400);
-      const names = Array.isArray(req.body?.names) ? req.body.names.map(String) : [];
-      const rerun = Array.isArray(req.body?.rerun) ? req.body.rerun.map(String) : [];
-      const result = await MigrationRunner.baseline(req.params.module, names, rerun);
-      return { ...result, status: await MigrationRunner.status(req.params.module) };
+      return { environment: Environment.currentEnvironment, storage: "sqlite", modules: [] };
     });
   }
 

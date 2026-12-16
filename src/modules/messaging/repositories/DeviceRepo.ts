@@ -71,25 +71,11 @@ function withSqliteScreenTransaction<T>(action: () => Promise<T>) {
     KyselyPool.withDatabases(new Map([["membership", db as Kysely<unknown>], ["messaging", messaging]]), action))));
 }
 
-async function lockOwnedDevice<T>(deviceId: string, action: (afterCommit: (work: () => Promise<void>) => Promise<void>) => Promise<T>): Promise<T> {
-  const store = demoStore();
-  if (store.sqliteDirectory) {
-    const cleanups: (() => Promise<void>)[] = [];
-    const result = await withSqliteScreenTransaction(() => action(async (work) => { cleanups.push(work); }));
-    for (const cleanup of cleanups) await withSqliteScreenTransaction(cleanup);
-    return result;
-  }
-  const name = createHash("sha256").update("demo-screen:" + ownedRouteKey(deviceId)).digest("hex");
-  const messagingDb = store.directory("messaging");
-  return inDirectory(() => store.directory().connection().execute(async (db) => {
-    const { rows } = await sql<{ acquired: number }>`SELECT GET_LOCK(${name}, 5) AS acquired`.execute(db);
-    if (Number(rows[0]?.acquired) !== 1) throw new Error("Demo screen is busy");
-    try {
-      return await KyselyPool.withDatabases(new Map([["membership", db], ["messaging", messagingDb]]), () => action((work) => work()));
-    } finally {
-      await sql`SELECT RELEASE_LOCK(${name})`.execute(db);
-    }
-  }));
+async function lockOwnedDevice<T>(action: (afterCommit: (work: () => Promise<void>) => Promise<void>) => Promise<T>): Promise<T> {
+  const cleanups: (() => Promise<void>)[] = [];
+  const result = await withSqliteScreenTransaction(() => action(async (work) => { cleanups.push(work); }));
+  for (const cleanup of cleanups) await withSqliteScreenTransaction(cleanup);
+  return result;
 }
 
 async function devicesIncludingScreens<T extends { id?: string; secret?: string; deviceId?: string }>(church: string, query: () => Promise<T[]>) {
@@ -200,7 +186,7 @@ export class DeviceRepo {
     const source = await findOwnedRoute("device", key);
     const targetOwned = await store.owns(model.churchId);
     if (source && !await store.owns(source.churchId)) throw new Error("Demo screen assignment changed");
-    return lockOwnedDevice(key, async (afterCommit) => {
+    return lockOwnedDevice(async (afterCommit) => {
       const currentRoute = await findOwnedRoute("device", key);
       if (currentRoute?.churchId !== source?.churchId || currentRoute?.entityId !== source?.entityId) return;
       const original = source
@@ -517,7 +503,7 @@ export class DeviceRepo {
     const store = demoStore();
     const device = await store?.owns(churchId) ? await this.loadById(churchId, id) : null;
     if (device?.secret && device.deviceId) {
-      await lockOwnedDevice(device.deviceId, async (afterCommit) => {
+      await lockOwnedDevice(async (afterCommit) => {
         const route = await findOwnedRoute("device", device.deviceId);
         if (route?.churchId !== churchId || route.entityId !== id) return;
         const remove = () => withActiveOwnedChurch(churchId, () => this.removeScreen(churchId, id)).then((): void => {});

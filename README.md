@@ -7,7 +7,7 @@
 
 This is the consolidated Core APIs modular monolith for the church management system, migrated from 6 separate microservices. It powers the [B1](https://github.com/ChurchApps/B1Admin) family of free, open-source church software.
 
-Hosted production and demo use [SQLite storage](deploy/sqlite/README.md). The MySQL instructions below cover local development and legacy migration tests.
+Local development, self-hosting, demo and production all use [SQLite storage](deploy/sqlite/README.md).
 
 ## Overview
 
@@ -23,70 +23,36 @@ The Core APIs combine the following modules into a single deployable monolith:
 
 From a clean checkout, run `docker compose up --build -d --wait` and check [API health](http://localhost:8084/health). [Self-hosting instructions](docs/selfhost.md) cover direct Node startup, local storage, administrator access, backups and the optional Lessons service. Bible lookups use the public ChurchApps API. The installation contains no Bible text.
 
-## Quick Start
+## Local development
 
-### Prerequisites
-- Node.js 20.x or higher
-- MySQL 8.0 or higher
-- AWS CLI configured (for deployment)
+Use Node 24 and the repository's Yarn version. From a clean shell run
 
-### Local Development Setup
-
-1. **Install Dependencies**
-   ```bash
-   npm install
-   ```
-
-2. **Environment Configuration**
-   ```bash
-   cp .env.sample .env
-   # Edit .env with your database connection strings
-   # Format: mysql://user:password@host:port/database
-   ```
-
-3. **Database Setup**
-   ```bash
-   # Configure database connection strings in .env:
-   # MEMBERSHIP_DB_URL=mysql://root:password@localhost:3306/membership
-   # ATTENDANCE_DB_URL=mysql://root:password@localhost:3306/attendance
-   # etc.
-   npm run initdb
-   ```
-
-4. **Start Development Server**
-   ```bash
-   npm run dev
-   ```
-
-The API will be available at: http://localhost:8084
-
-### Available Scripts
-
-```bash
-# Development
-npm run dev              # Start development server with hot reload
-npm run initdb          # Initialize all module databases
-
-# Building
-npm run clean           # Clean dist directory
-npm run lint            # Run TSLint with auto-fix
-npm run tsc             # TypeScript compilation
-npm run build           # Full build pipeline
-npm run copy-assets     # Copy template assets
-
-# Lambda Layers
-npm run build-layer     # Build Lambda layer with dependencies
-npm run rebuild-layer   # Clean and rebuild Lambda layer
-
-# Deployment (deploys run in GitHub Actions; see "Deploying" below)
-yarn deploy-package     # Build + zip + render the demo template into .deploy/ (no AWS access)
-
-# Testing
-yarn test               # Run all tests (node:test)
-yarn test src/modules/attendance   # Only tests under a path
-yarn test:watch         # Watch mode
-yarn test:coverage      # With coverage
+```sh
+corepack enable
+yarn install --immutable
+yarn dev
 ```
+
+The API starts at http://127.0.0.1:8084 and initializes private SQLite files under `.storage/development`. No AWS credentials or database service are needed. Keys are generated on first launch. Keep the entire directory together, including its keys. For persistent self-hosting, use the separate [self-hosted launcher](docs/selfhost.md).
+
+To use the B1 browser fixtures, stop the server and run `yarn reset-demo` and then `yarn dev`. Sign in as `demo@b1.church` with password `password`. This creates three synthetic churches. Reset preserves previous development data in a timestamped sibling directory. The local seed includes no live payment or messaging credentials. Never expose the development server or these accounts publicly.
+
+### Available scripts
+
+```sh
+yarn initdb           # Initialize or upgrade local development storage
+yarn populateDemo     # Add sample data to an empty development directory
+yarn reset-demo       # Preserve previous development data and seed fresh files
+yarn test:sqlite      # Check client routes with a temporary server and synthetic data
+yarn test             # Run the Node test suite, including SQLite repository checks
+yarn lint:check
+yarn tsc
+yarn build
+yarn build-layer
+yarn deploy-package   # Render demo packaging locally
+```
+
+For browser automation run `node --import tsx tools/shared-trial/fixture-server.mjs 4511`. It serves disposable SQLite files on loopback and removes them when stopped. The local maintenance commands `yarn commons-up`, `yarn scheduled-tasks`, `yarn timer:30min` and `yarn timer:midnight` use the development directory. Stop the development process before running one. Set `COMMONS_CONTENT_REPO` to an already built local checkout to import your own Commons catalog.
 
 ### Tests
 
@@ -117,17 +83,16 @@ src/
 ### Module Isolation
 
 Each module maintains:
-- Independent database connections
+- A typed database interface for each module
 - Separate repository patterns
 - Isolated business logic
 - Clean module boundaries through index.ts exports
 
 ### Database Strategy
 
-- Each module has its own MySQL database
-- Connection pooling per module using EnhancedPoolHelper
-- Shared connection management through ConnectionManager
-- Multi-tenant architecture with churchId scoping
+Each church has a file named for its immutable ID. Tenant tables carry the module prefix and enforce their church ID. The shared directory owns identities, church assignments, public routes and shared catalogs. API code obtains its scoped Kysely connection from the module. The worker translates the SQL dialect used by repositories and executes it on SQLite.
+
+The directory migration sequence lives in [schema.mjs](tools/shared-trial/schema.mjs). Keep published baseline files unchanged. See [church schema upgrades](deploy/church-store/README.md) for tenant migrations and recovery.
 
 ## API Endpoints
 
@@ -137,28 +102,11 @@ The API provides endpoints for all modules under a unified structure:
 - **Health Check**: `/health`
 - **API Documentation**: `/api`
 
-Module-specific endpoints will be documented during migration.
-
-## Environment Configuration
-
-### Local Development (.env)
-- Uses local MySQL databases
-- Local file storage
-- Debug logging enabled
-- WebSocket server on port 8087
-
-### Production
-- AWS RDS for databases
-- S3 for file storage
-- CloudWatch logging
-- AWS API Gateway for WebSocket
-
 ## Deploying
 
 Deploys run in GitHub Actions only: `Deploy Demo` on every push to `main`, `Deploy Prod` on a manual run. Each builds
 (`yarn build`, `yarn build-layer`) and runs `node deploy/deploy.mjs deploy --stage <demo|Prod>`, which updates the
-CloudFormation stack `api-<Stage>` from `deploy/template.json` through a change set, then the workflow invokes the
-`migrate` function. The SSM values the functions get as environment variables (listed under `Metadata.SsmParameters`
+CloudFormation stack `api-<Stage>` from `deploy/template.json` through a change set. SQLite workers upgrade their files when opened. The SSM values the functions get as environment variables (listed under `Metadata.SsmParameters`
 in the template, `/<demo|prod>/...`) are read during the deploy and passed as NoEcho stack parameters; they are never
 printed. The change set is printed and checked first; anything other than Lambda code/config updates and the usual
 Lambda version, layer version and API Gateway deployment rotation stops the job before it executes. After the update
@@ -204,23 +152,8 @@ The monolith deploys as multiple Lambda functions:
 5. **timerMidnight** - Daily digest emails (256MB, daily at 5 AM UTC)
 6. **timerScheduledTasks** - Scheduled tasks (256MB, daily at 5 AM UTC)
 7. **timerWebhooks** - Webhook deliveries and scheduled pushes (256MB, every minute)
-8. **migrate** - Database migrations, invoked by the deploy workflows (512MB)
+8. **migrate** - Compatibility check for the SQLite directory (512MB)
 9. **sesFeedback** - SES bounce/complaint notifications from SNS (256MB)
-
-## Migration Status
-
-This is the initial project structure. Module migration will happen in phases:
-
-- ✅ **Phase 1**: Core infrastructure setup (COMPLETE)
-- ⏳ **Phase 2**: Module migration (IN PROGRESS)
-  - [ ] MembershipApi
-  - [ ] AttendanceApi  
-  - [ ] ContentApi
-  - [ ] GivingApi
-  - [ ] DoingApi
-  - [ ] MessagingApi
-- ⏳ **Phase 3**: Integration testing
-- ⏳ **Phase 4**: Deployment preparation
 
 ## Development Guidelines
 
@@ -233,24 +166,16 @@ This is the initial project structure. Module migration will happen in phases:
 
 ## Troubleshooting
 
-### Database Connection Issues
-- Verify database exists and credentials are correct in .env
-- Check that MySQL service is running
-- Ensure user has proper permissions
+### Storage issues
+
+Check directory permissions and available disk space. Only one API process can hold a local worker lock. A missing shared database or key file calls for recovery from a matching backup. Never initialize an empty directory over existing church files.
 
 ### Build Errors
-- Run `npm run clean` and rebuild
-- Check TypeScript compilation with `npm run tsc`
+- Run `yarn clean` and rebuild
+- Check TypeScript compilation with `yarn tsc`
 - Verify all dependencies are installed
 
 ### Lambda Layer Issues
-- Rebuild layer with `npm run rebuild-layer`
+- Rebuild layer with `yarn rebuild-layer`
 - Check layer package.json has all production dependencies
 - `node tools/build-layer-package.mjs --verify` checks the layer lockfile against the root one
-
-## Support
-
-For issues during migration or development, refer to:
-- Migration plan documentation in `MIGRATION_PLAN.md`
-- Technical analysis in `TECHNICAL_ANALYSIS.md`
-- Implementation guide in `IMPLEMENTATION_GUIDE.md`

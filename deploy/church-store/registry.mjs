@@ -1,6 +1,5 @@
 // Create the demo-only assignment table. Do not derive assignments from timestamps or seed existing churches.
 import { execFileSync } from "node:child_process";
-import { createConnection } from "mysql2/promise";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -187,6 +186,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       ],
       { encoding: "utf8" },
     ).trim();
+  const { createConnection } = await import("mysql2/promise");
   const db = await createConnection(connection("membership"));
   try {
     const [rows] = await db.query("SELECT COUNT(*) AS n FROM churches");

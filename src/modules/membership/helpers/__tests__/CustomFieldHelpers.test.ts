@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
-import { LEGACY_PERSON_FIELD_TYPE_MAP, OBJECT_TYPES, ENTITY_TYPES } from "@churchapps/customizations";
+import { OBJECT_TYPES, ENTITY_TYPES } from "@churchapps/customizations";
 
 mock.module("@churchapps/apihelper", { exports: { BasePermissions: class {}, UniqueIdHelper: {} } });
 
 const { CustomFieldHelper } = await import("../CustomFieldHelper.js");
 const { CustomFieldPermissionHelper, ENTITY_PERMISSIONS } = await import("../CustomFieldPermissionHelper.js");
-const { LEGACY_FIELD_TYPE_MAP, legacyConfigJson, uniqueKeyName } = await import("../../../../../tools/migrations/membership/2026-11-28_church_customizations.js");
 
 const user = (perms: string[]) => ({ checkAccess: (p: { apiName?: string; contentType: string; action: string }) => perms.includes(`${p.apiName ? p.apiName + "_" : ""}${p.contentType}__${p.action}`) }) as never;
 
@@ -63,22 +62,5 @@ describe("CustomFieldHelper", () => {
     assert.match(v("multiSelect", "[\"Z\"]", { choices: ["A"] }), /choices/);
     assert.match(v("text", "abc", { validation: { maxLength: 2 } }), /at most 2/);
     assert.equal(v("number", "", {}), null);
-  });
-});
-
-describe("2026-11-28_church_customizations migration helpers", () => {
-  it("uses the same legacy type map as the package", () => {
-    assert.deepEqual(LEGACY_FIELD_TYPE_MAP, LEGACY_PERSON_FIELD_TYPE_MAP);
-  });
-
-  it("makes unique slugs per church", () => {
-    const used = new Set<string>();
-    assert.deepEqual([uniqueKeyName("Shirt Size", used), uniqueKeyName("shirt-size", used), uniqueKeyName(null, used), uniqueKeyName("123", used)], ["shirt_size", "shirt_size_2", "field", "f_123"]);
-  });
-
-  it("moves legacy choices into configJson", () => {
-    assert.equal(legacyConfigJson(null), null);
-    assert.deepEqual(JSON.parse(legacyConfigJson("[{\"value\":\"a\",\"text\":\"A\"}]")), { choices: [{ value: "a", text: "A" }] });
-    assert.deepEqual(JSON.parse(legacyConfigJson("a,b")), { legacyChoices: "a,b" });
   });
 });

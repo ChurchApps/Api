@@ -9,7 +9,7 @@ const directoryRoleTables = new Set(["roles", "rolemembers", "rolepermissions"])
 function target(q: CompiledQuery) {
   const text = q.sql.replace(/'(?:''|\\.|[^'])*'|"(?:""|\\.|[^"])*"|\/\*[\s\S]*?\*\//g, "''").replaceAll("`", "");
   const table = /\b(?:from|join|update|into)\s+([\w.]+)/i.exec(text)?.[1];
-  if (!table || table.startsWith("information_schema.")) return {};
+  if (!table) return {};
   const insert = /\binto\s+\w+\s*\(([^)]+)\)\s*values\s*\(([^)]+)\)/i.exec(text);
   let param: number | undefined;
   if (insert) {
@@ -24,16 +24,16 @@ function target(q: CompiledQuery) {
 }
 
 class DemoConnection implements DatabaseConnection {
-  private mysql?: DatabaseConnection;
+  private directory?: DatabaseConnection;
   private tx?: { church: string; id: string };
-  private inMysqlTransaction = false;
+  private inDirectoryTransaction = false;
   constructor(
     private driver: Driver,
     private store: ChurchStore,
     private module: string
   ) {}
   private async original() {
-    return (this.mysql ??= await this.driver.acquireConnection());
+    return (this.directory ??= await this.driver.acquireConnection());
   }
   async executeQuery<R>(q: CompiledQuery) {
     const { table, church } = target(q);
@@ -48,7 +48,7 @@ class DemoConnection implements DatabaseConnection {
       const id = active?.church || church;
       const placement = id && await this.store.placement(id);
       if (placement && placement.sqlite && !sharedTable(this.module, table, placement.owned)) {
-        if (this.inMysqlTransaction || (this.tx && this.tx.church !== id)) throw new Error("Cannot mix transaction backends");
+        if (this.inDirectoryTransaction || (this.tx && this.tx.church !== id)) throw new Error("Cannot mix transaction backends");
         return this.store.query<R>(id, this.module, q, this.tx?.id);
       }
       const serverRole = this.module === "membership" && directoryRoleTables.has(table.toLowerCase())
@@ -74,7 +74,7 @@ class DemoConnection implements DatabaseConnection {
       this.tx = { church: active.church, id };
     } else {
       await this.driver.beginTransaction(await this.original(), settings);
-      this.inMysqlTransaction = true;
+      this.inDirectoryTransaction = true;
     }
   }
   async finish(commit: boolean) {
@@ -82,14 +82,14 @@ class DemoConnection implements DatabaseConnection {
       const { church, id } = this.tx;
       this.tx = undefined;
       await this.store.call({ op: commit ? "commit" : "rollback", church, tx: id });
-    } else if (this.inMysqlTransaction) {
-      if (commit) await this.driver.commitTransaction(this.mysql);
-      else await this.driver.rollbackTransaction(this.mysql);
-      this.inMysqlTransaction = false;
+    } else if (this.inDirectoryTransaction) {
+      if (commit) await this.driver.commitTransaction(this.directory);
+      else await this.driver.rollbackTransaction(this.directory);
+      this.inDirectoryTransaction = false;
     }
   }
   async release() {
-    if (this.mysql) await this.driver.releaseConnection(this.mysql);
+    if (this.directory) await this.driver.releaseConnection(this.directory);
   }
 }
 

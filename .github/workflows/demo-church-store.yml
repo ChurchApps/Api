@@ -34,5 +34,3 @@ jobs:
           aws-region: us-east-2
       - name: Provision private storage or check the existing stack
         run: bash deploy/church-store/provision.sh
-      - name: Initialize empty demo assignment table if missing
-        run: node deploy/church-store/registry.mjs

@@ -229,9 +229,8 @@ test("production registration and routing use the assignment directory and isola
     assert.deepEqual(await store.sqliteChurches(false, false, "dailyEmails"), [live, ironwoodId]);
     operations.length = 0;
     call.mock.resetCalls();
-    const existing = await new ChurchRepo().save({ name: "MySQL" });
-    assert.equal(await store.assigned(existing.id), false);
-    assert.deepEqual(operations, ["publish church"]);
+    await assert.rejects(new ChurchRepo().save({ name: "Unsupported" }), /registration policy/);
+    assert.deepEqual(operations, []);
     assert.equal(call.mock.callCount(), 0);
     policy = "sqlite";
     await assert.rejects(new ChurchRepo().save({ name: "Invalid" }), /registration policy/);

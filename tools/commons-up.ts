@@ -1,8 +1,8 @@
 import * as fs from "fs";
 import { pathToFileURL } from "url";
 import { sql } from "kysely";
-import { createKysely, ensureEnvironment } from "./kysely-config.js";
-import { runCommonsMigrations } from "./commons-migrate.js";
+import { KyselyPool } from "../src/shared/infrastructure/KyselyPool.js";
+import { localDirectory } from "../src/shared/infrastructure/localSQLite.js";
 import { buildCatalog } from "./commons-seed/catalog.js";
 
 // `commons-up` is the one command that takes a WorshipCommonsContent checkout and brings a commons
@@ -97,7 +97,7 @@ async function diff(db: any, table: string, key: string, rows: Row[]) {
   if (changed.length > 5) console.log(`      … and ${changed.length - 5} more`);
 }
 
-/** INSERT … ON DUPLICATE KEY UPDATE over exactly the columns the catalog owns. Keyed on the primary key. */
+/** SQLite upsert over exactly the columns the catalog owns. Keyed on the primary key. */
 async function upsert(db: any, table: string, rows: Row[]) {
   if (!rows.length) return;
   const preserve = new Set(PRESERVE[table] || []);
@@ -105,7 +105,7 @@ async function upsert(db: any, table: string, rows: Row[]) {
   const cols = Object.keys(rows[0]).filter((c) => c !== "id" && c !== "assetId" && !preserve.has(c));
   const set = Object.fromEntries(cols.map((c) => [
     c,
-    fill.has(c) ? sql.raw(`coalesce(nullif(\`${c}\`, ''), values(\`${c}\`))`) : sql.raw(`values(\`${c}\`)`)
+    fill.has(c) ? sql.raw(`coalesce(nullif(\`${c}\`, ''), excluded.\`${c}\`)`) : sql.raw(`excluded.\`${c}\``)
   ]));
   for (const part of chunk(rows)) {
     await db.insertInto(table).values(part).onDuplicateKeyUpdate(set).execute();
@@ -148,16 +148,12 @@ function assertBuilt(assetFiles: Row[], songCount: number) {
 
 /** Schema, then every catalog-managed row. The one path that populates a commons database. */
 export async function commonsUp(repoDir: string, dryRun = false) {
-  if (!dryRun) {
-    console.log("Running commons migrations...");
-    await runCommonsMigrations();
-  }
-
+  if (!localDirectory()) throw new Error("Use yarn commons-up with local SQLite storage");
   console.log(`Reading ${repoDir}...`);
   const { assets, songs, authors, assetFiles, submissions } = buildCatalog(repoDir);
   assertBuilt(assetFiles as Row[], assets.length);
 
-  const db = createKysely("commons");
+  const db = KyselyPool.getDb<any>("commons");
   try {
     // authors first: songs.authorId points at them, and the diff must compare live ids, not generated ones
     const { unique: uniqueAuthors, alias } = dedupeAuthors(authors as Row[]);
@@ -207,7 +203,6 @@ export async function commonsUp(repoDir: string, dryRun = false) {
 }
 
 async function main() {
-  await ensureEnvironment();
   const repoDir = process.env.COMMONS_CONTENT_REPO;
   if (!repoDir || !fs.existsSync(repoDir)) {
     console.error(`commons-up: set COMMONS_CONTENT_REPO to a WorshipCommonsContent checkout (the folder holding catalog.json). Got: ${repoDir || "(unset)"}`);
@@ -216,9 +211,8 @@ async function main() {
   await commonsUp(repoDir, process.argv.includes("--dry-run"));
 }
 
-// only when run directly; reset-commons imports commonsUp
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  main().catch((err) => {
+  main().then(() => process.exit(0)).catch((err) => {
     console.error("commons-up failed:", err);
     process.exit(1);
   });

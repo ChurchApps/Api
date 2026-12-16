@@ -1,26 +1,10 @@
-// Use exactly the same schema discovery as registration. This never provisions a file.
+// The production schema is checked into source. No credential lookup needed.
+import baseline from "../shared-trial/tenants-v1.json" with { type: "json" };
 import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { createKysely } from "../../src/shared/infrastructure/KyselyConnection.js";
-import { ChurchStore, modules } from "../../src/shared/infrastructure/demo/ChurchStore.js";
 
 export async function getLayout() {
-  const databases = new Map(modules.map((name) => [name, createKysely<unknown>(name)]));
-  try {
-    let layout: unknown[] | undefined;
-    const store = new ChurchStore(
-      (name) => databases.get(name)!,
-      async (request) => {
-        layout = request.layout;
-        return { ok: true, church: request.church };
-      },
-    );
-    await store.provision("CHU00000001");
-    if (!layout?.length) throw new Error("Missing schema");
-    return layout;
-  } finally {
-    await Promise.all([...databases.values()].map((db) => db.destroy()));
-  }
+  return structuredClone(baseline);
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

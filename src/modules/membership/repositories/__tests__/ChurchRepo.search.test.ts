@@ -1,16 +1,13 @@
 import "reflect-metadata";
 import assert from "node:assert/strict";
 import { after, before, describe, it, mock } from "node:test";
-import fs from "fs";
-import path from "path";
-import { Kysely, MysqlDialect, sql } from "kysely";
-import { createPool } from "mysql2";
+import { sql } from "kysely";
+import { sqliteFixture } from "../../../../__tests__/sqliteFixture.spec.js";
 
 // Issue #1206: Server Admin > Churches search returned "No churches found" for a church ID,
 // because ChurchRepo.search() only matched on name.
 
-// The real membership database, without pulling in Environment/apihelper (ESM-only in Jest).
-const dbs: Record<string, Kysely<never>> = { membership: buildDb("MEMBERSHIP") };
+const dbs = { membership: sqliteFixture("membership") };
 
 mock.module("../../../../shared/infrastructure/KyselyPool.js", { exports: { KyselyPool: { getDb: (moduleName: string) => dbs[moduleName] } } });
 mock.module("../../../../shared/infrastructure/RepoManager.js", { exports: { RepoManager: { getRepos: mock.fn() } } });
@@ -45,28 +42,4 @@ describe("ChurchRepo.search", () => {
 
 async function cleanup() {
   await sql`DELETE FROM churches WHERE id IN ('tstcsrch1', 'tstcsrch2')`.execute(dbs.membership);
-}
-
-function buildDb(prefix: string): Kysely<never> {
-  const url = new URL(connectionString(prefix + "_CONNECTION_STRING"));
-  return new Kysely<never>({
-    dialect: new MysqlDialect({
-      pool: createPool({
-        host: url.hostname,
-        port: url.port ? parseInt(url.port, 10) : 3306,
-        database: url.pathname.replace(/^\//, ""),
-        user: decodeURIComponent(url.username),
-        password: decodeURIComponent(url.password),
-        connectionLimit: 2
-      })
-    })
-  });
-}
-
-function connectionString(key: string) {
-  if (process.env[key]) return process.env[key] as string;
-  const envFile = path.resolve(import.meta.dirname, "../../../../../.env");
-  const match = fs.readFileSync(envFile, "utf8").match(new RegExp("^" + key + "=(.*)$", "m"));
-  if (!match) throw new Error(key + " not found in Api/.env");
-  return match[1].trim();
 }
