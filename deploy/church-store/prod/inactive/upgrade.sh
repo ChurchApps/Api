@@ -115,8 +115,8 @@ if [[ $ACTION == dedicated-audit || $ACTION == dedicated-upgrade ]];then
 fi
 [[ $ACTION == upgrade ]]
 tar czf "$dir/worker.tgz" -C "$base/../.." store.cjs lifecycle.cjs s3-backup.cjs archive.cjs prod/inactive/idle.py
-if [[ ${OPERATION:-} == index-recover ]]; then
-  [[ $INDEX_PHASE == canary && $STAGE == Prod ]]
+if [[ ${OPERATION:-} == index-recover || ${OPERATION:-} == index-enable-recover ]]; then
+  [[ $STAGE == Prod && ( "$OPERATION:$INDEX_PHASE" == index-recover:canary || "$OPERATION:$INDEX_PHASE" == index-enable-recover:all ) ]]
   # A successful ordinary install, EIC error or worker preflight failure must
   # leave the relay untouched. Only a verified idle timeout is eligible.
   remote first || {

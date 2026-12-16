@@ -3,12 +3,13 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { runInNewContext } from "node:vm";
 import { begin, prepare, restore, temporarySource } from "./relay-close.mjs";
 import { runtimeRole } from "./signing.mjs";
+import { relayStack } from "./rotation.mjs";
 import { storageAuth, storageEnvelope } from "../../src/shared/infrastructure/demo/storageSigning.ts";
 
 const source = readFileSync(new URL("../church-store/prod/registrations/relay.cjs", import.meta.url), "utf8");
@@ -28,8 +29,15 @@ function fixture(t) {
   writeFileSync(join(dir, "index.js"), source);
   execFileSync("zip", ["-Xq", "live.zip", "index.js"], { cwd: dir });
   const bytes = readFileSync(join(dir, "live.zip"));
-  const state = { updates: 0, probes: 0, worker: "10.95.0.10", source };
+  const state = { updates: 0, probes: 0, worker: "10.95.0.10" };
   const vpc = { SecurityGroupIds: ["sg"], SubnetIds: ["subnet"] };
+  // Use the same stack generator and NoEcho references as signing-stage.
+  const legacy = { JWT_SECRET: "old" };
+  const { template } = relayStack(legacy, env, name => ({
+    State: "Active", Runtime: "nodejs24.x", Handler: "index.handler", MemorySize: 512, VpcConfig: vpc,
+    Environment: { Variables: { WORKER_IP: state.worker, TLS: "fixture", WORKER_TLS: "directory",
+      AUTH: storageAuth(name.replace("api-Prod-", "").split(":")[0], legacy) } }
+  }));
   const cfg = { State: "Active", LastUpdateStatus: "Successful", RevisionId: "rev0", Version: "$LATEST",
     FunctionName: fn, FunctionArn: "arn:aws:lambda:us-east-2:428019619026:function:" + fn, Handler: "index.handler",
     Runtime: "nodejs24.x", VpcConfig: vpc, Role: "arn:aws:iam::428019619026:role/api-Prod-signed-a-RelayRole-example",
@@ -40,8 +48,11 @@ function fixture(t) {
     switch (service + "/" + action) {
       case "ec2/describe-instances": return state.worker;
       case "cloudformation/describe-stacks": return { Stacks: [{ StackStatus: "CREATE_COMPLETE" }] };
-      case "cloudformation/get-template": return { TemplateBody: { Resources: { churchstore: { Properties: {
-        FunctionName: fn, VpcConfig: vpc, Code: { ZipFile: state.source }, Environment: cfg.Environment } } } } };
+      case "cloudformation/get-template": {
+        const body = structuredClone(template);
+        if (state.source) body.Resources.churchstore.Properties.Code.ZipFile = state.source;
+        return { TemplateBody: state.asText ? JSON.stringify(body) : body };
+      }
       case "lambda/get-function-configuration": return args[1] === fn ? structuredClone(cfg) : app;
       case "lambda/get-function": return { Configuration: structuredClone(cfg), Code: { Location: "memory" } };
       case "lambda/update-function-code": {
@@ -94,6 +105,7 @@ test("only a signed and authenticated request uses close until the absolute expi
 
 test("restores exact original bytes with revision guards and probes before, during, and after", async t => {
   const { dir, state, cfg, bytes, start, call } = fixture(t);
+  state.asText = true;
   await start();
   assert.notEqual(cfg.CodeSha256, hash(bytes));
   restore(dir, call);
@@ -138,4 +150,51 @@ test("runner loss leaves a self-expiring package with byte-exact restoration on 
   const next = work(t);
   prepare(next, temp, now + 181000);
   assert.deepEqual(readFileSync(join(next, "prior.zip")), bytes);
+});
+
+test("recovery dispatch validates the canary before enable and stops on a failed probe", () => {
+  const workflow = readFileSync(new URL("../../.github/workflows/sqlite-operations.yml", import.meta.url), "utf8");
+  const start = workflow.indexOf('case "$OPERATION" in', workflow.indexOf("index-canary|index-enable|"));
+  const commands = workflow.slice(start, workflow.indexOf(" ;;\n            role)", start));
+  assert.ok(start > 0 && commands.includes('ACTION=upgrade INDEX_PHASE="$phase"'));
+  const run = (operation, reject = false) => spawnSync("bash", ["-se"], {
+    env: { OPERATION: operation, REJECT: String(reject) }, encoding: "utf8",
+    input: [
+      'node(){ echo "$OPERATION:$INDEX_PHASE"; [[ $REJECT == false ]]; }',
+      'bash(){ echo "$OPERATION:$INDEX_PHASE:$ACTION"; }',
+      commands
+    ].join("\n")
+  });
+  for (const op of ["index-enable", "index-enable-recover"]) {
+    const ok = run(op);
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.equal(ok.stdout, "index-test:canary\n" + op + ":all:upgrade\nindex-test:all\n");
+    const fail = run(op, true);
+    assert.notEqual(fail.status, 0);
+    assert.equal(fail.stdout, "index-test:canary\n");
+  }
+});
+
+test("only the exact timeout runs the temporary relay, for matching phase pairs only", t => {
+  const source = readFileSync(new URL("../church-store/prod/inactive/upgrade.sh", import.meta.url), "utf8");
+  const start = source.indexOf('if [[ ${OPERATION:-} == index-recover');
+  const commands = source.slice(start, source.indexOf("\nfi\n", start) + 4);
+  assert.ok(start > 0 && commands.includes("remote retry"));
+  const dir = work(t);
+  const run = (operation, phase, code, marker = "No quiet interval for worker restart") => spawnSync("bash", ["-seu"], {
+    env: { OPERATION: operation, INDEX_PHASE: phase, STAGE: "Prod", code: String(code), marker, dir }, encoding: "utf8",
+    input: [
+      'remote(){ echo "$1"; if [[ $1 == first ]]; then echo "$marker" > "$dir/installed"; return "$code"; fi; }',
+      'node(){ echo "$2"; }', commands
+    ].join("\n")
+  });
+  for (const [op, phase] of [["index-recover", "canary"], ["index-enable-recover", "all"]]) {
+    assert.equal(run(op, phase, 0).stdout, "first\n");
+    assert.equal(run(op, phase, 75).stdout, "first\nbegin\nretry\nrestore\n");
+    assert.equal(run(op, phase, 75, "Unexpected error").stdout, "first\n");
+    assert.equal(run(op, phase, 255).stdout, "first\n");
+    assert.notEqual(run(op, phase === "all" ? "canary" : "all", 75).status, 0);
+    assert.notEqual(run(op, "pause", 75).status, 0);
+  }
+  assert.equal(run("index-enable", "all", 75).stdout, "upgrade\n");
 });
