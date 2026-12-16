@@ -150,9 +150,9 @@ async function ensureIndexes(db: Kysely<any>) {
     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ('customFields', 'customFieldValues', 'churchCustomizations')
     GROUP BY TABLE_NAME, INDEX_NAME
   `.execute(db);
-  const existing = new Map(rows.rows.map((r) => [`${r.t}.${r.i}`, { columns: String(r.cs), unique: Number(r.nonUnique) === 0 }]));
+  const existing = new Map(rows.rows.map((r) => [`${r.t.toLowerCase()}.${r.i}`, { columns: String(r.cs), unique: Number(r.nonUnique) === 0 }]));
   for (const spec of INDEXES) {
-    const current = existing.get(`${spec.table}.${spec.name}`);
+    const current = existing.get(`${spec.table.toLowerCase()}.${spec.name}`);
     if (current && current.columns === spec.columns.join(",") && current.unique === !!spec.unique) continue;
     if (current) await db.schema.dropIndex(spec.name).on(spec.table).execute();
     let create = db.schema.createIndex(spec.name).on(spec.table).columns(spec.columns);
@@ -160,7 +160,7 @@ async function ensureIndexes(db: Kysely<any>) {
     await create.execute();
   }
   for (const r of REDUNDANT_INDEXES) {
-    if (existing.has(`${r.table}.${r.name}`)) await db.schema.dropIndex(r.name).on(r.table).execute();
+    if (existing.has(`${r.table.toLowerCase()}.${r.name}`)) await db.schema.dropIndex(r.name).on(r.table).execute();
   }
 }
 

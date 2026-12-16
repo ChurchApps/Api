@@ -124,6 +124,18 @@ describe("Enter Donations permission", () => {
     assert.equal(repos.donation.save.mock.callCount(), 0);
   });
 
+  it("returns each saved fund allocation in input order", async () => {
+    const { controller, repos } = make(FundDonationController, ENTER);
+    repos.fundDonation.save.mock.mockImplementation(async (row: FundDonation) => ({ ...row, id: "saved-" + row.fundId }));
+    repos.fundDonation.convertToModel = () => assert.fail("A saved batch must use the collection mapper");
+    const allocations = [
+      { donationId: "inOpen", fundId: "f1", amount: 25 },
+      { donationId: "inOpen", fundId: "f2", amount: 75 }
+    ];
+    const result = await controller.save(req(allocations), res);
+    assert.deepEqual(result, allocations.map(row => ({ ...row, id: "saved-" + row.fundId })));
+  });
+
   it("cannot change fund splits of a donation in a closed batch", async () => {
     const { controller, repos } = make(FundDonationController, ENTER);
     assert.equal(await status(controller.save(req([{ donationId: "inClosed", fundId: "f1", amount: 5 }]), res)), 403);
