@@ -129,7 +129,15 @@ async function run({ root, backups, church, desired, required, cancelled, temp }
 }
 
 if (require.main === module && parentPort) {
-  run(workerData).then(value => parentPort.postMessage(value), () => parentPort.postMessage("failed"));
+  run(workerData).then(value => parentPort.postMessage(value), error => {
+    // Only fixed module names and numeric positions. Never include the error
+    // text, SQL, tenant, file paths or credentials in maintenance diagnostics.
+    const frames = [...String(error?.stack).matchAll(/\b(automatic|lifecycle|s3-backup)\.cjs:(\d+):/g)];
+    const code = Number.isInteger(error?.errcode) ? error.errcode : 0;
+    const frame = name => Number(frames.find(match => match[1] === name)?.[2]) || 0;
+    console.error("Worker failure counters", code, frame("automatic"), frame("lifecycle"), frame("s3-backup"));
+    parentPort.postMessage("failed");
+  });
 }
 
 function child(data, publish) {
