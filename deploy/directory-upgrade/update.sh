@@ -38,7 +38,7 @@ git show "HEAD:$base/sources.json" | jq -er '
     all(.[]; test("^((deploy/demo-directory|tools/shared-trial)/[a-z0-9-]+[.](mjs|json)|src/shared/infrastructure/demo/sqliteSql[.]ts)$")))
   | .[]' > "$dir/files"
 mapfile -t files < "$dir/files"
-git archive -o "$dir/update.tgz" HEAD -- "${files[@]}" "$base"/{install.sh,preflight.mjs,sources.json}
+git archive -o "$dir/update.tgz" HEAD -- "${files[@]}" "$base"/{launch.sh,install.sh,preflight.mjs,sources.json}
 resource() {
   aws cloudformation describe-stack-resource --stack-name "${2:-$store}" --logical-resource-id "$1" --query StackResourceDetail.PhysicalResourceId --output text
 }
@@ -108,7 +108,7 @@ ssh -F /dev/null "${pin[@]}" -T -i "$dir/key" -o IdentitiesOnly=yes \
   -o GlobalKnownHostsFile=/dev/null -o HostKeyAlgorithms=ssh-ed25519 \
   -o "ProxyCommand=aws ec2-instance-connect open-tunnel --instance-id $instance --instance-connect-endpoint-id $endpoint --max-tunnel-duration 1500" \
   -o ConnectTimeout=30 -o ServerAliveInterval=30 "ec2-user@$instance" \
-  "sudo -n bash -euc 'umask 077; temp=\$(mktemp -d /opt/directory-upgrade.XXXXXXXXXX); cd \"\$temp\"; tar -xzf - --no-same-owner; systemd-run --wait --quiet --collect --unit=$stack --working-directory=\"\$temp\" /bin/bash \"\$temp/deploy/directory-upgrade/install.sh\" $stage $mode $volume'" < "$dir/update.tgz"
+  "sudo -n bash -euc 'umask 077; temp=\$(mktemp -d /opt/directory-upgrade.XXXXXXXXXX); cd \"\$temp\"; tar -xzf - --no-same-owner; exec /bin/bash deploy/directory-upgrade/launch.sh $stage $mode $volume $stack'" < "$dir/update.tgz"
 phase=before
 if [[ $mode == apply ]]; then phase=after; fi
 node "$base/health.mjs" "$stage" "$phase"
