@@ -32,13 +32,20 @@ jobs:
           aws-access-key-id: ${{ secrets.STAGING_AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.STAGING_AWS_SECRET_ACCESS_KEY }}
           aws-region: us-east-2
+      - run: bash deploy/demo-directory/state.sh
+      - name: Verify stored registration schema
+        if: env.DEMO_DIRECTORY_ACTIVE == '1'
+        run: node deploy/demo-directory/diagnose.mjs
       - name: Prepare the demo OS disk and roll out the worker
         run: bash deploy/church-store/rollout.sh
       - name: Recover on boot failure and release the installer
         if: always() && steps.credentials.outcome == 'success'
         run: bash deploy/church-store/rollout.sh cleanup
-      - name: Verify mixed storage on the live demo API
-        run: node deploy/church-store/check.mjs
+      - name: Verify registration on the live demo API
+        run: |
+          args=()
+          if [[ $DEMO_DIRECTORY_ACTIVE == 1 ]]; then args+=(--directory); fi
+          node deploy/church-store/check.mjs "${args[@]}"
       - name: Verify deployed privacy controls
         run: bash deploy/church-store/check-privacy.sh
       - name: Confirm fixed-key demo backups
