@@ -131,7 +131,7 @@ async function copyTable(db, sqlite, name, table, cols, indexes) {
   }
   return n;
 }
-export async function copy(sqlite, demo, phase, layout) {
+export async function copy(sqlite, demo, phase, layout, rollbackDdl) {
   let total = 0,
     tables = 0;
   const seen = new Set();
@@ -211,6 +211,11 @@ export async function copy(sqlite, demo, phase, layout) {
         }
         ident(table);
         phase(name + "." + table);
+        if (rollbackDdl && !table.startsWith("kysely_")) {
+          const [[ddl]] = await db.query("SHOW CREATE TABLE ??", [table]);
+          assert(!rollbackDdl.has(table));
+          rollbackDdl.set(table, ddl["Create Table"]);
+        }
         rows += await copyTable(
           db,
           sqlite,

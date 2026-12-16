@@ -11,7 +11,9 @@ import { registerLocalWorker, demoStore } from "../../src/shared/infrastructure/
 import { DemoDialect } from "../../src/shared/infrastructure/demo/DemoDialect.ts";
 import { sqliteSql } from "../../src/shared/infrastructure/demo/sqliteSql.ts";
 import { Environment } from "../../src/shared/helpers/Environment.ts";
-import { schemas } from "./copy.mjs";
+import { modules } from "../../src/shared/infrastructure/demo/ChurchStore.ts";
+import { adaptDirectorySql } from "./language.mjs";
+const schemas = [...modules, "commons", "reporting"];
 function bind(v) {
   if (v instanceof Date) return v.toISOString().slice(0, 19).replace("T", " ");
   if (typeof v === "boolean") return Number(v);
@@ -31,18 +33,20 @@ function adapter(db) {
       try {
         // BEGIN IMMEDIATE already owns the single writer during a locked read.
         if (/for update\s*$/i.test(sql)) assert(db.isTransaction);
-        const stmt = db.prepare(
+        const adapted = adaptDirectorySql(
           sqliteSql(sql)
             .replace(/for update\s*$/i, "")
             .replaceAll(/collate ascii_general_ci/gi, "collate nocase")
-            .replace(/^begin$/i, "begin immediate")
+            .replace(/^begin$/i, "begin immediate"),
+          params,
         );
+        const stmt = db.prepare(adapted.sql);
         const fields = stmt.columns();
         if (!fields.length) {
-          const { changes, lastInsertRowid } = stmt.run(...params.map(bind));
+          const { changes, lastInsertRowid } = stmt.run(...adapted.params.map(bind));
           return done(null, { affectedRows: changes, changedRows: changes, insertId: lastInsertRowid });
         }
-        const rows = stmt.all(...params.map(bind));
+        const rows = adapted.finish(stmt.all(...adapted.params.map(bind)));
         for (const row of rows)
           for (const { name, type } of fields) {
             if (row[name] == null) continue;
@@ -71,29 +75,22 @@ function adapter(db) {
     },
   };
 }
-export async function exercise(db, dir, phase, layout) {
+export async function exercise(db, dir, phase, layout, serve) {
   process.env.ENVIRONMENT = "dev";
   Environment.currentEnvironment = "dev";
   Environment.jwtSecret = randomBytes(32).toString("hex");
   db.function("now", () => new Date().toISOString().slice(0, 19).replace("T", " "));
   db.function("curdate", () => new Date().toISOString().slice(0, 10));
-  db.exec(`CREATE TABLE IF NOT EXISTS demoChurchStorage(churchId TEXT PRIMARY KEY,engine TEXT NOT NULL,assignedAt DATETIME DEFAULT CURRENT_TIMESTAMP);
-    CREATE TABLE IF NOT EXISTS demoStorageSettings(id INTEGER PRIMARY KEY,newChurchEngine TEXT NOT NULL);
-    INSERT OR REPLACE INTO demoStorageSettings(id,newChurchEngine) VALUES(1,'sqlite2');`);
-  db.exec(
-    "CREATE TABLE IF NOT EXISTS demoOwnedRoutes(kind TEXT,routeKey TEXT,entityId TEXT,churchId TEXT,PRIMARY KEY(kind,routeKey))"
+  assert.equal(
+    db.prepare("SELECT newChurchEngine FROM demoStorageSettings WHERE id=1").get().newChurchEngine,
+    "sqlite2",
   );
   Environment.jwtExpiration = "1h";
   Environment.mauticUrl = "";
   process.env.STORE_DIR = dir;
   const { execute } = await import("../../deploy/church-store/store.cjs");
   assert(layout.length > 100);
-  registerLocalWorker(async (input) => execute(input));
-  // Use the schema captured during the import. The runtime has no MySQL connection.
-  demoStore().provision = async (church, owned) => {
-    assert(owned);
-    await demoStore().call({ op: "create", church, layout });
-  };
+  registerLocalWorker(async (input) => execute(input), { sqliteDirectory: true, layout });
   console.log("Verified tenant layout", layout.length);
   const pool = adapter(db);
   const scope = new Map(schemas.map((m) => [m, new Kysely({ dialect: new DemoDialect({ pool }, demoStore(), m) })]));
@@ -119,7 +116,7 @@ export async function exercise(db, dir, phase, layout) {
       });
       assert.equal((await users.loadByEmail(email.toUpperCase())).id, user.id);
       const slug = "sq" + randomBytes(5).toString("hex");
-      const first = await churches.save({ name: "Trial Alpha", subDomain: slug }),
+      const first = await churches.save({ name: "Église · الكنيسة · 교회 · 教会 · सभा · ⛪", subDomain: slug }),
         second = await churches.save({ name: "Trial Beta", subDomain: slug + "b" });
       assert.equal((await churches.loadBySubDomain(slug)).id, first.id);
       const linked = await links.save({ churchId: first.id, userId: user.id, personId: "LINKTRIAL01" });
@@ -134,7 +131,7 @@ export async function exercise(db, dir, phase, layout) {
             await trx.deleteFrom("churches").where("id", "=", first.id).execute();
             throw Error("rollback probe");
           }),
-        /rollback probe/
+        /rollback probe/,
       );
       assert.equal(await churches.loadCount(), previous);
       phase("authentication");
@@ -196,9 +193,8 @@ export async function exercise(db, dir, phase, layout) {
         assert.equal(actual?.id, row?.id);
       }
       phase("tenant-link");
-      // The legacy left join still needs an empty relation. No tenant data goes here.
-      await assert.rejects(churches.loadForUser(user.id, false), /no such table: people/);
-      db.exec("CREATE TEMP VIEW people AS SELECT NULL id,NULL churchId,NULL removed,NULL membershipStatus WHERE 0");
+      assert(!db.prepare("SELECT name FROM sqlite_schema WHERE name='people'").get());
+      await assert.rejects(demoStore().placement("NotAssigned"), /assignment/);
       for (const church of [first, second]) {
         await demoStore().run(church.id, () =>
           scope
@@ -213,19 +209,20 @@ export async function exercise(db, dir, phase, layout) {
               membershipStatus: church === first ? "Member" : "Other",
               removed: false,
             })
-            .execute()
+            .execute(),
         );
       }
+      assert.equal((await links.loadForUser(user.id))[0].person.name.display, first.name);
       assert.equal((await churches.loadForUser(user.id))[0].person.membershipStatus, "Member");
       assert.equal((await churches.loadForUser(user.id, false))[0].directoryPersonId, linked.personId);
       await assert.rejects(
         demoStore().run(first.id, () =>
-          scope.get("membership").selectFrom("people").selectAll().where("churchId", "=", second.id).execute()
+          scope.get("membership").selectFrom("people").selectAll().where("churchId", "=", second.id).execute(),
         ),
-        /Bound church differs/
+        /Bound church differs/,
       );
       console.log(
-        "Verified repository writes, rollback, email, OAuth and MFA races, access logs, messaging, content, Commons, and tenant isolation"
+        "Verified repository writes, rollback, email, OAuth and MFA races, access logs, messaging, content, Commons, and tenant isolation",
       );
       phase("api");
       const { createApp } = await import("../../src/app.ts");
@@ -252,6 +249,7 @@ export async function exercise(db, dir, phase, layout) {
         assert.equal(payload.userChurches.length, 1);
         assert.equal(payload.userChurches[0].person.id, linked.personId);
         console.log("Verified API login, person selection and job history");
+        if (serve) return await serve({ url, user, first, email, password, linked, access });
         phase("api-load");
         for (const concurrent of [1, 16, 64]) {
           const times = [];
@@ -265,7 +263,7 @@ export async function exercise(db, dir, phase, layout) {
                 assert.equal((await r.json()).id, first.id);
                 times.push(performance.now() - t);
               }
-            })
+            }),
           );
           times.sort((a, b) => a - b);
           console.log(
@@ -276,7 +274,7 @@ export async function exercise(db, dir, phase, layout) {
               rps: Math.round((times.length * 1000) / (performance.now() - start)),
               p95: +times[486].toFixed(2),
               p99: +times[506].toFixed(2),
-            })
+            }),
           );
         }
       } finally {

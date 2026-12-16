@@ -149,15 +149,10 @@ export class ChurchRepo {
   public async loadForUser(userId: string, hydratePeople = true) {
     const store = demoStore();
     const personEngine = productionChurchStorageEnabled() ? sql`` : sql`AND s.engine IN ('sqlite', 'sqlite2')`;
-    const rows = await getDb()
+    const links = getDb()
       .selectFrom("userChurches as uc")
       .innerJoin("churches as c", (join) =>
         join.onRef("c.id", "=", "uc.churchId").on("c.archivedDate", "is", null))
-      .leftJoin("people as p", (join) => {
-        const people = join.onRef("p.id", "=", "uc.personId").onRef("p.churchId", "=", "uc.churchId").on((eb) =>
-          eb.or([eb("p.removed", "=", false), eb("p.removed", "is", null)]));
-        return store ? people.on(sql<boolean>`NOT EXISTS (SELECT 1 FROM demoChurchStorage s WHERE s.churchId=uc.churchId ${personEngine})`) : people;
-      })
       .select([
         "c.id",
         "c.name",
@@ -173,11 +168,16 @@ export class ChurchRepo {
         "c.latitude",
         "c.longitude",
         "c.firstDayOfWeek",
-        "uc.personId as linkedPersonId",
-        "p.id as personId",
-        "p.membershipStatus"
+        "uc.personId as linkedPersonId"
       ])
-      .where("uc.userId", "=", userId)
+      .where("uc.userId", "=", userId);
+    const rows = await (store?.sqliteDirectory
+      ? links.select([sql<string>`null`.as("personId"), sql<string>`null`.as("membershipStatus")])
+      : links.leftJoin("people as p", (join) => {
+        const people = join.onRef("p.id", "=", "uc.personId").onRef("p.churchId", "=", "uc.churchId").on((eb) =>
+          eb.or([eb("p.removed", "=", false), eb("p.removed", "is", null)]));
+        return store ? people.on(sql<boolean>`NOT EXISTS (SELECT 1 FROM demoChurchStorage s WHERE s.churchId=uc.churchId ${personEngine})`) : people;
+      }).select(["p.id as personId", "p.membershipStatus"]))
       .execute();
     const visibleRows = rows.filter((row) => !reservedPilot(row.id) || inPilot());
     return Promise.all(visibleRows.map(async (row) => {

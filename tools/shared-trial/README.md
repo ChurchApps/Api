@@ -1,22 +1,33 @@
-# Shared SQLite trial
+# Shared SQLite directory trial
 
-The manual **Shared SQLite demo trial** workflow runs against a disposable copy of demo data. It never changes the live API's database selection. The EC2 test uses a separate instance, synthetic records, and no instance role. The workflow removes the instance, its disk, and the temporary test bundle.
+Run the manual **Shared SQLite demo trial** workflow on main. Production and the live demo retain their MySQL directory. This trial has no public signup endpoint, real client traffic or production switch.
 
-Run from the API root with Node 24 and the normal local connection strings. Use a disk-backed checkout. The performance comparison requires permission to create and drop its own randomly named database on localhost.
+## Reproduce with Node 24
+
+From the API root, run the first two commands without AWS or database variables. The remaining commands require the regular localhost .env and permission to create and drop a randomly named disposable database. Use a disk-backed working directory for benchmarks.
 
 ```sh
+node --test tools/shared-trial/{schema,language}.test.mjs
+node --import tsx tools/shared-trial/offline.mjs offline
+node --env-file=.env --import tsx --test tools/shared-trial/rollback.test.mjs
 node --env-file=.env --import tsx tools/shared-trial/trial.mjs local
 node --env-file=.env --import tsx tools/shared-trial/compare.mjs local
 ```
 
-## What each test covers
+To repeat the mixed request workload, run `node --import tsx tools/shared-trial/offline.mjs worker` and `node tools/shared-trial/traffic.mjs http://127.0.0.1:8080` in separate terminals. Stop the synthetic worker afterwards.
 
-* The importer opens a separate read-only, repeatable-read snapshot per source schema. It copies shared tables from the API's routing rules, schema history, Commons, and server-level role data. It compares row counts and SHA-256 digests before exercising a restored SQLite copy. Review any reported unclassified tables or unscoped rows before making a migration plan. A cross-schema cutover would need a coordinated write pause or a change log.
-* The API trial removes the source connection settings before exercising repositories and HTTP handlers on loopback. It uses a temporary SQLite pool, the tenant layout captured during import, and the real tenant worker in process. It provisions two test churches, checks identity selection and isolation, and tests verification, MFA and OAuth races. A temporary empty people view supports a legacy left join after the test demonstrates the missing-table error. This assumes every church has a working tenant file. Existing demo tenant rows are outside the shared copy.
-* The recovery test interrupts a synthetic writer after one commit, checks crash recovery, and backs up a live database while a second write is pending.
-* The comparison seeds 15,000 synthetic directory records per configuration. Each run executes 16,000 individual operations including 3,600 writes. The read mix covers email, church membership and domain routing. Writes alternate between access logs and a shared counter. The test checks acknowledgements against committed data and both restored SQLite files. It fails on any rejected operation.
-* The MySQL case uses four pooled connections. The sqlite case uses four independent workers against one WAL file. The writer case uses a dedicated writer and three readers against another identically seeded WAL file. Both use FULL synchronization. Latencies are milliseconds including queue time. The two SQLite configurations also run on disposable demo EC2. MySQL in the demo comparison runs on the CI runner. Compare engines on the same machine.
+## Directory and church files
 
-## Production decision
+* The importer opens a read-only snapshot per source schema. It copies the shared tables, Kysely migration history, Commons and server-level role data. It checks row counts and SHA-256 digests, then upgrades and restores a backup. Review unclassified tables and unscoped rows. A coordinated pause or a change log is required for a consistent live cutover across schemas.
+* Fresh installations start with the checked-in schema and church layout. These files contain declarations only. The one-time local baseline exporter refuses to overwrite a published version. Add new steps to schema.mjs. Each version and its receipt commit together. Unknown versions, changed history, or identity collisions stop startup. Keep the same Node and ICU versions when using persisted expression indexes. Review collisions and rebuild indexes before changing Unicode or identity algorithms.
+* The API uses a single queued SQLite connection. Two synthetic church files exercise the real tenant worker. The local opt-in requires an explicit layout, rejects missing assignments and stays disabled in deployed Lambda processes. The trial covers directory creation, login, person selection, server and church permissions, MFA, OAuth, access logs, messaging, job history, content and Commons. Real demo church files stay outside the exercise.
+* Email lookup is case insensitive and NFC normalized. Accents remain significant for identity. Domain keys use IDNA. Existing malformed rows are preserved for review, and invalid input cannot match them. Search and ordering use ICU with a configurable locale. Tests cover the directory repositories. Public subdomain authoring and email delivery policies are unchanged.
+* The recovery test kills a synthetic writer and checks committed data, concurrent reads and online backup. Rollback uses a private clone and a single disposable MySQL schema on loopback with the captured application DDL. It tests stale writers, a disconnected partial copy, retry, typed row digests, deletes and reopening writes. It excludes migration metadata. MySQL activation is cooperative. An incompatible collation aborts the rollback and leaves the trial clone fenced.
 
-These tests exercise the database and selected API paths. They do not reproduce Lambda concurrency, network latency, an availability-zone outage or sustained production traffic. Before switching shared data, validate the full remote request path against the current service, preserve identifier and uniqueness behavior across collations, remove legacy directory joins, provide versioned shared schema upgrades, and rehearse failover and rollback including writes made after the switch. A shared database outage would affect every church's sign-in and routing.
+## Demo measurements
+
+The database comparison uses 15,000 synthetic directory entries and 16,000 operations including 3,600 writes per configuration. MySQL has four connections. Separate SQLite WAL files use four competing writers or three readers and one writer with FULL synchronization. Compare only within the same machine. The test checks acknowledged writes in both restored SQLite files and flags every rejected operation.
+
+The HTTP trial creates an IAM-authorized API Gateway, a Lambda relay and a private t3.medium with encrypted gp3 storage. No church data or instance role is supplied. Only fixed synthetic operations are allowed. The worker runs the API locally for login and lookup and the access log repository for writes. The driver checks anonymous rejection, sends a bounded 75% lookup, 20% write, 5% login mix, verifies the write counts and removes the temporary infrastructure. This topology runs the application on EC2 behind a thin Lambda. The current production Lambda executes application code itself.
+
+[Earlier trial results](baseline.md)
