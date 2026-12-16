@@ -449,6 +449,17 @@ def status(work, web):
                 "max ms",
                 int(row["maxMs"] or 0),
             )
+    latest = (
+        "SELECT jobName, strftime('%Y-%m-%dT%H:%M',startedAt) AS started, status='success' AS ok "
+        "FROM (SELECT jobName,startedAt,status,row_number() OVER(PARTITION BY jobName ORDER BY startedAt DESC) AS seq "
+        "FROM jobRuns WHERE startedAt>=datetime('now','-25 hours') AND jobName IN ("
+        + ",".join("?" for _ in jobs)
+        + ")) WHERE seq=1"
+    )
+    rows = call(work, web, dict(op="query", module="membership", sql=latest, args=jobs))["rows"]
+    for row in rows:
+        if row["jobName"] in jobs:
+            print("Last job", row["jobName"], row["started"], "success", bool(row["ok"]))
 
 
 def refresh(work, web):
