@@ -1,11 +1,13 @@
 import { Environment } from "../shared/helpers/Environment.js";
 import { MigrationRunner, type ModuleMigrationRun } from "../shared/helpers/MigrationRunner.js";
 import { MIGRATION_MODULES } from "../shared/helpers/MigrationFiles.js";
+import { productionDirectorySqliteEnabled } from "../shared/infrastructure/demo/productionChurchStorage.js";
 
 export interface MigrateResult {
   ok: boolean;
   environment: string;
   modules: ModuleMigrationRun[];
+  skipped?: "sqlite-directory";
   /** Per module, migrations recorded as already applied by autoBaseline. */
   baselined?: Record<string, string[]>;
   /** Per module, why autoBaseline could not baseline it (a person must, from Server Admin). */
@@ -31,6 +33,9 @@ export interface MigrateOptions {
  * workflow fails the deploy instead of leaving the schema behind the code.
  */
 export const handleMigrate = async (options: MigrateOptions = {}): Promise<MigrateResult> => {
+  if (productionDirectorySqliteEnabled()) {
+    return { ok: true, environment: Environment.currentEnvironment, modules: [], skipped: "sqlite-directory" };
+  }
   const autoBaseline = options.autoBaseline === true && Environment.currentEnvironment === "demo";
   const modules: ModuleMigrationRun[] = [];
   const baselined: Record<string, string[]> = {};

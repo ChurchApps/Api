@@ -86,7 +86,7 @@ export function adapter(db, reader) {
     },
   };
 }
-export async function exercise(db, dir, phase, layout, serve, directoryPool) {
+export async function exercise(db, dir, phase, layout, serve, directoryPool, legacyLogin) {
   process.env.ENVIRONMENT = "dev";
   Environment.currentEnvironment = "dev";
   Environment.jwtSecret = randomBytes(32).toString("hex");
@@ -329,6 +329,16 @@ export async function exercise(db, dir, phase, layout, serve, directoryPool) {
         });
         assert.equal(alt.status, 200);
         assert.equal((await alt.json()).user.id, multilingual.id);
+        if (legacyLogin) {
+          const legacy = await fetch(new URL("/membership/users/login", url), {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ email: legacyLogin.email.toUpperCase(), password: legacyLogin.password, appName: "Trial" }),
+          });
+          assert.equal(legacy.status, 200);
+          assert.equal((await legacy.json()).user.id, legacyLogin.id);
+          assert.equal((await users.load(legacyLogin.id)).email, legacyLogin.email);
+        }
         console.log("Verified API login, internationalized email aliases, person selection and job history");
         if (serve) return await serve({ url, user, first, email, password, linked, access });
         if (directoryPool) {

@@ -86,6 +86,18 @@ async function checkLegacyLogins(db, sqlite, emails) {
   }
 }
 
+async function checkActiveChurchRoutes(db) {
+  // MySQL groups under the same column collation used by ChurchRepo lookup.
+  // With one source owner per label, the row digest and SQLite unique index
+  // verify that the copied label still resolves to the same stable ID.
+  const [duplicates] = await db.query(`
+    SELECT 1 FROM churches
+    WHERE archivedDate IS NULL AND subDomain IS NOT NULL AND subDomain<>''
+    GROUP BY subDomain HAVING COUNT(*) > 1 LIMIT 1
+  `);
+  assert(duplicates.length === 0, "Ambiguous active church route in MySQL");
+}
+
 async function copyTable(db, sqlite, name, table, cols, indexes, pending = false) {
   const physical = ident(table.startsWith("kysely_") ? name + "_" + table : table);
   const ddl = cols.map(declaration);
@@ -137,6 +149,7 @@ async function copyTable(db, sqlite, name, table, cols, indexes, pending = false
   assert.equal(seen, n);
   assert(before.digest().equals(after.digest()), "row digest");
   await checkLegacyLogins(db, sqlite, legacyEmails);
+  if (name === "membership" && table === "churches") await checkActiveChurchRoutes(db);
   for (const key of new Set(indexes.map((i) => i.k))) {
     if (key === "PRIMARY") continue;
     const group = indexes.filter((i) => i.k === key);

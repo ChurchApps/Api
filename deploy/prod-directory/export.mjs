@@ -37,8 +37,9 @@ export async function handler(event) {
     const missing=count("churches c LEFT JOIN demoChurchStorage s ON c.id=s.churchId COLLATE BINARY WHERE coalesce(s.engine,'')!='sqlite2'");
     const ambiguous=count("(SELECT churchId FROM demoChurchStorage GROUP BY churchId COLLATE NOCASE HAVING COUNT(*)>1)");
     const bad=count("churches WHERE archivedDate IS NULL AND subDomain<>'' AND shared_domain_key(subDomain) IS NULL");
-    const status={...counts,churches,users,routes,owners,missing,ambiguous,bad,available,version:latest,bytes:statSync(file).size};
-    if (missing || ambiguous || bad || churches<14000 || users<30000 || routes<70000 || owners<30000) return {phase,...status};
+    const overlaps=count("churches c JOIN demoOwnedRoutes r ON r.kind='site' AND shared_domain_key(r.routeKey)=shared_domain_key(c.subDomain) WHERE c.archivedDate IS NULL");
+    const status={overlaps,...counts,churches,users,routes,owners,missing,ambiguous,bad,available,version:latest,bytes:statSync(file).size};
+    if (overlaps || missing || ambiguous || bad || churches<14000 || users<30000 || routes<70000 || owners<30000) return {phase,...status};
     assert.equal(db.prepare("SELECT newChurchEngine FROM demoStorageSettings WHERE id=1").get().newChurchEngine,"sqlite2");
     assert.equal(db.prepare("PRAGMA integrity_check").get().integrity_check,"ok");
     phase="baseline";
@@ -67,7 +68,7 @@ export async function handler(event) {
     return {ok:true,...status,ms:Date.now()-start};
   } catch(e) {
     const line=String(e.stack).match(/index.js:(\d+)/)?.[1];
-    const reason=/^(MySQL changed after the baseline|Missing reverse|Reverse sync requires|SQLite columns differ|MySQL columns differ|Unsupported|Unexpected directory|Directory layout|row digest|Shared migration|Invalid column|Missing scope|Duplicate SQLite|Unknown shared|UNIQUE constraint failed|NOT NULL constraint failed|no such table|assertion failed|Invalid reverse|Unsafe|Missing MySQL|MySQL table|SQLite contains out-of-scope)/.exec(e.message)?.[1];
+    const reason=/^(Ambiguous active church route|Legacy email lookup changed|MySQL changed after the baseline|Missing reverse|Reverse sync requires|SQLite columns differ|MySQL columns differ|Unsupported|Unexpected directory|Directory layout|row digest|Shared migration|Invalid column|Missing scope|Duplicate SQLite|Unknown shared|UNIQUE constraint failed|NOT NULL constraint failed|no such table|assertion failed|Invalid reverse|Unsafe|Missing MySQL|MySQL table|SQLite contains out-of-scope)/.exec(e.message)?.[1];
     return {phase,line,reason,code:/^[A-Z0-9_]{1,60}$/.test(e.code)?e.code:"FAILED",errno:e.errcode,ms:Date.now()-start};
   } finally {db?.close();if(dir)rmSync(dir,{recursive:true,force:true});}
 }

@@ -1,7 +1,7 @@
 import { demoTenantLayout } from "./demoTenantLayout.js";
 import { scanTables } from "./inactive.js";
 import { discoverIronwood, inIronwoodScope, ironwoodEnvelope, ironwoodId, ironwoodRuntime, isIronwood } from "./ironwood.js";
-import { productionChurchEnvelope, productionChurchStorageEnabled } from "./productionChurchStorage.js";
+import { productionChurchEnvelope, productionChurchStorageEnabled, productionDirectorySqliteEnabled } from "./productionChurchStorage.js";
 import { inPilot, pilotChurch, pilotEnvelope, reservedPilot } from "./productionPilot.js";
 import { sqliteSql } from "./sqliteSql.js";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -23,6 +23,7 @@ const shared: Record<string, Set<string>> = {
       .split(" ")
   ),
   content: new Set("songdetails songdetaillinks biblelookups bibleversetexts bibleverses biblechapters biblebooks bibletranslations".split(" ")),
+  doing: new Set(["assignmentlocks"]),
   messaging: new Set(["connections", "blockedips"])
 };
 
@@ -258,6 +259,10 @@ let ironwood: ChurchStore | undefined;
 let production: ChurchStore | undefined;
 
 class ProductionChurchStore extends ChurchStore {
+  override get sqliteDirectory() {
+    return productionDirectorySqliteEnabled();
+  }
+
   async placement(church: string) {
     if (reservedPilot(church)) throw Error("Internal church");
     if (isIronwood(church) && church !== ironwoodId) throw Error("Noncanonical Ironwood ID");
@@ -265,10 +270,15 @@ class ProductionChurchStore extends ChurchStore {
     if (current && current.church === church) return current;
     const mysql = { church, sqlite: false, owned: false };
     if (!church || church === "0") return mysql;
+    const sqliteDirectory = this.sqliteDirectory;
+    const collation = sqliteDirectory ? sql`NOCASE` : sql`ascii_general_ci`;
     const { rows } = await sql<{ churchId: string; engine: string; inactive?: number }>`select s.churchId, s.engine,
       exists(select 1 from demoOwnedRoutes i where i.kind='inactive' and i.routeKey=s.churchId) as inactive
-      from demoChurchStorage s where s.churchId COLLATE ascii_general_ci=${church.trim()}`.execute(this.directory());
-    if (!rows.length) return mysql;
+      from demoChurchStorage s where s.churchId COLLATE ${collation}=${church.trim()}`.execute(this.directory());
+    if (!rows.length) {
+      if (sqliteDirectory) throw new Error("Missing SQLite storage assignment for church " + church);
+      return mysql;
+    }
     if (rows.length !== 1 || rows[0].churchId !== church || !/^(?:[1-9][0-9]{0,2}|[A-Za-z0-9_-]{8}(?:[A-Za-z0-9_-]{3})?)$/.test(church)) {
       throw Error("Noncanonical production church storage assignment");
     }
@@ -283,11 +293,13 @@ class ProductionChurchStore extends ChurchStore {
     if (!scan || !Object.hasOwn(scanTables, scan)) {
       return (await super.sqliteChurches(true, includeArchived)).filter((church) => !reservedPilot(church));
     }
+    const scanKey = this.sqliteDirectory ? sql`(s.churchId || '/' || ${scan}) COLLATE BINARY`
+      : sql`concat(convert(s.churchId using utf8mb4) collate utf8mb4_bin,'/',${scan})`;
     const { rows } = await sql<{ churchId: string }>`
       select s.churchId from demoChurchStorage s join churches c on c.id=s.churchId
       where s.engine='sqlite2' ${includeArchived ? sql`` : sql`and c.archivedDate is null`}
         and (not exists(select 1 from demoOwnedRoutes i where i.kind='inactive' and i.routeKey=s.churchId)
-          or exists(select 1 from demoOwnedRoutes a where a.kind='scan' and a.routeKey=concat(convert(s.churchId using utf8mb4) collate utf8mb4_bin,'/',${scan})))
+          or exists(select 1 from demoOwnedRoutes a where a.kind='scan' and a.routeKey=${scanKey}))
       order by s.churchId`.execute(this.directory());
     return rows.map(row => row.churchId).filter(church => !reservedPilot(church));
   }
@@ -305,7 +317,7 @@ class ProductionChurchStore extends ChurchStore {
   }
 
   allowsRegistrationEngine(engine: string) {
-    return engine === "mysql" || engine === "sqlite2";
+    return engine === "sqlite2" || (!this.sqliteDirectory && engine === "mysql");
   }
 
   async provision(church: string, owned = true) {
@@ -358,6 +370,10 @@ export async function withIronwoodLogin<T>(user: string, action: () => Promise<T
 
 
 class ProductionPilot extends ChurchStore {
+  override get sqliteDirectory() {
+    return productionDirectorySqliteEnabled();
+  }
+
   async placement(church: string) {
     if (reservedPilot(church) && church !== pilotChurch) throw Error("Noncanonical pilot ID");
     const sqlite = church === pilotChurch;

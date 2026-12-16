@@ -2,11 +2,11 @@
 // including bound interval lengths. This function is only called for SQLite.
 export function sqliteSql(sql: string) {
   return sql
-    .replace(/\bDATE_(ADD|SUB)\(\s*(CURDATE\(\)|NOW\(\)|[\w.]+|\?)\s*,\s*INTERVAL\s+(\?|\d+)\s+(DAY|MONTH|HOUR|MINUTE|SECOND)\s*\)/gi,
+    .replace(/\bDATE_(ADD|SUB)\(\s*(CURDATE\(\)|NOW\(\)|[\w.]+|\?)\s*,\s*INTERVAL\s+(\?|-?\d+)\s+(DAY|MONTH|HOUR|MINUTE|SECOND)\s*\)/gi,
       (_, operation: string, value: string, count: string, unit: string) => {
         const fn = value.toUpperCase() === "CURDATE()" ? "date" : "datetime";
-        const sign = operation.toUpperCase() === "SUB" ? "-" : "+";
-        return `${fn}(${value}, '${sign}' || ${count} || ' ${unit.toLowerCase()}')`;
+        const amount = operation.toUpperCase() === "SUB" ? `(-1 * ${count})` : count;
+        return `${fn}(${value}, ${amount} || ' ${unit.toLowerCase()}')`;
       })
     .replace(/\bCURDATE\(\)\s*([+-])\s*INTERVAL\s+(\d+)\s+DAY\b/gi, "date(CURDATE(), '$1$2 days')")
     .replace(/\bTIMESTAMPDIFF\(YEAR,\s*([\w.]+),\s*CURDATE\(\)\)/gi,

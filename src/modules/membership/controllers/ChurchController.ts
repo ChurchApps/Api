@@ -12,6 +12,7 @@ import { Repos } from "../repositories/index.js";
 import { ArrayHelper } from "@churchapps/apihelper";
 import { TransactionalEmailHelper } from "../../../shared/helpers/TransactionalEmailHelper.js";
 import { CurrencyDefaults } from "../../../shared/helpers/CurrencyDefaults.js";
+import { isDuplicateEntry } from "../db/transaction.js";
 
 const churchRegisterValidation = [
   body("name").notEmpty().withMessage("Select a church name"),
@@ -250,10 +251,23 @@ export class ChurchController extends MembershipBaseController {
       else {
         const church = await this.repos.church.loadById(id);
         if (!church) return this.json({}, 404);
-        if (req.body.archived) church.archivedDate = new Date();
-        else church.archivedDate = null;
-        await this.repos.church.save(church);
-        return this.json(church, 200);
+        const archivedDate = req.body.archived ? new Date() : null;
+        if (!archivedDate && church.archivedDate) {
+          if (!/^[a-z0-9]{1,63}$/.test(church.subDomain ?? "")) {
+            return this.json({ errors: ["A valid subdomain is required to restore this church"] }, 400);
+          }
+          const active = await this.repos.church.loadBySubDomain(church.subDomain);
+          if ((active && active.id !== church.id) || (await this.repos.site.loadBySubDomain(church.subDomain))) {
+            return this.json({ errors: ["Subdomain unavailable"] }, 409);
+          }
+        }
+        try {
+          await this.repos.church.setArchived(id, archivedDate);
+        } catch (error) {
+          if (!archivedDate && isDuplicateEntry(error)) return this.json({ errors: ["Subdomain unavailable"] }, 409);
+          throw error;
+        }
+        return this.json({ ...church, archivedDate }, 200);
       }
     });
   }

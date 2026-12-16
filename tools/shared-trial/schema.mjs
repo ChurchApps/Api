@@ -77,6 +77,9 @@ const steps = [
        AND ${churchOwnsDomain}
      ${rejectDomainConflict}`,
   ],
+  [
+    "CREATE TABLE assignmentLocks(lockKey TEXT COLLATE NOCASE PRIMARY KEY NOT NULL, owner TEXT NOT NULL, expiresAt INTEGER NOT NULL)",
+  ],
 ];
 export const latest = steps.length;
 const digest = (v) =>
