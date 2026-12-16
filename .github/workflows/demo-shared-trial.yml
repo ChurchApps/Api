@@ -38,6 +38,9 @@ jobs:
         run: |
           yarn install --immutable
           node --test deploy/church-store/test.cjs
+          node --test tools/shared-trial/{schema,language}.test.mjs
+          MEMBERSHIP_CONNECTION_STRING=mysql://root:scratch@127.0.0.1:13306/unused node --import tsx --test tools/shared-trial/rollback.test.mjs
+          node --import tsx tools/shared-trial/offline.mjs offline
       - name: Compare matched workloads on temporary local databases
         run: node --import tsx tools/shared-trial/compare.mjs demo
       - name: Configure demo credentials
@@ -55,8 +58,12 @@ jobs:
           trap 'rm -f "$output"' EXIT
           result=0
           node --import tsx tools/shared-trial/trial.mjs demo >"$output" 2>&1 || result=$?
-          grep -E '^(Review unclassified table |Review unscoped rows |Verified WAL |Verified shared |Verified copy |Verified restored copy|Verified repository |Verified tenant layout |Verified API |Load API loopback |Trial stopped |No separate reporting|reporting uses)' "$output" || true
+          grep -E '^(Review unclassified table |Review unscoped rows |Verified rollback |Verified WAL |Verified shared |Verified copy |Verified restored copy|Verified repository |Verified tenant layout |Verified API |Load API loopback |Trial stopped |No separate reporting|reporting uses)' "$output" || true
           exit "$result"
       - name: Exercise the same SQLite workload on disposable demo EC2
         if: success() || failure() && steps.credentials.outcome == 'success'
         run: bash tools/shared-trial/demo.sh
+
+      - name: Exercise signed Gateway and Lambda requests on an isolated SQLite-only API
+        if: success() || failure() && steps.credentials.outcome == 'success'
+        run: bash tools/shared-trial/path.sh

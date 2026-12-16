@@ -78,7 +78,27 @@ export class RolePermissionRepo {
   public async loadForUser(userId: string, removeUniversal: boolean, unavailable?: Set<string>): Promise<LoginUserChurch[]> {
     const store = demoStore();
     const roleEngine = productionChurchStorageEnabled() ? sql`` : sql`AND s.engine='sqlite2'`;
-    const loadDirectory = () => sql<PermissionRow>`SELECT c.name AS churchName, r.churchId, c.subDomain, rp.apiName, rp.contentType, rp.contentId, rp.action, p.id AS personId, p.membershipStatus, c.archivedDate, c.address1, c.address2, c.city, c.state, c.zip, c.country FROM roleMembers rm INNER JOIN roles r ON r.id=rm.roleId INNER JOIN rolePermissions rp ON rp.roleId=r.id LEFT JOIN churches c ON c.id=r.churchId LEFT JOIN userChurches uc ON uc.churchId=r.churchId AND uc.userId = rm.userId LEFT JOIN people p ON p.id = uc.personId AND p.churchId=uc.churchId AND (p.removed=0 OR p.removed IS NULL) WHERE rm.userId=${userId} AND (COALESCE(rp.contentType,'') <> 'Server' OR r.churchId='0') ${store ? sql`AND NOT EXISTS (SELECT 1 FROM demoChurchStorage s WHERE s.churchId=r.churchId ${roleEngine})` : sql``} GROUP BY c.name, r.churchId, rp.apiName, rp.contentType, rp.contentId, rp.action, p.id, p.membershipStatus, c.archivedDate ORDER BY c.name, r.churchId, rp.apiName, rp.contentType, rp.contentId, rp.action, p.id, p.membershipStatus, c.archivedDate`.execute(getDb());
+    const loadDirectory = () => (store?.sqliteDirectory ? sql<PermissionRow>`
+      SELECT DISTINCT c.name AS churchName, r.churchId, c.subDomain, rp.apiName, rp.contentType, rp.contentId, rp.action,
+        NULL AS personId, NULL AS membershipStatus, c.archivedDate, c.address1, c.address2, c.city, c.state, c.zip, c.country
+      FROM roleMembers rm
+      INNER JOIN roles r ON r.id=rm.roleId AND r.churchId=rm.churchId
+      INNER JOIN rolePermissions rp ON rp.roleId=r.id AND rp.churchId=r.churchId
+      LEFT JOIN churches c ON c.id=r.churchId
+      WHERE rm.userId=${userId} AND r.churchId='0'
+      ORDER BY rp.apiName, rp.contentType, rp.contentId, rp.action
+    ` : sql<PermissionRow>`
+      SELECT c.name AS churchName, r.churchId, c.subDomain, rp.apiName, rp.contentType, rp.contentId, rp.action, p.id AS personId, p.membershipStatus,
+        c.archivedDate, c.address1, c.address2, c.city, c.state, c.zip, c.country
+      FROM roleMembers rm INNER JOIN roles r ON r.id=rm.roleId
+      INNER JOIN rolePermissions rp ON rp.roleId=r.id LEFT JOIN churches c ON c.id=r.churchId
+      LEFT JOIN userChurches uc ON uc.churchId=r.churchId AND uc.userId=rm.userId
+      LEFT JOIN people p ON p.id=uc.personId AND p.churchId=uc.churchId AND (p.removed=0 OR p.removed IS NULL)
+      WHERE rm.userId=${userId} AND (COALESCE(rp.contentType,'') <> 'Server' OR r.churchId='0')
+      ${store ? sql`AND NOT EXISTS (SELECT 1 FROM demoChurchStorage s WHERE s.churchId=r.churchId ${roleEngine})` : sql``}
+      GROUP BY c.name, r.churchId, rp.apiName, rp.contentType, rp.contentId, rp.action, p.id, p.membershipStatus, c.archivedDate
+      ORDER BY c.name, r.churchId, rp.apiName, rp.contentType, rp.contentId, rp.action, p.id, p.membershipStatus, c.archivedDate
+    `).execute(getDb());
     const [{ rows: data }, ownedChurches] = store
       ? await Promise.all([store.run("", loadDirectory), loadOwnedRoleChurches(userId)])
       : [await loadDirectory(), []] as const;

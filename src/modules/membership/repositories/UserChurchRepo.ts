@@ -91,14 +91,18 @@ export class UserChurchRepo {
   }
 
   public async loadForUser(userId: string): Promise<UserChurchSummary[]> {
-    const rows = await getDb().selectFrom("userChurches as uc")
-      .innerJoin("churches as c", (join) => join.onRef("c.id", "=", "uc.churchId").on("c.archivedDate", "is", null))
-      .leftJoin("people as p", (join) => join.onRef("p.id", "=", "uc.personId").onRef("p.churchId", "=", "uc.churchId").on((eb) => eb.or([eb("p.removed", "=", sql<boolean>`${0}`), eb("p.removed", "is", null)])))
-      .selectAll("uc")
-      .select(["c.id as churchId", "c.name as churchName", "c.subDomain", "p.id as activePersonId", "p.firstName", "p.lastName", "p.displayName"])
-      .where("uc.userId", "=", userId)
-      .execute();
     const store = demoStore();
+    const links = getDb().selectFrom("userChurches as uc")
+      .innerJoin("churches as c", (join) => join.onRef("c.id", "=", "uc.churchId").on("c.archivedDate", "is", null))
+      .selectAll("uc")
+      .select(["c.id as churchId", "c.name as churchName", "c.subDomain"])
+      .where("uc.userId", "=", userId);
+    const rows = await (store?.sqliteDirectory
+      ? links.select([sql<string>`null`.as("activePersonId"), sql<string>`null`.as("firstName"), sql<string>`null`.as("lastName"), sql<string>`null`.as("displayName")])
+      : links.leftJoin("people as p", (join) => join.onRef("p.id", "=", "uc.personId").onRef("p.churchId", "=", "uc.churchId").on((eb) =>
+        eb.or([eb("p.removed", "=", sql<boolean>`${0}`), eb("p.removed", "is", null)])))
+        .select(["p.id as activePersonId", "p.firstName", "p.lastName", "p.displayName"]))
+      .execute();
     const visibleRows = rows.filter((row) => !reservedPilot(row.churchId) || inPilot());
     return Promise.all(visibleRows.map(async (row) => {
       if (await store?.assigned(row.churchId)) {

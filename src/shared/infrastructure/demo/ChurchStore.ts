@@ -67,6 +67,10 @@ interface Reply {
   types?: Record<string, string>;
 }
 export type Request = { op: string; church: string; tx?: string; layout?: unknown[]; module?: string; sql?: string; args?: unknown[] };
+interface LocalSqliteDirectoryOptions {
+  sqliteDirectory: true;
+  layout: unknown[];
+}
 let client: Connection;
 const transports = {
   demo: {
@@ -106,8 +110,13 @@ export class ChurchStore {
   private readonly scope = new AsyncLocalStorage<{ church: string; sqlite: boolean; owned: boolean; inactive?: boolean }>();
   constructor(
     private readonly database: (module: string) => Db,
-    private readonly transport = invoke
+    private readonly transport = invoke,
+    private readonly localSqliteDirectory?: LocalSqliteDirectoryOptions
   ) {}
+
+  get sqliteDirectory() {
+    return this.localSqliteDirectory?.sqliteDirectory === true;
+  }
 
   directory(module = "membership") {
     return this.database(module);
@@ -122,11 +131,16 @@ export class ChurchStore {
     if (current && current.church === church) return current;
     const mysql = { church, sqlite: false, owned: false };
     if (!church || church === "0") return mysql;
-    const { rows } = await sql<{ churchId: string; engine: string }>`select churchId, engine from demoChurchStorage where churchId COLLATE ascii_general_ci=${church}`.execute(
+    const collation = this.sqliteDirectory ? sql`NOCASE` : sql`ascii_general_ci`;
+    const { rows } = await sql<{ churchId: string; engine: string }>`select churchId, engine from demoChurchStorage where churchId COLLATE ${collation}=${church}`.execute(
       this.database("membership")
     );
-    if (!rows.length) return mysql;
-    if (rows.length !== 1 || !["sqlite", "sqlite2"].includes(rows[0].engine) || rows[0].churchId !== church) throw new Error("Unknown demo church storage assignment");
+    if (!rows.length) {
+      if (this.sqliteDirectory) throw new Error("Missing SQLite storage assignment for church " + church);
+      return mysql;
+    }
+    const supportedEngines = this.sqliteDirectory ? ["sqlite2"] : ["sqlite", "sqlite2"];
+    if (rows.length !== 1 || !supportedEngines.includes(rows[0].engine) || rows[0].churchId !== church) throw new Error("Unknown demo church storage assignment");
     return { church, sqlite: true, owned: rows[0].engine === "sqlite2" };
   }
 
@@ -139,7 +153,7 @@ export class ChurchStore {
   }
 
   allowsRegistrationEngine(engine: string) {
-    return ["mysql", "sqlite", "sqlite2"].includes(engine);
+    return this.sqliteDirectory ? engine === "sqlite2" : ["mysql", "sqlite", "sqlite2"].includes(engine);
   }
 
   async ownedChurches(includeArchived = false) {
@@ -148,7 +162,7 @@ export class ChurchStore {
 
   async sqliteChurches(ownedOnly = false, includeArchived = false, _scan?: string) {
     const { rows } = await sql<{churchId: string}>`select s.churchId from demoChurchStorage s join churches c on c.id=s.churchId
-      where s.engine in ('sqlite','sqlite2') ${ownedOnly ? sql`and s.engine='sqlite2'` : sql``}
+      where s.engine in ('sqlite','sqlite2') ${ownedOnly || this.sqliteDirectory ? sql`and s.engine='sqlite2'` : sql``}
       ${includeArchived ? sql`` : sql`and c.archivedDate is null`} order by s.churchId`.execute(this.directory());
     return rows.map(row => row.churchId);
   }
@@ -193,7 +207,8 @@ export class ChurchStore {
 
   async provision(church: string, owned = true) {
     if (!/^[A-Za-z0-9_-]{11}$/.test(church)) throw new Error("Invalid demo church ID");
-    const layout = (await Promise.all(modules.map((m) => this.schema(m, owned)))).flat();
+    if (this.sqliteDirectory && !owned) throw new Error("Local SQLite directory requires owned church storage");
+    const layout = this.localSqliteDirectory?.layout ?? (await Promise.all(modules.map((m) => this.schema(m, owned)))).flat();
     await this.call({ op: "create", church, layout });
   }
 
@@ -350,9 +365,12 @@ class ProductionPilot extends ChurchStore {
 
 // A local Playwright bootstrap injects the worker before creating the API. No
 // environment switch can activate a local transport in a deployed Lambda.
-export function registerLocalWorker(transport: (request: Request) => Promise<Reply>) {
+export function registerLocalWorker(transport: (request: Request) => Promise<Reply>, options?: LocalSqliteDirectoryOptions) {
   if (process.env.ENVIRONMENT !== "dev" || process.env.AWS_LAMBDA_FUNCTION_NAME || local || store) throw new Error("Local worker requires a fresh dev process");
-  local = new ChurchStore((module) => pool(module), transport);
+  if (options && (options.sqliteDirectory !== true || !Array.isArray(options.layout) || !options.layout.length)) {
+    throw new Error("Local SQLite directory requires a stored tenant layout");
+  }
+  local = new ChurchStore((module) => pool(module), transport, options);
 }
 export function demoStore() {
   if (inPilot()) return (pilot ??= new ProductionPilot((module) => pool(module), (input) => invoke(input, "pilot")));
