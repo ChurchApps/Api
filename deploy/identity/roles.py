@@ -1,0 +1,126 @@
+"""Scope GitHub deploy roles to existing CloudFormation stacks. No application data access."""
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ACCOUNT = "428019619026"
+REGION = "us-east-2"
+PROVIDER = "token.actions.githubusercontent.com"
+PROVIDER_ARN = f"arn:aws:iam::{ACCOUNT}:oidc-provider/{PROVIDER}"
+TARGETS = {"api": ("Api", ("demo", "Prod")), "ask-api": ("AskApi", ("Demo", "Staging", "Prod")),
+           "lessons-api": ("LessonsApi", ("Prod",))}
+CFN = f"arn:aws:cloudformation:{REGION}:{ACCOUNT}:stack/"
+LAMBDA = f"arn:aws:lambda:{REGION}:{ACCOUNT}:"
+IAM = f"arn:aws:iam::{ACCOUNT}:role/"
+
+
+def aws(*args):
+    raw = subprocess.check_output(["aws", *args, "--region", REGION, "--output", "json"])
+    return json.loads(raw) if raw.strip() and args[:2] != ("cloudformation", "deploy") else {}
+
+
+def policy(app, stage, resources):
+    stack = f"{app}-{stage}"
+    bucket = resources["ServerlessDeploymentBucket"]["PhysicalResourceId"]
+    assert re.fullmatch(r"[a-z0-9.-]+", bucket)
+    functions = [r["PhysicalResourceId"] for r in resources.values() if r["ResourceType"] == "AWS::Lambda::Function"]
+    assert len(functions) == {"api": 9, "ask-api": 1, "lessons-api": 5}[app]
+    assert all(name.startswith(stack + "-") and re.fullmatch("[a-zA-Z0-9_-]+", name) for name in functions)
+    role = stack + ("-runtime" if app == "ask-api" else "-sqlite-runtime")
+    statements = []
+
+    def allow(actions, targets, **spec):
+        statements.append(dict(Effect="Allow", Action=actions.split(), Resource=targets, **spec))
+
+    allow("cloudformation:DescribeStacks cloudformation:DescribeStackResource cloudformation:DescribeStackEvents "
+          "cloudformation:GetTemplate cloudformation:CreateChangeSet cloudformation:DescribeChangeSet "
+          "cloudformation:DeleteChangeSet cloudformation:ExecuteChangeSet", CFN + stack + "/*")
+    if app == "api":
+        allow("cloudformation:DescribeStacks", CFN + stack + "-runtime-access/*")
+        keys = json.loads(Path("deploy/template.json").read_text())["Metadata"]["SsmParameters"]
+        paths = [p["Path"].replace("{EnvLower}", stage.lower()) for p in keys.values()]
+        assert all(re.fullmatch("/" + stage.lower() + "/[a-zA-Z0-9_-]+", p) and "connectionstring" not in p.lower() for p in paths)
+        allow("ssm:GetParameter", [f"arn:aws:ssm:{REGION}:{ACCOUNT}:parameter{p}" for p in paths])
+    if app == "lessons-api":
+        allow("ssm:GetParameter", f"arn:aws:ssm:{REGION}:{ACCOUNT}:parameter/prod/lessonsApi/runtimeProbe")
+    allow("iam:PassRole", IAM + role, Condition={"StringEquals": {"iam:PassedToService": "lambda.amazonaws.com"}})
+    allow("iam:GetRole iam:GetRolePolicy iam:ListRolePolicies iam:ListAttachedRolePolicies", IAM + role)
+    arn = f"arn:aws:s3:::{bucket}"
+    prefix = f"cfn/{app}/{stage}/"
+    allow("s3:GetBucketLocation", arn)
+    allow("s3:ListBucket", arn, Condition={"StringLike": {"s3:prefix": prefix + "*"}})
+    allow("s3:GetObject s3:GetObjectVersion s3:PutObject", arn + "/" + prefix + "*")
+    allow("s3:DeleteObject", arn + "/" + prefix + "*")
+    allow("lambda:GetFunction lambda:GetFunctionConfiguration lambda:GetFunctionConcurrency lambda:ListTags "
+          "lambda:ListVersionsByFunction lambda:GetPolicy lambda:UpdateFunctionCode lambda:UpdateFunctionConfiguration "
+          "lambda:PublishVersion", [LAMBDA + "function:" + fn + q for fn in functions for q in ["", ":*"]])
+    if app != "api":
+        allow("lambda:InvokeFunction", LAMBDA + "function:" + stack + ("-api" if app == "ask-api" else "-migrate"))
+    if app != "lessons-api":
+        layer = LAMBDA + f"layer:{app}-dependencies-{stage}"
+        allow("lambda:PublishLayerVersion lambda:GetLayerVersion lambda:DeleteLayerVersion", [layer, layer + ":*"])
+    if app == "api":
+        allow("lambda:GetLayerVersion", f"arn:aws:lambda:{REGION}:943013980633:layer:SentryNodeServerlessSDKv10:*")
+    for r in resources.values():
+        prefix = {"AWS::ApiGateway::RestApi": "restapis", "AWS::ApiGatewayV2::Api": "apis"}.get(r["ResourceType"])
+        if prefix:
+            api = r["PhysicalResourceId"]
+            assert re.fullmatch("[0-9a-z]+", api)
+            arn = f"arn:aws:apigateway:{REGION}::/{prefix}/{api}"
+            allow("apigateway:GET", [arn, arn + "/*"])
+            allow("apigateway:POST apigateway:DELETE apigateway:PATCH", [arn + "/deployments", arn + "/deployments/*", arn + "/stages/" + stage])
+    return {"Version": "2012-10-17", "Statement": statements}
+
+
+def resource(app, stage, resources):
+    repo, stages = TARGETS[app]
+    assert stage in stages
+    subject = f"repo:ChurchApps/{repo}:ref:refs/heads/main"
+    subjects = [subject]
+    if app != "api" and stage == "Prod":
+        subjects.append(f"repo:ChurchApps/{repo}:ref:refs/tags/*")
+    trust = {"Effect": "Allow", "Principal": {"Federated": PROVIDER_ARN}, "Action": "sts:AssumeRoleWithWebIdentity",
+             "Condition": {"StringEquals": {PROVIDER + ":aud": "sts.amazonaws.com"},
+                           "StringLike": {PROVIDER + ":sub": subjects}}}
+    doc = policy(app, stage, resources)
+    assert len(json.dumps(doc, separators=(",", ":"))) < 10240
+    return {"Type": "AWS::IAM::Role", "Properties": {
+        "RoleName": "github-" + app + "-" + stage + "-release",
+        "AssumeRolePolicyDocument": {"Version": "2012-10-17", "Statement": [trust]},
+        "Policies": [{"PolicyName": "Release", "PolicyDocument": doc}]}}
+
+
+def deploy(tier):
+    assert tier in ("demo", "Prod")
+    assert os.environ["GITHUB_REPOSITORY"] == "ChurchApps/Api" and os.environ["GITHUB_REF"] == "refs/heads/main"
+    assert aws("sts", "get-caller-identity")["Account"] == ACCOUNT
+    providers = aws("iam", "list-open-id-connect-providers")["OpenIDConnectProviderList"]
+    if {"Arn": PROVIDER_ARN} not in providers:
+        aws("iam", "create-open-id-connect-provider", "--url", "https://" + PROVIDER, "--client-id-list", "sts.amazonaws.com")
+        print("Created GitHub OIDC provider")
+    provider = aws("iam", "get-open-id-connect-provider", "--open-id-connect-provider-arn", PROVIDER_ARN)
+    assert "sts.amazonaws.com" in provider["ClientIDList"]
+    roles = {}
+    for app, (_, stages) in TARGETS.items():
+        for stage in stages:
+            if (stage == "Prod") != (tier == "Prod"):
+                continue
+            stack = app + "-" + stage
+            current = aws("cloudformation", "list-stack-resources", "--stack-name", stack)
+            resources = {r["LogicalResourceId"]: r for r in current["StackResourceSummaries"]}
+            roles[stack.replace("-", "")] = resource(app, stage, resources)
+            print("Prepared scoped role for", stack)
+    with tempfile.TemporaryDirectory() as d:
+        path = Path(d) / "roles.json"
+        path.write_text(json.dumps({"Resources": roles}))
+        aws("cloudformation", "deploy", "--stack-name", "churchapps-github-releases-" + tier,
+            "--template-file", str(path), "--capabilities", "CAPABILITY_NAMED_IAM", "--no-fail-on-empty-changeset")
+    print("Provisioned", len(roles), "release roles")
+
+
+if __name__ == "__main__":
+    deploy(sys.argv[1])
