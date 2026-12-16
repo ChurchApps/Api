@@ -1,3 +1,4 @@
+import { demoTenantLayout } from "./demoTenantLayout.js";
 import { scanTables } from "./inactive.js";
 import { discoverIronwood, inIronwoodScope, ironwoodEnvelope, ironwoodId, ironwoodRuntime, isIronwood } from "./ironwood.js";
 import { productionChurchEnvelope, productionChurchStorageEnabled } from "./productionChurchStorage.js";
@@ -389,7 +390,7 @@ export function demoStore() {
         const { rows } = await sql<{ body: string }>`SELECT body FROM directoryLayouts WHERE version=1`.execute(pool("membership"));
         const layout = rows.length === 1 && JSON.parse(rows[0].body);
         if (!Array.isArray(layout) || !layout.length) throw new Error("Missing demo tenant layout");
-        return layout;
+        return demoTenantLayout(layout);
       }
     }));
   }

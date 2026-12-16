@@ -1,3 +1,4 @@
+import { demoTenantLayout } from "../../src/shared/infrastructure/demo/demoTenantLayout.ts";
 // Operate on downloaded copies only. Never print row values or connection details.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -17,7 +18,7 @@ export async function restoreDirectory(snapshot, temp) {
     writeFileSync(file, data, { flag: "wx", mode: 0o600 });
     const db = new DatabaseSync(file);
     try {
-      const layout = upgrade(db);
+      const layout = demoTenantLayout(upgrade(db));
       assert.equal(db.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
       assert.equal(db.prepare("PRAGMA user_version").get().user_version, latest);
       assert.equal(db.prepare("SELECT newChurchEngine FROM demoStorageSettings WHERE id=1").get().newChurchEngine, "sqlite2");
