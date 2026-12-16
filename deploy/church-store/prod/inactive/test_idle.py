@@ -3,7 +3,7 @@ import sqlite3
 import tempfile
 import unittest
 from contextlib import closing
-from idle import idle
+from idle import idle, footprint
 
 
 class IdleGuardTest(unittest.TestCase):
@@ -30,3 +30,31 @@ class IdleGuardTest(unittest.TestCase):
                 owner.rollback()
                 with self.assertRaises(RuntimeError):
                     idle(pid, fence)
+
+    def test_disk_usage_handles_only_vanished_wal(self):
+        with tempfile.TemporaryDirectory() as root:
+            main = root + "/church.sqlite"
+            wal = main + "-wal"
+            for name in (main, wal, main + "-shm"):
+                with open(name, "wb") as f:
+                    f.write(b"test")
+            self.assertEqual(footprint(root), 8)
+
+            def remove_wal(path):
+                if path == wal:
+                    os.unlink(wal)
+                return os.lstat(path)
+
+            self.assertEqual(footprint(root, remove_wal), 4)
+            os.symlink(main, wal)
+            with self.assertRaises(RuntimeError):
+                footprint(root)
+            os.unlink(wal)
+            with self.assertRaises(PermissionError):
+                footprint(root, self.deny)
+            with self.assertRaises(FileNotFoundError):
+                footprint(root, lambda _: os.lstat(wal))
+
+    @staticmethod
+    def deny(_):
+        raise PermissionError
