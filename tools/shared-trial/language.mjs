@@ -50,6 +50,8 @@ function domainKey(value, singleLabel = false) {
   return key;
 }
 
+const foldMailbox = (value) => value.normalize("NFC").toLowerCase().replaceAll("ς", "σ").normalize("NFC");
+
 export function emailKey(value) {
   if (typeof value !== "string" || !value.isWellFormed()) return null;
   const separator = value.lastIndexOf("@");
@@ -64,8 +66,14 @@ export function emailKey(value) {
   const domain = domainKey(value.slice(separator + 1));
   // The application uses case-insensitive email login. Retain accents, punctuation,
   // and compatibility distinctions to avoid aliasing different mailboxes.
-  const mailbox = local.normalize("NFC").toLowerCase().replaceAll("ς", "σ").normalize("NFC");
-  return domain === null ? null : mailbox + "@" + domain;
+  return domain === null ? null : foldMailbox(local) + "@" + domain;
+}
+
+export function emailLookupKey(value) {
+  if (typeof value !== "string" || !value || !value.isWellFormed() || value.includes("\0")) return null;
+  const canonical = emailKey(value);
+  // A legacy mailbox can be looked up without creating an alias for a valid address.
+  return canonical === null ? "legacy:" + foldMailbox(value) : "mailbox:" + canonical;
 }
 
 export function subDomainKey(value) {
@@ -77,11 +85,11 @@ const identities = [
   { table: "churches", column: "subDomain", key: "shared_domain_key" },
 ];
 
-export const identityIndexSql = identities.map(
+export const v3IdentityIndexSql = identities.map(
   ({ table, column, key }) => `CREATE UNIQUE INDEX shared_${table}_${column} ON ${table} (${key}(${column}))`,
 );
 
-export const identityValidationSql = identities.flatMap(({ table, column, key }) => [
+export const v3IdentityValidationSql = identities.flatMap(({ table, column, key }) => [
   `CREATE TRIGGER shared_${table}_${column}_insert BEFORE INSERT ON ${table}
    WHEN NEW.${column} <> '' AND ${key}(NEW.${column}) IS NULL
    BEGIN SELECT RAISE(ABORT, 'Invalid ${table}.${column}'); END`,
@@ -90,6 +98,20 @@ export const identityValidationSql = identities.flatMap(({ table, column, key })
      AND NEW.${column} <> '' AND ${key}(NEW.${column}) IS NULL
    BEGIN SELECT RAISE(ABORT, 'Invalid ${table}.${column}'); END`,
 ]);
+
+export const identityIndexSql = [
+  "CREATE UNIQUE INDEX shared_users_email ON users (shared_email_lookup_key(email))",
+  "CREATE UNIQUE INDEX shared_churches_subDomain ON churches (shared_domain_key(subDomain)) WHERE archivedDate IS NULL",
+];
+
+export const identityValidationSql = [
+  ...v3IdentityValidationSql.slice(0, 3),
+  `CREATE TRIGGER shared_churches_subDomain_update BEFORE UPDATE OF subDomain, archivedDate ON churches
+   WHEN shared_domain_key(NEW.subDomain) IS NULL AND (
+     (NEW.subDomain COLLATE BINARY IS NOT OLD.subDomain AND NEW.subDomain <> '')
+     OR (OLD.archivedDate IS NOT NULL AND NEW.archivedDate IS NULL))
+   BEGIN SELECT RAISE(ABORT, 'Invalid churches.subDomain'); END`,
+];
 
 const cache = new Map();
 function collator(locale, usage) {
@@ -165,6 +187,7 @@ function matchesLike(value, tokens, compare) {
 export function registerLanguage(db, { locale = directoryLocale } = {}) {
   const search = collator(locale, "search");
   db.function("shared_email_key", { deterministic: true }, emailKey);
+  db.function("shared_email_lookup_key", { deterministic: true }, emailLookupKey);
   db.function("shared_domain_key", { deterministic: true }, subDomainKey);
   // Commons ranking divides counts by these maxima. Return a JS number so
   // SQLite keeps fractional scores even when both counts are integers.
@@ -210,7 +233,9 @@ export function adaptDirectorySql(sql, params, locale = currentLanguage()) {
     ?.toLowerCase();
   if (!table) return { sql, params, finish: sameRows };
 
-  const { column, key } = identities.find((identity) => identity.table === table);
+  const { column, key } = table === "users"
+    ? { column: "email", key: "shared_email_lookup_key" }
+    : { column: "subDomain", key: "shared_domain_key" };
   const equality = new RegExp(`([\x60"]${column}[\x60"])\\s*=\\s*\\?`, "giu");
   sql = sql.replace(equality, (_, identifier) => `${key}(${identifier}) = ${key}(?)`);
   const searchable = table === "users" ? "email|firstName|lastName" : "name";

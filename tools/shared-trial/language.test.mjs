@@ -115,22 +115,29 @@ test("church routing uses DNS identity and reserves it on both writes and update
   assert.deepEqual(run(churchByDomain("mañana")), []);
   db.prepare("UPDATE churches SET archivedDate = ? WHERE id = ?").run("2026-01-01", "c1");
   assert.deepEqual(run(churchByDomain("教会")), []);
-  assert.throws(() => create.run("c6", "教会"), /UNIQUE constraint failed/);
+  create.run("c6", "教会");
+  assert.equal(run(churchByDomain("教会"))[0].id, "c6");
+  assert.throws(() => db.exec("UPDATE churches SET archivedDate=NULL WHERE id='c1'"), /UNIQUE constraint failed/);
 });
 
-test("legacy data is preserved and malformed lookups cannot resolve a row", (t) => {
+test("legacy data preserves password lookups and excludes malformed names from church routing", (t) => {
   const { db, run } = fixture(t, {
     beforeMigration(db) {
-      db.exec(`INSERT INTO users (id,email) VALUES ('u1','legacy malformed'), ('u2',''), ('u3',NULL);
-        INSERT INTO churches (id,subDomain) VALUES ('c1','broken-'), ('c2',''), ('c3',NULL);`);
+      db.exec(`INSERT INTO users (id,email,password) VALUES ('u1','Légacy@broken-','test-password'), ('u2','',NULL), ('u3',NULL,NULL);
+        INSERT INTO churches (id,subDomain,archivedDate) VALUES ('c1','broken-','2026-01-01'), ('c2','',NULL), ('c3',NULL,NULL);`);
     },
   });
-  assert.equal(run(users().where("id", "=", "u1"))[0].email, "legacy malformed");
+  assert.equal(run(users().where("id", "=", "u1"))[0].email, "Légacy@broken-");
   assert.equal(run(churches().where("id", "=", "c1"))[0].subDomain, "broken-");
-  for (const value of ["legacy malformed", "", null]) assert.deepEqual(run(userByEmail(value)), []);
+  const passwordLookup = userByEmail("LE\u0301GACY@BROKEN-").where("password", "=", "test-password");
+  assert.equal(run(passwordLookup)[0].id, "u1");
+  assert.match(run(passwordLookup, true)[0].detail, /USING INDEX shared_users_email/);
+  for (const value of ["Legacy@broken-", "légacy@broken", "", null]) assert.deepEqual(run(userByEmail(value)), []);
   for (const value of ["broken-", "", null]) assert.deepEqual(run(churchByDomain(value)), []);
   db.exec("UPDATE users SET email = email, firstName = 'Display' WHERE id = 'u1'");
   assert.throws(() => db.exec("UPDATE users SET email = 'LEGACY MALFORMED' WHERE id = 'u1'"), /Invalid users\.email/);
+  assert.throws(() => db.exec("INSERT INTO users (id,email) VALUES ('u4','other malformed')"), /Invalid users\.email/);
+  assert.throws(() => db.exec("UPDATE churches SET archivedDate=NULL WHERE id='c1'"), /Invalid churches\.subDomain/);
   assert.throws(
     () => db.exec("INSERT INTO churches (id,subDomain) VALUES ('c4','bad host')"),
     /Invalid churches\.subDomain/,

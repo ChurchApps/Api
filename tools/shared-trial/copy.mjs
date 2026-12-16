@@ -6,6 +6,7 @@ import mysql from "mysql2/promise";
 import profiles from "aws-ssl-profiles";
 import { sharedTable, modules } from "../../src/shared/infrastructure/demo/ChurchStore.ts";
 import { pendingDevices } from "./schema.mjs";
+import { emailKey, emailLookupKey } from "./language.mjs";
 import { DatabaseUrlParser } from "../../src/shared/helpers/DatabaseUrlParser.ts";
 export const schemas = [...modules, "commons", "reporting"];
 export const ident = (s) => {
@@ -69,6 +70,22 @@ function declaration(c) {
 }
 const line = (row) =>
   JSON.stringify(row, (_k, x) => (x instanceof Uint8Array ? { bytes: Buffer.from(x).toString("hex") } : x)) + "\n";
+
+async function checkLegacyLogins(db, sqlite, emails) {
+  if (!emails.length) return;
+  sqlite.function("shared_email_lookup_key", { deterministic: true }, emailLookupKey);
+  const target = sqlite.prepare("SELECT id FROM users WHERE shared_email_lookup_key(email)=shared_email_lookup_key(?)");
+  for (const email of emails) {
+    const typed = email.trim();
+    if (!typed) continue;
+    for (const input of new Set([typed, typed.toLowerCase(), typed.toUpperCase()])) {
+      const [source] = await db.query("SELECT id FROM users WHERE email=?", [input]);
+      const rows = target.all(input);
+      assert(source.length <= 1 && rows.length === source.length && rows[0]?.id === source[0]?.id, "Legacy email lookup changed");
+    }
+  }
+}
+
 async function copyTable(db, sqlite, name, table, cols, indexes, pending = false) {
   const physical = ident(table.startsWith("kysely_") ? name + "_" + table : table);
   const ddl = cols.map(declaration);
@@ -86,6 +103,8 @@ async function copyTable(db, sqlite, name, table, cols, indexes, pending = false
     (pending ? " WHERE " + pendingDevices : sharedTable(name, table) ? "" : " WHERE churchId='0'");
   const before = createHash("sha256"),
     after = createHash("sha256");
+  const emailColumn = name === "membership" && table === "users" ? cols.findIndex((c) => c.c === "email") : -1;
+  const legacyEmails = [];
   let n = 0;
   const stream = db.connection.query({ sql, rowsAsArray: true }).stream({ highWaterMark: 128 });
   for await (const row of stream) {
@@ -104,6 +123,8 @@ async function copyTable(db, sqlite, name, table, cols, indexes, pending = false
     });
     before.update(line(normalized));
     insert.run(...normalized);
+    const email = normalized[emailColumn];
+    if (email && emailKey(email) === null) legacyEmails.push(email);
     n++;
   }
   const read = sqlite.prepare("SELECT * FROM " + physical + " ORDER BY rowid");
@@ -115,6 +136,7 @@ async function copyTable(db, sqlite, name, table, cols, indexes, pending = false
   }
   assert.equal(seen, n);
   assert(before.digest().equals(after.digest()), "row digest");
+  await checkLegacyLogins(db, sqlite, legacyEmails);
   for (const key of new Set(indexes.map((i) => i.k))) {
     if (key === "PRIMARY") continue;
     const group = indexes.filter((i) => i.k === key);
@@ -133,13 +155,13 @@ async function copyTable(db, sqlite, name, table, cols, indexes, pending = false
   }
   return n;
 }
-export async function copy(sqlite, demo, phase, layout, rollbackDdl) {
+export async function copy(sqlite, demo, phase, layout, rollbackDdl, getConfig = sourceConfig, manifest) {
   let total = 0,
     tables = 0;
   const seen = new Set();
   for (const name of schemas) {
     phase("connect." + name);
-    const config = sourceConfig(name, demo);
+    const config = getConfig(name, demo);
     const key = config.host + ":" + config.port + "/" + config.database;
     if (seen.has(key)) {
       assert(name === "reporting");
@@ -219,15 +241,24 @@ export async function copy(sqlite, demo, phase, layout, rollbackDdl) {
           assert(!rollbackDdl.has(table));
           rollbackDdl.set(table, ddl["Create Table"]);
         }
+        const cols = columns.filter((c) => c.t === table);
         rows += await copyTable(
           db,
           sqlite,
           name,
           table,
-          columns.filter((c) => c.t === table),
+          cols,
           indexes.filter((i) => i.t === table),
           pending
         );
+        if (manifest && !table.startsWith("kysely_")) {
+          manifest.push({
+            module: name,
+            name: table,
+            scope: pending ? "pending" : sharedTable(name, table) ? "all" : "churchZero",
+            columns: cols.map((c) => ({ name: c.c, kind: c.k })),
+          });
+        }
         count++;
       }
       await db.rollback();

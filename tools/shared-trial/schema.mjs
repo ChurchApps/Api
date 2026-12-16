@@ -2,9 +2,21 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import baseline from "./directory-v1.json" with { type: "json" };
 import tenants from "./tenants-v1.json" with { type: "json" };
-import { registerLanguage, identityIndexSql, identityValidationSql } from "./language.mjs";
+import {
+  registerLanguage,
+  identityIndexSql,
+  identityValidationSql,
+  v3IdentityIndexSql,
+  v3IdentityValidationSql,
+} from "./language.mjs";
 
 export const pendingDevices = "(churchId IS NULL OR churchId IN ('', '0'))";
+export const subDomainConflict = "Church or site subdomain unavailable";
+
+const siteIndex = `CREATE INDEX shared_site_domain_key ON demoOwnedRoutes (shared_domain_key(routeKey)) WHERE kind='site'`;
+const siteOwnsDomain = `EXISTS (SELECT 1 FROM demoOwnedRoutes WHERE kind='site' AND shared_domain_key(routeKey)=shared_domain_key(NEW.subDomain))`;
+const churchOwnsDomain = `EXISTS (SELECT 1 FROM churches WHERE archivedDate IS NULL AND shared_domain_key(subDomain)=shared_domain_key(NEW.routeKey))`;
+const rejectDomainConflict = `BEGIN SELECT RAISE(ABORT, '${subDomainConflict}'); END`;
 
 // The first shared trial used user_version=1 and no manifest. Never edit a
 // published step in place. Every statement and its receipt commit together.
@@ -20,7 +32,7 @@ const steps = [
     "CREATE TABLE directoryLayouts(version INTEGER PRIMARY KEY, body TEXT NOT NULL CHECK(json_valid(body)))",
     "INSERT INTO directoryLayouts VALUES(1,?)",
   ],
-  [...identityIndexSql, ...identityValidationSql],
+  [...v3IdentityIndexSql, ...v3IdentityValidationSql],
   ["CREATE TABLE directoryIdentityVersion(id INTEGER PRIMARY KEY CHECK(id=1), signature TEXT NOT NULL)"],
   [
     `CREATE TABLE IF NOT EXISTS devices (
@@ -39,6 +51,31 @@ const steps = [
   [
     "CREATE INDEX shared_placement_nocase ON demoChurchStorage(churchId COLLATE NOCASE)",
     "CREATE INDEX shared_role_lookup ON demoOwnedRoutes(entityId,kind,churchId)",
+  ],
+  [
+    "DROP INDEX IF EXISTS shared_users_email",
+    "DROP INDEX IF EXISTS shared_churches_subDomain",
+    "DROP TRIGGER IF EXISTS shared_users_email_insert",
+    "DROP TRIGGER IF EXISTS shared_users_email_update",
+    "DROP TRIGGER IF EXISTS shared_churches_subDomain_insert",
+    "DROP TRIGGER IF EXISTS shared_churches_subDomain_update",
+    ...identityIndexSql,
+    ...identityValidationSql,
+    siteIndex,
+    `CREATE TRIGGER shared_church_site_insert BEFORE INSERT ON churches
+     WHEN NEW.archivedDate IS NULL AND ${siteOwnsDomain}
+     ${rejectDomainConflict}`,
+    `CREATE TRIGGER shared_church_site_update BEFORE UPDATE OF subDomain, archivedDate ON churches
+     WHEN NEW.archivedDate IS NULL AND (OLD.archivedDate IS NOT NULL OR NEW.subDomain COLLATE BINARY IS NOT OLD.subDomain)
+       AND ${siteOwnsDomain}
+     ${rejectDomainConflict}`,
+    `CREATE TRIGGER shared_site_church_insert BEFORE INSERT ON demoOwnedRoutes
+     WHEN NEW.kind='site' AND ${churchOwnsDomain}
+     ${rejectDomainConflict}`,
+    `CREATE TRIGGER shared_site_church_update BEFORE UPDATE OF kind, routeKey ON demoOwnedRoutes
+     WHEN NEW.kind='site' AND (OLD.kind<>'site' OR NEW.routeKey COLLATE BINARY IS NOT OLD.routeKey)
+       AND ${churchOwnsDomain}
+     ${rejectDomainConflict}`,
   ],
 ];
 export const latest = steps.length;
@@ -74,7 +111,9 @@ export function upgrade(db) {
       }
     }
     for (let v = start + 1; v <= latest; v++) {
-      for (const sql of steps[v - 1]) {
+      // Version 7 replaces every version 3 object in the same transaction. The
+      // obsolete global church index cannot be built on newly imported archives.
+      for (const sql of v === 3 ? [] : steps[v - 1]) {
         if (v === 2 && sql.startsWith("INSERT INTO directoryLayouts")) db.prepare(sql).run(JSON.stringify(tenants));
         else db.exec(sql);
       }
@@ -84,14 +123,14 @@ export function upgrade(db) {
     // The JS functions behind SQLite expression indexes use ICU, NFC and IDNA.
     // Rebuild atomically under the new rules. A duplicate aborts the entire open.
     const signature = JSON.stringify({
-      algorithm: 1,
+      algorithm: 2,
       icu: process.versions.icu,
       unicode: process.versions.unicode,
       idna: process.versions.ada,
     });
     const previous = db.prepare("SELECT signature FROM directoryIdentityVersion WHERE id=1").get();
-    for (const statement of identityIndexSql) {
-      const name = /^CREATE UNIQUE INDEX (shared_\w+) ON /.exec(statement)[1];
+    for (const statement of [...identityIndexSql, siteIndex]) {
+      const name = /^CREATE (?:UNIQUE )?INDEX (shared_\w+) ON /.exec(statement)[1];
       assert.equal(
         db.prepare("SELECT sql FROM sqlite_schema WHERE type='index' AND name=?").get(name)?.sql,
         statement,

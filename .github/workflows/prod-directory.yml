@@ -4,7 +4,7 @@ on:
     inputs:
       operation:
         type: choice
-        options: [inventory]
+        options: [inventory, rehearse]
         default: inventory
 permissions:
   contents: read
@@ -15,7 +15,7 @@ jobs:
   stage:
     if: github.ref == 'refs/heads/main' && github.repository == 'ChurchApps/Api'
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 28
     steps:
       - name: Checkout
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
@@ -52,6 +52,8 @@ jobs:
       - name: Bundle private transfer
         run: |
           yarn install --immutable
+          node --import tsx --test tools/shared-trial/{schema,language,reader}.test.mjs deploy/demo-directory/service.test.mjs
+          node_modules/.bin/esbuild deploy/prod-directory/export.mjs --bundle --platform=node --target=node24 --outfile="$RUNNER_TEMP/export.cjs"
           node_modules/.bin/esbuild deploy/prod-directory/inventory.mjs --bundle --platform=node --target=node24 --outfile="$RUNNER_TEMP/inventory.cjs"
           node -e 'require(process.env.RUNNER_TEMP+"/inventory.cjs").handler(null).then(r=>require("node:assert").equal(r.phase,"authorize"))'
       - name: Configure AWS Credentials
