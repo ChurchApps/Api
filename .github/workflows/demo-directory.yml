@@ -64,3 +64,6 @@ jobs:
       - name: Exercise app routes, tenant isolation and registration on the live demo endpoint
         if: inputs.operation != 'audit'
         run: node deploy/church-store/check.mjs --directory
+      - name: Summarize demo directory errors and verify provisioning metadata
+        if: always() && env.DEMO_DIRECTORY_ACTIVE == '1'
+        run: node deploy/demo-directory/diagnose.mjs
