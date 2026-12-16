@@ -11,9 +11,9 @@ import { checkFile, checkSqlite, databaseConfig, exportSqlite, ident, readSqlite
 import { indexOwnedRoutes, indexResources } from "../../deploy/church-store/registry.mjs";
 import lifecycle from "../../deploy/church-store/lifecycle.cjs";
 
-const usage = "Expected audit, prepare DIR, or publish DIR";
+const usage = "Expected audit, preflight DIR, prepare DIR, or publish DIR";
 const [mode, dir, extra] = process.argv.slice(2);
-assert(!extra && ((mode === "audit" && !dir) || (["prepare", "publish"].includes(mode) && dir)), usage);
+assert(!extra && ((mode === "audit" && !dir) || (["preflight", "prepare", "publish"].includes(mode) && dir)), usage);
 assert.equal(process.env.GITHUB_ACTIONS, "true");
 assert.equal(process.env.GITHUB_REPOSITORY, "ChurchApps/Api");
 assert.equal(process.env.GITHUB_REF, "refs/heads/main");
@@ -35,7 +35,13 @@ function demoConfig() {
     process.env[key] = url;
   }
   const { endpoint, schemas } = databaseConfig();
-  assert(!/prod/i.test(endpoint.host) && [...schemas.values()].every((schema) => /demo/i.test(schema) && !/prod/i.test(schema)), "Expected demo MySQL schemas");
+  // A dedicated demo endpoint can have plain module schema names. Match the
+  // same host + schema rule as sourceConfig, in addition to the exact matches
+  // against both the deployed function and the demo SSM namespace above.
+  for (const [module, schema] of schemas) {
+    const source = endpoint.host + " " + schema;
+    assert(/demo/i.test(source) && !/prod/i.test(source), "Expected a demo MySQL source for " + module);
+  }
   return { endpoint, schemas };
 }
 
@@ -135,7 +141,7 @@ async function publish(db, schemas, plan) {
 
 let db;
 try {
-  if (mode !== "audit") requireFence();
+  if (mode === "publish" || mode === "prepare") requireFence();
   const { endpoint, schemas } = demoConfig();
   db = await mysql.createConnection({ ...endpoint, database: schemas.get("membership"), charset: "utf8mb4", timezone: "Z",
     ssl: { ca: profiles.ca, rejectUnauthorized: true, verifyIdentity: true }, dateStrings: true, jsonStrings: true,
@@ -145,7 +151,7 @@ try {
   await db.query("START TRANSACTION WITH CONSISTENT SNAPSHOT" + (mode === "publish" ? "" : ", READ ONLY"));
   const current = await inventory(db);
   if (mode === "audit") console.log(JSON.stringify(current));
-  if (mode === "prepare") {
+  if (mode === "prepare" || mode === "preflight") {
     assert(current.churches.some(({ id }) => id === "CHU00000001"), "Seeded demo church missing");
     assert.equal(current.orphans.length, 0, "Investigate orphaned demo assignments before migration");
     mkdirSync(dir, { recursive: true });
@@ -155,13 +161,14 @@ try {
       const path = join(dir, church.id + ".sqlite");
       const result = await exportSqlite(path, db, schemas, church.id, layout);
       candidates.push({ ...church, checksum: digest(path), rows: result.rows });
-      console.log("Verified source export", church.id, church.archived ? "archived" : "active", result.rows, "rows");
+      console.log("Verified source export", church.archived ? "archived" : "active", result.rows, "rows");
     }
     writeFileSync(join(dir, "plan.json"), JSON.stringify({ inventory: current, candidates }), { flag: "wx" });
   }
   if (mode === "publish") await publish(db, schemas, JSON.parse(readFileSync(join(dir, "plan.json"), "utf8")));
 } catch (error) {
-  console.error("Demo tenant preparation stopped", error.sqlState ? error.code : error.message);
+  console.error("Demo tenant preparation stopped", error.sqlState ? error.code : error.message.split("\n")[0].slice(0,140),
+    error.stack?.match(/(?:transfer-core|tenants|registry)\.mjs:\d+/)?.[0]);
   process.exitCode = 1;
 } finally {
   if (db) {
