@@ -19,14 +19,14 @@ changed=false
 cleanup(){
   local status=$?
   trap - EXIT HUP INT TERM
-  if [[ $changed == true ]]; then
+  if [[ $changed != false ]]; then
     echo 'Restoring previous worker release'
     for f in "${files[@]}"; do
       if [[ -e "$tmp/previous/$f" ]]; then mv -f "$tmp/previous/$f" "$f"; else rm -f "$f"; fi
     done
     cp -p "$tmp/unit" "$service"
     systemctl daemon-reload
-    systemctl restart "$unit"
+    if [[ $changed == restarting ]]; then systemctl restart "$unit"; fi
   fi
   rm -rf -- "$tmp"
   exit "$status"
@@ -36,7 +36,7 @@ trap 'exit 1' HUP INT TERM
 trap 'echo "Worker installation stopped at line $LINENO" >&2' ERR
 printf '%s' "$archive" | base64 -d >"$tmp/worker.tgz"
 echo "$expected  $tmp/worker.tgz" | sha256sum -c --status -
-tar --no-same-owner --no-same-permissions -xzf "$tmp/worker.tgz" -C "$tmp" "${files[@]}"
+tar --no-same-owner --no-same-permissions -xzf "$tmp/worker.tgz" -C "$tmp" "${files[@]}" prod/inactive/idle.py
 same=true
 for f in "${files[@]}"; do
   [[ ( -f $f || $f == archive.cjs ) && ! -L $f && -f $tmp/$f && ! -L $tmp/$f ]]
@@ -113,20 +113,41 @@ grep -Fxq "Environment=STORE_INDEX_PHASE=$phase" "$tmp/new-unit"
 grep -Fxq "Environment=STORE_RELEASE=$release" "$tmp/new-unit"
 # Wait for idle HTTPS connections to close naturally. Sample more often
 # than once a second so a short gap between requests is observable.
-deadline=$((SECONDS+600))
+pid=$(systemctl show "$unit" --property=MainPID --value)
+[[ $pid =~ ^[1-9][0-9]*$ ]]
+case "$recovery" in
+  upgrade) deadline=$((SECONDS+600)) ;;
+  first) [[ $phase == canary ]]; deadline=$((SECONDS+30)) ;;
+  retry) [[ $phase == canary ]]; deadline=$((SECONDS+100)) ;;
+  *) exit 1 ;;
+esac
+wait_idle(){
 while true; do
   active=$(ss -Hnt state established '( sport = :443 )')
-  if [[ -z $active ]]; then break; fi
+  if [[ -z $active ]]; then
+    idle=$(python3 -B "$tmp/prod/inactive/idle.py" "$pid")
+    if [[ $idle == idle ]]; then
+      active=$(ss -Hnt state established '( sport = :443 )')
+      if [[ -z $active ]]; then break; fi
+    fi
+  fi
   if (( SECONDS >= deadline )); then
     echo "No quiet interval for worker restart"
+    if [[ $recovery == first && $changed == false ]]; then exit 75; fi
     exit 1
   fi
   sleep 0.2
 done
-changed=true
+}
+wait_idle
+changed=staged
 for f in "${files[@]}"; do mv -f "$tmp/$f" "$f"; done
 install -m 0644 "$tmp/new-unit" "$service"
 systemctl daemon-reload
+# Requests may have arrived during daemon-reload. A timeout at this point
+# restores the staged files and service unit without restarting the worker.
+wait_idle
+changed=restarting
 systemctl restart "$unit"
 for attempt in {1..30}; do
   sleep 1
