@@ -41,6 +41,18 @@ for (const mode of ["production", "demo"])
         }
         assert((await execute(create,true)).ok);
         await assert.rejects(execute(create,true));
+        for(const [id,change,reason] of [
+          ["REG00000003","ALTER TABLE membership_people ADD COLUMN extra TEXT",/Unexpected database schema/],
+          ["REG00000004","UPDATE schema_migrations SET name='wrong'",/migration history/],
+          ["REG00000005","UPDATE manifest SET church='REG00000006'",/Church mismatch/],
+          ["REG00000007","CREATE TABLE unexpected(id INTEGER)",/Unexpected database objects/]
+        ]){
+          assert((await execute({...create,church:id},true)).ok);
+          const db=new DatabaseSync(root+id+".sqlite");
+          db.exec(change);
+          db.close();
+          await assert.rejects(execute({op:"query",module:"membership",church:id,sql:"SELECT id FROM people",args:[]},true),reason);
+        }
         for(const id of [church,old]){
           const db=new DatabaseSync(root+id+".sqlite");
           if(id===old){

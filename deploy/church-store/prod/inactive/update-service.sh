@@ -54,7 +54,9 @@ const church="TST00000001";
   assert.equal(db.prepare("pragma page_size").get().page_size,2048);
   assert.equal(life.verify(db,church).layout.length,134);
   db.close();
-  console.log("Verified 2048-byte pages on a disposable 134-table registration");
+  const read={op:"query",church,module:"membership",sql:"SELECT count(*) AS n FROM people WHERE churchId=?",args:[church]};
+  assert.equal((await execute(read,true)).rows[0].n,0);
+  console.log("Verified 2048-byte pages and cold query on a disposable 134-table registration");
 })().catch(()=>{process.exitCode=1});
 JS
 if [[ $same == true ]]; then
@@ -63,8 +65,8 @@ if [[ $same == true ]]; then
 fi
 sha256sum -c --quiet <<HASHES
 40ea08fb1208f6675cab841d9a7ecb027cb3a1355aa738f5dc806ac4747bc8f6  store.cjs
-0300bf9e1150b041ad9ea8e2195f9e5a042d807f993ef88aea30831146e2ef7f  lifecycle.cjs
-85802e929fddffb77ea62005e019e590243d21b63f4cf4ec8737f0eef0072db0  s3-backup.cjs
+5da51c00f81530a7326d9af749618aeb2dec131e7671b7262858876053068611  lifecycle.cjs
+7b263a88aaf6ae063f3deacff66a4c7193cf2a44e0b1288656e5ef326572e563  s3-backup.cjs
 HASHES
 mkdir "$tmp/previous"
 cp -p "${files[@]}" "$tmp/previous/"

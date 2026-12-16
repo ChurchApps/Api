@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: Read-only rehearsal or bounded transfer for an audited church population
+        description: Upgrade the SQLite worker, rehearse or run a bounded transfer
         type: choice
         options: [rehearse, upgrade, capacity, grow, first, pilot, expand, remaining, refresh, month, month-refresh, week, week-refresh, all-check, all, all-refresh]
         default: rehearse
@@ -74,6 +74,7 @@ jobs:
           for script in deploy/church-store/prod/registrations/*.sh; do bash -n "$script"; done
 
       - name: Build only the synthetic layout on a disposable local MySQL service
+        if: inputs.action != 'upgrade'
         run: |
           set -euo pipefail
           test ! -e .env
@@ -85,6 +86,7 @@ jobs:
           node --import tsx deploy/church-store/prod/metadata.ts "$RUNNER_TEMP/synthetic-layout.json"
 
       - name: Bundle fixed metadata reader without credentials
+        if: inputs.action != 'upgrade'
         run: |
           bash deploy/church-store/prod/build-compare.sh
           dir=$(mktemp -d)
@@ -98,11 +100,13 @@ jobs:
           aws-region: us-east-2
 
       - name: Compare production metadata and remove temporary reader
+        if: inputs.action != 'upgrade'
         env:
           PRIVATE_CANARY: "true"
         run: bash deploy/church-store/prod/compare.sh
 
       - name: Mirror the selected live definitions only on loopback and seed disposable fixtures
+        if: inputs.action != 'upgrade'
         run: |
           env -i PATH="$PATH" ENVIRONMENT=dev bash -euc '
             test ! -e .env
@@ -114,13 +118,16 @@ jobs:
             node --import tsx deploy/church-store/prod/inactive/loopback.mjs "$1/mirror.json" numeric
           ' mirror "$RUNNER_TEMP" "$ACTION"
 
-      - name: Extend the registration worker for older numeric IDs
+      - name: Verify SQLite cutover and update only the private worker service
         if: inputs.action == 'upgrade'
         run: |
           set -euo pipefail
-          REGISTRATIONS_ONLY=true UPDATE_REGISTRATION_WRITER=true bash deploy/church-store/prod/rolling-access.sh
+          aws lambda get-function-configuration --function-name api-Prod-web |
+            jq -e '.LastUpdateStatus=="Successful" and (.Environment.Variables |
+              .STAGE=="Prod" and .PROD_DIRECTORY_SQLITE=="1" and
+              ([keys[] | select(endswith("_CONNECTION_STRING"))] | length)==0)' >/dev/null
+          ACTION=audit bash deploy/church-store/prod/registrations/worker.sh
           bash deploy/church-store/prod/inactive/upgrade.sh
-          ACTION=provision bash deploy/church-store/prod/registrations/worker.sh
       - name: Audit current private production worker
         run: ACTION=audit bash deploy/church-store/prod/registrations/worker.sh
       - name: Check registration volume capacity or grow the retained data volume
