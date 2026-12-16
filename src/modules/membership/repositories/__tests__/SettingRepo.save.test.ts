@@ -1,16 +1,14 @@
 import "reflect-metadata";
 import assert from "node:assert/strict";
 import { after, beforeEach, describe, it, mock } from "node:test";
-import fs from "fs";
-import path from "path";
-import { Kysely, MysqlDialect, sql } from "kysely";
-import { createPool } from "mysql2";
+import { sql } from "kysely";
+import { sqliteFixture } from "../../../../__tests__/sqliteFixture.spec.js";
 
 // Issue #1092: a settings POST without an id (e.g. B1Admin saving before its
 // initial load finished) inserted a second row for the same church + keyName,
 // and the public settings endpoint then returned whichever row came back last.
 
-const db = buildDb();
+const db = sqliteFixture("membership");
 let idCounter = 0;
 
 mock.module("../../db/index.js", { exports: { getDb: () => db } });
@@ -51,7 +49,7 @@ describe("SettingRepo.save without an id", () => {
 
   it("rejects a second row for the same church and key at the database", async () => {
     await sql`INSERT INTO settings (id, churchId, keyName, value, public) VALUES ('aaaaaaaaaaa', ${CHURCH_ID}, 'directoryVisibility', 'Regular Attendees', 1)`.execute(db);
-    await assert.rejects(sql`INSERT INTO settings (id, churchId, keyName, value, public) VALUES ('bbbbbbbbbbb', ${CHURCH_ID}, 'directoryVisibility', 'Members', 1)`.execute(db), { message: /duplicate entry/i });
+    await assert.rejects(sql`INSERT INTO settings (id, churchId, keyName, value, public) VALUES ('bbbbbbbbbbb', ${CHURCH_ID}, 'directoryVisibility', 'Members', 1)`.execute(db), { code: "ER_DUP_ENTRY" });
   });
 
   it("public settings keep the lowest-id duplicate so Regular Attendees is not overwritten by Members", async () => {
@@ -62,7 +60,7 @@ describe("SettingRepo.save without an id", () => {
         ('bbbbbbbbbbb', ${CHURCH_ID}, 'directoryVisibility', 'Members', 1),
         ('ccccccccccc', ${CHURCH_ID}, 'directoryVisibility', 'Members', 1)`.execute(db);
     } catch (err) {
-      assert.equal(/duplicate entry/i.test(err instanceof Error ? err.message : ""), true);
+      assert.equal((err as { code?: string }).code, "ER_DUP_ENTRY");
       return;
     }
 
@@ -92,28 +90,4 @@ describe("SettingRepo.save without an id", () => {
 
 async function cleanup() {
   await sql`DELETE FROM settings WHERE churchId IN (${CHURCH_ID}, ${CHURCH_ID + "b"})`.execute(db);
-}
-
-function buildDb(): Kysely<never> {
-  const url = new URL(membershipConnectionString());
-  return new Kysely<never>({
-    dialect: new MysqlDialect({
-      pool: createPool({
-        host: url.hostname,
-        port: url.port ? parseInt(url.port, 10) : 3306,
-        database: url.pathname.replace(/^\//, ""),
-        user: decodeURIComponent(url.username),
-        password: decodeURIComponent(url.password),
-        connectionLimit: 2
-      })
-    })
-  });
-}
-
-function membershipConnectionString() {
-  if (process.env.MEMBERSHIP_CONNECTION_STRING) return process.env.MEMBERSHIP_CONNECTION_STRING;
-  const envFile = path.resolve(import.meta.dirname, "../../../../../.env");
-  const match = fs.readFileSync(envFile, "utf8").match(/^MEMBERSHIP_CONNECTION_STRING=(.*)$/m);
-  if (!match) throw new Error("MEMBERSHIP_CONNECTION_STRING not found in Api/.env");
-  return match[1].trim();
 }

@@ -142,9 +142,8 @@ export const timerWebhooks = async function (event, context) {
   }
 };
 
-// Invoked by the deploy workflows after `node deploy/deploy.mjs deploy`; see src/lambda/migrate-handler.ts.
-// Payload { "autoBaseline": true } baselines history-less modules first; honored on demo only.
-export const migrate = async function (event) {
+// Compatibility entrypoint for deployments which still invoke the old migration function.
+export const migrate = async function () {
   await initializeEnvironment();
-  return await handleMigrate({ autoBaseline: event?.autoBaseline === true });
+  return await handleMigrate();
 };

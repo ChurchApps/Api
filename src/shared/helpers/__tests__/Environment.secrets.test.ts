@@ -30,11 +30,7 @@ describe("Environment.init secret checks", () => {
     process.env.GOCURRICULUM_CLIENT_SECRET = "x";
     process.env.GOOGLE_DRIVE_CLIENT_SECRET = "x";
     process.env.ONEDRIVE_CLIENT_SECRET = "x";
-    spies = [
-      mock.method(Environment, "initBase", async () => ({ appName: "API" })),
-      mock.method(Environment, "initializeDatabaseConnections", async () => undefined),
-      mock.method(Environment, "initializeAppConfigs", async () => undefined)
-    ];
+    spies = [mock.method(Environment, "initializeAppConfigs", async () => undefined)];
   });
 
   afterEach(() => {

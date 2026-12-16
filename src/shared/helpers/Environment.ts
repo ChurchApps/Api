@@ -4,10 +4,8 @@ import { demoDirectorySqliteEnabled } from "../infrastructure/demo/ChurchStore.j
 import { productionDirectorySqliteEnabled } from "../infrastructure/demo/productionChurchStorage.js";
 import { EnvironmentBase } from "@churchapps/apihelper";
 import { readSsmParameters } from "./SsmParameters.js";
-import { DatabaseUrlParser, DatabaseConfig } from "./DatabaseUrlParser.js";
-
-// Settings read from the per-environment config file (config/<env>.json) that initBase loads.
 interface EnvironmentConfigFile {
+  appName?: string;
   aiProvider?: string;
   apiUrl?: string;
   attendanceApi?: string;
@@ -61,8 +59,7 @@ export class Environment extends EnvironmentBase {
   static ministryStuffServiceKey: string;
   static ministryStuffContentRoot: string;
 
-  // Database connections per module
-  static dbConnections: Map<string, DatabaseConfig> = new Map();
+
 
   // Membership API specific
   static jwtExpiration: string;
@@ -145,14 +142,12 @@ export class Environment extends EnvironmentBase {
     const productionDirectory = productionDirectorySqliteEnabled();
     environment = environment.toLowerCase();
     const demoDirectory = demoDirectorySqliteEnabled();
-    // The generic base initializer reads a legacy MySQL URL from SSM, even
-    // when the API has no MySQL configuration. Hosted functions use the
-    // stage config and their injected secrets exclusively.
+    // EnvironmentBase.initBase fetches legacy database credentials. Workers
+    // and the local process only need the stage config and injected secrets.
     const local = !!localDirectory();
-    const sqlite = productionDirectory || demoDirectory || local;
-    const data = sqlite
-      ? JSON.parse(readFileSync(local ? "config/selfhost.json" : productionDirectory ? "config/prod.json" : "config/demo.json", "utf8"))
-      : await this.initBase(environment, { appName: "API", fileMap: { railway: "railway.json", docker: "docker.json" } });
+    const stage = local ? "selfhost" : productionDirectory ? "prod" : demoDirectory || environment === "staging" ? "demo" : environment === "local" ? "dev" : environment;
+    if (!["dev", "test", "demo", "prod", "selfhost", "docker", "railway"].includes(stage)) throw new Error("Unknown API stage");
+    const data: EnvironmentConfigFile = JSON.parse(readFileSync("config/" + stage + ".json", "utf8"));
 
     this.port = process.env.PORT ? parseInt(process.env.PORT) : (process.env.SERVER_PORT ? parseInt(process.env.SERVER_PORT) : 8084);
     this.socketUrl = process.env.SOCKET_URL;
@@ -189,20 +184,17 @@ export class Environment extends EnvironmentBase {
     if (demoDirectory && Object.keys(process.env).some(key => key.endsWith("_CONNECTION_STRING") && process.env[key])) {
       throw new Error("SQLite demo must not have database credentials");
     }
-    if (sqlite) {
-      Object.assign(EnvironmentBase, {
-        appName: data.appName,
-        appEnv: environment,
-        connectionString: "",
-        encryptionKey: this.encryptionKey,
-        jwtSecret: this.jwtSecret,
-        smtpHost: process.env.SMTP_HOST ?? "",
-        smtpPass: process.env.SMTP_PASS ?? "",
-        smtpSecure: process.env.SMTP_SECURE === "true",
-        smtpUser: process.env.SMTP_USER ?? ""
-      });
-      this.dbConnections.clear();
-    } else await this.initializeDatabaseConnections(data);
+    Object.assign(EnvironmentBase, {
+      appName: data.appName,
+      appEnv: environment,
+      connectionString: "",
+      encryptionKey: this.encryptionKey,
+      jwtSecret: this.jwtSecret,
+      smtpHost: process.env.SMTP_HOST ?? "",
+      smtpPass: process.env.SMTP_PASS ?? "",
+      smtpSecure: process.env.SMTP_SECURE === "true",
+      smtpUser: process.env.SMTP_USER ?? ""
+    });
     await this.initializeAppConfigs(data);
   }
 
@@ -242,52 +234,6 @@ export class Environment extends EnvironmentBase {
     this.ministryStuffApi = process.env.MINISTRYSTUFF_API_URL || config.ministryStuffApi || "";
     this.ministryStuffServiceKey = process.env.MINISTRYSTUFF_SERVICE_KEY || "";
     this.ministryStuffContentRoot = process.env.MINISTRYSTUFF_CONTENT_ROOT || config.ministryStuffContentRoot || "";
-  }
-
-  static async initializeDatabaseConnections(_config: EnvironmentConfigFile) {
-    const modules = [
-      "membership", "attendance", "content", "giving", "messaging", "doing", "reporting", "commons"
-    ];
-
-    // Special case: DoingApi needs access to membership database
-    if (process.env.DOING_MEMBERSHIP_CONNECTION_STRING) {
-      try {
-        const dbConfig = DatabaseUrlParser.parseConnectionString(process.env.DOING_MEMBERSHIP_CONNECTION_STRING);
-        this.dbConnections.set("membership-doing", dbConfig);
-        console.debug("✅ Loaded membership database config for doing module from DOING_MEMBERSHIP_CONNECTION_STRING");
-      } catch (error) {
-        console.error(`❌ Failed to parse DOING_MEMBERSHIP_CONNECTION_STRING: ${error}`);
-      }
-    }
-
-    // Load database connections from a single, canonical env var per module: <MODULE>_CONNECTION_STRING
-    const successfulConnections: string[] = [];
-    const failedConnections: string[] = [];
-
-    for (const moduleName of modules) {
-      const envVar = `${moduleName.toUpperCase()}_CONNECTION_STRING`;
-      const connString = process.env[envVar];
-
-      if (connString) {
-        try {
-          const dbConfig = DatabaseUrlParser.parseConnectionString(connString);
-          this.dbConnections.set(moduleName, dbConfig);
-          console.debug(`✅ Loaded ${moduleName} database config from ${envVar}`);
-          successfulConnections.push(moduleName);
-        } catch (error) {
-          console.error(`❌ Failed to parse ${moduleName} connection string from ${envVar}: ${error}`);
-          failedConnections.push(moduleName);
-        }
-      } else {
-        console.log(`⚠️ Missing required env var for ${moduleName} connection string: ${envVar}`);
-        failedConnections.push(moduleName);
-      }
-    }
-
-    // Only throw if critical modules failed (membership is always critical)
-    if (failedConnections.includes("membership")) {
-      throw new Error("Critical database module 'membership' failed to load from environment variables");
-    }
   }
 
   static async initializeAppConfigs(config: EnvironmentConfigFile) {
@@ -362,20 +308,12 @@ export class Environment extends EnvironmentBase {
     return !!Environment.mailSystem && Environment.mailSystem !== "";
   }
 
-  static getDatabaseConfig(moduleName: string): DatabaseConfig | undefined {
-    const config = this.dbConnections.get(moduleName);
-    if (!config) {
-      console.warn(`⚠️ Database config for ${moduleName} not available`);
-    }
-    return config;
-  }
-
   static getConnectionStatus(): { loaded: string[]; missing: string[]; total: number } {
     const expectedModules = [
       "membership", "attendance", "content", "giving", "messaging", "doing", "reporting", "commons"
     ];
     const loadedModules = localDirectory() || productionDirectorySqliteEnabled() || demoDirectorySqliteEnabled()
-      ? expectedModules : Array.from(this.dbConnections.keys()).filter((key) => !key.includes("-"));
+      ? expectedModules : [];
     const missing = expectedModules.filter((m) => !loadedModules.includes(m));
 
     return {
@@ -383,9 +321,5 @@ export class Environment extends EnvironmentBase {
       missing,
       total: expectedModules.length
     };
-  }
-
-  static getAllDatabaseConfigs(): Map<string, DatabaseConfig> {
-    return this.dbConnections;
   }
 }

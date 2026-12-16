@@ -1,28 +1,18 @@
-# Shared SQLite directory trial
+# Shared SQLite directory
 
-Run the manual **Shared SQLite demo trial** workflow on main. Select `snapshot_only` for the copy, rollback, search and in-process API checks without EC2 or Gateway resources. The isolated trial still reads the legacy MySQL source. That source stopped tracking demo changes when the [live demo switched to SQLite](demo-results.md). Production also uses SQLite for the directory and church files. Use the [production runbook](../../deploy/prod-directory/README.md) for live checks and recovery. For current demo checks, use the [live directory workflow](../../deploy/demo-directory/README.md).
+The directory and tenant baselines are versioned data. Keep the published v1 files unchanged. See the [worker documentation](../../deploy/church-store/README.md) for migrations and recovery.
 
-## Reproduce with Node 24
+## Local tests
 
-From the API root, run the first two commands without AWS or database variables. The remaining commands require the regular localhost .env and permission to create and drop a randomly named disposable database. Use a disk-backed working directory for benchmarks.
+Use Node 24 from the API root, without AWS or database variables.
 
 ```sh
 node --import tsx --test tools/shared-trial/{schema,language,reader}.test.mjs
 node --import tsx tools/shared-trial/offline.mjs offline
-node --env-file=.env --import tsx --test tools/shared-trial/rollback.test.mjs
-node --env-file=.env --import tsx tools/shared-trial/trial.mjs local
-node --env-file=.env --import tsx tools/shared-trial/compare.mjs local
+yarn test:sqlite
 ```
 
-To repeat the mixed request workload, run `node --import tsx tools/shared-trial/offline.mjs worker` and `node tools/shared-trial/traffic.mjs http://127.0.0.1:8080` in separate terminals. Stop the synthetic worker afterwards.
-
-## Directory and church files
-
-* The importer opens a read-only snapshot per source schema. It copies the shared tables, Kysely migration history, Commons and server-level role data. It checks row counts and SHA-256 digests, then upgrades and restores a backup. Review unclassified tables and unscoped rows. A coordinated pause or a change log is required for a consistent live cutover across schemas.
-* Fresh installations start with the checked-in schema and church layout. These files contain declarations only. The one-time local baseline exporter refuses to overwrite a published version. Add new steps to schema.mjs. Each version and its receipt commit together. Unknown versions, changed history, or identity collisions stop startup. The upgrader checks the Unicode, ICU and IDNA versions and rebuilds identity indexes under changed rules in one transaction. Bump the algorithm revision when changing identity functions.
-* The API queues writes on one SQLite connection. Locale-sensitive directory searches outside transactions use two read-only workers, each with up to eight outstanding scans. Transactional searches stay on the owning connection. The reader test runs account lookups and inserts while a search scans 15,000 synthetic church names. Two synthetic church files exercise the real tenant worker. The local opt-in requires an explicit layout, rejects missing assignments and stays disabled in deployed Lambda processes. The trial covers directory creation, login, person selection, server and church permissions, MFA, OAuth, access logs, messaging, job history, content and Commons. Real demo church files stay outside the exercise.
-* Email lookup is case insensitive and NFC normalized. Accents remain significant for identity. Domain keys use IDNA. Existing malformed rows are preserved for review, and invalid input cannot match them. Search and ordering use ICU with a locale selected from Accept-Language, falling back to English. Account and routing keys are independent of the request language. Tests cover the directory repositories. Public subdomain authoring and email delivery policies are unchanged.
-* The recovery test kills a synthetic writer and checks committed data, concurrent reads and online backup. Rollback uses a private clone and a single disposable MySQL schema on loopback with the captured application DDL. It tests stale writers, a disconnected partial copy, retry, typed row digests, deletes and reopening writes. It excludes migration metadata. MySQL activation is cooperative. An incompatible collation aborts the rollback and leaves the trial clone fenced.
+Use `node --import tsx tools/shared-trial/fixture-server.mjs 4511` for browser tests. Each process loads its own seed directly into an isolated SQLite directory.
 
 Run `node tools/shared-trial/search-pressure.mjs` with Node 24 to run 1, 4, 8 and 16 concurrent searches against a disposable 15,000-church directory while checking account reads and log writes. This measures the worker on the local machine and excludes network and Lambda overhead.
 
@@ -54,7 +44,3 @@ Peak web traffic was 3,632 invocations per minute and peak concurrency was 197. 
 | One caller, placement p95 with index | 0.13 ms | 0.13 ms |
 
 The two sweeps verified 48,000 mixed operations including 4,800 writes. At twice the rows a burst of 16 church searches finished within 3.4 s locally. Full scans increased with data size. The directory has 16 outstanding search slots, and a slow search can exceed the bridge's seven-second timeout. These short local tests exclude remote calls, backup activity and multi-statement transaction contention. The measurement with the placement index preceded the additional role lookup index in the same unpublished migration.
-
-## Paired browser tests
-
-In an isolated network with a fresh synthetic localhost demo seed, set ENVIRONMENT=dev and the eight module connection strings, including reporting and Commons. Run `node --env-file=.env --import tsx tools/shared-trial/fixture-server.mjs 4511` before any tests mutate MySQL. Run the same client build against each backend on separate loopback ports. Restart from a fresh seed for independent runs. The fixture imports through read-only connections, clears database configuration, serves disposable files and deletes them on exit. Use a clean environment without email or cloud credentials. The fixture skips external integrations and websocket startup. Run `node --env-file=.env --import tsx --test tools/shared-trial/login-mysql.test.mjs` to exercise all login ceilings and timestamp persistence on connection-private MySQL tables.

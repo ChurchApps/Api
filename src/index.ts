@@ -9,12 +9,12 @@ import { fileURLToPath } from "url";
 // Does not overwrite existing env vars — shell overrides still win.
 if (process.env.ENVIRONMENT !== "selfhost") dotenv.config();
 
-export const startServer = async () => {
+export const startServer = async (host?: string) => {
   try {
     const app = await createApp();
     const port = Environment.port;
 
-    const server = app.listen(port, () => {
+    const server = app.listen(port, host, () => {
       console.warn(`API server started on port ${port} (${Environment.currentEnvironment})`);
     });
 

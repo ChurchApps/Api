@@ -44,21 +44,21 @@ export class ChurchRepo {
       const admissions = async (lock: boolean) => {
         const { rows } = await sql<{ newChurchEngine: string }>`select newChurchEngine from ${directoryTables.settings} where id=1 ${lock ? sql`for update` : sql``}`.execute(getDb());
         const engine = rows[0]?.newChurchEngine;
+        if (lock && engine !== "sqlite2") throw new Error("Church storage registration policy changed, retry registration");
         if (rows.length !== 1 || !store.allowsRegistrationEngine(engine)) throw new Error("Invalid church storage registration policy");
         return engine;
       };
       await store.run("", async () => {
         const engine = await admissions(false);
-        if (engine !== "mysql") await store.provision(churchId, engine === "sqlite2");
-        if (engine === "sqlite2" && initializeDirectory) {
+        await store.provision(churchId);
+        if (initializeDirectory) {
           // Commit the new file's owner roles before publishing access to the file.
           await store.runOwned(churchId, () => withMembershipTransaction(() => initializeDirectory(churchId)));
         }
         await withMembershipTransaction(async () => {
           if (await admissions(true) !== engine) throw new Error("Church storage registration policy changed, retry registration");
           await getDb().insertInto("churches").values(values).execute();
-          if (engine !== "mysql") await sql`insert into ${directoryTables.assignments} (churchId, engine) values (${churchId}, ${engine})`.execute(getDb());
-          if (engine !== "sqlite2") await initializeDirectory?.(churchId);
+          await sql`insert into ${directoryTables.assignments} (churchId, engine) values (${churchId}, ${engine})`.execute(getDb());
         });
       });
     } else await getDb().insertInto("churches").values(values).execute();

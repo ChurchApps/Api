@@ -30,16 +30,11 @@ describe("UserMfaRepo.isEnabled", () => {
     assert.equal(await new UserMfaRepo().isEnabled("u1"), false);
   });
 
-  it("treats a missing userMfa table as two-factor off", async () => {
-    getDbResult = dbReturning(async () => { throw Object.assign(new Error("Table 'membership.userMfa' doesn't exist"), { errno: 1146, code: "ER_NO_SUCH_TABLE" }); });
-    assert.equal(await new UserMfaRepo().isEnabled("u1"), false);
-
-    getDbResult = dbReturning(async () => { throw new Error("Table 'membership.userMfa' doesn't exist"); });
-    assert.equal(await new UserMfaRepo().isEnabled("u1"), false);
-
-    const wrapped = Object.assign(new Error("query failed"), { cause: { code: "ER_NO_SUCH_TABLE", errno: 1146 } });
-    getDbResult = dbReturning(async () => { throw wrapped; });
-    assert.equal(await new UserMfaRepo().isEnabled("u1"), false);
+  it("fails closed on missing schema, including errors returned by a worker", async () => {
+    for (const error of [new Error("no such table: userMfa"), Object.assign(new Error("query failed"), { code: "ER_NO_SUCH_TABLE" })]) {
+      getDbResult = dbReturning(async () => { throw error; });
+      await assert.rejects(new UserMfaRepo().isEnabled("u1"), error);
+    }
   });
 
   it("still throws any other database error", async () => {

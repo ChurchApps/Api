@@ -1,11 +1,10 @@
 import { injectable } from "inversify";
 import { sql } from "kysely";
 import { DateHelper, UniqueIdHelper } from "@churchapps/apihelper";
-import { randomUUID } from "node:crypto";
 import { demoStore } from "../../../shared/infrastructure/demo/ChurchStore.js";
-import { productionDirectorySqliteEnabled } from "../../../shared/infrastructure/demo/productionChurchStorage.js";
+import { randomUUID } from "node:crypto";
 import { Task } from "../models/index.js";
-import { getDb, withDoingConnection } from "../db/index.js";
+import { getDb } from "../db/index.js";
 import { mysqlValue } from "./sqlValues.js";
 
 @injectable()
@@ -89,29 +88,22 @@ export class TaskRepo {
   // Keep checkpoints in autocommit while the action calls other modules and providers.
   public async withAssignmentLock<T>(churchId: string, assignmentId: string, action: () => Promise<T>): Promise<T | null> {
     const key = `confirmation:${churchId}:${assignmentId}`;
-    if (productionDirectorySqliteEnabled()) {
-      const directory = demoStore().directory("doing");
-      const owner = randomUUID();
-      // The lease outlasts the maximum Lambda duration so another invocation
-      // can recover after termination without taking over an active action.
-      const { numAffectedRows } = await sql`
-        insert into assignmentLocks (lockKey, owner, expiresAt)
-        values (${key}, ${owner}, unixepoch() + 930)
-        on conflict(lockKey) do update set owner=excluded.owner, expiresAt=excluded.expiresAt
-        where assignmentLocks.expiresAt <= unixepoch()
-      `.execute(directory);
-      if (numAffectedRows !== 1n) return null;
-      try {
-        return await action();
-      } finally {
-        await sql`delete from assignmentLocks where lockKey=${key} and owner=${owner}`.execute(directory);
-      }
+    const directory = demoStore()?.directory("doing") ?? getDb();
+    const owner = randomUUID();
+    // The lease outlasts the maximum Lambda duration so another invocation
+    // can recover after termination without taking over an active action.
+    const { numAffectedRows } = await sql`
+      insert into assignmentLocks (lockKey, owner, expiresAt)
+      values (${key}, ${owner}, unixepoch() + 930)
+      on conflict(lockKey) do update set owner=excluded.owner, expiresAt=excluded.expiresAt
+      where assignmentLocks.expiresAt <= unixepoch()
+    `.execute(directory);
+    if (numAffectedRows !== 1n) return null;
+    try {
+      return await action();
+    } finally {
+      await sql`delete from assignmentLocks where lockKey=${key} and owner=${owner}`.execute(directory);
     }
-    return getDb().connection().execute(async (db) => {
-      const lock = await sql<{ acquired: number }>`select get_lock(${key}, 0) as acquired`.execute(db);
-      if (Number(lock.rows[0]?.acquired) !== 1) return null;
-      try { return await withDoingConnection(db, action); } finally { await sql`select release_lock(${key})`.execute(db); }
-    });
   }
 
   public async loadByFollowupKey(churchId: string, followupKey: string) {

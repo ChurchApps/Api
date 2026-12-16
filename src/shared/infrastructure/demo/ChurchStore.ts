@@ -49,19 +49,6 @@ export function demoDirectorySqliteEnabled() {
   return true;
 }
 
-interface Column {
-  tbl: string;
-  name: string;
-  kind: string;
-  required: number;
-  pk: number;
-  def: string | null;
-}
-interface Index {
-  tbl: string;
-  isUnique: number;
-  cols: string;
-}
 type Db = Kysely<unknown>;
 type Connection = { send: (command: unknown, options: { abortSignal: AbortSignal }) => Promise<{ FunctionError?: string; Payload?: Uint8Array }> };
 type Lambda = {
@@ -144,8 +131,8 @@ export class ChurchStore {
   async placement(church: string) {
     const current = this.current();
     if (current && current.church === church) return current;
-    const mysql = { church, sqlite: false, owned: false };
-    if (!church || church === "0") return mysql;
+    const directory = { church, sqlite: false, owned: false };
+    if (!church || church === "0") return directory;
     const collation = this.sqliteDirectory ? sql`NOCASE` : sql`ascii_general_ci`;
     const cold = this.sqliteDirectory ? sql`, exists(select 1 from ${directoryTables.routes} r where r.kind='cold' and r.routeKey=${directoryTables.assignments}.churchId) as cold` : sql``;
     const { rows } = await sql<{ churchId: string; engine: string; cold?: number }>`select churchId, engine ${cold} from ${directoryTables.assignments} where churchId COLLATE ${collation}=${church}`.execute(
@@ -153,7 +140,7 @@ export class ChurchStore {
     );
     if (!rows.length) {
       if (this.sqliteDirectory) throw new Error("Missing SQLite storage assignment for church " + church);
-      return mysql;
+      return directory;
     }
     const supportedEngines = this.sqliteDirectory ? ["sqlite2"] : ["sqlite", "sqlite2"];
     if (rows.length !== 1 || !supportedEngines.includes(rows[0].engine) || rows[0].churchId !== church) throw new Error("Unknown demo church storage assignment");
@@ -169,7 +156,7 @@ export class ChurchStore {
   }
 
   allowsRegistrationEngine(engine: string) {
-    return this.sqliteDirectory ? engine === "sqlite2" : ["mysql", "sqlite", "sqlite2"].includes(engine);
+    return engine === "sqlite2";
   }
 
   async ownedChurches(includeArchived = false) {
@@ -199,26 +186,6 @@ export class ChurchStore {
     return this.scope.run({ church, sqlite: true, owned: true }, fn);
   }
 
-  private async schema(module: string, owned: boolean) {
-    const db = this.database(module);
-    const { rows: columns } = await sql<Column>`select c.table_name as tbl, c.column_name as name, c.data_type as kind,
-      c.is_nullable='NO' as required, c.column_key='PRI' as pk, c.column_default as def
-      from information_schema.columns c where c.table_schema=database()
-      and exists (select 1 from information_schema.columns k where k.table_schema=c.table_schema and k.table_name=c.table_name and k.column_name='churchId')
-      order by c.table_name,c.ordinal_position`.execute(db);
-    const { rows: indexes } = await sql<Index>`select table_name as tbl, 1-non_unique as isUnique,
-      group_concat(column_name order by seq_in_index) as cols from information_schema.statistics
-      where table_schema=database() and index_name!='PRIMARY' group by table_name,index_name,non_unique`.execute(db);
-    const names = [...new Set(columns.map((c) => c.tbl))].filter((name) => !sharedTable(module, name, owned));
-    if (!names.length) throw new Error("Missing demo schema for " + module);
-    return names.map((name) => ({
-      module,
-      name,
-      columns: columns.filter((c) => c.tbl === name),
-      indexes: indexes.filter((i) => i.tbl === name && i.cols).map((i) => ({ unique: Boolean(i.isUnique), columns: i.cols.split(",") }))
-    }));
-  }
-
   async call(input: Request) {
     const reply = await this.transport(input);
     if (!reply.ok || reply.church !== input.church) {
@@ -229,16 +196,17 @@ export class ChurchStore {
 
   async provision(church: string, owned = true) {
     if (!/^[A-Za-z0-9_-]{11}$/.test(church)) throw new Error("Invalid demo church ID");
-    if (this.sqliteDirectory && !owned) throw new Error("SQLite directory requires owned church storage");
+    if (!owned) throw new Error("SQLite directory requires owned church storage");
     const storedLayout = this.directoryOptions?.layout;
     const layout = typeof storedLayout === "function" ? await storedLayout()
-      : storedLayout ?? (await Promise.all(modules.map((m) => this.schema(m, owned)))).flat();
+      : storedLayout;
+    if (!layout?.length) throw new Error("Missing SQLite church layout");
     await this.call({ op: "create", church, layout });
   }
 
   async query<R>(church: string, module: string, q: CompiledQuery, tx?: string): Promise<QueryResult<R>> {
     const args = q.parameters.map((value) => {
-      // mysql2 and DateHelper use the API process's local calendar, including
+      // DateHelper uses the API process's local calendar, including
       // all-day events. Lambda is UTC. A local developer may be in another zone.
       if (value instanceof Date) return new Date(value.getTime() - value.getTimezoneOffset() * 60000).toISOString().slice(0, 19).replace("T", " ");
       if (typeof value === "boolean") return Number(value);
@@ -322,8 +290,8 @@ class ProductionChurchStore extends ChurchStore {
     if (isIronwood(church) && church !== ironwoodId) throw Error("Noncanonical Ironwood ID");
     const current = this.current();
     if (current && current.church === church) return current;
-    const mysql = { church, sqlite: false, owned: false };
-    if (!church || church === "0") return mysql;
+    const directory = { church, sqlite: false, owned: false };
+    if (!church || church === "0") return directory;
     const sqliteDirectory = this.sqliteDirectory;
     const collation = sqliteDirectory ? sql`NOCASE` : sql`ascii_general_ci`;
     const { rows } = await sql<{ churchId: string; engine: string; inactive?: number; cold?: number }>`select s.churchId, s.engine,
@@ -332,7 +300,7 @@ class ProductionChurchStore extends ChurchStore {
       from ${directoryTables.assignments} s where s.churchId COLLATE ${collation}=${church.trim()}`.execute(this.directory());
     if (!rows.length) {
       if (sqliteDirectory) throw new Error("Missing SQLite storage assignment for church " + church);
-      return mysql;
+      return directory;
     }
     if (rows.length !== 1 || rows[0].churchId !== church || !/^(?:[1-9][0-9]{0,2}|[A-Za-z0-9_-]{8}(?:[A-Za-z0-9_-]{3})?)$/.test(church)) {
       throw Error("Noncanonical production church storage assignment");
@@ -421,10 +389,6 @@ class ProductionChurchStore extends ChurchStore {
       } else await this.invalidateEmptyScans(church, writes);
     }
     return result;
-  }
-
-  allowsRegistrationEngine(engine: string) {
-    return engine === "sqlite2" || (!this.sqliteDirectory && engine === "mysql");
   }
 
   async provision(church: string, owned = true) {

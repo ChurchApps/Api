@@ -8,13 +8,7 @@ export class HealthController {
   public async checkDatabaseConnections(_req: express.Request, res: express.Response): Promise<express.Response> {
     try {
       const connectionStatus = Environment.getConnectionStatus();
-      const allDatabaseConfigs = Environment.getAllDatabaseConfigs();
-
-      // Test connection validity (basic check)
-      const connectionDetails: Record<string, { configured: boolean }> = {};
-      for (const [moduleName, config] of allDatabaseConfigs.entries()) {
-        connectionDetails[moduleName] = { configured: !!config };
-      }
+      const connectionDetails = Object.fromEntries(connectionStatus.loaded.map((name) => [name, { configured: true }]));
 
       const isHealthy = connectionStatus.missing.length === 0;
       const status = isHealthy ? "healthy" : "degraded";

@@ -38,7 +38,7 @@ For an issued, workflow-bound request, native service-time reminders include **A
 
 ## Durability and delivery limits
 
-The assignment's server-owned workflow binding is persisted before card creation. Ordinary saves cannot forge or clear it. A unique `(churchId, followupKey)` and a per-assignment MySQL advisory lock prevent duplicate cards/concurrent execution across API/timer processes. Repository calls reuse the locked connection through the Doing module's async connection context, including Lambda's two-connection pool. The timer repairs a start that failed after binding. Closed cards cannot be reopened by stale saves.
+The assignment's server-owned workflow binding is persisted before card creation. Ordinary saves cannot forge or clear it. A unique `(churchId, followupKey)` and a per-assignment SQLite lease prevent concurrent execution across API and timer processes. The shared directory claims the lease atomically and releases it by owner. The lease expires after 930 seconds if the process terminates. The timer repairs a start that failed after binding. Closed cards cannot be reopened by stale saves.
 
 Each non-delay action is checkpointed before its side effect, and the existing delay cursor resumes the remaining actions. After an uncertain transport result or process crash, that action is not replayed automatically: its card history directs a coordinator to inspect delivery history. This favors avoiding duplicate outreach over pretending to guarantee exactly-once email/SMS delivery. A delivery already in progress when a response is saved cannot be recalled; every subsequent action checks the live response. The feature creates no delayed messaging queue that can outlive the assignment response.
 
@@ -53,18 +53,6 @@ The existing MCP endpoint inventory discovers the controllers; curated `describe
 - `GET /doing/tasks/board/:workflowId` — card context/history, existing board
 - Existing workflow action, step, route, task, and assignment response endpoints remain in use
 
-## Rollout and local validation
+## Local validation
 
-Apply Doing migration `2026-10-22_assignment_confirmation_workflows`, then deploy the API, then B1Admin. The additive migration and fields require no shared Packages release. Existing clients/churches remain on the legacy notification path until they deliberately select and issue through a confirmation policy. Removing the feature requires disabling/finishing active cases before rolling back its migration; down preserves task/assignment records but removes their binding fields.
-
-Focused tests use synthetic people and delivery adapters. The opt-in MySQL integration suite runs the real migration, repositories, advisory lock, unique fence, default sequence, reminder eligibility and migration down/up against a hard-coded disposable database on localhost:
-
-```sh
-# Disposable container; no real credentials or records
-# Bind only localhost; stop/remove after verification.
-docker run --name churchapps-confirmation-test --rm -d -e MYSQL_ALLOW_EMPTY_PASSWORD=yes -p 127.0.0.1:33307:3306 mysql:8.0
-CONFIRMATION_TEST_MYSQL=1 CONFIRMATION_TEST_PORT=33307 yarn test src/modules/doing/repositories/__tests__/AssignmentConfirmationDatabase.test.ts
-docker stop churchapps-confirmation-test
-```
-
-No production church records or live delivery providers are used in these tests.
+Run `yarn test src/modules/doing/repositories/__tests__/AssignmentConfirmationDatabase.test.ts` to exercise assignment leases, request issuance, workflow execution and reminders using a disposable SQLite directory, synthetic people and test delivery adapters.
