@@ -96,6 +96,15 @@ def access_categories(message):
         "api-Prod-directory", "api-Prod-church-store", "api-Prod-ironwood-store",
         "api-Prod-church-pilot", "churchapps-content", "@connections", "AwsHelper.readParameter",
         "SsmParameters", "S3Client", "AccessDeniedException", "AccessDeniedError",
+        "ssm:", "lambda:", "logs:", "s3:", "ses:", "execute-api:", "sns:", "kms:",
+        "xray:", "cloudwatch:", "sqs:", "secretsmanager:", "sts:", "dynamodb:",
+        "GetParameter", "GetParameters", "InvokeFunction", "InvokeAsync", "PutObject", "SendEmail",
+        "GetSecretValue", "FilterLogEvents", "StartQuery", "DescribeLogGroups", "GetLogEvents",
+        "GetQueryResults", "ListObjects", "GetObject", "AssumeRole", "PutMetricData", "Publish",
+        "client-ssm", "client-s3", "client-cloudwatch-logs", "client-lambda", "client-ses",
+        "parameter/", "not authorized to perform", "identity-based policy", "explicit deny",
+        "api-Prod-web", "SermonController", "AccessDenied:", "AwsHelper", "Ssm",
+        "ChurchStore", "DemoDirectoryPool", "EnvironmentBase", "Sentry", "apihelper",
     ):
         if token in message:
             labels.append(token)
@@ -109,9 +118,12 @@ def handler_health():
     from pathlib import Path
 
     controllers = {path.stem for path in Path("src/modules").glob("*/controllers/*Controller.ts")}
+    repos = {path.stem for path in Path("src/modules").glob("*/repositories/*Repo.ts")}
     for suffix in ["timerWebhooks", "timer15Min", "timerScheduledTasks", "sesFeedback", "web"]:
         totals = Counter()
         denied = Counter()
+        denied_minutes = Counter()
+        unscoped = Counter()
         # Only fixed category names and counts leave the private runner.
         markers = {
             "timeout": ["Task timed out", "Status: timeout", "Runtime.TimeoutError"],
@@ -170,7 +182,15 @@ def handler_health():
         )
         for item in result.get("events", []):
             msg = item["message"]
-            denied.update(access_categories(msg))
+            categories = access_categories(msg)
+            if categories:
+                denied.update(categories)
+                stamp = datetime.fromtimestamp(item["timestamp"] / 1000, timezone.utc)
+                denied_minutes[stamp.strftime("%H:%M")] += 1
+            if "tenant query requires an assigned church" in msg:
+                for name in controllers | repos:
+                    if name + "." in msg:
+                        unscoped[name] += 1
             if "Unhandled error:" in msg or "DIRECTORY_ERROR" in msg or "Tenant job failed" in msg:
                 for name in controllers:
                     if name + "." in msg:
@@ -180,6 +200,9 @@ def handler_health():
                     totals[key] += 1
         if denied:
             print("Denied actions", suffix, dict(denied))
+            print("Denied by minute", suffix, dict(denied_minutes))
+        if unscoped:
+            print("Missing scopes", suffix, dict(unscoped))
         print("Handler categories", suffix, dict(totals), "partial", bool(result.get("NextToken")))
 
 
