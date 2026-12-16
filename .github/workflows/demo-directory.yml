@@ -45,6 +45,16 @@ jobs:
       - name: Inventory
         if: env.DEMO_DIRECTORY_ACTIVE != '1'
         run: node --import tsx deploy/demo-directory/audit.mjs
+      - name: Rehearse read-only exports and offline installation before pausing traffic
+        if: inputs.operation == 'activate' && env.DEMO_DIRECTORY_ACTIVE != '1'
+        run: |
+          set -euo pipefail
+          umask 077
+          scratch=$(mktemp -d "$RUNNER_TEMP/preflight-XXXXXX")
+          trap 'rm -rf -- "$scratch"' EXIT
+          mkdir "$scratch/data"
+          node --import tsx tools/shared-trial/tenants.mjs preflight "$scratch/stage"
+          node tools/shared-trial/tenants-offline.mjs "$scratch/stage" "$scratch/data"
       - name: Drain and migrate demo data, verify backups and activate all demo handlers
         if: inputs.operation == 'activate' && env.DEMO_DIRECTORY_ACTIVE != '1'
         run: python3 deploy/demo-directory/switch.py
