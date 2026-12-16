@@ -20,6 +20,36 @@ class SwitchTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             switch.render(template)
 
+    def test_preview(self):
+        fn = dict(
+            LogicalResourceId="Worker",
+            ResourceType="AWS::Lambda::Function",
+            Action="Modify",
+            Replacement="False",
+            Details=[dict(Target=dict(Name="Environment"))],
+        )
+        ref = dict(ChangeSource="ResourceAttribute", Evaluation="Dynamic", CausingEntity="Worker.Arn")
+        rule = dict(fn, LogicalResourceId="Timer", ResourceType="AWS::Events::Rule", Details=[ref])
+        permission = dict(
+            rule,
+            LogicalResourceId="Permit",
+            ResourceType="AWS::Lambda::Permission",
+            Replacement="Conditional",
+            Details=[ref, dict(ref, CausingEntity="Timer.Arn")],
+        )
+        switch.validate_changes([permission, rule, fn], {"Worker"})
+        for bad in [
+            dict(rule, Action="Remove"),
+            dict(rule, Details=[]),
+            dict(rule, Details=[dict(ref, Evaluation="Static")]),
+            dict(rule, Replacement="True"),
+            dict(rule, Details=[dict(ref, CausingEntity="Other.Arn")]),
+        ]:
+            with self.assertRaises(RuntimeError):
+                switch.validate_changes([fn, bad], {"Worker"})
+        with self.assertRaises(RuntimeError):
+            switch.validate_changes([dict(fn, Details=[dict(Target=dict(Name="Code"))])], {"Worker"})
+
     def run_cutover(self, failure=None):
         calls = []
         paused = set()

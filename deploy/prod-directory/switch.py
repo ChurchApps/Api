@@ -66,6 +66,62 @@ def render(template):
     return affected
 
 
+def validate_changes(resources, affected):
+    # Match deploy.mjs. A Lambda updated in place keeps its ARN, as does
+    # an Events rule whose only dependency is such an ARN.
+    stable = set()
+    pending = []
+    for item in resources:
+        name = item["LogicalResourceId"]
+        if name not in affected:
+            pending.append(item)
+            continue
+        check(
+            item["Action"] == "Modify"
+            and item["Replacement"] == "False"
+            and item["ResourceType"] == "AWS::Lambda::Function"
+            and item["Details"]
+            and all(d["Target"].get("Name") == "Environment" for d in item["Details"]),
+            "Unexpected function change: " + name,
+        )
+        stable.add(name + ".Arn")
+    check(stable == {n + ".Arn" for n in affected}, "Missing function environment update")
+
+    def indirect(item):
+        return (
+            item["Action"] == "Modify"
+            and (
+                item["Replacement"] == "False"
+                or (item["ResourceType"] == "AWS::Lambda::Permission" and item["Replacement"] == "Conditional")
+            )
+            and item.get("Details")
+            and all(
+                d.get("ChangeSource") == "ResourceAttribute"
+                and d.get("Evaluation") == "Dynamic"
+                and d.get("CausingEntity") in stable
+                for d in item["Details"]
+            )
+        )
+
+    for item in pending:
+        if item["ResourceType"] == "AWS::Events::Rule" and indirect(item):
+            stable.add(item["LogicalResourceId"] + ".Arn")
+    unexpected = [item for item in pending if not indirect(item)]
+    for item in unexpected:
+        print(
+            "Unexpected preview",
+            item["LogicalResourceId"],
+            [
+                (d.get("Target", {}).get("Name"), d.get("ChangeSource"), d.get("Evaluation"))
+                for d in item.get("Details", [])
+            ],
+        )
+    check(not unexpected, "Unexpected resources in change set")
+    print(
+        "Configuration plan:", len(affected), "environment updates and", len(pending), "stable ARN references"
+    )
+
+
 def changes(work, configs):
     deployment = validate_code(work, configs)
     raw = aws("cloudformation", "get-template", "--stack-name", stack, "--template-stage", "Original")[
@@ -75,7 +131,7 @@ def changes(work, configs):
     affected = render(template)
     change = "directory-" + secrets.token_hex(12)
     path = work / "template.json"
-    path.write_text(json.dumps(template, separators=(",", ":")))
+    path.write_text(json.dumps(template, ensure_ascii=False, separators=(",", ":")))
     key = "cfn/api/Prod/templates/" + hashlib.sha256(path.read_bytes()).hexdigest() + ".json"
     aws(
         "s3api",
@@ -122,25 +178,8 @@ def changes(work, configs):
             "cloudformation", "describe-change-set", "--stack-name", stack, "--change-set-name", change
         )
         resources = [c["ResourceChange"] for c in result["Changes"]]
-        print(
-            "Configuration plan:",
-            [(r["ResourceType"], r["Action"], r.get("Replacement")) for r in resources],
-            flush=True,
-        )
-        check(
-            not result.get("NextToken") and {r["LogicalResourceId"] for r in resources} == affected,
-            "Unexpected resources in change set",
-        )
-        check(
-            all(
-                r["Action"] == "Modify"
-                and r["Replacement"] == "False"
-                and r["ResourceType"] == "AWS::Lambda::Function"
-                and all(d["Target"].get("Name") == "Environment" for d in r["Details"])
-                for r in resources
-            ),
-            "Expected only Lambda environment updates",
-        )
+        check(not result.get("NextToken"), "Incomplete preview")
+        validate_changes(resources, affected)
     except BaseException:
         discard(change)
         raise
