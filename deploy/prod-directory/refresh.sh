@@ -38,6 +38,8 @@ vpc=$(aws ec2 describe-instances --instance-ids "$instance" --query 'Reservation
      any(.BlockDeviceMappings[]; .Ebs.VolumeId==$volume and .Ebs.DeleteOnTermination==false))|.VpcId')
 # Use only the boot console for the server key. Never log the console contents.
 hostkey(){
+  : >"$dir/known_hosts"
+  : >"$dir/pins"
   for option in --latest ""; do
     aws ec2 get-console-output --instance-id "$instance" ${option:+"$option"} --query Output --output text >"$dir/boot"
     if ! grep -q 'ssh-ed25519 ' "$dir/boot";then
@@ -49,12 +51,27 @@ hostkey(){
       echo "Verified the private worker has a boot-pinned host key"
       return
     fi
-    echo "Console markers: $(grep -c 'SSH HOST' "$dir/boot" || true) fingerprint records: $(grep -c 'SHA256:' "$dir/boot" || true)"
+    # While cloud-init waits for the final seed, ssh-keygen has reported
+    # the host key fingerprints but cloud-init has not printed full keys.
+    grep -Eo 'SHA256:[A-Za-z0-9+/]{43}' "$dir/boot" >>"$dir/pins" || true
   done
-  return 1
+  test -s "$dir/pins"
 }
 
 hostkey
+cat >"$dir/check-pin" <<'PIN'
+#!/usr/bin/env bash
+set -eu
+[[ $1 == HOSTNAME && $2 =~ ^i-[0-9a-f]+$ && $3 == ssh-ed25519 ]] || exit 0
+[[ $4 =~ ^SHA256:[A-Za-z0-9+/]{43}$ ]] || exit 1
+grep -Fxq -- "$4" "$(dirname "$0")/pins" || exit 1
+printf '%s %s %s\n' "$2" "$3" "$5"
+PIN
+chmod 700 "$dir/check-pin"
+pin=()
+if [[ ! -s $dir/known_hosts ]]; then
+  pin=(-o "KnownHostsCommand=$dir/check-pin %I %H %t %f %K" -o FingerprintHash=sha256)
+fi
 ssh-keygen -q -t ed25519 -N '' -f "$dir/key"
 stack="directory-maintenance-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 aws cloudformation create-stack --stack-name "$stack" --template-body "file://$base/access.yaml" \
@@ -86,7 +103,7 @@ mv worker.next.mjs worker.mjs
 systemctl restart prod-directory
 echo 'Restarted staged directory worker'
 REMOTE
-  } | ssh -F /dev/null -T -i "$dir/key" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+  } | ssh -F /dev/null "${pin[@]}" -T -i "$dir/key" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
       -o "UserKnownHostsFile=$dir/known_hosts" -o GlobalKnownHostsFile=/dev/null -o HostKeyAlgorithms=ssh-ed25519 \
       -o "ProxyCommand=aws ec2-instance-connect open-tunnel --instance-id $instance --instance-connect-endpoint-id $endpoint --max-tunnel-duration 750" \
       -o ConnectTimeout=30 "ec2-user@$instance" 'sudo -n bash -se' | tee "$dir/installed"
