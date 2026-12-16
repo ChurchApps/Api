@@ -75,6 +75,18 @@ async function request(worker, method, path, options = {}) {
 let worker;
 try {
   worker = await start();
+  for (const [scenario, count] of Object.entries({ login: 3, selectChurch: 2, people: 1, checkin: 2, giving: 2, lesson: 8 })) {
+    const run = async (step) => {
+      const res = await request(worker, "GET", "/bench/" + scenario + "/" + step, { headers: tenantHeader });
+      assert.equal(res.status, 200);
+      return res.json();
+    };
+    const expected = await run("all");
+    assert.equal(expected.length, count);
+    for (let i = 0; i < count; i++) assert.deepEqual(await run(i), expected[i]);
+  }
+  assert.equal((await request(worker, "GET", "/bench/unknown/all", { headers: tenantHeader })).status, 404);
+  assert.equal((await request(worker, "GET", "/bench/login/all")).status, 403);
   const denied = await request(worker, "GET", "/attendance/services");
   assert.equal(denied.status, 403, "missing tenant header must be rejected");
   assert.match(denied.headers.get("x-lab-boot") || "", uuid);

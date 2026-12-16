@@ -36,3 +36,14 @@ node --test deploy/sqlite-demo/router.test.cjs
 
 The workflow renders the inline router from router.cjs before validating the template.
 Use the workflow to create the stack. The template alone contains a code placeholder.
+
+## Comparing database access paths
+
+The same temporary host also runs fixed synthetic SQLite workloads for identity lookup, church selection, people search, check-in writes, giving totals and lesson assembly. An IAM-only driver in the same region measures 1, 8 and 20 concurrent clients after warming each path. It compares every result against one reference. There is no public benchmark route. The driver can only invoke the private probe and the benchmark accepts no SQL.
+
+* **relay** times one Lambda invocation per query, including transport through the VPC to EC2.
+* **direct** times the VPC Lambda making the queries over private HTTP to EC2.
+* **local** times a single request to the same EC2 process, which executes all queries in process.
+* **outer95** includes the extra driver hop for direct and local. p50 and p95 are in milliseconds.
+
+This measures the cost of database round trips using synthetic rows. It excludes real user authentication, TLS negotiation, third-party services and Internet traffic. Never expose the worker as a public API or use this HTTP test path for tenant data.

@@ -203,7 +203,62 @@ Resources:
       Action: lambda:InvokeFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${Endpoint}/*/*/attendance/services
+  Probe:
+    Type: AWS::Lambda::Function
+    Properties:
+      Runtime: nodejs24.x
+      Handler: index.handler
+      Timeout: 30
+      MemorySize: 512
+      Role: !GetAtt RouterRole.Arn
+      VpcConfig:
+        SecurityGroupIds: [!Ref RouterGroup]
+        SubnetIds: [!Ref Private]
+      Environment:
+        Variables:
+          WORKER_IP: !GetAtt Worker.PrivateIp
+      Code:
+        ZipFile: |
+          #BENCH_SOURCE
+  DriverRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: RunProbe
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt Probe.Arn
+  Driver:
+    Type: AWS::Lambda::Function
+    Properties:
+      Runtime: nodejs24.x
+      Handler: index.handler
+      Timeout: 120
+      MemorySize: 1024
+      Role: !GetAtt DriverRole.Arn
+      Environment:
+        Variables:
+          TARGET: !Ref Probe
+      Code:
+        ZipFile: |
+          #BENCH_SOURCE
+  ProbeLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${Probe}'
+      RetentionInDays: 1
 Outputs:
+  Driver:
+    Value: !Ref Driver
   Url:
     Value: !Sub '${Endpoint.ApiEndpoint}/attendance/services'
   Instance:
