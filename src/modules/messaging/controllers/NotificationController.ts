@@ -96,6 +96,8 @@ export class NotificationController extends MessagingBaseController {
   @httpGet("/unreadCount")
   public async loadMyUnread(req: express.Request<{}, {}, []>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
+      // The app can poll while the account is still selecting a church.
+      if (!au.churchId || au.churchId === "0" || !au.personId) return { notificationCount: 0, pmCount: 0 };
       const existing = await this.repos.notification.loadNewCounts(au.churchId, au.personId);
       return existing || {};
     });
@@ -104,6 +106,7 @@ export class NotificationController extends MessagingBaseController {
   @httpGet("/my")
   public async loadMy(req: express.Request<{}, {}, []>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
+      if (!au.churchId || au.churchId === "0" || !au.personId) return [];
       const existing = await this.repos.notification.loadForPerson(au.churchId, au.personId);
       await this.repos.notification.markAllRead(au.churchId, au.personId);
       return existing || {};
