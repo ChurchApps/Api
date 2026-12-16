@@ -5,7 +5,7 @@ def check(condition, reason):
     if not condition:
         raise RuntimeError(reason)
 def aws(*args):
-    p = subprocess.run(['aws',*args,'--output','json','--no-cli-pager'],capture_output=True,text=True)
+    p = subprocess.run(['aws',*args,'--output','json','--no-cli-pager'],capture_output=True,text=True,env={**os.environ,'AWS_MAX_ATTEMPTS':'1'} if args[:2]==('lambda','invoke') else None)
     if p.returncode:
         import re
         code=re.search(r'An error occurred \(([a-zA-Z0-9]+)\)',p.stderr)
@@ -68,9 +68,15 @@ def main():
         op=os.environ['OPERATION']
         from storage import stage,verify
         web=configs['api-Prod-web']
+        if op=='status':
+            from storage import status
+            return status(pathlib.Path(root),web)
         if op=='verify':
             return verify(pathlib.Path(root),web,web['Environment']['Variables'].get('PROD_DIRECTORY_SQLITE')=='1')
         check(all('PROD_DIRECTORY_SQLITE' not in c['Environment']['Variables'] and c['Environment']['Variables']['JWT_SECRET']==web['Environment']['Variables']['JWT_SECRET'] for c in configs.values()),'Not on shared MySQL or signing configuration differs')
+        if op=='refresh':
+            from storage import refresh
+            return refresh(pathlib.Path(root),web)
         if op=='probe':
             from storage import auth
             return invoke(pathlib.Path(root),'probe',web,{'auth':auth(web)})

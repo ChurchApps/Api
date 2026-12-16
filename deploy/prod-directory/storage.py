@@ -146,3 +146,37 @@ def seed(work,web,live,verses):
     delete(key)
     delete(marker)
     return answer
+
+def status(work,web):
+    details=aws('cloudformation','describe-stacks','--stack-name',stack)['Stacks'][0]
+    print('Directory stack',details['StackStatus'])
+    if details['StackStatus']!='CREATE_COMPLETE': return
+    root=prefix()
+    keys=aws('s3api','list-objects-v2','--bucket',bucket).get('Contents',[])
+    summary={}
+    for obj in keys:
+        key=obj['Key']
+        kind=key.split('/')[-1]
+        if kind not in ['shared.sqlite','verses.sqlite','trial.ready','final.ready','bundle.tgz','verse-source.json','active']:
+            kind='other'
+        section='test' if key.startswith(root+'/test/') else key.split('/')[0]
+        if section not in ['test','bootstrap','production','recovery']: continue
+        summary.setdefault(section,{}).setdefault(kind,[]).append(obj['Size'])
+    print('Private artifact sizes',summary,flush=True)
+    try:
+        h=health(work,web)
+        print('Directory worker',{k:h.get(k) for k in ['live','version','versionedBackupWorker','bytes','verseBytes','free','total','writes','saved','clean']})
+    except RuntimeError:
+        print('Directory has not confirmed readiness')
+def refresh(work,web):
+    health(work,web,False)
+    subprocess.run(['bash',str(base/'refresh.sh')],check=True)
+    for _ in range(48):
+        try:
+            h=health(work,web,False)
+            if h.get('versionedBackupWorker')==2:
+                verify(work,web,False)
+                return
+        except RuntimeError: pass
+        time.sleep(5)
+    raise RuntimeError('No refreshed worker health')
