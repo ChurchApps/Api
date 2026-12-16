@@ -85,8 +85,9 @@ async function run({ root, backups, church, desired, required, cancelled, temp }
     // meaningful. File/WAL identity also catches replacement or checkpoint.
     const version = () => guard.prepare("PRAGMA data_version").get().data_version;
     const generation = version();
-    const revision = life.revision(target);
-    const current = () => !Atomics.load(cancelled, 0) && version() === generation && life.revision(target) === revision;
+    const revision = () => life.revision(target, { guardedUpgrade: true });
+    const before = revision();
+    const current = () => !Atomics.load(cancelled, 0) && version() === generation && revision() === before;
     if (!current()) return "deferred";
     if (pilot === "Hchi650pfrH") {
       // Its import receipt pins the inode and birth time. Never replace it.

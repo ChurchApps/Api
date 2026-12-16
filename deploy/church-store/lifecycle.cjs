@@ -750,13 +750,18 @@ function lockStore(root) {
   }
 }
 
-function revision(target) {
+function revision(target, { guardedUpgrade = false } = {}) {
   // WAL commits can leave the main file's metadata untouched.
   return ["", "-wal", "-journal"]
     .map((suffix) => {
       const stat = fs.lstatSync(target + suffix, { bigint: true, throwIfNoEntry: false });
       if (!stat || (suffix && stat.size === 0n)) return "-";
       if (!stat.isFile()) throw Error("Unexpected SQLite file type");
+      // SQLite can refresh ownership on each WAL open as root. That changes
+      // ctime even when the same WAL has no new commits. Only the upgrade
+      // worker also holds a data_version guard and an owner admission fence.
+      if (guardedUpgrade && suffix === "-wal")
+        return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.uid, stat.gid, stat.mode, stat.nlink].join("/");
       return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join("/");
     })
     .join(" ");

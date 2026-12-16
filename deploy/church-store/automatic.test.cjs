@@ -78,6 +78,17 @@ async function exercise(scenario) {
         if (message !== "ready" || options.workerData.church !== a || checked) return;
         checked = true;
         assert.equal(backup.paused.has(a), true);
+        if (scenario === "upgrade") {
+          // Reproduce the metadata-only WAL ctime refresh SQLite performs
+          // when a root-owned installer opens another connection.
+          const wal = path(a) + "-wal";
+          const before = life.revision(path(a));
+          const guarded = () => life.revision(path(a), { guardedUpgrade: true });
+          const previous = guarded();
+          fs.chmodSync(wal, fs.statSync(wal).mode & 0o777);
+          assert.notEqual(life.revision(path(a)), before);
+          assert.equal(guarded(), previous);
+        }
         if (scenario === "busy" || scenario === "retry") waiting = write(a, "changed");
         if (scenario === "external") open(path(a), db => db.exec("UPDATE membership_people SET lastName='changed'"));
       });
