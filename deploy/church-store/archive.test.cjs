@@ -11,6 +11,7 @@ test("archive checks S3 readback, fences writes and transactions, survives resta
   process.env.STORE_DIR = dir;
   process.env.STORE_ROLLING_BUCKET = "test-rolling";
   process.env.STORE_BACKUP_STAGE = "demo";
+  process.env.STORE_INDEX_PHASE = "pause";
   const s3 = require("./s3-backup.cjs");
   const { execute } = require("./store.cjs");
   const church = "REG00000004";
@@ -46,10 +47,15 @@ test("archive checks S3 readback, fences writes and transactions, survives resta
   const { digest } = await execute(archive, true);
   assert(!fs.existsSync(target));
   assert.equal((await execute(archive, true)).digest, digest);
-  delete require.cache[require.resolve("./store.cjs")];
+  // A new worker can serve the old archive without doing DDL on public reads.
+  process.env.STORE_INDEX_PHASE = "all";
+  for (const name of ["./store.cjs", "./lifecycle.cjs", "./archive.cjs"]) delete require.cache[require.resolve(name)];
   const worker = require("./store.cjs");
   for (const result of await Promise.all([worker.execute(read), worker.execute(read)])) assert.equal(result.rows[0].id, "test");
   assert.equal(reads, 2);
+  const archived = new DatabaseSync(saved, { readOnly: true });
+  assert.equal(archived.prepare("PRAGMA user_version").get().user_version, 2);
+  archived.close();
   await assert.rejects(worker.execute(write), /read-only/);
   await assert.rejects(worker.execute({ op: "create", church, layout }));
   await assert.rejects(worker.execute({ op: "begin", church }));
@@ -63,6 +69,7 @@ test("archive checks S3 readback, fences writes and transactions, survives resta
   await worker.execute({ ...write, args: ["more",church] });
   const db = new DatabaseSync(target, { readOnly: true });
   assert.equal(db.prepare("SELECT COUNT(*) n FROM membership_people").get().n, 2);
+  assert.equal(db.prepare("PRAGMA user_version").get().user_version, 3);
   db.close();
   // A restored church may have newer writes than its old archive.
   fs.renameSync(target, target + ".offline");

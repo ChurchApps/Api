@@ -192,7 +192,7 @@ test("the worker upgrades a legacy file on first use and keeps the prior snapsho
   );
   assert.equal(
     read((db) => readManifest(db, a).version),
-    2,
+    3,
   );
   assert.equal(
     read((db) => readManifest(db, b).version, file(b)),
@@ -279,7 +279,7 @@ test("a live WAL backup excludes uncommitted writes and restores exactly one chu
   assert.deepEqual(read(rows, file(b)), ["first"]);
   assert.equal(
     read((db) => db.prepare("PRAGMA user_version").get().user_version),
-    2,
+    3,
   );
   assert.equal(
     read((db) => db.prepare("SELECT visible FROM attendance_campuses").get().visible),

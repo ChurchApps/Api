@@ -45,6 +45,7 @@ Environment=STORE_CONTROL=/var/lib/church-store/restore.sock
 Environment=STORE_S3_BUCKET=$backups
 Environment=STORE_ROLLING_BUCKET=$rolling
 Environment=STORE_BACKUP_STAGE=demo
+Environment=STORE_INDEX_PHASE=all
 Environment=STORE_BACKUP_INTERVAL_MS=900000
 Environment=STORE_RELEASE=$release
 Environment=AWS_REGION=us-east-2

@@ -107,7 +107,7 @@ async function verifyBackup(slot) {
       try {
         assert.equal(db.prepare("PRAGMA page_size").get().page_size, 2048);
         const meta = lifecycle.verify(db, church);
-        assert(!meta.legacy && meta.version === 2 && meta.layout.length === 134);
+        assert(!meta.legacy && [2, 3].includes(meta.version) && meta.layout.length === 134);
         const ready = ["membership_people", "membership_roleMembers", "attendance_services"].every((name) =>
           db.prepare("SELECT 1 FROM " + name + " WHERE churchId=? LIMIT 1").get(church),
         );

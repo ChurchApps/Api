@@ -160,6 +160,8 @@ It checks tenant isolation and restarts the process after both phases.
 
 ## Worker upgrades and recovery
 
+See the [v3 index rollout and benchmark](INDEXES.md) for staged promotion, backup verification and pause procedures.
+
 New worker builds read STORE_LAYOUT once at startup. Package a fresh layout
 from the migrated source schema and restart on each release. On first open,
 the worker verifies the manifest, saves the previous file and applies supported

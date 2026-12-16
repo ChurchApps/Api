@@ -139,7 +139,7 @@ test(
       try {
         assert.equal(sqlite.prepare("PRAGMA page_size").get().page_size, 2048);
         assert.equal(sqlite.prepare("PRAGMA user_version").get().user_version, lifecycle.schemaMigrations.length);
-        assert.equal(lifecycle.verify(sqlite, church).physicalVersion, 2);
+        assert.equal(lifecycle.verify(sqlite, church).physicalVersion, lifecycle.schemaMigrations.length);
         assert.equal(
           sqlite.prepare("SELECT count(*) AS n FROM schema_migrations").get().n,
           lifecycle.schemaMigrations.length,

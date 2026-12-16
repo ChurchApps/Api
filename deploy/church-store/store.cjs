@@ -13,6 +13,8 @@ const {
   idPattern,
   initializeSchema,
   schemaMigrations,
+  targetSteps,
+  indexPhase,
   key,
   lockStore,
   migrate,
@@ -194,12 +196,14 @@ function provision(target, church, layout) {
     beginNewChurch(db);
     db.exec("CREATE TABLE manifest (church TEXT PRIMARY KEY, layout TEXT NOT NULL)");
     db.prepare("INSERT INTO manifest VALUES (?, ?)").run(church, JSON.stringify(layout));
-    createTables(db, church, layout);
-    initializeSchema(db);
+    const steps = targetSteps(0, church);
+    createTables(db, church, layout, steps.length);
+    initializeSchema(db, steps);
     verify(db, church);
     db.exec("COMMIT");
     // An existing file is never replaced, even for a retried registration.
     fs.linkSync(temp, target);
+    return steps.length;
   } finally {
     db.close();
     fs.unlinkSync(temp);
@@ -218,8 +222,9 @@ function open(target, church) {
   }
 }
 
-function configure(db, { layout, version, legacy, physicalVersion }) {
-  if (!(demoV1 && physicalVersion === 1) && (legacy || version !== schemaMigrations.at(-1).version))
+function configure(db, { layout, version, legacy, physicalVersion }, archived = false) {
+  // A read-only public view may still have v2 indexes. Upgrade on authenticated restore only.
+  if (!(demoV1 && physicalVersion === 1) && (legacy || !(archived && version === 2) && version !== targetSteps(version).length))
     throw Error("Pending church schema migrations");
   const tables = new Map(layout.map((t) => [key(t.module, t.name, physicalVersion), t]));
   const logicalNames = new Map();
@@ -457,6 +462,7 @@ async function execute(input, mtls = false) {
       ok: true,
       version: 1,
       schemaVersion: schemaMigrations.at(-1).version,
+      indexPhase,
       engine: "sqlite",
       release: process.env.STORE_RELEASE,
       offsite: Boolean(process.env.STORE_S3_BUCKET || process.env.STORE_ROLLING_BUCKET),
@@ -549,7 +555,7 @@ async function executeChurch(input) {
     const db = new DatabaseSync(await cold.view(church), { readOnly: true, enableDoubleQuotedStringLiterals: false });
     try {
       db.exec("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON");
-      const entry = configure(db, readManifest(db, church));
+      const entry = configure(db, readManifest(db, church), true);
       const { stmt, writes } = entry.prepare(input.sql, module);
       if (writes) throw Error("Archived church is read-only");
       return runQuery(church, stmt, input.args, entry.tables);
@@ -563,8 +569,8 @@ async function executeChurch(input) {
   }
   if (op === "create") {
     if (canonicalCreate && (church.length !== 11 || Object.keys(input).length !== 2)) throw Error("Registration uses the worker layout");
-    provision(target, church, canonicalCreate ? desired : input.layout);
-    return { ok: true, church };
+    const schemaVersion = provision(target, church, canonicalCreate ? desired : input.layout);
+    return { ok: true, church, schemaVersion };
   }
   if (op === "begin") {
     await ensureCurrent(target, church);

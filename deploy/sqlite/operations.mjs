@@ -102,13 +102,21 @@ try {
     }
     assert.equal(stats.missingSQLite, 0);
   }
-  if (["canary", "enable"].includes(operation)) {
+  if (["canary", "enable", "index-test"].includes(operation)) {
     const worker = input => invoke("church-store", input);
-    assert(worker({ op: "health", church: "REGCHECK001" }).archive);
+    const health = worker({ op: "health", church: "REGCHECK001" });
+    assert(health.archive);
+    const indexes = operation === "index-test";
+    if (indexes) {
+      assert.equal(health.schemaVersion, 3);
+      assert.equal(health.indexPhase, process.env.INDEX_PHASE);
+      console.log("Verified worker index phase", health.indexPhase);
+    }
     // No assignment, directory membership, public URL or real user is created.
-    const church = "ARC" + randomBytes(6).toString("base64url");
+    const church = indexes ? "IDX16" + randomBytes(6).toString("base64url").slice(0, 6) : "ARC" + randomBytes(6).toString("base64url");
     const layout = prod ? {} : { layout: demoTenantLayout(JSON.parse((await sql`SELECT body FROM directoryLayouts WHERE version=1`.execute(db)).rows[0].body)) };
-    worker({ op: "create", church, ...layout });
+    const created = worker({ op: "create", church, ...layout });
+    if (indexes) assert.equal(created.schemaVersion, health.indexPhase === "pause" ? 2 : 3);
     const read = { op: "query", church, module: "membership", sql: "SELECT count(*) AS n FROM people", args: [] };
     assert.equal(worker(read).rows[0].n, 0);
     const token = randomUUID();

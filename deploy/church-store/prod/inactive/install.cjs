@@ -61,7 +61,7 @@ async function install(item) {
     const db = new DatabaseSync(temp, { readOnly: true });
     try {
       const meta = lifecycle.verify(db, id);
-      assert(!meta.legacy && meta.version === 2 && meta.layout.length === 134);
+      assert(!meta.legacy && [2, 3].includes(meta.version) && meta.layout.length === 134);
       assert(!lifecycle.planUpgrade(id, meta.layout, desired) && !lifecycle.planUpgrade(id, desired, meta.layout));
       assert.equal(db.prepare("PRAGMA page_size").get().page_size, 2048);
       assert.equal(db.prepare("PRAGMA journal_mode").get().journal_mode, "delete");
