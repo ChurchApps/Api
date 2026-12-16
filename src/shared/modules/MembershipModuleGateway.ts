@@ -193,11 +193,16 @@ class MembershipModuleGatewayDb implements MembershipModuleGateway {
       throw new Error(`Invalid condition operator: ${condition.operator}`);
     }
     const dbField = this.getDBField(condition);
-    let dbValue = this.getDBValue(condition);
+    let dbValue: string | number = this.getDBValue(condition);
     let operator = condition.operator;
     if (likePattern) {
       operator = "LIKE";
       dbValue = likePattern((dbValue || "").replace(/[\\%_]/g, "\\$&"));
+    } else if (dbField !== condition.field) {
+      // getDBField only wraps the field for a date part, and date parts are numbers. Bind a number: SQLite never equals 12 and '12'.
+      const n = Number(String(dbValue ?? "").trim() || NaN);
+      if (!Number.isFinite(n)) return [];
+      dbValue = n;
     }
 
     const rows = (await this.getDb().selectFrom("people")

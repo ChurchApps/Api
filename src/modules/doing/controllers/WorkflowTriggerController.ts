@@ -137,6 +137,7 @@ export class WorkflowTriggerController extends DoingBaseController {
       try {
         return await ExecutionHelper.runNow(trigger, this.repos);
       } catch (err) {
+        console.error("Workflow trigger run now failed for " + id + ":", err);
         return this.json({ error: (err as Error)?.message || "Run now failed" }, 400);
       }
     });
