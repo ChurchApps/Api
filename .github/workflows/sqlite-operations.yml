@@ -8,7 +8,7 @@ on:
         default: demo
       operation:
         type: choice
-        options: [inventory, role, worker, canary, enable, pause, index-canary, index-enable, index-pause]
+        options: [inventory, role, worker, canary, enable, pause, index-canary, index-enable, index-pause, retention-audit, retention-prune]
         default: inventory
 permissions:
   contents: read
@@ -70,6 +70,9 @@ jobs:
           [[ $(aws sts get-caller-identity --query Account --output text) == 428019619026 ]]
           case "$OPERATION" in
             inventory|canary|enable|pause) node --import tsx deploy/sqlite/operations.mjs ;;
+            retention-audit|retention-prune)
+              [[ "$STAGE" == Prod ]] || exit 1
+              ACTION="$OPERATION" bash deploy/church-store/prod/inactive/upgrade.sh ;;
             index-canary|index-enable|index-pause)
               [[ "$STAGE" == Prod ]] || { echo 'Use rollout-demo-worker for demo'; exit 1; }
               case "$OPERATION" in

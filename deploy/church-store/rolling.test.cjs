@@ -66,8 +66,8 @@ function fixture(t, pilot, second = b) {
   const inProgress = new Set();
   let timer;
   let respond;
-  const start = () => {
-    timer = scheduleBackups(root, backups, 40, 2, { inProgress });
+  const start = (keep = 2) => {
+    timer = scheduleBackups(root, backups, 40, keep, { inProgress });
   };
   const stop = async () => {
     clearInterval(timer);
@@ -301,3 +301,23 @@ for (const id of ["1", "12", "123"]) {
     assert.deepEqual(store.calls.filter(c => c.key.endsWith("/" + id + ".sqlite")).map(c => c.key), [periodic(id),weekly(id)]);
   });
 }
+
+test("keep one removes confirmed, superseded local copies only after both uploads have succeeded", async (t) => {
+  const store = fixture(t, a);
+  store.start(1);
+  await until(() => store.receipt(a)?.weekly);
+  const first = store.list(a)[0];
+  store.insert("two");
+  await until(() => store.list(a).length === 1 && store.list(a)[0] !== first);
+  const second = store.list(a)[0];
+  store.insert("three");
+  await until(() => store.list(a).length === 1 && store.list(a)[0] !== second);
+  const third = store.list(a)[0];
+  store.respond(() => "bad");
+  store.insert("four");
+  await until(() => store.list(a).length === 2 && !store.receipt(a)?.current);
+  await store.stop();
+  assert(store.list(a).includes(third));
+  assert.equal(store.list(a).length, 2);
+  assert(store.receipt(a).weekly);
+});

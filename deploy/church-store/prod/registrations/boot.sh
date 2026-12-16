@@ -55,7 +55,7 @@ Environment=STORE_S3_BUCKET=$bucket
 Environment=STORE_BACKUP_STAGE=production
 Environment=STORE_ROLLING_BUCKET=api-prod-church-rolling-428019619026-us-east-2
 Environment=STORE_BACKUP_INTERVAL_MS=900000
-Environment=STORE_BACKUP_KEEP=8
+Environment=STORE_BACKUP_KEEP=1
 Environment=PORT=443
 Restart=always
 RestartSec=5
