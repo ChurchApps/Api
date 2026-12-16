@@ -229,6 +229,9 @@ def verify(work, web, live, answer=None):
             and not obj.get("VersionId"),
             "Missing encrypted backup",
         )
+        print(
+            "Verified encrypted backup", key.removeprefix(root + "/"), obj["LastModified"], obj["ContentLength"]
+        )
         checks.append(obj["ChecksumSHA256"])
     if answer:
         check(checks[0] == checks[1] and checks[2] == checks[3], "Initial backup generations differ")
@@ -369,6 +372,22 @@ def status(work, web):
         )
     except RuntimeError:
         print("Directory has not confirmed readiness")
+        return
+
+    candidates = (
+        "demoChurchStorage s JOIN churches c ON c.id=s.churchId WHERE s.engine='sqlite2' "
+        "AND c.archivedDate IS NULL AND (NOT EXISTS(SELECT 1 FROM demoOwnedRoutes i "
+        "WHERE i.kind='inactive' AND i.routeKey=s.churchId) OR EXISTS(SELECT 1 FROM demoOwnedRoutes a "
+        "WHERE a.kind='scan' AND a.routeKey=(s.churchId || '/scheduledNotifications') COLLATE BINARY))"
+    )
+    print(
+        "Scheduled notification candidates",
+        call(
+            work,
+            web,
+            dict(op="query", module="membership", sql="SELECT COUNT(*) AS n FROM " + candidates, args=[]),
+        )["rows"][0]["n"],
+    )
 
 
 def refresh(work, web):
