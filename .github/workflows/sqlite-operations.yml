@@ -8,7 +8,7 @@ on:
         default: demo
       operation:
         type: choice
-        options: [inventory, role, worker, canary, enable, pause, index-canary, index-enable, index-pause, retention-audit, retention-prune, signing-check, signing-stage, signing-retire, signing-restrict]
+        options: [inventory, role, worker, canary, enable, pause, index-canary, index-enable, index-pause, retention-audit, retention-prune, signing-check, signing-stage, signing-retire, signing-restrict, certificate-check]
         default: inventory
 permissions:
   contents: read
@@ -47,7 +47,7 @@ jobs:
       - name: Test archive safety
         run: |
           yarn install --immutable
-          node --test deploy/church-store/*test.cjs deploy/sqlite/signing.test.mjs
+          node --test deploy/church-store/*test.cjs deploy/sqlite/signing.test.mjs deploy/sqlite/certificates.test.mjs
           node tools/church-store/index-audit.mjs
           yarn test src/shared/infrastructure/demo/__tests__/ChurchArchive.test.ts
       - name: Demo credentials
@@ -69,6 +69,10 @@ jobs:
           set -euo pipefail
           [[ $(aws sts get-caller-identity --query Account --output text) == 428019619026 ]]
           case "$OPERATION" in
+            certificate-check|inventory|signing-check) node deploy/sqlite/certificates.mjs ;;
+          esac
+          case "$OPERATION" in
+            certificate-check) exit 0 ;;
             signing-check|signing-stage|signing-retire|signing-restrict) node deploy/sqlite/rotation.mjs ;;
             inventory|canary|enable|pause) node --import tsx deploy/sqlite/operations.mjs ;;
             retention-audit|retention-prune)

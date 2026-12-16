@@ -10,6 +10,12 @@ The **role** operation provisions the stage's API execution role. The API deploy
 
 Run **canary** to exercise a synthetic SQLite file, S3 readback, a public read and restoration without assigning a church or creating a login. **Enable** repeats the test, checks the API role, tries one eligible file, then sets a limit of two churches per half hour on demo or ten on production. **Pause** stops new evictions. It leaves restoration available and does not cancel a transfer already in progress.
 
+## Relay certificate expiry
+
+Run **certificate-check** in **SQLite operations** for demo or production. It reads the configured client and pinned server certificate dates for both demo relays or every production route currently permitted by the runtime stack, including staged slots and any still-enabled legacy versions. It makes no worker calls, reads no application records and changes no credentials. The check cannot confirm which certificate the worker is currently serving.
+
+The check runs before **inventory** and **signing-check**. The hourly demo privacy audit also checks the active demo relays. GitHub Actions warns within 45 days of expiry. Invalid, expired, missing or future-dated certificates fail the check. The existing demo church rollout still requires more than 30 days remaining. Coordinate certificate replacement on the worker and all affected relays before expiry. Rotating a signing slot reuses the same mTLS identities.
+
 ## Cold storage
 
 Only the untouched migration cohort is eligible. A church must be older than 180 days and have no recent recorded login or membership access. Missing activity dates, integrations, scheduled work, forms, sites and special workers have additional exclusions. New and subsequently modified churches stay online. Registration checks the chosen church only. No process searches other churches for matching accounts.

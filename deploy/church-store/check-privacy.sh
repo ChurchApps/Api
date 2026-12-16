@@ -8,13 +8,7 @@ rolling=${STORE_ROLLING_BUCKET:?}
 [[ $rolling =~ ^api-demo-church-rolling-[0-9]{12}-us-east-2$ ]]
 CLEAN_INSTALLER=false bash deploy/church-store/postflight.sh
 jq -e '.mtls==true and .rollingBackups==true' "$RUNNER_TEMP/postflight.json" >/dev/null
-aws lambda get-function-configuration --function-name api-demo-church-store --query Environment.Variables.WORKER_TLS --output text |
-  node -e 'const { X509Certificate }=require("node:crypto");
-    const certs=JSON.parse(require("node:fs").readFileSync(0,"utf8"));
-    for (const field of ["server","client"]) {
-      const expiry=Date.parse(new X509Certificate(certs[field]).validTo);
-      if (!(expiry>Date.now()+30*86400000)) throw Error("Rotate demo TLS certificates via worker rollout");
-    }'
+STAGE=demo node deploy/sqlite/certificates.mjs --demo-privacy
 for private in "$bucket" "$rolling"; do
   aws s3api get-public-access-block --bucket "$private" | jq -e '
     .PublicAccessBlockConfiguration | .BlockPublicAcls and .BlockPublicPolicy and .IgnorePublicAcls and .RestrictPublicBuckets' >/dev/null
