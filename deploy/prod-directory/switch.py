@@ -2,7 +2,7 @@
 
 import hashlib, json, os, pathlib, secrets, signal, time, zipfile
 from run import aws, check, parallel, config, concurrency, names, modules, invoke
-from storage import auth, seed, verify, verse_source, drill
+from storage import auth, seed, verify, export_verses, drill
 
 stack = "api-Prod"
 flag = "PROD_DIRECTORY_SQLITE"
@@ -267,7 +267,6 @@ def promote(work, configs, plan):
     if plan:
         discard(changes(work, configs))
         return
-    verses = verse_source(work)
     staged = verify(work, web, False)
     check(
         staged.get("versionedBackupWorker") == 2 and staged.get("version") == 8,
@@ -275,7 +274,7 @@ def promote(work, configs, plan):
     )
     invoke(work, "probe", web, {"auth": auth(web)})
     drill(work, web)
-    invoke(work, "export", web, {"checkVerses": verses["verseDigest"]})
+    export_verses(work, web, frozen=False)
     change = changes(work, configs)
     paused = False
     executed = False
@@ -296,7 +295,7 @@ def promote(work, configs, plan):
         print("API paused. Draining outstanding requests.", flush=True)
         time.sleep(max(configs[n]["Timeout"] for n in remaining) + 5)
         check(all(x == 0 for x in parallel(concurrency, names)), "Lost concurrency fence")
-        invoke(work, "export", web, {"checkVerses": verses["verseDigest"]})
+        verses = export_verses(work, web, frozen=True)
         seed(work, web, True, verses)
         check(
             all(x == 0 for x in parallel(concurrency, names)) and state(configs) == "mysql",

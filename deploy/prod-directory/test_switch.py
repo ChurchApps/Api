@@ -68,7 +68,17 @@ class SwitchTests(unittest.TestCase):
             paused.discard(n)
             calls.append(("resume", mode))
 
+        def export_verses(*args, frozen):
+            if not frozen:
+                self.assertFalse(paused)
+                return {"total": 122}
+            self.assertEqual(paused, set(switch.names))
+            if failure == "verses":
+                raise ValueError("verses")
+            return {"total": 123}
+
         def seed(*args):
+            self.assertEqual(args[-1], {"total": 123})
             self.assertEqual(paused, set(switch.names))
             calls.append(("seed", mode))
             if failure == "seed":
@@ -92,7 +102,7 @@ class SwitchTests(unittest.TestCase):
             auth=lambda *_: "mock",
             invoke=lambda *_: None,
             drill=lambda *_: None,
-            verse_source=lambda *_: {"verseDigest": None},
+            export_verses=export_verses,
             block=stop,
             resume=resume,
             seed=seed,
@@ -112,6 +122,6 @@ class SwitchTests(unittest.TestCase):
         self.assertEqual(calls.count(("resume", "mysql" if failure else "sqlite")), 9)
 
     def test_success_and_precommit_failures(self):
-        for scenario in [None, "pause", "seed", "execute"]:
+        for scenario in [None, "pause", "verses", "seed", "execute"]:
             with self.subTest(scenario=scenario):
                 self.run_cutover(scenario)
