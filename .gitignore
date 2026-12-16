@@ -101,3 +101,6 @@ playground-app/.yarn/
 
 # Deploy build output (deploy/deploy.mjs)
 .deploy/
+
+# Self-hosted private data and signing keys
+/.storage/

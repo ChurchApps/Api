@@ -1,3 +1,4 @@
+import { localDirectory } from "../localSQLite.js";
 import { directoryNames, directoryTables } from "./directoryTables.js";
 import { demoTenantLayout } from "./demoTenantLayout.js";
 import { emptyScanCacheSeconds, emptyScanTables, scanTables } from "./inactive.js";
@@ -495,7 +496,7 @@ class ProductionPilot extends ChurchStore {
 // A local Playwright bootstrap injects the worker before creating the API. No
 // environment switch can activate a local transport in a deployed Lambda.
 export function registerLocalWorker(transport: (request: Request) => Promise<Reply>, options?: SqliteDirectoryOptions & { layout: unknown[] }) {
-  if (process.env.ENVIRONMENT !== "dev" || process.env.AWS_LAMBDA_FUNCTION_NAME || local || store) throw new Error("Local worker requires a fresh dev process");
+  if ((!localDirectory() && process.env.ENVIRONMENT !== "dev") || process.env.AWS_LAMBDA_FUNCTION_NAME || local || store) throw new Error("Local worker requires a fresh dev process");
   if (options && (options.sqliteDirectory !== true || !Array.isArray(options.layout) || !options.layout.length)) {
     throw new Error("Local SQLite directory requires a stored tenant layout");
   }
@@ -519,7 +520,7 @@ export function demoStore() {
       isIronwood(input.church) ? discoverIronwood(() => invoke(input, "ironwood")) : invoke(input, "production")));
   }
   if (inIronwoodScope()) return (ironwood ??= new IronwoodStore((module) => pool(module), (input) => invoke(input, "ironwood")));
-  if (local && process.env.ENVIRONMENT === "dev" && !process.env.AWS_LAMBDA_FUNCTION_NAME) return local;
+  if (local && (localDirectory() || process.env.ENVIRONMENT === "dev") && !process.env.AWS_LAMBDA_FUNCTION_NAME) return local;
   if (!demoStorageEnabled()) return undefined;
   return (store ??= new ChurchStore((module) => pool(module)));
 }

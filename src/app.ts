@@ -1,3 +1,5 @@
+import { localDirectory } from "./shared/infrastructure/localSQLite.js";
+import { hostedBible } from "./shared/infrastructure/hostedBible.js";
 import { discoverIronwood, isIronwood } from "./shared/infrastructure/demo/ironwood.js";
 import { demoDirectorySqliteEnabled } from "./shared/infrastructure/demo/ChurchStore.js";
 import { productionDirectorySqliteEnabled } from "./shared/infrastructure/demo/productionChurchStorage.js";
@@ -34,7 +36,7 @@ export const createApp = async () => {
   server.setConfig((app) => {
     app.disable("x-powered-by");
     app.use(slowRequestLogger);
-    if (productionDirectorySqliteEnabled() || demoDirectorySqliteEnabled()) {
+    if (localDirectory() || productionDirectorySqliteEnabled() || demoDirectorySqliteEnabled()) {
       app.use((req, _res, next) => withDemoDirectoryLanguage(req.get("accept-language"), next));
     }
     app.use((_req, res, next) => {
@@ -42,6 +44,7 @@ export const createApp = async () => {
       next();
     });
     app.use(cors());
+    if (localDirectory()) app.use("/content/bibles", hostedBible);
 
     app.options("*", (_req, res) => {
       res.header("Access-Control-Allow-Origin", "*");

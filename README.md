@@ -19,6 +19,10 @@ The Core APIs combine the following modules into a single deployable monolith:
 - **MessagingApi** - Real-time messaging and notifications
 - **DoingApi** - Task automation and workflows
 
+## Self-host with SQLite
+
+From a clean checkout, run `docker compose up --build -d --wait` and check [API health](http://localhost:8084/health). [Self-hosting instructions](docs/selfhost.md) cover direct Node startup, local storage, administrator access, backups and the optional Lessons service. Bible lookups use the public ChurchApps API. The installation contains no Bible text.
+
 ## Quick Start
 
 ### Prerequisites

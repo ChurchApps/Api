@@ -1,0 +1,119 @@
+// Run against an isolated temporary directory after compiling the API.
+import assert from "node:assert/strict";
+import { after, test } from "node:test";
+import { spawn, execFileSync } from "node:child_process";
+import { once } from "node:events";
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { createServer } from "node:net";
+import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { randomBytes } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
+import { bibleLookup, hostedBible } from "../../dist/shared/infrastructure/hostedBible.js";
+
+test("Bible text is fetched from the public hosted API without caching or forwarding credentials", async t => {
+  for (const path of ["/", "/KJV/books", "/KJV/JHN/chapters", "/KJV/chapters/JHN.3/verses",
+    "/a81b73293d3080c9-01/verses/JHN.3.16-JHN.3.16", "/availableTranslations/api.bible"]) {
+    assert.equal(bibleLookup(path, {}).href, "https://api.churchapps.org/content/bibles" + path);
+  }
+  for (const path of ["/stats", "/updateTranslations", "/../books", "/./books", "//other.host", "/%2e/books", "/KJV/updateCopyright"]) {
+    assert.equal(bibleLookup(path, {}), undefined);
+  }
+  let hits = 0;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    hits++;
+    assert.equal(url.href, "https://api.churchapps.org/content/bibles/KJV/search?query=test+%26+more&limit=2");
+    assert.equal(init.headers, undefined);
+    assert.equal(init.credentials, "omit");
+    assert.equal(init.redirect, "error");
+    return Response.json({ results: [] });
+  });
+  for (let i = 0; i < 2; i++) {
+    let cache;
+    const req = { method: "GET", path: "/KJV/search", query: { query: "test & more", limit: "2", jwt: "private" }, headers: { authorization: "Bearer private", cookie: "private" } };
+    const res = { set: (_, policy) => (cache = policy), json: result => result };
+    assert.deepEqual(await hostedBible(req, res), { results: [] });
+    assert.match(cache, /no-store/);
+  }
+  assert.equal(hits, 2);
+});
+
+const cwd = mkdtempSync(join(tmpdir(), "churchapps-test-"));
+after(() => rmSync(cwd, { recursive: true, force: true }));
+for (const dir of ["config", "tools", "reports"]) symlinkSync(resolve(dir), join(cwd, dir), "dir");
+
+test("fresh SQLite sign-up, login, church provisioning, disk content and restart", { timeout: 60000 }, async t => {
+  const socket = createServer().listen(0, "127.0.0.1");
+  await once(socket, "listening");
+  const port = socket.address().port;
+  socket.close();
+  const root = "http://127.0.0.1:" + port;
+  const home = join(cwd, "db");
+  const env = { PATH: process.env.PATH, PORT: String(port), CONTENT_ROOT: root + "/content", API_SQLITE_HOME: home };
+  const opts = { cwd, env };
+  let child;
+  async function stop() {
+    if (!child || child.exitCode !== null) return;
+    const done = once(child, "exit");
+    child.kill("SIGTERM");
+    await done;
+  }
+  async function start() {
+    child = spawn(process.execPath, [resolve("tools/selfhost/start.mjs")], { ...opts, stdio: ["ignore", "ignore", "inherit"] });
+    for (let i = 0; i < 200 && child.exitCode === null; i++) {
+      if ((await fetch(root + "/health").catch(() => null))?.ok) return;
+      await sleep(100);
+    }
+    assert.fail("Server unavailable");
+  }
+  async function post(path, body, jwt) {
+    const res = await fetch(root + path, {
+      method: "POST", headers: { "Content-Type": "application/json", ...(jwt ? { Authorization: "Bearer " + jwt } : {}) },
+      body: JSON.stringify(body)
+    });
+    assert.equal(res.status, 200, path);
+    return res.json();
+  }
+  t.after(stop);
+  await start();
+  assert.equal((await fetch(root + "/content/bibles/stats")).status, 404);
+  const email = "smoke@example.org";
+  const password = randomBytes(20).toString("hex");
+  const user = await post("/membership/users/register", { email, firstName: "École", lastName: "こんにちは", appName: "B1" });
+  assert(user.authGuid);
+  assert((await post("/membership/users/setPasswordGuid", { authGuid: user.authGuid, newPassword: password })).success);
+  const login = () => post("/membership/users/login", { email, password, appName: "B1" });
+  const initial = await login();
+  assert(initial.user.jwt);
+  assert.equal(initial.userChurches.length, 0);
+  const church = await post("/membership/churches/add", {
+    name: "Local Test", address1: "1 Main St", city: "Town", state: "MO", zip: "12345", country: "US"
+  }, initial.user.jwt);
+  const selection = await post("/membership/churches/select", { churchId: church.id }, initial.user.jwt);
+  assert(selection.jwt && selection.person.id);
+  const [file] = await post("/content/files", [{
+    contentType: "website", contentId: "test", fileName: "sample.txt",
+    fileType: "text/plain", fileContents: "data:text/plain;base64,dGVzdA=="
+  }], selection.jwt);
+  assert(file.contentPath.startsWith(root + "/content/"));
+  await stop();
+  const db = new DatabaseSync(join(home, "shared.sqlite"), { readOnly: true });
+  assert.equal(db.prepare("SELECT count(*) n FROM bibleVerseTexts").get().n, 0);
+  assert.equal(db.prepare("SELECT count(*) n FROM roleMembers").get().n, 0);
+  assert.equal(db.prepare("SELECT engine FROM demoChurchStorage WHERE churchId=?").get(church.id).engine, "sqlite2");
+  db.close();
+  assert(!existsSync(join(home, "verses.sqlite")));
+  const churchDb = new DatabaseSync(join(home, "churches", church.id + ".sqlite"), { readOnly: true });
+  assert.equal(churchDb.prepare("SELECT count(*) n FROM membership_people WHERE id=?").get(selection.person.id).n, 1);
+  churchDb.close();
+  const key = readFileSync(join(home, "keys/jwt"));
+  execFileSync(process.execPath, [resolve("tools/selfhost/grant-admin.mjs"), user.id, email], opts);
+  await start();
+  assert.equal((await fetch(file.contentPath)).status, 200);
+  assert.equal(await (await fetch(file.contentPath)).text(), "test");
+  const again = await login();
+  assert(again.userChurches.some(c => c.church.id === church.id));
+  assert(again.userChurches[0].apis.some(api => api.permissions.some(p => p.contentType === "Server" && p.action === "Admin")));
+  assert(key.equals(readFileSync(join(home, "keys/jwt"))));
+});

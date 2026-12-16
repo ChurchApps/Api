@@ -7,9 +7,9 @@ import { fileURLToPath } from "url";
 
 // Load .env for local dev. In Lambda there is no .env file; dotenv returns silently.
 // Does not overwrite existing env vars — shell overrides still win.
-dotenv.config();
+if (process.env.ENVIRONMENT !== "selfhost") dotenv.config();
 
-const startServer = async () => {
+export const startServer = async () => {
   try {
     const app = await createApp();
     const port = Environment.port;
