@@ -6,7 +6,7 @@ Use [Production shared directory](../../.github/workflows/prod-directory.yml) on
 
 ## Routine checks
 
-* Run `status` for handler settings, disk space, worker health and the number of scheduled notification candidates. Check all nine API functions. Each should use the SQLite directory, have zero MySQL connection strings and have its normal concurrency settings.
+* Run `status` for handler settings, disk space, worker health background scan sizes and recent job outcomes. The job counts cover 30 minutes of completed activity. A handler can finish while a job inside it fails. Check all nine API functions. Each should use the SQLite directory, have zero MySQL connection strings and have its normal concurrency settings.
 * Run `verify` for signed directory lookups and the encryption, checksums and timestamps of all four S3 objects. Run `restore` for a full download to disposable storage, SHA-256 comparison, SQLite integrity checks, church assignment validation and a rolled back write. Identical latest and weekly copies share the same restore test.
 * Run `metrics` for aggregate Lambda invocations, errors, throttles, maximum timer durations and API Gateway 5xx counts. CloudWatch data arrives late. A missing minute does not establish zero errors. Check a complete interval after any maintenance window.
 * The private, unversioned production bucket holds `production/shared.sqlite`, `production/verses.sqlite` and their `production/weekly/` counterparts. The worker checks for changes every 15 minutes. Each file has its own change counter. The worker also saves on startup and refreshes the weekly copy every seven days. An unchanged file can have an older timestamp. Use the per-object times to verify a changed file reached S3.
