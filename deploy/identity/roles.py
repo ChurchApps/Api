@@ -98,10 +98,7 @@ def deploy(tier):
     assert tier in ("demo", "Prod")
     assert os.environ["GITHUB_REPOSITORY"] == "ChurchApps/Api" and os.environ["GITHUB_REF"] == "refs/heads/main"
     assert aws("sts", "get-caller-identity")["Account"] == ACCOUNT
-    providers = aws("iam", "list-open-id-connect-providers")["OpenIDConnectProviderList"]
-    if {"Arn": PROVIDER_ARN} not in providers:
-        aws("iam", "create-open-id-connect-provider", "--url", "https://" + PROVIDER, "--client-id-list", "sts.amazonaws.com")
-        print("Created GitHub OIDC provider")
+    # Shared with the other deployments. Never create, replace or retag the trust provider here.
     provider = aws("iam", "get-open-id-connect-provider", "--open-id-connect-provider-arn", PROVIDER_ARN)
     assert "sts.amazonaws.com" in provider["ClientIDList"]
     roles = {}
