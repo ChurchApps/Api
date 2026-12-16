@@ -60,6 +60,13 @@ export async function handler(event) {
           rows: own.reduce((s, t) => s + Number(t.n), 0),
           unsafe: own.filter((t) => t.eng !== "InnoDB" || [...fk, ...triggers].some((v) => v.tbl === t.tbl)).length,
         };
+        if (name === "content") {
+          result.contentSizes = Object.fromEntries(
+            own
+              .filter((t) => /^(bible|song)/i.test(t.tbl))
+              .map((t) => [t.tbl, { size: Number(t.size), rows: Number(t.n) }]),
+          );
+        }
         if (name === "membership") {
           const [all] = await db.query("SELECT email FROM users WHERE email IS NOT NULL AND email<>''");
           const bad = all.map((r) => r.email).filter((v) => !emailKey(v));
