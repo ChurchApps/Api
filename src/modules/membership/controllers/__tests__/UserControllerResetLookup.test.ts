@@ -62,7 +62,7 @@ function controllerWithUser(storedEmail: string) {
       incrementVerificationAttempts: mock.fn(async () => 1),
       clearVerification: mock.fn(async () => {})
     },
-    loginAttempt: { loadCount: mock.fn(async () => 0), increment: mock.fn(async () => {}), clear: mock.fn(async () => {}) }
+    loginAttempt: { exceedsLimit: mock.fn(async () => false), increment: mock.fn(async () => {}), clear: mock.fn(async () => {}) }
   };
   const controller = new UserController();
   Object.assign(controller, {

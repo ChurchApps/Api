@@ -158,16 +158,13 @@ export class UserController extends MembershipBaseController {
     const result = store ? await AuthenticatedUser.login(userChurches, user, true) : await AuthenticatedUser.login(userChurches, user);
     if (result === null) return this.denyAccess(["No permissions"]);
     user.lastLogin = new Date();
-    await this.repos.user.save(user);
-    if (onSuccess) await onSuccess();
+    await this.repos.user.recordLogin(user.id, user.lastLogin);
     if (!inPilot()) MauticHelper.trackLogin(user.email, appName).catch(() => {});
     const selectedChurch = userChurches[0];
-    if (selectedChurch) {
-      const audit = AuditLogHelper.logLogin(this.repos, selectedChurch.church.id, user.id, true, ip, { email: user.email, ...auditDetails });
-      // Lambda can suspend the directory lookup before the church audit insert.
-      // AuditLogHelper still handles failures independently of authentication.
-      if (store?.sqliteDirectory) await audit;
-    }
+    const audit = selectedChurch && AuditLogHelper.logLogin(this.repos, selectedChurch.church.id, user.id, true, ip, { email: user.email, ...auditDetails });
+    // The audit insert and clearing account limits are independent. Wait for both
+    // on the SQLite directory so Lambda cannot freeze a pending church lookup.
+    await Promise.all([onSuccess?.(), store?.sqliteDirectory ? audit : undefined]);
     const availability = {
       ...(unavailableChurchIds.length ? { unavailableChurchIds } : {}),
       ...(incompleteRoleLookups.size ? { incompleteChurchRoleLookup: true } : {})

@@ -5,7 +5,7 @@ import bcrypt from "bcryptjs";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { once } from "node:events";
-import { Kysely } from "kysely";
+import { Kysely, MysqlDialect } from "kysely";
 import { KyselyPool } from "../../src/shared/infrastructure/KyselyPool.ts";
 import { registerLocalWorker, demoStore } from "../../src/shared/infrastructure/demo/ChurchStore.ts";
 import { DemoDialect } from "../../src/shared/infrastructure/demo/DemoDialect.ts";
@@ -106,7 +106,14 @@ export async function exercise(db, dir, phase, layout, serve, directoryPool) {
   console.log("Verified tenant layout", layout.length);
   const reader = directoryPool ? null : directoryReader(db.location());
   const pool = directoryPool ?? adapter(db, reader);
-  const scope = new Map(schemas.map((m) => [m, new Kysely({ dialect: new DemoDialect({ pool }, demoStore(), m) })]));
+  const scope = new Map(
+    schemas.map((m) => [
+      m,
+      new Kysely({
+        dialect: modules.includes(m) ? new DemoDialect({ pool }, demoStore(), m) : new MysqlDialect({ pool }),
+      }),
+    ]),
+  );
   try {
     await KyselyPool.withDatabases(scope, async () => {
       phase("repositories");
@@ -191,7 +198,14 @@ export async function exercise(db, dir, phase, layout, serve, directoryPool) {
       const limits = await repo("LoginAttemptRepo");
       await Promise.all(Array.from({ length: 32 }, () => limits.increment(user.id, 300)));
       assert.equal(await limits.loadCount(user.id, 300), 32);
+      const buckets = [
+        { key: user.id, max: 32 },
+        { key: "unused", max: 1 },
+      ];
+      assert.equal(await limits.exceedsLimit(buckets, 300), true);
+      assert.equal(await limits.exceedsLimit([{ key: user.id, max: 33 }], 300), false);
       await limits.clear([user.id]);
+      assert.equal(await limits.exceedsLimit(buckets, 300), false);
       assert.equal(await limits.loadCount(user.id, 300), 0);
       const jobs = await repo("JobRunRepo");
       const job = await jobs.create({ jobName: "Trial", startedAt: new Date(), status: "failed", durationMs: 123 });
@@ -310,8 +324,13 @@ export async function exercise(db, dir, phase, layout, serve, directoryPool) {
             return res.json();
           };
           const created = await post("add", {
-            name: "SQLite registration " + slug, address1: "1 Demo Way", city: "Example", state: "TX",
-            zip: "75001", country: "US", appName: "B1Admin",
+            name: "SQLite registration " + slug,
+            address1: "1 Demo Way",
+            city: "Example",
+            state: "TX",
+            zip: "75001",
+            country: "US",
+            appName: "B1Admin",
           });
           assert(created.id && created.id !== first.id);
           const selected = await post("select", { churchId: created.id });

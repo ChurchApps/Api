@@ -105,3 +105,14 @@ describe("UserRepo.consumeVerification", () => {
     assert.equal(calls.length, 0);
   });
 });
+
+describe("UserRepo.recordLogin", () => {
+  it("updates only the sign-in timestamp for the authenticated user", async () => {
+    const { proxy, calls } = recordingDb();
+    getDb.mock.mockImplementation(() => proxy);
+    await new UserRepo().recordLogin("u1", new Date());
+    assert.deepEqual(calls.find(c => c.method === "updateTable")?.args, ["users"]);
+    assert.deepEqual(Object.keys(calls.find(c => c.method === "set").args[0] as object), ["lastLogin"]);
+    assert.deepEqual(calls.find(c => c.method === "where")?.args, ["id", "=", "u1"]);
+  });
+});

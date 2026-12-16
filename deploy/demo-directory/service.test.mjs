@@ -49,8 +49,15 @@ test("transport enforces owner, expiry, isolation and restricted SQLite operatio
 test("real repositories, directory transactions, files and login over serialized transport", async (t) => {
   const { dir, layout, execute, db } = open(t);
   const wire = (v) => JSON.parse(JSON.stringify(v));
-  const pool = createDemoDirectoryPool(async (req) => wire(await execute(wire(req))));
-  await exercise(db, dir, () => {}, layout, undefined, pool);
+  let checkingLogin = false;
+  let limitQueries = 0;
+  const pool = createDemoDirectoryPool(async (req) => {
+    if (checkingLogin && req.op === "query" && /^select .*loginAttempts/i.test(req.sql)) limitQueries++;
+    return wire(await execute(wire(req)));
+  });
+  await exercise(db, dir, (phase) => { checkingLogin = phase === "login"; }, layout, undefined, pool);
+  // One quota check for each of the two password sign-ins, irrespective of bucket count.
+  assert.equal(limitQueries, 2);
 });
 
 test("Commons ranking preserves fractional weights and extracts translated submission names", async (t) => {

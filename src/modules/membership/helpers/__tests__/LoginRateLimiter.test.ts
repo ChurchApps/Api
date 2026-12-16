@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
-import { isDeepStrictEqual } from "node:util";
-import { assertCalledWith, callArgs } from "../../../../__tests__/assertHelpers.js";
+import { assertCalledWith } from "../../../../__tests__/assertHelpers.js";
 import { LoginRateLimiter } from "../LoginRateLimiter.js";
 import type express from "express";
 import type { Repos } from "../../repositories/Repos.js";
@@ -11,7 +10,7 @@ function fakeRepos(counts: Record<string, number> = {}) {
   const cleared: string[][] = [];
   const repos = Object.assign({} as Repos, {
     loginAttempt: {
-      loadCount: mock.fn(async (key: string) => counts[key] ?? 0),
+      exceedsLimit: mock.fn(async (buckets: { key: string; max: number }[]) => buckets.some(({ key, max }) => (counts[key] ?? 0) >= max)),
       increment: mock.fn(async (key: string) => { incremented.push(key); }),
       clear: mock.fn(async (keys: string[]) => { cleared.push(keys); })
     }
@@ -63,13 +62,13 @@ describe("LoginRateLimiter.allow", () => {
   it("checks only the ip bucket when no account can be named", async () => {
     const { repos } = fakeRepos();
     assert.equal(await LoginRateLimiter.allow(repos, "1.1.1.1", ""), true);
-    assert.equal(repos.loginAttempt.loadCount.mock.callCount(), 1);
-    assertCalledWith(repos.loginAttempt.loadCount, IP_KEY, LoginRateLimiter.windowSeconds);
+    assert.equal(repos.loginAttempt.exceedsLimit.mock.callCount(), 1);
+    assertCalledWith(repos.loginAttempt.exceedsLimit, [{ key: IP_KEY, max: LoginRateLimiter.maxPerIp }], LoginRateLimiter.windowSeconds);
   });
 
   it("fails open when the counter store is unavailable", async () => {
     const { repos } = fakeRepos();
-    repos.loginAttempt.loadCount.mock.mockImplementation(async () => { throw new Error("db down"); });
+    repos.loginAttempt.exceedsLimit.mock.mockImplementation(async () => { throw new Error("db down"); });
     const consoleError = mock.method(console, "error", () => {});
     assert.equal(await LoginRateLimiter.allow(repos, "1.1.1.1", "a@b.c"), true);
     consoleError.mock.restore();
@@ -78,7 +77,10 @@ describe("LoginRateLimiter.allow", () => {
   it("does not apply the ip bucket on loopback (local demo / Playwright)", async () => {
     const { repos } = fakeRepos({ "ip|127.0.0.1": LoginRateLimiter.maxPerIp });
     assert.equal(await LoginRateLimiter.allow(repos, "127.0.0.1", "a@b.c"), true);
-    assert.ok(!callArgs(repos.loginAttempt.loadCount).some(a => isDeepStrictEqual(a, ["ip|127.0.0.1", LoginRateLimiter.windowSeconds])));
+    assertCalledWith(repos.loginAttempt.exceedsLimit, [
+      { key: "acctip|a@b.c|127.0.0.1", max: LoginRateLimiter.maxPerAccountIp },
+      { key: ACCOUNT_KEY, max: LoginRateLimiter.maxPerAccount }
+    ], LoginRateLimiter.windowSeconds);
   });
 });
 

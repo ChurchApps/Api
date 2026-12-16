@@ -82,11 +82,7 @@ export class LoginRateLimiter {
   /** False when any bucket is over its limit. Fails open — a DB outage must not lock everyone out. */
   public static async allow(repos: Repos, ip: string, account: string, accountMax: number = this.maxPerAccount): Promise<boolean> {
     try {
-      for (const bucket of this.buckets(ip, account, accountMax)) {
-        const count = await repos.loginAttempt.loadCount(bucket.key, this.windowSeconds);
-        if (count >= bucket.max) return false;
-      }
-      return true;
+      return !(await repos.loginAttempt.exceedsLimit(this.buckets(ip, account, accountMax), this.windowSeconds));
     } catch (e) {
       console.error("LoginRateLimiter.allow failed:", e);
       return true;

@@ -40,6 +40,11 @@ export class UserRepo {
     return user;
   }
 
+  // A sign-in must not restore stale credentials if the user changed them concurrently.
+  public async recordLogin(userId: string, lastLogin: Date): Promise<void> {
+    await getDb().updateTable("users").set({ lastLogin: sql<Date>`${DateHelper.toMysqlDate(lastLogin)}` }).where("id", "=", userId).execute();
+  }
+
   public async updateVerification(userId: string, codeHash: string | null, expires: Date | null): Promise<void> {
     await getDb().updateTable("users").set({
       verificationCode: codeHash,
