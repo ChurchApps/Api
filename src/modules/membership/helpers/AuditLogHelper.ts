@@ -1,3 +1,5 @@
+import { createHmac } from "node:crypto";
+import { demoStore } from "../../../shared/infrastructure/demo/ChurchStore.js";
 import express from "express";
 import { AuditLog } from "../models/index.js";
 import { Repos } from "../repositories/Repos.js";
@@ -23,6 +25,21 @@ export class AuditLogHelper {
     batchId?: string
   ): Promise<void> {
     try {
+      // Account recovery and failed logins can happen before any church is
+      // known. Never pick a tenant file for these events or log the payload.
+      if ((!churchId || churchId === "0") && (category === "login" || category === "security") && demoStore()?.sqliteDirectory) {
+        const key = process.env.ENCRYPTION_KEY;
+        const fingerprint = (kind: string, value: string) => key && value
+          ? createHmac("sha256", key).update("account-audit/" + kind + "/" + value).digest("hex")
+          : undefined;
+        console.info("Account audit", {
+          category,
+          action: /^[a-z_]{1,48}$/.test(action) ? action : "unknown",
+          account: fingerprint("account", userId),
+          source: fingerprint("source", ipAddress)
+        });
+        return;
+      }
       const log: AuditLog = {
         churchId,
         userId,

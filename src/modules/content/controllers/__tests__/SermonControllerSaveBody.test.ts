@@ -54,3 +54,16 @@ describe("SermonController POST / body shape", () => {
     assert.equal(repos.sermon.save.mock.callCount(), 0);
   });
 });
+
+it("requires a church for sermon reads before accessing tenant tables", async () => {
+  const controller = new SermonController();
+  Object.assign(controller, {
+    actionWrapper: (_req: unknown, _res: unknown, run: (u: {churchId: string}) => unknown) => run({ churchId: "0" }),
+    actionWrapperAnon: (_req: unknown, _res: unknown, run: () => unknown) => run()
+  });
+  const req = { query: {} } as express.Request<{}, {}, null>;
+  assert.equal((await controller.get("id", req, res) as JsonResult).status, 403);
+  assert.equal((await controller.getPosts(req, res) as JsonResult).status, 403);
+  assert.equal((await controller.loadAll({} as express.Request, res) as JsonResult).status, 403);
+  assert.equal((await controller.loadPublicAll("0", req, res) as JsonResult).status, 404);
+});
