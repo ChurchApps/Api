@@ -98,7 +98,7 @@ async function invoke(input: Request, target: keyof typeof transports = "demo"):
   // numeric church needs the new relay.
   const relay = target === "production" && input.church.length <= 3 && input.church.length !== 2 ? "api-Prod-church-store:4"
     : target === "production" && input.church.length === 2 ? "api-Prod-church-store:3"
-    : target === "production" && input.church.length === 8 ? "api-Prod-church-store:2" : name;
+      : target === "production" && input.church.length === 8 ? "api-Prod-church-store:2" : name;
   const payload = Buffer.from(JSON.stringify(envelope(input)));
   // Load the Node Lambda runtime's SDK only for requests using remote storage. Never replay a write on transport failure.
   const sdk = createRequire(import.meta.url)("@aws-sdk/client-lambda") as Lambda;
