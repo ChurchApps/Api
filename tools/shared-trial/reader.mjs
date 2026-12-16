@@ -30,36 +30,47 @@ export function directoryReader(file) {
   const pending = new Map();
   let serial = 0,
     closed = false;
-  const worker = new Worker(new URL(import.meta.url), {
-    workerData: { directoryReader: true, file },
-    execArgv: [],
-    env: {},
-  });
+  const workers = Array.from(
+    { length: 2 },
+    () =>
+      new Worker(new URL(import.meta.url), {
+        workerData: { directoryReader: true, file },
+        execArgv: [],
+        env: {},
+      }),
+  );
   function stop() {
     closed = true;
     for (const { reject } of pending.values()) reject(Error("Search reader stopped"));
     pending.clear();
   }
-  worker.on("error", stop);
-  worker.on("exit", stop);
-  worker.on("message", ({ id, error, result }) => {
-    const task = pending.get(id);
-    pending.delete(id);
-    if (error) task?.reject(Error("Directory search failed"));
-    else task?.resolve(result);
-  });
+  for (const worker of workers) {
+    worker.on("error", stop);
+    worker.on("exit", stop);
+    worker.on("message", ({ id, error, result }) => {
+      const task = pending.get(id);
+      pending.delete(id);
+      if (error) task?.reject(Error("Directory search failed"));
+      else task?.resolve(result);
+    });
+  }
   return {
     async query(sql, params, locale) {
-      if (closed || pending.size >= 8) throw Object.assign(Error("Directory search busy"), { statusCode: 503 });
+      if (closed || pending.size >= workers.length * 8)
+        throw Object.assign(Error("Directory search busy"), { statusCode: 503 });
       return new Promise((resolve, reject) => {
         const id = ++serial;
-        worker.postMessage({ id, sql, params, locale });
-        pending.set(id, { resolve, reject });
+        // Keep at most eight outstanding scans per independent SQLite reader.
+        const depth = workers.map(() => 0);
+        for (const task of pending.values()) depth[task.index]++;
+        const index = depth.indexOf(Math.min(...depth));
+        workers[index].postMessage({ id, sql, params, locale });
+        pending.set(id, { index, resolve, reject });
       });
     },
     async close() {
       stop();
-      await worker.terminate();
+      await Promise.all(workers.map((worker) => worker.terminate()));
     },
   };
 }

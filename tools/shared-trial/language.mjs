@@ -123,7 +123,21 @@ function likeTokens(pattern) {
 }
 
 function matchesLike(value, tokens, compare) {
-  const points = Array.from(value.normalize("NFC"));
+  const normalized = value.normalize("NFC");
+  // A single contains search needs no wildcard backtracking. Compare every
+  // substring on code point boundaries so ICU can still match expansions.
+  if (tokens.length === 3 && tokens[0] === "%" && tokens[2] === "%" && tokens[1].literal) {
+    const needle = tokens[1].literal;
+    if (normalized.includes(needle) || compare("", needle) === 0) return true;
+    for (let start = 0; start < normalized.length; start += normalized.codePointAt(start) > 65535 ? 2 : 1) {
+      for (let end = start; end < normalized.length;) {
+        end += normalized.codePointAt(end) > 65535 ? 2 : 1;
+        if (compare(normalized.slice(start, end), needle) === 0) return true;
+      }
+    }
+    return false;
+  }
+  const points = Array.from(normalized);
   const memo = tokens.map(() => new Map());
   function match(index, offset) {
     if (index === tokens.length) return offset === points.length;
