@@ -170,7 +170,6 @@ def stage(work, web):
 
 def prepare(work, web):
     root = prefix()
-    name = secrets.token_hex(16)
     signed = {"snapshot": sign("put", root + "/verses.sqlite"), "baseline": sign("put", "recovery/verses.json")}
     verses = invoke(work, "export", web, {"save": signed, "verses": True})
     manifest = work / "verses.json"
@@ -179,17 +178,55 @@ def prepare(work, web):
     seed(work, web, False, verses)
 
 
-def verse_source(work):
-    aws(
-        "s3api",
-        "get-object",
-        "--bucket",
-        bucket,
-        "--key",
-        "recovery/verse-source.json",
-        str(work / "verse-source.json"),
-    )
-    return json.loads((work / "verse-source.json").read_text())
+def export_verses(work, web, *, frozen):
+    # Verse text is populated by ordinary requests. Rebuild it with the
+    # same writer fence as the main file, including its recovery metadata.
+    root = prefix()
+    tmp = root + "/" + secrets.token_hex(16)
+    copies = [
+        (tmp + ".sqlite", root + "/verses.sqlite"),
+        (tmp + ".json", "recovery/verses.json"),
+        (tmp + "-source.json", "recovery/verse-source.json"),
+    ]
+    if not frozen:
+        copies = [(source, source + ".test") for source, _ in copies]
+    signed = {"snapshot": sign("put", copies[0][0]), "baseline": sign("put", copies[1][0])}
+    verses = invoke(work, "export", web, {"save": signed, "verses": True})
+    check(verses["total"] == verses["verseDigest"]["count"] and verses["total"] > 0, "Verse count")
+    invoke(work, "export", web, {"checkVerses": verses["verseDigest"]})
+    manifest = work / "verse-source.json"
+    manifest.write_text(json.dumps(verses))
+    put(manifest, copies[2][0])
+    for source, destination in copies:
+        info = objects(work, source)
+        if source.endswith(".sqlite"):
+            check(info["ContentLength"] == verses["bytes"], "Verse export size")
+        aws(
+            "s3api",
+            "copy-object",
+            "--bucket",
+            bucket,
+            "--key",
+            destination,
+            "--copy-source",
+            bucket + "/" + source,
+            "--copy-source-if-match",
+            info["ETag"],
+            "--server-side-encryption",
+            "AES256",
+        )
+        stored = objects(work, destination)
+        check(
+            stored["ContentLength"] == info["ContentLength"] > 0
+            and stored["ETag"] == info["ETag"]
+            and stored["ServerSideEncryption"] == "AES256",
+            "Verse recovery object mismatch",
+        )
+    for source, destination in copies:
+        delete(source)
+        if not frozen:
+            delete(destination)
+    return verses
 
 
 def prefix():
