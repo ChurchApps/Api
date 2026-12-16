@@ -8,6 +8,8 @@ import { ServiceRepo } from "../../src/modules/attendance/repositories/ServiceRe
 import type { AttendanceDatabase } from "../../src/modules/attendance/db/DatabaseTypes.js";
 import { withAttendanceDb } from "../../src/modules/attendance/db/context.js";
 
+import { fixture } from "./workload.js";
+
 const CHURCH_ID = "LAB00000001";
 const SERVICE_ID = "LABSRV00001";
 const DEFAULT_DB_PATH = "/var/lib/churchlab/church.sqlite";
@@ -118,9 +120,17 @@ function readBody(req: IncomingMessage): Promise<unknown> {
   });
 }
 
+const benchmark = fixture(sqlite);
+
 async function handle(req: IncomingMessage, res: ServerResponse) {
   if (req.headers["x-lab-church-id"] !== CHURCH_ID) {
     send(res, 403, { error: "Forbidden" });
+    return;
+  }
+  if (req.method === "GET" && req.url?.startsWith("/bench/")) {
+    const [, , name, step] = req.url.split("/");
+    const data = benchmark(name, step);
+    send(res, data ? 200 : 404, data || {});
     return;
   }
   if (req.url !== "/attendance/services") {

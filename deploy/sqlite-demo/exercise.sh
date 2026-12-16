@@ -25,6 +25,7 @@ root=pathlib.Path(sys.argv[1])
 template=pathlib.Path('deploy/sqlite-demo/template.yaml').read_text()
 marker='          #ROUTER_SOURCE'
 assert template.count(marker)==1
+template=template.replace("          #BENCH_SOURCE",textwrap.indent(pathlib.Path("deploy/sqlite-demo/bench.cjs").read_text()," "*10))
 (root/'stack.yaml').write_text(template.replace(marker,textwrap.indent(pathlib.Path('deploy/sqlite-demo/router.cjs').read_text(),' '*10)))
 PY
 aws cloudformation validate-template --template-body "file://$dir/stack.yaml" >/dev/null
@@ -85,3 +86,17 @@ aws ec2 reboot-instances --instance-ids "$instance"
 wait_ready "$boot"
 verify
 echo "PASS: changed boot ID and persisted SQLite record on encrypted EBS"
+driver=$(output Driver)
+for clients in 1 8 20; do
+  for workload in login selectChurch people checkin giving lesson; do
+    aws lambda invoke --function-name "$driver" --cli-binary-format raw-in-base64-out --cli-read-timeout 135 \
+      --payload "$(jq -cn --arg name "$workload" --argjson concurrency "$clients" '{name:$name,concurrency:$concurrency}')" \
+      "$dir/result.json" >"$dir/status"
+    if ! jq -e '(.FunctionError==null and .StatusCode==200)' "$dir/status" >/dev/null;then
+      jq '{errorType}' "$dir/result.json"
+      exit 1
+    fi
+    jq -e 'length==3 and all(.[]; .n>=20 and .p95>0)' "$dir/result.json" >/dev/null
+    jq -c '.[]' "$dir/result.json"
+  done
+done
