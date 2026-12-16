@@ -28,3 +28,11 @@ The empty database shrank by 84 KiB with 2 KiB pages. Populating just these four
 5. Use **index-pause** on the same worker revision to stop new v3 conversions. A paused worker keeps already upgraded files readable and creates ordinary files at v2. To resume, repeat the canary first. Never roll a v3 file back to a v2-only worker. Restoring pre-upgrade files to recover an older release requires reconciliation of later writes.
 
 A self-hosted worker without a backup stage defaults to all. Hosted workers without an explicit phase default to pause. The deployment operations are separate from archive enable and pause.
+
+## Retention and capacity
+
+The demo and production registration installers set `STORE_BACKUP_KEEP=1`. After a successful rolling backup the worker keeps the newest local periodic snapshot. It removes older periodic snapshots only if they match a confirmed current or weekly digest, or the current digest that a successful upload just replaced. A failed S3 confirmation leaves the local files intact. The S3 schedule remains one current object checked every 15 minutes for changes and one weekly object. The two dedicated workers keep their own configuration.
+
+If space is tight, run **SQLite operations** with **Prod** and **retention-audit**. Review the reported eligible MiB, errors and actual free capacity. Then **retention-prune** repeats the checks and removes eligible copies. These operations use the private worker channel, do not restart the worker, and report only aggregate counts. Both use a fresh inventory of the two S3 prefixes with SHA-256 checksums, paired upload receipts and a fresh hash of the newest local periodic snapshot. The inventory confirms object presence and checksum type. The receipts record the original upload confirmations. Neither operation downloads S3 objects.
+
+The standalone cleanup only accepts old periodic copies whose bytes match a current or weekly receipt. It skips unpaired keys, expired weekly receipts, divergent copies, inactive files and dedicated workers. Pre-upgrade, pre-restore and legacy snapshots with individual receipts stay in place. Check the reported free space after pruning. If the threshold is still missed, leave the worker in canary until capacity increases.

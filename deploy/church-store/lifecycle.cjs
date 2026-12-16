@@ -537,6 +537,56 @@ function revision(target) {
     .join(" ");
 }
 
+// Retain the most recent local copy and both S3 backups. Only discard an
+// older, byte-verified periodic snapshot. No other backup type is eligible.
+// An immediately superseded receipt is available to the running scheduler;
+// an out-of-band cleanup may only use the two currently verified hashes.
+const periodicFile = /^\d{8}T\d{6}\.\d{3}Z-periodic-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\.sqlite$/;
+async function retainRolling(dir, destination, { apply, previous, copy } = {}) {
+  const result = { eligible: 0, bytes: 0, removed: 0, divergent: 0, verified: false };
+  if (!fs.lstatSync(dir).isDirectory()) return result;
+  const names = fs.readdirSync(dir).filter(name => periodicFile.test(name)).sort();
+  if (names.length < 2) return result;
+  const latest = path.join(dir, names.pop());
+  const receiptFile = path.join(dir, ".rolling.json");
+  if (!regular(receiptFile) || !regular(latest)) return result;
+  const receipt = rollingReceipt(dir, destination);
+  if (!receipt.current || !receipt.weekly) return result;
+  if (Date.now() - Date.parse(receipt.weekly.uploadedAt) > offHostRefreshMs ||
+      [receipt.current, receipt.weekly].some(slot => Date.parse(slot.uploadedAt) > Date.now() + 60_000)) return result;
+  if (copy && (copy.file !== latest || copy.sha256 !== receipt.current.sha256)) return result;
+  const protectedRevision = revision(latest);
+  const confirmed = new Set([receipt.current.sha256, receipt.weekly.sha256]);
+  if (previous?.current && previous?.weekly) confirmed.add(previous.current.sha256);
+  assertStandalone(latest);
+  if (await snapshotDigest(latest) !== receipt.current.sha256) return result;
+  result.verified = true;
+  for (const name of names) {
+    const candidate = path.join(dir, name);
+    const stat = regular(candidate);
+    if (!stat || stat.nlink !== 1 || regular(receiptPath(candidate))) continue;
+    const before = revision(candidate);
+    assertStandalone(candidate);
+    if (!confirmed.has(await snapshotDigest(candidate))) {
+      result.divergent++;
+      continue;
+    }
+    assertStandalone(latest);
+    assertStandalone(candidate);
+    if (!regular(receiptFile) || regular(receiptPath(candidate))) break;
+    const live = rollingReceipt(dir, destination);
+    if (live.current?.sha256 !== receipt.current.sha256 || live.weekly?.sha256 !== receipt.weekly.sha256 ||
+        revision(latest) !== protectedRevision || revision(candidate) !== before) break;
+    result.bytes += stat.blocks * 512;
+    result.eligible++;
+    if (apply) {
+      fs.unlinkSync(candidate);
+      result.removed++;
+    }
+  }
+  return result;
+}
+
 async function rollBackups(target, church, backups, before, destination, saved) {
   const dir = path.join(backups, church);
   const receipt = rollingReceipt(dir, destination);
@@ -565,7 +615,7 @@ async function rollBackups(target, church, backups, before, destination, saved) 
       console.error("Church S3 %s backup failed for %s: %s", slot, church, err.message);
     }
   }
-  return true;
+  return { previous: receipt, copy };
 }
 
 function scheduleBackups(root, backups, interval, keep, { paused = new Set(), inProgress = new Set() } = {}) {
@@ -589,7 +639,12 @@ function scheduleBackups(root, backups, interval, keep, { paused = new Set(), in
           const target = path.join(root, file.name);
           const before = revision(target);
           if (destination) {
-            if (!(await rollBackups(target, church, backups, before, destination, saved))) continue;
+            const rolled = await rollBackups(target, church, backups, before, destination, saved);
+            if (!rolled) continue;
+            if (keep === 1) {
+              await retainRolling(path.join(backups, church), destination, { apply: true, ...rolled });
+              continue;
+            }
           } else {
             const last = saved.get(church);
             if (last?.revision !== before || (legacyOffHost && Date.now() - last.time >= offHostRefreshMs)) {
@@ -752,6 +807,7 @@ module.exports = {
   readManifest,
   restore,
   restoreInBackground,
+  retainRolling,
   revision,
   scheduleBackups,
   snapshot,

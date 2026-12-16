@@ -25,6 +25,7 @@ trap 'echo "Transfer setup stopped at line $LINENO" >&2' ERR
 store=api-prod-church-storage
 base=deploy/church-store/prod/inactive
 source "$base/access.sh"
+tunnel=750
 remote(){
   aws ec2-instance-connect send-ssh-public-key --instance-id "$instance" --instance-os-user ec2-user \
     --ssh-public-key "file://$dir/key.pub" --query Success --output json |jq -e '.==true' >/dev/null
@@ -34,20 +35,35 @@ remote(){
       printf 'phase=%q\n' "${INDEX_PHASE:-canary}"
       printf 'expected=%q\narchive=%q\nrolling=%q\nrelease=%q\n' "$(sha256sum "$dir/worker.tgz"|cut -d' ' -f1)" "$(base64 -w0 "$dir/worker.tgz")" "$rolling" "$GITHUB_SHA"
       cat "$base/update-service.sh"
+    elif [[ $ACTION == retention-audit || $ACTION == retention-prune ]];then
+      printf 'serial=%q\noperation=%q\nexpected=%q\narchive=%q\n' "${volume/-/}" "$ACTION" "$(sha256sum "$dir/retention.tgz"|cut -d' ' -f1)" "$(base64 -w0 "$dir/retention.tgz")"
+      cat "$base/retention.sh"
     else
       printf 'serial=%q\noperation=%q\n' "${volume/-/}" "$1"
       cat "$base/capacity.sh"
     fi
   } | ssh -F /dev/null -T -i "$dir/key" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
       -o "UserKnownHostsFile=$dir/known_hosts" -o GlobalKnownHostsFile=/dev/null -o HostKeyAlgorithms=ssh-ed25519 \
-      -o "ProxyCommand=aws ec2-instance-connect open-tunnel --instance-id $instance --instance-connect-endpoint-id $endpoint --max-tunnel-duration 750" \
+      -o "ProxyCommand=aws ec2-instance-connect open-tunnel --instance-id $instance --instance-connect-endpoint-id $endpoint --max-tunnel-duration $tunnel" \
       -o ConnectTimeout=30 "ec2-user@$instance" 'sudo -n bash -se' | tee "$dir/installed"
 }
-if [[ $ACTION == capacity || $ACTION == grow ]];then
+if [[ $ACTION == capacity || $ACTION == grow || $ACTION == retention-audit || $ACTION == retention-prune ]];then
   volume=$(jq -er '.BlockDeviceMappings[]|select(.DeviceName=="/dev/sdf" and .Ebs.DeleteOnTermination==false)|.Ebs.VolumeId' <<<"$host")
   [[ $volume =~ ^vol-[a-f0-9]+$ ]]
   size=$(aws ec2 describe-volumes --volume-ids "$volume" --query 'Volumes[0]' |
     jq -er --arg id "$instance" 'select(.Encrypted and .VolumeType=="gp3" and .State=="in-use" and [.Attachments[].InstanceId]==[$id] and (.Size==64 or .Size==128))|.Size')
+  if [[ $ACTION == retention-audit || $ACTION == retention-prune ]];then
+    # Only inspect IDs with both checksum-backed rolling keys present. No object payloads or IDs in logs.
+    for slot in churches weekly;do
+      aws s3api list-objects-v2 --bucket "$rolling" --prefix "production/$slot/" --output json >"$dir/$slot.json"
+    done
+    node "$base/retention.cjs" inventory "$dir"
+    cp "$base"/../../{lifecycle,s3-backup}.cjs "$base/retention.cjs" "$dir/"
+    tar czf "$dir/retention.tgz" -C "$dir" paired.json lifecycle.cjs s3-backup.cjs retention.cjs
+    tunnel=1500
+    remote "$ACTION"
+    exit 0
+  fi
   remote inspect
   if [[ $ACTION == grow ]]; then
     if [[ $size == 64 ]];then
