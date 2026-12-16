@@ -9,6 +9,9 @@ dir=$(mktemp -d)
 cleanup(){
   local status=$?
   trap - EXIT INT TERM
+  if [[ -s $dir/restore.json ]]; then
+    node deploy/sqlite/relay-close.mjs restore "$dir" || status=1
+  fi
   if [[ -s $dir/stack ]];then
     arn=$(cat "$dir/stack")
     if [[ $arn == "arn:aws:cloudformation:us-east-2:428019619026:stack/api-prod-inactive-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/"* ]];then
@@ -28,10 +31,11 @@ source "$base/access.sh"
 tunnel=750
 remote(){
   aws ec2-instance-connect send-ssh-public-key --instance-id "$instance" --instance-os-user ec2-user \
-    --ssh-public-key "file://$dir/key.pub" --query Success --output json |jq -e '.==true' >/dev/null
+    --ssh-public-key "file://$dir/key.pub" --query Success --output json |jq -e '.==true' >/dev/null || return 1
   {
     if [[ $ACTION == upgrade ]]; then
       [[ ${INDEX_PHASE:-canary} =~ ^(pause|canary|all)$ ]]
+      printf 'recovery=%q\n' "$1"
       printf 'phase=%q\n' "${INDEX_PHASE:-canary}"
       printf 'expected=%q\narchive=%q\nrolling=%q\nrelease=%q\n' "$(sha256sum "$dir/worker.tgz"|cut -d' ' -f1)" "$(base64 -w0 "$dir/worker.tgz")" "$rolling" "$GITHUB_SHA"
       cat "$base/update-service.sh"
@@ -111,7 +115,20 @@ if [[ $ACTION == dedicated-audit || $ACTION == dedicated-upgrade ]];then
 fi
 [[ $ACTION == upgrade ]]
 tar czf "$dir/worker.tgz" -C "$base/../.." store.cjs lifecycle.cjs s3-backup.cjs archive.cjs prod/inactive/idle.py
-remote upgrade
+if [[ ${OPERATION:-} == index-recover ]]; then
+  [[ $INDEX_PHASE == canary && $STAGE == Prod ]]
+  # A successful ordinary install, EIC error or worker preflight failure must
+  # leave the relay untouched. Only a verified idle timeout is eligible.
+  remote first || {
+    code=$?
+    [[ $code == 75 && $(tail -1 "$dir/installed") == "No quiet interval for worker restart" ]]
+    node deploy/sqlite/relay-close.mjs begin "$dir"
+    remote retry
+    node deploy/sqlite/relay-close.mjs restore "$dir"
+  }
+else
+  remote upgrade
+fi
     installed=$(sed -nE 's/^Installed release ([a-f0-9]{40})$/\1/p' "$dir/installed")
     [[ $installed =~ ^[a-f0-9]{40}$ ]]
     aws ec2 create-tags --resources "$instance" --tags "Key=Release,Value=$installed"

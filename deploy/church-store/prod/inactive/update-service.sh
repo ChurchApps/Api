@@ -115,7 +115,12 @@ grep -Fxq "Environment=STORE_RELEASE=$release" "$tmp/new-unit"
 # than once a second so a short gap between requests is observable.
 pid=$(systemctl show "$unit" --property=MainPID --value)
 [[ $pid =~ ^[1-9][0-9]*$ ]]
-deadline=$((SECONDS+600))
+case "$recovery" in
+  upgrade) deadline=$((SECONDS+600)) ;;
+  first) [[ $phase == canary ]]; deadline=$((SECONDS+30)) ;;
+  retry) [[ $phase == canary ]]; deadline=$((SECONDS+100)) ;;
+  *) exit 1 ;;
+esac
 wait_idle(){
 while true; do
   active=$(ss -Hnt state established '( sport = :443 )')
@@ -128,6 +133,7 @@ while true; do
   fi
   if (( SECONDS >= deadline )); then
     echo "No quiet interval for worker restart"
+    if [[ $recovery == first && $changed == false ]]; then exit 75; fi
     exit 1
   fi
   sleep 0.2
