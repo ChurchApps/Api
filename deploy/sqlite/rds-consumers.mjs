@@ -58,10 +58,55 @@ function groupSources(aws, groups, port) {
     (["tcp", "6"].includes(r.protocol) && r.low <= port && r.high >= port)).flatMap(r => r.sources));
 }
 
+// Optional diagnostics only. The CLI pipes the two projected dimensions to
+// this process. No dimension values, pagination tokens or errors leave it.
+function auroraLoad(aws, db, end) {
+  const start = Math.max(end - 60 * minute, Date.UTC(2026, 11, 16, 19));
+  if (db.insights === false) return { status: "disabled" };
+  if (db.insights !== true || !/^db-[A-Z0-9]{26}$/.test(db.resource) || start >= end)
+    return { status: "unavailable" };
+  const limit = 25;
+  function summary(group, categories) {
+    const dimension = group + ".name";
+    const counts = { ...Object.fromEntries(Object.keys(categories).map(key => [key, 0])), other: 0, unknown: 0 };
+    try {
+      const page = aws("pi", "describe-dimension-keys", "--service-type", "RDS", "--identifier", db.resource,
+        "--start-time", new Date(start).toISOString(), "--end-time", new Date(end).toISOString(),
+        "--metric", "db.load.avg", "--period-in-seconds", "60",
+        "--group-by", JSON.stringify({ Group: group, Dimensions: [dimension], Limit: limit }),
+        "--max-results", String(limit), "--no-paginate", "--query",
+        '{start:AlignedStartTime,end:AlignedEndTime,more:NextToken != `null`,keys:Keys[].{name:Dimensions."' + dimension + '",total:Total}}');
+      if (Date.parse(page.start) !== start || Date.parse(page.end) !== end ||
+          !Array.isArray(page.keys) || page.keys.length > limit || typeof page.more !== "boolean")
+        return { available: false };
+      let active = 0;
+      for (const { name, total } of page.keys) {
+        if (!Number.isFinite(total) || total < 0) return { available: false };
+        if (total === 0) continue;
+        active++;
+        const kind = typeof name !== "string" || !name.trim() || /^(?:unknown|n\/a|none|null)$/i.test(name)
+          ? "unknown" : Object.keys(categories).find(key => categories[key].includes(name)) || "other";
+        counts[kind]++;
+      }
+      return { available: active > 0, possiblyTruncated: page.more || page.keys.length === limit, counts };
+    } catch {
+      return { available: false };
+    }
+  }
+  return {
+    users: summary("db.user", { system: ["rdsadmin", "mysql.session", "mysql.sys", "mysql.infoschema"] }),
+    databases: summary("db", {
+      system: ["mysql", "information_schema", "performance_schema", "sys"],
+      api: ["membership", "attendance", "content", "giving", "messaging", "doing", "reporting", "commons"],
+      lessons: ["lessons"],
+    }),
+  };
+}
+
 function targets(aws, label, proxies, end) {
   const id = instances[label];
   const db = aws("rds", "describe-db-instances", "--db-instance-identifier", id, "--query",
-    "DBInstances[0].{arn:DBInstanceArn,resource:DbiResourceId,engine:Engine,host:Endpoint.Address,port:Endpoint.Port," +
+    "DBInstances[0].{arn:DBInstanceArn,resource:DbiResourceId,insights:PerformanceInsightsEnabled,engine:Engine,host:Endpoint.Address,port:Endpoint.Port," +
     "cluster:DBClusterIdentifier,vpc:DBSubnetGroup.VpcId,groups:VpcSecurityGroups[].VpcSecurityGroupId}");
   if (db.arn !== "arn:aws:rds:" + region + ":" + account + ":db:" + id || !db.host || !db.vpc ||
       (label === "production" ? db.engine !== "aurora-mysql" || !db.cluster : db.engine !== "mysql" || db.cluster))
@@ -83,6 +128,7 @@ function targets(aws, label, proxies, end) {
     for (const key of [db.cluster, cluster.resource, cluster.arn]) if (key) resources.add(key);
     for (const host of [cluster.writer, cluster.reader, ...(cluster.custom || [])]) endpoints.set(host.toLowerCase(), "cluster");
     stats.clusterEndpoints = endpoints.size - 1;
+    stats.performanceInsights = auroraLoad(aws, db, end);
   }
 
   const viaProxy = new Set();
