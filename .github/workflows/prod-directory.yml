@@ -4,12 +4,12 @@ on:
     inputs:
       operation:
         type: choice
-        options: [inventory, rehearse, verses, stage, verify, probe, plan, status, refresh]
+        options: [inventory, rehearse, verses, stage, verify, probe, plan, status, refresh, restore]
         default: inventory
 permissions:
   contents: read
 concurrency:
-  group: ${{ (inputs.operation == 'inventory' || inputs.operation == 'status' || inputs.operation == 'probe') && 'directory-audit' || (inputs.operation == 'rehearse' || inputs.operation == 'verses') && 'directory-read-only' || 'deploy-prod' }}
+  group: ${{ (inputs.operation == 'inventory' || inputs.operation == 'status' || inputs.operation == 'probe') && 'directory-audit' || (inputs.operation == 'restore' || inputs.operation == 'rehearse' || inputs.operation == 'verses') && 'directory-read-only' || 'deploy-prod' }}
   cancel-in-progress: false
 jobs:
   stage:
@@ -57,6 +57,7 @@ jobs:
           cp deploy/prod-directory/probe.cjs "$RUNNER_TEMP/probe.cjs"
           python3 -B -m compileall -q deploy/prod-directory
           node --import tsx --test tools/shared-trial/{schema,language,reader}.test.mjs deploy/demo-directory/service.test.mjs
+          node_modules/.bin/esbuild deploy/prod-directory/restore.mjs --bundle --platform=node --target=node24 --outfile="$RUNNER_TEMP/restore.cjs"
           node_modules/.bin/esbuild deploy/prod-directory/export.mjs --bundle --platform=node --target=node24 --outfile="$RUNNER_TEMP/export.cjs"
           node_modules/.bin/esbuild deploy/prod-directory/inventory.mjs --bundle --platform=node --target=node24 --outfile="$RUNNER_TEMP/inventory.cjs"
           node -e 'require(process.env.RUNNER_TEMP+"/inventory.cjs").handler(null).then(r=>require("node:assert").equal(r.phase,"authorize"))'
