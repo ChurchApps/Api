@@ -47,6 +47,7 @@ WINDOW = timedelta(days=7)
 LAG = timedelta(minutes=10)
 CONNECTIONS = "DatabaseConnections"
 ATTEMPTS = "ConnectionAttempts"
+AURORA_RATES = ("LoginFailures", "SelectThroughput", "DMLThroughput", "DDLThroughput")
 
 
 def inventory():
@@ -118,10 +119,10 @@ def cadence(known, start):
     return longest, spacing, sum(intervals.values())
 
 
-def describe_metric(identifier, metric, end):
+def describe_metric(identifier, metric, end, observations=None):
     stable_end = end - LAG
     start = stable_end - WINDOW
-    known, positive = samples(identifier, metric, start, end)
+    known, positive = observations if observations is not None else samples(identifier, metric, start, end)
     stable_missing = WINDOW // MINUTE - sum(t < stable_end for t in known)
     after = max(start, CUTOVER)
     post = [t for t in positive if t >= after]
@@ -148,6 +149,38 @@ def describe_metric(identifier, metric, end):
     return start >= CUTOVER and stable_missing == 0 and fresh and not positive
 
 
+def aurora_activity(identifier, end):
+    # Reuse the seven-day data for one-minute comparisons. Keep the shorter
+    # diagnostic window clear of pre-cutover and provisional observations.
+    stable_end = end - LAG
+    history = stable_end - WINDOW
+    connections = samples(identifier, CONNECTIONS, history, end)
+    attempts = samples(identifier, ATTEMPTS, history, end)
+    describe_metric(identifier, CONNECTIONS, end, connections)
+    describe_metric(identifier, ATTEMPTS, end, attempts)
+    start = max(CUTOVER, stable_end - timedelta(days=1))
+    if start >= stable_end:
+        print("Aurora has no stable post-cutover minutes yet.")
+        return
+    valid_connections = {t: n for t, n in connections[0].items() if start <= t < stable_end}
+    counts = Counter(n for _, n in sorted(valid_connections.items()) if n > 0)
+    print("Aurora stable comparison UTC", start.isoformat(), "to", stable_end.isoformat(), "exclusive.",
+          "Minutes with valid connections", len(valid_connections), "of", (stable_end - start) // MINUTE,
+          "most frequent positive maxima (count, minutes)", counts.most_common(3))
+
+    for metric in (ATTEMPTS, *AURORA_RATES):
+        known, positive = attempts if metric == ATTEMPTS else samples(identifier, metric, start, stable_end)
+        paired = valid_connections.keys() & known.keys()
+        active = {t: n for t, n in positive.items() if start <= t < stable_end}
+        aligned = paired & active.keys()
+        # Ambiguous values remain visible but cannot establish overlap or quiet.
+        print(metric, "paired minutes", len(paired), "positive minutes", len(active),
+              "with positive connections", sum(valid_connections[t] > 0 for t in aligned),
+              "with zero connections", sum(valid_connections[t] == 0 for t in aligned),
+              "unpaired positive minutes", len(active) - len(aligned),
+              "last positive", max(active).isoformat() if active else "none observed")
+
+
 def report(now):
     end = now.astimezone(timezone.utc).replace(second=0, microsecond=0)
     start = end - LAG - WINDOW
@@ -161,12 +194,15 @@ def report(now):
               "standalone", standalone, "pending changes", bool(db["pending"]),
               "deletion protection", db["protected"], "encrypted", db["encrypted"],
               "automated retention days", db["retention"])
-        connected = describe_metric(db["id"], CONNECTIONS, end)
-        if db["engine"] == "mysql":
-            attempts = describe_metric(db["id"], ATTEMPTS, end)
+        if db["engine"] == "aurora-mysql":
+            aurora_activity(db["id"], end)
+            print("Aurora requires separate client, cluster and recovery review.")
+            connected = attempts = False
         else:
-            print("ConnectionAttempts unavailable for this engine. Separate review required.")
-            attempts = False
+            connected = describe_metric(db["id"], CONNECTIONS, end)
+            attempts = db["engine"] == "mysql" and describe_metric(db["id"], ATTEMPTS, end)
+            if db["engine"] != "mysql":
+                print("ConnectionAttempts unavailable for this engine. Separate review required.")
         candidate = (connected and attempts and standalone and db["status"] == "available"
                      and not db["pending"] and db["encrypted"] is True and db["retention"] > 0)
         print("RDS metadata permits client and snapshot review only", candidate)
