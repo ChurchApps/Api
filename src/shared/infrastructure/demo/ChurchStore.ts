@@ -8,7 +8,7 @@ import { productionChurchEnvelope, productionChurchStorageEnabled, productionDir
 import { inPilot, pilotChurch, pilotEnvelope, reservedPilot } from "./productionPilot.js";
 import { sqliteSql } from "./sqliteSql.js";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createRequire } from "node:module";
+import { relayClient } from "./relayClient.js";
 import { sql, type Kysely, type CompiledQuery, type QueryResult } from "kysely";
 
 export const modules = ["membership", "attendance", "doing", "giving", "content", "messaging"];
@@ -50,11 +50,6 @@ export function demoDirectorySqliteEnabled() {
 }
 
 type Db = Kysely<unknown>;
-type Connection = { send: (command: unknown, options: { abortSignal: AbortSignal }) => Promise<{ FunctionError?: string; Payload?: Uint8Array }> };
-type Lambda = {
-  LambdaClient: new (options: { region: string; maxAttempts: number }) => Connection;
-  InvokeCommand: new (input: { FunctionName: string; Payload: Uint8Array }) => unknown;
-};
 interface Reply {
   ok: boolean;
   church: string;
@@ -70,7 +65,7 @@ interface SqliteDirectoryOptions {
   sqliteDirectory: true;
   layout: unknown[] | (() => Promise<unknown[]>);
 }
-let client: Connection;
+const send = relayClient("church");
 const transports = {
   demo: {
     name: "api-demo-church-store",
@@ -94,16 +89,7 @@ async function invoke(input: Request, target: keyof typeof transports = "demo"):
   const relay = target === "demo" || signingSlot() === "legacy" ? legacy
     : storageRelay(target === "pilot" ? "church-pilot" : target === "ironwood" ? "ironwood-store" : "church-store");
   const payload = Buffer.from(JSON.stringify(envelope(input)));
-  // Load the Node Lambda runtime's SDK only for requests using remote storage. Never replay a write on transport failure.
-  const sdk = createRequire(import.meta.url)("@aws-sdk/client-lambda") as Lambda;
-  client ??= new sdk.LambdaClient({ region: "us-east-2", maxAttempts: 1 });
-  const result = await client.send(
-    new sdk.InvokeCommand({
-      FunctionName: relay,
-      Payload: payload
-    }),
-    { abortSignal: AbortSignal.timeout(12000) }
-  );
+  const result = await send(relay, payload);
   if (result.FunctionError || !result.Payload) throw new Error("Demo church storage unavailable");
   return JSON.parse(Buffer.from(result.Payload).toString("utf8"));
 }
