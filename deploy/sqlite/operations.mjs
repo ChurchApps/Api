@@ -54,7 +54,10 @@ try {
   const store = new ChurchStore(() => db, input => invoke("church-store", input), { sqliteDirectory: true, layout: [] });
   async function inventory() {
     const stats = (await sql`SELECT
-      (SELECT count(*) FROM demoChurchStorage WHERE engine<>'sqlite2') otherAssignments,
+      (SELECT count(*) FROM churches) churches,
+      (SELECT count(*) FROM churches c WHERE NOT EXISTS
+        (SELECT 1 FROM demoChurchStorage s WHERE s.churchId=c.id AND s.engine='sqlite2')) missingSQLite,
+      (SELECT count(*) FROM demoChurchStorage WHERE engine<>'sqlite2' OR engine IS NULL) otherAssignments,
       (SELECT count(*) FROM demoOwnedRoutes WHERE kind='cold') cold,
       (SELECT coalesce(max(cast(entityId as integer)),0) FROM demoOwnedRoutes
         WHERE kind='storagePolicy' AND routeKey='archive180') archiveLimit,
@@ -66,9 +69,10 @@ try {
     assert(Object.values(stats).every(Number.isSafeInteger));
     console.log("Storage totals", stats);
     assert.equal(stats.otherAssignments, 0);
+    return stats;
   }
   if (operation === "inventory") {
-    await inventory();
+    const stats = await inventory();
     const functions = aws("lambda", "list-functions").Functions;
     const otherApps = functions.filter(f => !f.FunctionName.startsWith(api+"-") &&
       Object.values(f.Environment?.Variables || {}).some(value => /^mysql:/i.test(value)));
@@ -78,18 +82,25 @@ try {
     for (const instance of instances) {
       const count = functions.filter(f => Object.values(f.Environment?.Variables || {}).some(value =>
         value.includes(instance.Endpoint.Address))).length;
-      const end = Date.now();
-      const { Datapoints } = aws("cloudwatch", "get-metric-statistics", "--namespace", "AWS/RDS",
+      const end = Math.floor(Date.now() / 60000) * 60000;
+      const connections = (start, period) => aws("cloudwatch", "get-metric-statistics", "--namespace", "AWS/RDS",
         "--metric-name", "DatabaseConnections", "--dimensions", "Name=DBInstanceIdentifier,Value=" + instance.DBInstanceIdentifier,
-        "--start-time", new Date(end - 7 * 86400000).toISOString(), "--end-time", new Date(end).toISOString(),
-        "--period", "3600", "--statistics", "Maximum");
-      console.log("RDS weekly hourly samples", Datapoints.length, "peak connections",
-        Datapoints.length ? Math.max(...Datapoints.map(d => d.Maximum)) : "unknown");
-      const recent = Datapoints.filter(d => Date.parse(d.Timestamp) >= end - 3 * 3600000);
-      console.log("Recent hourly samples", recent.length, "peak connections",
-        recent.length ? Math.max(...recent.map(d => d.Maximum)) : "unknown");
+        "--start-time", new Date(start).toISOString(), "--end-time", new Date(end).toISOString(),
+        "--period", String(period), "--statistics", "Maximum").Datapoints;
+      const weekly = connections(end - 7 * 86400000, 3600);
+      console.log("RDS weekly hourly samples", weekly.length, "peak connections",
+        weekly.length ? Math.max(...weekly.map(d => d.Maximum)) : "unknown");
+      // Hourly buckets can include pre-cutover traffic. Report gaps rather than inferring zero.
+      const minutes = connections(end - 3600000, 60).sort((a, b) => Date.parse(a.Timestamp) - Date.parse(b.Timestamp));
+      const active = minutes.filter(d => d.Maximum > 0);
+      console.log("RDS last 60 complete minutes", {
+        samples: minutes.length, latestSample: minutes.at(-1)?.Timestamp ?? "unknown",
+        lastConnectionSample: active.at(-1)?.Timestamp ?? "none observed",
+        peak: minutes.length ? Math.max(...minutes.map(d => d.Maximum)) : "unknown"
+      });
       console.log("Lambda functions referencing one RDS instance", count, "deletion protection", !!instance.DeletionProtection);
     }
+    assert.equal(stats.missingSQLite, 0);
   }
   if (["canary", "enable"].includes(operation)) {
     const worker = input => invoke("church-store", input);
