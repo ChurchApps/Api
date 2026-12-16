@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { LambdaClient } from "@aws-sdk/client-lambda";
-import { activity, inspect } from "./rds-consumers.mjs";
+import { activity, errorLabel, inspect } from "./rds-consumers.mjs";
 
 const now = Date.UTC(2026, 11, 16, 19, 0);
 const stamp = minutes => new Date(now - minutes * 60000).toISOString();
@@ -128,4 +128,82 @@ test("unexpected ownership or cluster membership blocks the report", async () =>
   ]) {
     await assert.rejects(inspect((...args) => args[1] === operation ? override : metadata(...args), lambdaFixture(), now), /Review/);
   }
+});
+
+// Only the scripted metadata responses vary. No credentials or service endpoints.
+function scenario(change) {
+  const client = lambdaFixture();
+  const original = client.send;
+  client.send = async command => {
+    const page = await original(command);
+    if (page.Versions) page.Versions = page.Versions.filter(v => !v.Environment.Error);
+    if (command.input.FunctionName === "api-Prod-web") return change(command, page);
+    return page;
+  };
+  return client;
+}
+const failure = name => Object.assign(Error(hidden), { name, $metadata: { requestId: hidden } });
+
+test("throttling retries only the affected page without duplicated counts", async () => {
+  const waits = [];
+  let calls = 0;
+  const client = scenario((command, page) => {
+    if (command.input.Marker && ++calls <= 2) throw failure("TooManyRequestsException");
+    return page;
+  });
+  const result = await inspect(metadata, client, now, ms => waits.push(ms));
+  assert.equal(result.complete, true);
+  assert.equal(calls, 3);
+  assert.equal(waits.length, 2);
+  assert.ok(waits[1] > waits[0]);
+  assert.equal(result.applications["api-Prod"].alias.configurations, 4);
+  assert.equal(result.warnings["api-Prod stack published versions recovered throttle"], 1);
+});
+
+test("exhausted throttling preserves earlier pages, other stacks and resource summaries", async () => {
+  let retries = 0;
+  const client = scenario((command, page) => {
+    if (command.input.Marker) throw failure("ThrottlingException");
+    if (command.input.Qualifier) throw failure("ResourceNotFoundException");
+    return page;
+  });
+  const result = await inspect(metadata, client, now, () => retries++);
+  assert.equal(retries, 4);
+  assert.equal(result.complete, false);
+  assert.equal(result.production.proxies.length, 1);
+  assert.equal(result.applications["api-Prod"].alias.configurations, 3);
+  assert.equal(result.applications["lessons-api-Prod"].latest.configurations, 1);
+  assert.equal(result.warnings["api-Prod stack published versions throttled"], 1);
+  assert.equal(result.warnings["api-Prod stack alias target absent"], 1);
+  assert.doesNotMatch(JSON.stringify(result), /SENSITIVE|\.invalid|fixture|api-Prod-web/i);
+});
+
+test("alias gaps are separate from unrelated published versions, recovered targets clear the gap", async () => {
+  const client = scenario((command, page) => {
+    if (command.input.Qualifier === "5") return config("reader.invalid", "wrong-port", "5");
+    if (page.Aliases) page.Aliases.push({ FunctionVersion: "5" });
+    return page;
+  });
+  const result = await inspect(metadata, client, now);
+  assert.equal(result.complete, true);
+  assert.equal(result.applications["api-Prod"].alias.configurations, 5);
+  assert.equal(result.warnings["api-Prod stack alias target recovered separately"], 1);
+});
+
+test("denied alias lookup, malformed settings and missing latest values keep partial counts with fixed labels", async () => {
+  const client = scenario((command, page) => {
+    if (page.Aliases) throw failure("AccessDeniedException");
+    if (page.Versions) return page;
+    throw failure(hidden);
+  });
+  const result = await inspect(metadata, client, now);
+  assert.equal(result.complete, false);
+  assert.equal(result.warnings["api-Prod stack aliases denied"], 1);
+  assert.equal(result.warnings["api-Prod stack latest unknown"], 1);
+  assert.equal(result.applications["api-Prod"].routingUnknown.configurations, 3);
+  assert.doesNotMatch(JSON.stringify(result), /SENSITIVE/);
+  assert.equal(errorLabel({ stderr: "An error occurred (ValidationException) " + hidden }), "invalid request");
+  const missing = await inspect(metadata, scenario((_, page) => page.Environment ? config(null, "other") : page), now);
+  assert.equal(missing.complete, false);
+  assert.equal(missing.applications["api-Prod"].latest.unreadable, 1);
 });
