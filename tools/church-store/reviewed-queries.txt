@@ -15,6 +15,7 @@ doing/PlanRepo.loadCurrentByPlanTypeId unscoped plans
 doing/TaskRepo.loadOpenAccountDeletions unscoped tasks
 doing/TaskRepo.loadOverdueAllChurches unscoped tasks
 doing/TaskRepo.loadSnoozedDueAllChurches unscoped tasks
+doing/TaskRepo.withAssignmentLock mixed assignmentlocks,set
 doing/WorkflowTriggerRepo.loadScheduledAllChurches unscoped workflowtriggers
 giving/DonationRepo.loadFailedByAge unscoped donations
 giving/GatewayRepo.loadByProvider unscoped gateways
