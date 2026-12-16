@@ -411,20 +411,18 @@ def status(work, web):
         print("Directory has not confirmed readiness")
         return
 
-    candidates = (
-        "demoChurchStorage s JOIN churches c ON c.id=s.churchId WHERE s.engine='sqlite2' "
-        "AND c.archivedDate IS NULL AND (NOT EXISTS(SELECT 1 FROM demoOwnedRoutes i "
-        "WHERE i.kind='inactive' AND i.routeKey=s.churchId) OR EXISTS(SELECT 1 FROM demoOwnedRoutes a "
-        "WHERE a.kind='scan' AND a.routeKey=(s.churchId || '/scheduledNotifications') COLLATE BINARY))"
-    )
-    print(
-        "Scheduled notification candidates",
-        call(
-            work,
-            web,
-            dict(op="query", module="membership", sql="SELECT COUNT(*) AS n FROM " + candidates, args=[]),
-        )["rows"][0]["n"],
-    )
+    for scan in ("scheduledNotifications", "owned", "feedback", "individualEmails", "workflowSnoozed"):
+        candidates = (
+            "SELECT COUNT(*) AS n FROM demoChurchStorage s JOIN churches c ON c.id=s.churchId WHERE s.engine='sqlite2' "
+            "AND c.archivedDate IS NULL AND (NOT EXISTS(SELECT 1 FROM demoOwnedRoutes i "
+            "WHERE i.kind='inactive' AND i.routeKey=s.churchId) OR EXISTS(SELECT 1 FROM demoOwnedRoutes a "
+            "WHERE a.kind='scan' AND a.routeKey=(s.churchId || '/' || ?) COLLATE BINARY))"
+        )
+        print(
+            "Job candidates",
+            scan,
+            call(work, web, dict(op="query", module="membership", sql=candidates, args=[scan]))["rows"][0]["n"],
+        )
 
 
 def refresh(work, web):

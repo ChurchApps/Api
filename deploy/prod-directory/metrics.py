@@ -25,11 +25,13 @@ def report():
             )
         )
 
-    for name in names + ["api-Prod-directory"]:
+    for name in names + ["api-Prod-directory", "api-Prod-church-store"]:
         for key in ["Invocations", "Errors", "Throttles"]:
             add("Lambda", key, "FunctionName", name)
-        if name.startswith("api-Prod-timer"):
+        if name.startswith("api-Prod-timer") or name == "api-Prod-sesFeedback":
             add("Lambda", "Duration", "FunctionName", name, "Maximum")
+    for name in ["api-Prod-directory", "api-Prod-church-store"]:
+        add("Lambda", "Duration", "FunctionName", name, "p95")
     for key in ["Count", "5XXError"]:
         add("ApiGateway", key, "ApiName", "Prod-api", "SampleCount" if key == "Count" else "Sum")
     end = datetime.now(timezone.utc).replace(second=0, microsecond=0)
@@ -63,7 +65,7 @@ def handler_health():
     from pathlib import Path
 
     controllers = {path.stem for path in Path("src/modules").glob("*/controllers/*Controller.ts")}
-    for suffix in ["timerWebhooks", "timer15Min", "timerScheduledTasks", "web"]:
+    for suffix in ["timerWebhooks", "timer15Min", "timerScheduledTasks", "sesFeedback", "web"]:
         totals = Counter()
         # Only fixed category names and counts leave the private runner.
         markers = {
@@ -78,6 +80,8 @@ def handler_health():
             "directory": ["Demo SQLite directory", "DIRECTORY_ERROR", "directory unavailable"],
             "busy": ["SQLITE_BUSY", "TRANSACTION_EXPIRED"],
             "constraints": ["ER_DUP_ENTRY", "SQLITE_CONSTRAINT"],
+            "rejected": ["STORE_REJECTED"],
+            "transport": ["Demo church storage unavailable", "directory relay unavailable"],
             "tenant storage": ["Demo church storage", "Production church storage", "SQLite worker unavailable"],
             "invalid session": ["INVALID_SESSION"],
             "unhandled": ["Unhandled error:"],
