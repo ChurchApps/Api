@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { createRequire } from "node:module";
 import { signingSlot, storageAuth, storageEnvelope, storageRelay } from "../../src/shared/infrastructure/demo/storageSigning.ts";
 import { configureSigning, guardRelease, kinds, liveSigning, privateFiles, probeSigning, runtimeRole } from "./signing.mjs";
-import { drain, legacyDeny, relayStack } from "./rotation.mjs";
+import { drain, legacyDeny, relayStack, verifyDecisions } from "./rotation.mjs";
 
 const legacy = { JWT_SECRET: "fixture-only", SQLITE_SIGNING_SLOT: "legacy" };
 const signed = { ...legacy, SQLITE_SIGNING_SLOT: "a", SQLITE_SIGNING_KEY: "c".repeat(64) };
@@ -162,4 +162,21 @@ test("AWS errors are redacted, including malformed JSON output", () => {
       assert.ok(!/PRIVATE/.test(result.stderr + result.stdout));
     }
   });
+});
+
+test("relay authorization verifies individual IAM results even when the aggregate denies access", () => {
+  const arns = ["fixture-a", "fixture-b"];
+  const denied = ["explicitDeny"];
+  const rows = arns.map(EvalResourceName => ({ EvalResourceName, EvalResourceDecision: "explicitDeny" }));
+  const action = { EvalActionName: "lambda:InvokeFunction", EvalDecision: "explicitDeny" };
+  const grouped = ResourceSpecificResults => [{ ...action, ResourceSpecificResults }];
+  verifyDecisions(arns, grouped(rows), denied);
+  verifyDecisions(arns, arns.map(EvalResourceName => ({ ...action, EvalResourceName })), denied);
+  assert.throws(() => verifyDecisions(arns, grouped(rows.slice(1)), denied), /Missing/);
+  assert.throws(() => verifyDecisions(arns, grouped([rows[0], rows[0]]), denied), /Missing/);
+  assert.throws(() => verifyDecisions(arns, grouped([{ ...rows[0], EvalResourceName: "unknown" }]), denied), /Unrecognized/);
+  rows[1].EvalResourceDecision = "allowed";
+  assert.throws(() => verifyDecisions(arns, grouped(rows), denied), /Unexpected/);
+  rows[0].EvalResourceDecision = "allowed";
+  verifyDecisions(arns, grouped(rows), ["allowed"]);
 });

@@ -103,8 +103,25 @@ function verifyAccess(slot, allow, role = runtimeRole) {
   if (slot === "legacy") names.push(...[1, 2, 3, 4].map(v => "api-Prod-church-store:" + v));
   const decisions = aws("iam", "simulate-principal-policy", "--policy-source-arn", role,
     "--action-names", "lambda:InvokeFunction", "--resource-arns", ...names.map(fnArn)).EvaluationResults;
-  requireSafe(decisions.length === names.length && decisions.every(d => role !== runtimeRole ? d.EvalDecision === "explicitDeny" : (d.EvalDecision === "allowed") === allow),
-    "Effective role permissions disagree with expected routes for " + slot);
+  const expected = role !== runtimeRole ? ["explicitDeny"] : allow ? ["allowed"] : ["implicitDeny", "explicitDeny"];
+  verifyDecisions(names.map(fnArn), decisions, expected);
+}
+
+// IAM groups evaluations by action. An aggregate denial may hide an allowed
+// resource, so verify the decision and ARN of every requested relay separately.
+export function verifyDecisions(arns, decisions, expected) {
+  const seen = new Set();
+  for (const result of decisions) {
+    requireSafe(result.EvalActionName?.toLowerCase() === "lambda:invokefunction", "Unexpected IAM action");
+    const rows = result.ResourceSpecificResults?.length ? result.ResourceSpecificResults :
+      [{ EvalResourceName: result.EvalResourceName, EvalResourceDecision: result.EvalDecision }];
+    for (const { EvalResourceName: name, EvalResourceDecision: decision } of rows) {
+      requireSafe(arns.includes(name), "Unrecognized IAM relay resource");
+      requireSafe(expected.includes(decision), "Unexpected invoke decision for " + name.split(":function:").pop());
+      seen.add(name);
+    }
+  }
+  requireSafe(arns.every(name => seen.has(name)), "Missing IAM relay decision");
 }
 
 function check(slot, env) {
