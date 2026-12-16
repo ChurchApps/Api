@@ -87,7 +87,7 @@ export class MessageRepo {
     const result = new Map<string, Message[]>();
     if (conversationIds.length === 0) return result;
     const offset = (page - 1) * limit;
-    const parts = conversationIds.map((conversationId) => sql`(SELECT * FROM messages WHERE churchId=${churchId} AND conversationId=${conversationId} ORDER BY timeSent DESC LIMIT ${limit} OFFSET ${offset})`);
+    const parts = conversationIds.map((conversationId) => sql`SELECT * FROM (SELECT * FROM messages WHERE churchId=${churchId} AND conversationId=${conversationId} ORDER BY timeSent DESC LIMIT ${limit} OFFSET ${offset}) AS pageRows`);
     const rows = (await sql<Message>`${sql.join(parts, sql` UNION ALL `)}`.execute(getDb())).rows;
     for (const row of rows) {
       const list = result.get(row.conversationId);
