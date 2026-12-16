@@ -50,7 +50,7 @@ jobs:
         run: |
           python3 -B -m unittest discover -s deploy/church-store/prod/inactive -p test_idle.py
           yarn install --immutable
-          node --test deploy/church-store/*test.cjs deploy/sqlite/signing.test.mjs deploy/sqlite/relay-close.test.mjs deploy/sqlite/certificates.test.mjs deploy/sqlite/rds-consumers.test.mjs
+          node --test deploy/church-store/*test.cjs deploy/sqlite/signing.test.mjs deploy/sqlite/relay-close.test.mjs deploy/sqlite/certificates.test.mjs deploy/sqlite/rds-consumers.test.mjs deploy/sqlite/coverage.test.mjs
           node tools/church-store/index-audit.mjs
           yarn test src/shared/infrastructure/demo/__tests__/ChurchArchive.test.ts
       - name: Demo credentials
