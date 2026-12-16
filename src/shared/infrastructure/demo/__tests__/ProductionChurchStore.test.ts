@@ -15,6 +15,7 @@ import { KyselyPool } from "../../KyselyPool.js";
 import { demoStore, registerDemoPool } from "../ChurchStore.js";
 import { DemoDialect } from "../DemoDialect.js";
 import { createDemoDirectoryPool } from "../DemoDirectoryPool.js";
+import { runWebhookSweep } from "../tenantJobs.js";
 import { ironwoodId } from "../ironwood.js";
 import { productionDirectorySqliteEnabled } from "../productionChurchStorage.js";
 import { pilotChurch, pilotUser, withPilotIdentity } from "../productionPilot.js";
@@ -147,6 +148,18 @@ test("production SQLite routes canonical assignments and preserves the isolated 
     assert.notEqual(KyselyPool.getDb("membership"), productionDb);
   });
   assert.equal(KyselyPool.getDb("membership"), productionDb);
+
+  await runWebhookSweep(120000, async () => {
+    await runWebhookSweep(120000, async () => assert.fail("Overlapping timer sweep"));
+    const row = service.db.prepare("select expiresAt - unixepoch() as ttl from assignmentLocks where lockKey='timer:webhooks'").get();
+    assert(Number(row.ttl) > 120);
+  });
+  await assert.rejects(runWebhookSweep(120000, async () => { throw Error("sweep failed"); }), /sweep failed/);
+  assert.equal(service.db.prepare("select * from assignmentLocks where lockKey='timer:webhooks'").get(), undefined);
+  service.db.prepare("insert into assignmentLocks values ('timer:webhooks', 'aborted', 0)").run();
+  let resumed = false;
+  await runWebhookSweep(120000, async () => { resumed = true; });
+  assert.equal(resumed, true);
 
   const repo = new TaskRepo();
   const acquired = await repo.withAssignmentLock(active, "assignment1", async () => {

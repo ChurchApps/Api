@@ -1136,8 +1136,8 @@
         "FunctionName": {
           "Fn::Sub": "api-${Stage}-timer15Min"
         },
-        "MemorySize": 256,
-        "Timeout": 300,
+        "MemorySize": 512,
+        "Timeout": 840,
         "Environment": {
           "Variables": {
             "CHURCH_STORE_REGISTRATIONS": {
@@ -1679,8 +1679,8 @@
         "FunctionName": {
           "Fn::Sub": "api-${Stage}-timerWebhooks"
         },
-        "MemorySize": 256,
-        "Timeout": 120,
+        "MemorySize": 512,
+        "Timeout": 240,
         "Environment": {
           "Variables": {
             "CHURCH_STORE_REGISTRATIONS": {
@@ -2038,8 +2038,8 @@
         "FunctionName": {
           "Fn::Sub": "api-${Stage}-sesFeedback"
         },
-        "MemorySize": 256,
-        "Timeout": 60,
+        "MemorySize": 512,
+        "Timeout": 300,
         "Environment": {
           "Variables": {
             "CHURCH_STORE_REGISTRATIONS": {
