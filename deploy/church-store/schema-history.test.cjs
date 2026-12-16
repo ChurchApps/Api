@@ -50,14 +50,14 @@ function fixture(t, legacy = false) {
 const releases = [
   ...schemaMigrations,
   {
-    version: 3,
+    version: 4,
     name: "test_backfill",
     up({ db, church }) {
       db.prepare("UPDATE membership_people SET name=name||'2' WHERE churchId=?").run(church);
     },
   },
   {
-    version: 4,
+    version: 5,
     name: "test_rename",
     up({ db, layout }) {
       db.exec('ALTER TABLE "membership_people" RENAME COLUMN "name" TO "displayName"');
@@ -67,7 +67,7 @@ const releases = [
     },
   },
   {
-    version: 5,
+    version: 6,
     name: "test_after_rename",
     up({ db }) {
       db.exec("UPDATE membership_people SET displayName=displayName||'4'");
@@ -85,7 +85,7 @@ test("a dormant church catches up in order once, including data, rename, column,
   const check = () =>
     open((db) => {
       const meta = verify(db, church, releases);
-      assert.equal(meta.version, 5);
+      assert.equal(meta.version, 6);
       assert.equal(meta.legacy, false);
       assert.deepEqual(
         db
@@ -111,12 +111,12 @@ test("a dormant church catches up in order once, including data, rename, column,
   await restore(restored, backups, final, church, old, releases);
   open(
     (db) => {
-      assert.equal(verify(db, church, releases).version, 5);
+      assert.equal(verify(db, church, releases).version, 6);
       assert.equal(db.prepare("select displayName from membership_people").get().displayName, "test24");
     },
     join(restored, church + ".sqlite"),
   );
-  open((db) => assert.equal(verify(db, church).version, 2), old);
+  open((db) => assert.equal(verify(db, church).version, 3), old);
 });
 
 test("legacy counters are never release IDs and a mid-upgrade failure preserves the old file and restore target", async (t) => {
@@ -124,9 +124,9 @@ test("legacy counters are never release IDs and a mid-upgrade failure preserves 
   const old = join(root, "legacy.sqlite");
   fs.copyFileSync(file, old);
   const failed = [
-    ...releases.slice(0, 4),
+    ...releases.slice(0, 5),
     {
-      version: 5,
+      version: 6,
       name: "fail",
       up() {
         throw Error("simulated interruption");
@@ -141,7 +141,7 @@ test("legacy counters are never release IDs and a mid-upgrade failure preserves 
     assert.throws(() => db.prepare("select * from schema_migrations"));
   });
   assert(await migrate(file, church, desired, backups));
-  open((db) => assert.equal(verify(db, church).version, 2));
+  open((db) => assert.equal(verify(db, church).version, 3));
   await assert.rejects(restore(root, backups, final, church, old, failed), /simulated interruption/);
   open((db) => assert.equal(db.prepare("select visible from membership_people").get().visible, 1));
   assert(await migrate(file, church, final, backups, releases));
@@ -162,7 +162,7 @@ test("schema markers fail closed for gaps, edits, future versions and reserved a
     assert(!fs.existsSync(backups));
   }
   const { file, backups } = fixture(t);
-  await assert.rejects(migrate(file, church, layout, backups, [...schemaMigrations, releases[3]]), /sequence/);
+  await assert.rejects(migrate(file, church, layout, backups, [...schemaMigrations, releases[4]]), /sequence/);
   assert.throws(() => require("./lifecycle.cjs").validateLayout([{ ...layout[0], name: "schema_migrations" }]));
 });
 

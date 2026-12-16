@@ -30,6 +30,8 @@ remote(){
     --ssh-public-key "file://$dir/key.pub" --query Success --output json |jq -e '.==true' >/dev/null
   {
     if [[ $ACTION == upgrade ]]; then
+      [[ ${INDEX_PHASE:-canary} =~ ^(pause|canary|all)$ ]]
+      printf 'phase=%q\n' "${INDEX_PHASE:-canary}"
       printf 'expected=%q\narchive=%q\nrolling=%q\nrelease=%q\n' "$(sha256sum "$dir/worker.tgz"|cut -d' ' -f1)" "$(base64 -w0 "$dir/worker.tgz")" "$rolling" "$GITHUB_SHA"
       cat "$base/update-service.sh"
     else

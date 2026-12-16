@@ -50,13 +50,13 @@ function createTable(t, church, version) {
   return "CREATE TABLE " + name + " (" + t.columns.map((c) => column(c, church)).join(",") + ")";
 }
 
-function createIndex(t, idx, i, version) {
+function createIndex(t, idx, id, version) {
   const name = physical(t.module, t.name, version);
   return (
     "CREATE " +
     (idx.unique ? "UNIQUE " : "") +
     "INDEX " +
-    quote(indexName(name, i)) +
+    quote(id) +
     " ON " +
     quote(name) +
     " (" +
@@ -65,15 +65,52 @@ function createIndex(t, idx, i, version) {
   );
 }
 
+// The initial layout is a shared, immutable receipt. Derive physical indexes
+// from that layout and the file version. Preserve every unique constraint, the
+// logical layout and the names of all surviving indexes, including gaps.
+function physicalIndexes(t, version) {
+  const name = physical(t.module, t.name, version);
+  const result = new Map();
+  const add = (id, idx) => result.set(id, createIndex(t, idx, id, version));
+  for (const [i, idx] of t.indexes.entries()) {
+    if (version >= 3 && !idx.unique && idx.columns.length === 1 && idx.columns[0] === "churchId") continue;
+    add(indexName(name, i), idx);
+  }
+  if (version >= 3) {
+    const addLookup = (suffix, ...columns) => {
+      if (columns.every((c) => t.columns.some((col) => col.name === c))) {
+        add(name + "_v3_" + suffix, { columns });
+      }
+    };
+    if (name === "membership_people") addLookup("directory", "removed", "lastName", "firstName");
+    if (name === "messaging_messages") addLookup("timeline", "conversationId", "timeSent");
+    if (name === "doing_plans") addLookup("upcoming", "planTypeId", "serviceDate");
+    if (name === "doing_times") addLookup("plan", "planId");
+  }
+  return result;
+}
+
+function upgradeIndexes({ db, layout }) {
+  for (const t of layout) {
+    const previous = physicalIndexes(t, 2);
+    const next = physicalIndexes(t, 3);
+    for (const id of previous.keys()) if (!next.has(id)) db.exec("DROP INDEX " + quote(id));
+    for (const [id, sql] of next) if (!previous.has(id)) db.exec(sql);
+  }
+  // Analyze selectively after DDL. Running this on every open could turn a
+  // read-only visit into a write and cause an otherwise unnecessary upload.
+  db.exec("PRAGMA optimize=0x10002");
+}
+
 // Set this before the first write. Never resize an existing church or recovery copy.
 function beginNewChurch(db) {
   db.exec("PRAGMA page_size=2048; BEGIN");
 }
 
-function createTables(db, church, layout, version = 2) {
+function createTables(db, church, layout, version = schemaMigrations.length) {
   for (const t of layout) {
     db.exec(createTable(t, church, version));
-    for (const [i, idx] of t.indexes.entries()) db.exec(createIndex(t, idx, i, version));
+    for (const sql of physicalIndexes(t, version).values()) db.exec(sql);
   }
 }
 
@@ -86,9 +123,20 @@ const schemaMigrations = [
   { version: 1, name: "2026-12-13_manifest_baseline" },
   // Existing v1 files are only supported as recovery sources.
   { version: 2, name: "2026-12-14_module_table_prefixes", baseline: true },
+  { version: 3, name: "2026-12-16_single_church_indexes", up: upgradeIndexes },
   // Append only. A synchronous up({ db, church, layout }) runs in the same
   // transaction as the marker. Return the revised layout when changing DDL.
 ];
+
+// During promotion a current worker still reads v2. A pause never downgrades
+// any file already written in v3. Pilots can remain on their dedicated workers.
+const indexPhase = process.env.STORE_INDEX_PHASE || (process.env.STORE_BACKUP_STAGE ? "pause" : "all");
+if (!["pause", "canary", "all"].includes(indexPhase)) throw Error("Invalid STORE_INDEX_PHASE");
+function targetSteps(current = 0, creating = "") {
+  if (indexPhase === "all" || current >= 3 || (indexPhase === "canary" && /^IDX16[A-Za-z0-9_-]{6}$/.test(creating)))
+    return schemaMigrations;
+  return schemaMigrations.slice(0, 2);
+}
 
 function checkSequence(steps) {
   if (
@@ -120,7 +168,7 @@ function readHistory(db, steps) {
   if (version < 0) throw Error("Invalid schema version");
   // The demo disk still holds unmarked v1 files. New files always have history.
   if (!marker && !history)
-    return { version, legacy: true, physicalVersion: process.env.STORE_BACKUP_STAGE === "demo" ? 1 : steps.length };
+    return { version, legacy: true, physicalVersion: process.env.STORE_BACKUP_STAGE === "demo" ? 1 : Math.min(steps.length, 2) };
   if (marker !== applicationId || history?.sql !== historySql) throw Error("Invalid SQLite migration history");
   if (version > steps.length) throw Error("Database requires a newer church store");
   const applied = db.prepare("SELECT version,name FROM schema_migrations ORDER BY version").all();
@@ -261,7 +309,7 @@ function verifySchema(db, church, { layout, legacy, physicalVersion: version }) 
     const name = physical(t.module, t.name, version);
     const expected = [
       [name, createTable(t, church, version)],
-      ...t.indexes.map((index, i) => [indexName(name, i), createIndex(t, index, i, version)]),
+      ...physicalIndexes(t, version),
     ];
     for (const [object, sql] of expected) {
       const stored = actual.get(object);
@@ -281,7 +329,7 @@ function currentManifest(db, church, layout, serialized) {
   const rows = db.prepare("SELECT church, layout FROM manifest").all();
   if (rows.length !== 1 || rows[0].church !== church) throw Error("Church mismatch");
   const history = readHistory(db, schemaMigrations);
-  if (history.legacy || history.version !== schemaMigrations.length) return null;
+  if (history.legacy || history.version !== targetSteps(history.version).length) return null;
   const exact = rows[0].layout === serialized;
   const meta = { layout: exact ? layout : JSON.parse(rows[0].layout), ...history };
   if (!exact && planUpgrade(church, meta.layout, layout)) return null;
@@ -298,13 +346,15 @@ function verify(db, church, steps = schemaMigrations) {
   return meta;
 }
 
-function applyAdditions(db, church, plan) {
+function applyAdditions(db, church, plan, version) {
   if (plan) {
-    createTables(db, church, plan.additions);
+    createTables(db, church, plan.additions, version);
     for (const { table, columns, indexes } of plan.alterations) {
       for (const c of columns)
         db.exec("ALTER TABLE " + quote(physical(table.module, table.name)) + " ADD COLUMN " + column(c, church));
-      for (const [i, idx] of indexes.entries()) db.exec(createIndex(table, idx, table.indexes.length + i));
+      const updated = { ...table, columns: [...table.columns, ...columns], indexes: [...table.indexes, ...indexes] };
+      const old = physicalIndexes(table, version);
+      for (const [id, sql] of physicalIndexes(updated, version)) if (!old.has(id)) db.exec(sql);
     }
     if (
       db.prepare("UPDATE manifest SET layout = ? WHERE church = ?").run(JSON.stringify(plan.layout), church).changes !==
@@ -379,6 +429,8 @@ function runInBackground(operation, ...args) {
   return new Promise((resolve, reject) => {
     const env =
       operation === "restore" && process.env.STORE_S3_BUCKET ? { STORE_S3_BUCKET: process.env.STORE_S3_BUCKET } : {};
+    env.STORE_INDEX_PHASE = indexPhase;
+    if (process.env.STORE_BACKUP_STAGE) env.STORE_BACKUP_STAGE = process.env.STORE_BACKUP_STAGE;
     const worker = new Worker(__filename, { workerData: { operation, args }, execArgv: [], env });
     worker.once("message", ({ value, error }) => {
       if (error) reject(Error(error));
@@ -395,7 +447,7 @@ function needsUpgrade(church, meta, desired, steps) {
   const version = meta.legacy ? 0 : meta.version;
   if (!meta.legacy && steps.slice(version).some((s) => s.baseline))
     throw Error("Snapshot predates the worker baseline");
-  if (steps.slice(version).some((s) => s.up)) return true;
+  if (steps.slice(version).some((s) => s.up && s.up !== upgradeIndexes)) return true;
   return Boolean(planUpgrade(church, meta.layout, desired ?? meta.layout) || version < steps.length);
 }
 
@@ -416,7 +468,7 @@ function upgradeInTransaction(db, church, meta, desired, steps) {
   }
   const plan = planUpgrade(church, current, desired ?? current);
   requireDataMigration(db, current, plan);
-  applyAdditions(db, church, plan);
+  applyAdditions(db, church, plan, steps.length);
   verify(db, church, steps);
 }
 
@@ -426,6 +478,7 @@ async function migrate(target, church, desired, backups, steps = schemaMigration
   try {
     db.exec("PRAGMA trusted_schema=OFF; BEGIN");
     const meta = readManifest(db, church, steps);
+    if (steps === schemaMigrations) steps = targetSteps(meta.legacy ? 0 : meta.version);
     if (!needsUpgrade(church, meta, desired, steps)) {
       verifySchema(db, church, meta);
       return false;
@@ -435,7 +488,15 @@ async function migrate(target, church, desired, backups, steps = schemaMigration
     const locked = verify(db, church, steps);
     if (!needsUpgrade(church, locked, desired, steps)) return false;
     const previous = await snapshot(target, church, backups, "pre-upgrade", steps);
-    if (process.env.STORE_S3_BUCKET) await upload(previous, church);
+    if (process.env.STORE_S3_BUCKET) {
+      // Reuse a confirmed rolling backup only when the exact pre-upgrade
+      // bytes are already off host, and only for this index-only step.
+      const destination = rollingDestination();
+      const indexesOnly = steps === schemaMigrations && steps.length === 3 && locked.version === 2 && !locked.legacy &&
+        !planUpgrade(church, locked.layout, desired ?? locked.layout);
+      const existing = destination && indexesOnly && rollingReceipt(path.dirname(previous), destination).current;
+      if (!existing || existing.sha256 !== await snapshotDigest(previous)) await upload(previous, church);
+    }
     upgradeInTransaction(db, church, locked, desired, steps);
     db.exec("COMMIT");
     return true;
@@ -598,9 +659,10 @@ async function restoreLocked(root, backups, desired, church, source, steps = sch
     const db = new DatabaseSync(temp);
     try {
       const meta = verify(db, church, steps);
-      if (needsUpgrade(church, meta, desired, steps)) {
+      const target = steps === schemaMigrations ? targetSteps(meta.legacy ? 0 : meta.version) : steps;
+      if (needsUpgrade(church, meta, desired, target)) {
         db.exec("BEGIN IMMEDIATE");
-        upgradeInTransaction(db, church, meta, desired, steps);
+        upgradeInTransaction(db, church, meta, desired, target);
         db.exec("COMMIT");
       }
       if (db.prepare("PRAGMA journal_mode=DELETE").get().journal_mode !== "delete")
@@ -679,6 +741,8 @@ module.exports = {
   key,
   initializeSchema,
   schemaMigrations,
+  targetSteps,
+  indexPhase,
   lockStore,
   migrate,
   physical,

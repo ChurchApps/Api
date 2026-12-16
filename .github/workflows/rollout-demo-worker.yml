@@ -46,6 +46,8 @@ jobs:
           args=()
           if [[ $DEMO_DIRECTORY_ACTIVE == 1 ]]; then args+=(--directory); fi
           node deploy/church-store/check.mjs "${args[@]}"
+      - name: Verify schema v3 creation and archive restore
+        run: STAGE=demo OPERATION=index-test INDEX_PHASE=all node --import tsx deploy/sqlite/operations.mjs
       - name: Verify deployed privacy controls
         run: bash deploy/church-store/check-privacy.sh
       - name: Confirm fixed-key demo backups

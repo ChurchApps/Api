@@ -8,7 +8,7 @@ on:
         default: demo
       operation:
         type: choice
-        options: [inventory, role, worker, canary, enable, pause]
+        options: [inventory, role, worker, canary, enable, pause, index-canary, index-enable, index-pause]
         default: inventory
 permissions:
   contents: read
@@ -48,6 +48,7 @@ jobs:
         run: |
           yarn install --immutable
           node --test deploy/church-store/*test.cjs
+          node tools/church-store/index-audit.mjs
           yarn test src/shared/infrastructure/demo/__tests__/ChurchArchive.test.ts
       - name: Demo credentials
         if: inputs.stage == 'demo'
@@ -69,6 +70,17 @@ jobs:
           [[ $(aws sts get-caller-identity --query Account --output text) == 428019619026 ]]
           case "$OPERATION" in
             inventory|canary|enable|pause) node --import tsx deploy/sqlite/operations.mjs ;;
+            index-canary|index-enable|index-pause)
+              [[ "$STAGE" == Prod ]] || { echo 'Use rollout-demo-worker for demo'; exit 1; }
+              case "$OPERATION" in
+                index-canary) phase=canary ;;
+                index-enable)
+                  OPERATION=index-test INDEX_PHASE=canary node --import tsx deploy/sqlite/operations.mjs
+                  phase=all ;;
+                index-pause) phase=pause ;;
+              esac
+              ACTION=upgrade INDEX_PHASE="$phase" bash deploy/church-store/prod/inactive/upgrade.sh
+              OPERATION=index-test INDEX_PHASE="$phase" node --import tsx deploy/sqlite/operations.mjs ;;
             role)
               aws cloudformation deploy --stack-name "api-$STAGE-runtime-access" --template-file deploy/sqlite/runtime.yml \
                 --parameter-overrides Stage="$STAGE" --capabilities CAPABILITY_NAMED_IAM --no-fail-on-empty-changeset ;;
