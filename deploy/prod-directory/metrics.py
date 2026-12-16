@@ -53,14 +53,17 @@ def report():
                 minutes.setdefault(timestamp, {})[label] = int(n)
     for stamp, counts in sorted(minutes.items()):
         print("Traffic", stamp, counts)
-    timer_health()
+    handler_health()
 
 
-def timer_health():
+def handler_health():
     from collections import Counter
 
     end = datetime.now(timezone.utc)
-    for suffix in ["timerWebhooks", "timer15Min", "timerScheduledTasks"]:
+    from pathlib import Path
+
+    controllers = {path.stem for path in Path("src/modules").glob("*/controllers/*Controller.ts")}
+    for suffix in ["timerWebhooks", "timer15Min", "timerScheduledTasks", "web"]:
         totals = Counter()
         # Only fixed category names and counts leave the private runner.
         markers = {
@@ -72,6 +75,12 @@ def timer_health():
             "connection": ["ECONN", "ETIMEDOUT", "socket hang up"],
             "access": ["AccessDenied", "not authorized to perform"],
             "type": ["TypeError", "ReferenceError"],
+            "directory": ["Demo SQLite directory", "DIRECTORY_ERROR", "directory unavailable"],
+            "busy": ["SQLITE_BUSY", "TRANSACTION_EXPIRED"],
+            "constraints": ["ER_DUP_ENTRY", "SQLITE_CONSTRAINT"],
+            "tenant storage": ["Demo church storage", "Production church storage", "SQLite worker unavailable"],
+            "invalid session": ["INVALID_SESSION"],
+            "unhandled": ["Unhandled error:"],
             "tenant": ["Tenant job failed"],
             "job failure": ["failed in ", "failed:"],
             "assignment": ["storage assignment"],
@@ -91,12 +100,17 @@ def timer_health():
             str(int((end - timedelta(minutes=20)).timestamp() * 1000)),
             "--end-time",
             str(int(end.timestamp() * 1000)),
+            *(["--filter-pattern", "ERROR"] if suffix == "web" else []),
             "--max-items",
             "3000",
         )
         for item in result.get("events", []):
             msg = item["message"]
+            if "Unhandled error:" in msg or "DIRECTORY_ERROR" in msg or "Tenant job failed" in msg:
+                for name in controllers:
+                    if name + "." in msg:
+                        totals[name] += 1
             for key, strings in markers.items():
                 if any(marker in msg for marker in strings):
                     totals[key] += 1
-        print("Timer categories", suffix, dict(totals), "partial", bool(result.get("NextToken")))
+        print("Handler categories", suffix, dict(totals), "partial", bool(result.get("NextToken")))
