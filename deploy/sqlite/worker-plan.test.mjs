@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { plan, verifyDemo } from "./worker-plan.mjs";
+import { plan, verifyDemo, receipt } from "./worker-plan.mjs";
 
 test("catch up skipped releases and ignore API-only changes", () => {
   const before = "a".repeat(40), after = "e".repeat(40);
@@ -24,4 +24,15 @@ test("require demo success for this exact push from this repo", () => {
   assert.throws(() => verifyDemo([], "a"));
   for (const mismatch of [{ head_sha: "b" }, { conclusion: "failure" }, { event: "workflow_dispatch" }, { head_repository: null }])
     assert.throws(() => verifyDemo([{ ...good, ...mismatch }], "a"));
+});
+
+test("unpaginated empty, populated and ambiguous S3 receipt responses", () => {
+  const item = { Key: "release", Size: 40, ETag: "token" };
+  const one = { IsTruncated: false, KeyCount: 1, Contents: [item] };
+  assert.equal(receipt({ IsTruncated: false, KeyCount: 0 }, "release"), undefined);
+  assert.equal(receipt(one, "release"), "token");
+  assert.throws(() => receipt({}, "release"));
+  assert.throws(() => receipt({ ...one, IsTruncated: true }, "release"));
+  assert.throws(() => receipt({ ...one, KeyCount: 0 }, "release"));
+  assert.throws(() => receipt(one, "other"));
 });
