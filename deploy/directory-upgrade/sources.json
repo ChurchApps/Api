@@ -1,0 +1,12 @@
+[
+  "deploy/demo-directory/worker.mjs",
+  "deploy/demo-directory/service.mjs",
+  "deploy/demo-directory/gateway.mjs",
+  "deploy/demo-directory/gateway-host.mjs",
+  "tools/shared-trial/schema.mjs",
+  "tools/shared-trial/language.mjs",
+  "tools/shared-trial/reader.mjs",
+  "tools/shared-trial/directory-v1.json",
+  "tools/shared-trial/tenants-v1.json",
+  "src/shared/infrastructure/demo/sqliteSql.ts"
+]
