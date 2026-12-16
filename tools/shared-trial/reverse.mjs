@@ -19,12 +19,12 @@ function checkTables(tables) {
   requireCondition(Array.isArray(tables) && tables.length, "Missing shared table manifest");
   const physicalNames = new Set();
   for (const table of tables) {
-    const { module, name, scope, columns, physical = name } = table;
+    const { module, name, scope, columns, physical = name, sqliteSchema = "main" } = table;
     requireCondition(modules.includes(module) || module === "reporting", "Unknown shared table module");
     ident(name);
-    ident(physical);
-    requireCondition(!physicalNames.has(physical.toLowerCase()), "Duplicate SQLite table " + physical);
-    physicalNames.add(physical.toLowerCase());
+    const source = (ident(sqliteSchema) + "." + ident(physical)).toLowerCase();
+    requireCondition(!physicalNames.has(source), "Duplicate SQLite table " + source);
+    physicalNames.add(source);
     requireCondition(!/^kysely_migration(?:_lock)?$/i.test(name), "Migration history must remain in MySQL");
     requireCondition(Object.hasOwn(scopes, scope), "Unknown scope for " + label(table));
     requireCondition(
@@ -40,12 +40,13 @@ function checkTables(tables) {
 
 function sqliteRows(sqlite, table) {
   const physical = table.physical ?? table.name;
-  const columnNames = sqlite.prepare("SELECT name FROM pragma_table_xinfo(?) ORDER BY cid").all(physical);
+  const schema = table.sqliteSchema ?? "main";
+  const columnNames = sqlite.prepare("SELECT name FROM pragma_table_xinfo(?,?) ORDER BY cid").all(physical, schema);
   requireCondition(
     columnNames.length === table.columns.length && columnNames.every((c, index) => c.name === table.columns[index].name),
     "SQLite columns differ for " + label(table),
   );
-  const stmt = sqlite.prepare("SELECT " + columnsFor(table) + " FROM " + ident(physical));
+  const stmt = sqlite.prepare("SELECT " + columnsFor(table) + " FROM " + ident(schema) + "." + ident(physical));
   stmt.setReadBigInts(true);
   stmt.setReturnArrays(true);
   return stmt.iterate();
@@ -105,29 +106,44 @@ export function captureReverseBaseline(sqlite, tables) {
   }
 }
 
-function destination(configs, tables, connection) {
+function destinations(configs, tables, connection, perSchema, dryRun) {
   const get = (module) => (configs instanceof Map ? configs.get(module) : configs?.[module]);
   const endpoint = connection ?? get("membership");
   const schemas = new Map();
+  const endpoints = new Map();
   for (const module of new Set([...modules, ...tables.map((table) => table.module)])) {
     const config = get(module);
     requireCondition(config?.database && config.host && endpoint?.host, "Missing reverse MySQL config for " + module);
     requireCondition(
       config.host === endpoint.host && Number(config.port ?? 3306) === Number(endpoint.port ?? 3306),
-      "Reverse sync requires one MySQL endpoint for an atomic restore",
+      "Reverse sync requires one MySQL endpoint",
     );
     ident(config.database);
     schemas.set(module, config.database);
+    if (!endpoints.has(config.database)) endpoints.set(config.database, config);
   }
   const keys = tables.map((table) => mysqlTable(table, schemas).toLowerCase());
   requireCondition(new Set(keys).size === keys.length, "Duplicate reverse MySQL table through a schema alias");
-  return { endpoint, schemas };
+  if (!perSchema) return { schemas, groups: [{ endpoint, tables, databases: [...endpoints.keys()] }] };
+
+  // On apply, also inspect schemas with no managed rows for foreign keys into
+  // managed tables. A schema-scoped user might be the only one who can see them.
+  const groups = new Map();
+  if (!dryRun) {
+    for (const [database, config] of endpoints) groups.set(database, { endpoint: config, tables: [], databases: [database] });
+  }
+  for (const table of tables) {
+    const database = schemas.get(table.module);
+    if (!groups.has(database)) groups.set(database, { endpoint: endpoints.get(database), tables: [], databases: [database] });
+    groups.get(database).tables.push(table);
+  }
+  return { schemas, groups: [...groups.values()] };
 }
 
 async function checkMysqlLayout(db, schemas, tables) {
   const databases = [...new Set(schemas.values())];
   const key = (database, name) => database + "." + name;
-  const [definitions] = await db.query(
+  const [definitions] = tables.length ? await db.query(
     `SELECT c.TABLE_SCHEMA dbName,c.TABLE_NAME tableName,c.COLUMN_NAME columnName,
             c.DATA_TYPE kind,c.GENERATION_EXPRESSION generatedValue,t.ENGINE engine
        FROM information_schema.COLUMNS c
@@ -135,7 +151,7 @@ async function checkMysqlLayout(db, schemas, tables) {
        WHERE c.TABLE_SCHEMA IN (?)
        ORDER BY c.TABLE_SCHEMA,c.TABLE_NAME,c.ORDINAL_POSITION`,
     [databases],
-  );
+  ) : [[]];
   const [sideEffects] = await db.query(
     `SELECT EVENT_OBJECT_SCHEMA dbName,EVENT_OBJECT_TABLE tableName FROM information_schema.TRIGGERS
        WHERE EVENT_OBJECT_SCHEMA IN (?)
@@ -153,7 +169,6 @@ async function checkMysqlLayout(db, schemas, tables) {
     if (!columns.has(name)) columns.set(name, []);
     columns.get(name).push(column);
   }
-  const sideEffectTables = new Set(sideEffects.map((row) => key(row.dbName, row.tableName)));
   for (const table of tables) {
     const name = key(schemas.get(table.module), table.name);
     const actual = columns.get(name);
@@ -165,7 +180,20 @@ async function checkMysqlLayout(db, schemas, tables) {
       }),
       "MySQL column definitions differ or table is not transactional for " + label(table),
     );
-    requireCondition(!sideEffectTables.has(name), "MySQL table has triggers or foreign keys for " + label(table));
+  }
+  return sideEffects.map((row) => key(row.dbName, row.tableName));
+}
+
+async function checkMysqlLayouts(groups, schemas) {
+  const sideEffects = new Set();
+  for (const group of groups) {
+    for (const name of await checkMysqlLayout(group.db, schemas, group.tables)) sideEffects.add(name);
+  }
+  for (const { tables } of groups) {
+    for (const table of tables) {
+      const name = schemas.get(table.module) + "." + table.name;
+      requireCondition(!sideEffects.has(name), "MySQL table has triggers or foreign keys for " + label(table));
+    }
   }
 }
 
@@ -191,10 +219,40 @@ async function replaceTable(sqlite, db, schemas, table) {
   if (batch.length) await insertMysqlRows(db, schemas, table, batch);
 }
 
-// Keep application writers paused on both engines from before this call until
-// MySQL activation is verified. The write transaction also takes a SQLite
-// RESERVED lock and InnoDB range locks while comparing and moving the data.
-export async function reverseShared(sqlite, configs, baseline, { dryRun = true, connection } = {}) {
+async function beginMysql(endpoint, dryRun) {
+  const { database: _database, connectionLimit: _connectionLimit, ...options } = endpoint;
+  const db = await mysql.createConnection({
+    ...options,
+    charset: "utf8mb4",
+    timezone: "Z",
+    dateStrings: true,
+    jsonStrings: true,
+    supportBigNumbers: true,
+    bigNumberStrings: true,
+    connectTimeout: 12000,
+  });
+  try {
+    await db.query("SET time_zone='+00:00'");
+    await db.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+    if (!dryRun) {
+      const [[{ mode }]] = await db.query("SELECT @@SESSION.sql_mode AS mode");
+      const strict = [...new Set([...mode.split(",").filter(Boolean), "STRICT_ALL_TABLES", "NO_AUTO_VALUE_ON_ZERO"])];
+      await db.execute("SET SESSION sql_mode=?", [strict.join(",")]);
+    }
+    await db.query(dryRun ? "START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY" : "START TRANSACTION");
+    return db;
+  } catch (error) {
+    db.destroy();
+    throw error;
+  }
+}
+
+// Keep all writers and schema changes paused on both engines from before this
+// call through verified MySQL activation. Only the default single connection
+// commits across schemas atomically. Per-schema mode is for fenced recovery
+// when each schema requires its own DSN. If any commit is uncertain, keep the
+// fence and retry against the same authoritative SQLite and forward baseline.
+export async function reverseShared(sqlite, configs, baseline, { dryRun = true, connection, perSchema = false } = {}) {
   requireCondition(baseline?.version === 1, "Invalid reverse baseline version");
   checkTables(baseline.tables);
   requireCondition(
@@ -204,63 +262,69 @@ export async function reverseShared(sqlite, configs, baseline, { dryRun = true, 
     "Invalid reverse baseline digest",
   );
   requireCondition(typeof dryRun === "boolean" && !sqlite.isTransaction, "Reverse sync requires its own SQLite transaction");
-  const { endpoint, schemas } = destination(configs, baseline.tables, connection);
+  requireCondition(typeof perSchema === "boolean" && !(perSchema && connection), "Invalid per-schema reverse options");
+  const { groups, schemas } = destinations(configs, baseline.tables, connection, perSchema, dryRun);
 
   sqlite.exec(dryRun ? "BEGIN" : "BEGIN IMMEDIATE");
-  let db;
   try {
-    requireCondition(
-      sqlite.prepare("PRAGMA integrity_check").all().every((result) => result.integrity_check === "ok"),
-      "SQLite integrity check failed",
-    );
-    const plan = baseline.tables.map((table) => ({ table, sqlite: sqliteDigest(sqlite, table) }));
-    const { database: _database, ...options } = endpoint;
-    db = await mysql.createConnection({
-      ...options,
-      charset: "utf8mb4",
-      timezone: "Z",
-      dateStrings: true,
-      jsonStrings: true,
-      supportBigNumbers: true,
-      bigNumberStrings: true,
-      connectTimeout: 12000,
-    });
-    await db.query("SET time_zone='+00:00'");
-    await db.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
-    if (!dryRun) {
-      const [[{ mode }]] = await db.query("SELECT @@SESSION.sql_mode AS mode");
-      const strict = [...new Set([...mode.split(",").filter(Boolean), "STRICT_ALL_TABLES", "NO_AUTO_VALUE_ON_ZERO"])];
-      await db.execute("SET SESSION sql_mode=?", [strict.join(",")]);
+    for (const schema of new Set(baseline.tables.map((table) => table.sqliteSchema ?? "main"))) {
+      requireCondition(
+        sqlite.prepare("PRAGMA " + ident(schema) + ".integrity_check").all().every((result) => result.integrity_check === "ok"),
+        "SQLite integrity check failed for " + schema,
+      );
     }
-    await db.query(dryRun ? "START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY" : "START TRANSACTION");
-    await checkMysqlLayout(db, schemas, baseline.tables);
-    for (const item of plan) item.mysql = await mysqlDigest(db, schemas, item.table, !dryRun);
+    const source = new Map(baseline.tables.map((table) => [table, sqliteDigest(sqlite, table)]));
+    for (const group of groups) group.db = await beginMysql(group.endpoint, dryRun);
+    await checkMysqlLayouts(groups, schemas);
 
-    const matchesSqlite = plan.every((item) => same(item.mysql, item.sqlite));
-    const drift = plan.filter((item) => !same(item.mysql, item.table.before));
-    requireCondition(
-      matchesSqlite || drift.length === 0,
-      "MySQL changed after the baseline in " + drift.map((item) => label(item.table)).join(", "),
-    );
-    const changed = plan.filter((item) => !same(item.mysql, item.sqlite));
-    if (!dryRun && changed.length) {
-      // Every table is now open under transaction-held metadata and range
-      // locks. Recheck metadata before the first write.
-      await checkMysqlLayout(db, schemas, baseline.tables);
-      for (const item of changed) await replaceTable(sqlite, db, schemas, item.table);
-      for (const item of changed) {
-        requireCondition(
-          same(await mysqlDigest(db, schemas, item.table, true), item.sqlite),
-          "MySQL round-trip rows differ for " + label(item.table),
-        );
+    for (const group of groups) {
+      const items = [];
+      for (const table of group.tables) {
+        items.push({ table, sqlite: source.get(table), mysql: await mysqlDigest(group.db, schemas, table, !dryRun) });
       }
-      await db.commit();
+      group.changed = items.filter((item) => !same(item.mysql, item.sqlite));
+      const drift = items.filter((item) => !same(item.mysql, item.table.before));
+      group.alreadyApplied = !group.changed.length && drift.length > 0;
+      // A resumed schema must match one complete state. A mixture within a
+      // schema could not have resulted from one of this tool's transactions.
+      requireCondition(
+        group.alreadyApplied || drift.length === 0,
+        "MySQL changed after the baseline in " + drift.map((item) => label(item.table)).join(", "),
+      );
+    }
+
+    const pending = groups.filter((group) => group.changed.length);
+    if (!dryRun && pending.length) {
+      // All managed tables are now open under transaction-held metadata and
+      // range locks. Verify every transaction before issuing the first COMMIT.
+      await checkMysqlLayouts(groups, schemas);
+      for (const { db, changed } of pending) {
+        for (const item of changed) await replaceTable(sqlite, db, schemas, item.table);
+        for (const item of changed) {
+          requireCondition(
+            same(await mysqlDigest(db, schemas, item.table, true), item.sqlite),
+            "MySQL round-trip rows differ for " + label(item.table),
+          );
+        }
+      }
+      const committedSchemas = [];
+      for (const group of pending) {
+        try {
+          await group.db.commit();
+        } catch {
+          throw Object.assign(
+            new Error("MySQL commit outcome is uncertain. Keep writers fenced and retry from the same SQLite snapshot."),
+            { code: "REVERSE_COMMIT_UNCERTAIN", committedSchemas, uncertainSchemas: group.databases },
+          );
+        }
+        committedSchemas.push(...group.databases);
+      }
     }
     return {
-      tables: plan.length,
-      rows: plan.reduce((total, item) => total + item.sqlite.rows, 0),
-      changedTables: changed.map((item) => label(item.table)),
-      alreadyApplied: matchesSqlite && drift.length > 0,
+      tables: baseline.tables.length,
+      rows: [...source.values()].reduce((total, item) => total + item.rows, 0),
+      changedTables: pending.flatMap(({ changed }) => changed.map(({ table }) => label(table))),
+      alreadyApplied: !pending.length && groups.some((group) => group.alreadyApplied),
       dryRun,
     };
   } catch (error) {
@@ -270,8 +334,14 @@ export async function reverseShared(sqlite, configs, baseline, { dryRun = true, 
     }
     throw error;
   } finally {
-    await db?.rollback().catch(() => {});
-    db?.destroy();
+    await Promise.allSettled(groups.map(async ({ db }) => {
+      if (!db) return;
+      try {
+        await db.rollback();
+      } finally {
+        db.destroy();
+      }
+    }));
     if (sqlite.isTransaction) sqlite.exec("ROLLBACK");
   }
 }

@@ -4,18 +4,18 @@ on:
     inputs:
       operation:
         type: choice
-        options: [inventory, rehearse]
+        options: [inventory, rehearse, verses, stage, verify]
         default: inventory
 permissions:
   contents: read
 concurrency:
-  group: deploy-prod
+  group: ${{ (inputs.operation == 'rehearse' || inputs.operation == 'inventory' || inputs.operation == 'verses') && 'directory-read-only' || 'deploy-prod' }}
   cancel-in-progress: false
 jobs:
   stage:
     if: github.ref == 'refs/heads/main' && github.repository == 'ChurchApps/Api'
     runs-on: ubuntu-latest
-    timeout-minutes: 28
+    timeout-minutes: 55
     steps:
       - name: Checkout
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
@@ -52,6 +52,9 @@ jobs:
       - name: Bundle private transfer
         run: |
           yarn install --immutable
+          bash -n deploy/prod-directory/install.sh
+          node --check deploy/prod-directory/relay.cjs
+          python3 -B -m compileall -q deploy/prod-directory
           node --import tsx --test tools/shared-trial/{schema,language,reader}.test.mjs deploy/demo-directory/service.test.mjs
           node_modules/.bin/esbuild deploy/prod-directory/export.mjs --bundle --platform=node --target=node24 --outfile="$RUNNER_TEMP/export.cjs"
           node_modules/.bin/esbuild deploy/prod-directory/inventory.mjs --bundle --platform=node --target=node24 --outfile="$RUNNER_TEMP/inventory.cjs"

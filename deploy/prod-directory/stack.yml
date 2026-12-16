@@ -1,0 +1,202 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Private shared production SQLite directory
+Parameters:
+  Network: {Type: 'AWS::EC2::VPC::Id'}
+  Zone: {Type: 'AWS::EC2::AvailabilityZone::Name'}
+  Image: {Type: 'AWS::EC2::Image::Id'}
+  Credentials: {Type: String, NoEcho: true}
+  Auth: {Type: String, NoEcho: true}
+  Token: {Type: String, AllowedPattern: '[a-f0-9]{32}'}
+  Digest: {Type: String, AllowedPattern: '[a-f0-9]{64}'}
+Resources:
+  Bucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub 'api-prod-directory-${AWS::AccountId}-${AWS::Region}'
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls: {Rules: [{ObjectOwnership: BucketOwnerEnforced}]}
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}
+      LifecycleConfiguration:
+        Rules:
+          - Id: Ephemeral
+            Status: Enabled
+            Prefix: bootstrap/
+            ExpirationInDays: 1
+  Guard:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref Bucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource: [!GetAtt Bucket.Arn, !Sub '${Bucket.Arn}/*']
+            Condition: {Bool: {'aws:SecureTransport': 'false'}}
+          - Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource: [!GetAtt Bucket.Arn, !Sub '${Bucket.Arn}/*']
+            Condition:
+              ArnEquals:
+                'aws:PrincipalArn': !Sub 'arn:aws:iam::${AWS::AccountId}:role/ChurchAppsRole'
+  Subnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Network
+      AvailabilityZone: !Ref Zone
+      CidrBlock: 10.95.0.128/25
+      MapPublicIpOnLaunch: false
+  RouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties: {VpcId: !Ref Network}
+  Routes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: {RouteTableId: !Ref RouteTable, SubnetId: !Ref Subnet}
+  S3:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Network
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.s3'
+      RouteTableIds: [!Ref RouteTable]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: '*'
+            Action: ['s3:GetObject','s3:PutObject']
+            Resource: !Sub '${Bucket.Arn}/*'
+  RouterGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Directory Lambda
+      VpcId: !Ref Network
+      SecurityGroupEgress:
+        - {IpProtocol: tcp, FromPort: 8080, ToPort: 8080, CidrIp: 10.95.0.128/25}
+  WorkerGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Directory worker
+      VpcId: !Ref Network
+      SecurityGroupIngress:
+        - {IpProtocol: tcp, FromPort: 8080, ToPort: 8080, SourceSecurityGroupId: !Ref RouterGroup}
+      SecurityGroupEgress:
+        - {IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0}
+  Data:
+    Type: AWS::EC2::Volume
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      AvailabilityZone: !Ref Zone
+      Encrypted: true
+      Size: 32
+      VolumeType: gp3
+      Tags: [{Key: Name,Value: api-prod-directory-data}]
+  WorkerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: sts:AssumeRole
+            Principal: {Service: ec2.amazonaws.com}
+      Policies:
+        - PolicyName: ProductionDirectory
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub '${Bucket.Arn}/bootstrap/${Token}/*'
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource:
+                  - !Sub '${Bucket.Arn}/production/shared.sqlite'
+                  - !Sub '${Bucket.Arn}/production/weekly/shared.sqlite'
+                  - !Sub '${Bucket.Arn}/bootstrap/${Token}/test/*'
+                Condition:
+                  StringEquals: {'s3:x-amz-server-side-encryption': AES256}
+  Profile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref WorkerRole]
+  Worker:
+    Type: AWS::EC2::Instance
+    DependsOn: [Guard, S3, Routes]
+    Properties:
+      ImageId: !Ref Image
+      InstanceType: m6i.large
+      IamInstanceProfile: !Ref Profile
+      SubnetId: !Ref Subnet
+      SecurityGroupIds: [!Ref WorkerGroup]
+      MetadataOptions: {HttpTokens: required}
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs: {Encrypted: true,VolumeType: gp3,VolumeSize: 12,DeleteOnTermination: true}
+      Volumes:
+        - Device: /dev/sdf
+          VolumeId: !Ref Data
+      Tags: [{Key: Name,Value: api-prod-directory}]
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          volume='${Data}'
+          digest='${Digest}'
+          bucket='${Bucket}'
+          token='${Token}'
+          #INSTALL
+  RouterRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
+  Router:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: api-Prod-directory
+      Runtime: nodejs24.x
+      Handler: index.handler
+      Timeout: 15
+      MemorySize: 512
+      Role: !GetAtt RouterRole.Arn
+      VpcConfig:
+        SecurityGroupIds: [!Ref RouterGroup]
+        SubnetIds: [!Ref Subnet]
+      Environment:
+        Variables:
+          WORKER_IP: !GetAtt Worker.PrivateIp
+          WORKER_TLS: !Ref Credentials
+          AUTH: !Ref Auth
+      Code:
+        ZipFile: |
+          #BRIDGE
+  RouterLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${Router}'
+      RetentionInDays: 7
+  Invoke:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref Router
+      Action: lambda:InvokeFunction
+      Principal: !Sub arn:aws:iam::${AWS::AccountId}:role/ChurchAppsRole
+Outputs:
+  Instance: {Value: !Ref Worker}
+  Volume: {Value: !Ref Data}
