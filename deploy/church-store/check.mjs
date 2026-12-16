@@ -87,18 +87,7 @@ async function registry(id) {
   const [rows] = await (await db("membership")).execute("select engine from demoChurchStorage where churchId=?", [id]);
   return rows[0]?.engine;
 }
-async function verify(id, module, table) {
-  if (!directory) {
-    const [rows] = await (await db(module)).execute("select count(*) as n from `" + table + "` where churchId=?", [id]);
-    assert.equal(Number(rows[0].n), 0, "unexpected MySQL data in " + module + "." + table);
-  }
-  const data = {
-    op: "query",
-    church: id,
-    module,
-    sql: "select count(*) as n from `" + table + "` where churchId=?",
-    args: [id],
-  };
+function tenantQuery(data) {
   const outfile = join(root, "response.json");
   aws(
     "lambda",
@@ -112,6 +101,34 @@ async function verify(id, module, table) {
     outfile,
   );
   const result = JSON.parse(readFileSync(outfile, "utf8"));
+  return result;
+}
+function auditCount(church, user) {
+  assert.match(church, /^[A-Za-z0-9_-]{11}$/);
+  assert(user);
+  const result = tenantQuery({
+    op: "query",
+    church,
+    module: "membership",
+    sql: "select count(*) as n from auditLogs where churchId=? and userId=? and action='login_success'",
+    args: [church, user],
+  });
+  assert(result.ok && result.church === church && Number.isInteger(result.rows[0].n));
+  return result.rows[0].n;
+}
+async function verify(id, module, table) {
+  if (!directory) {
+    const [rows] = await (await db(module)).execute("select count(*) as n from `" + table + "` where churchId=?", [id]);
+    assert.equal(Number(rows[0].n), 0, "unexpected MySQL data in " + module + "." + table);
+  }
+  const data = {
+    op: "query",
+    church: id,
+    module,
+    sql: "select count(*) as n from `" + table + "` where churchId=?",
+    args: [id],
+  };
+  const result = tenantQuery(data);
   assert.ok(
     result.ok && result.church === id && result.rows[0].n > 0,
     "missing SQLite data in " + module + "." + table,
@@ -132,6 +149,13 @@ try {
   const before = await request("/attendance/services", originalJwt);
   if (directory) {
     assert.ok(before.length > 0, "Missing original demo services");
+    const first = initial.userChurches[0].church.id;
+    const count = auditCount(first, initial.user.id);
+    const subsequent = await login();
+    assert(subsequent.user.id === initial.user.id && subsequent.userChurches[0].church.id === first);
+    assert(auditCount(first, initial.user.id) > count, "Missing sign-in audit");
+    console.log("Verified a fresh successful sign-in audit in the selected church");
+
     await verify(original, "membership", "people");
     await verify(original, "attendance", "services");
   } else {
