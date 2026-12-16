@@ -80,6 +80,7 @@ export class SermonController extends ContentBaseController {
   @httpGet("/public/tvFeed/:churchId/:sermonId")
   public async getSermonTvFeed(@requestParam("churchId") churchId: string, @requestParam("sermonId") sermonId: string, req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapperAnon(req, res, async () => {
+      if (!churchId || churchId === "0") return this.json({ error: "Church not found" }, 404);
       const sermon = await this.repos.sermon.loadById(sermonId, churchId);
       if (!sermon) return this.json({}, 404);
 
@@ -112,6 +113,7 @@ export class SermonController extends ContentBaseController {
   @httpGet("/public/tvFeed/:churchId")
   public async getTvFeed(@requestParam("churchId") churchId: string, req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapperAnon(req, res, async () => {
+      if (!churchId || churchId === "0") return this.json({ error: "Church not found" }, 404);
       const playlists: Playlist[] = await this.repos.playlist.loadPublicAll(churchId);
       const sermons = await this.repos.sermon.loadPublicAll(churchId);
 
@@ -151,6 +153,7 @@ export class SermonController extends ContentBaseController {
   @httpGet("/timeline")
   public async getPosts(req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
+      if (!au.churchId || au.churchId === "0") return this.json({ error: "Select a church to load sermons" }, 403);
       const sermonIds = req.query.sermonIds ? req.query.sermonIds.toString().split(",") : [];
       return await this.repos.sermon.loadTimeline(au.churchId, sermonIds);
     });
@@ -239,6 +242,7 @@ export class SermonController extends ContentBaseController {
   @httpGet("/:id")
   public async get(@requestParam("id") id: string, req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
+      if (!au.churchId || au.churchId === "0") return this.json({ error: "Select a church to load sermons" }, 403);
       return await this.repos.sermon.loadById(id, au.churchId);
     });
   }
@@ -246,6 +250,7 @@ export class SermonController extends ContentBaseController {
   @httpGet("/")
   public async loadAll(req: express.Request, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
+      if (!au.churchId || au.churchId === "0") return this.json({ error: "Select a church to load sermons" }, 403);
       // Optional paging so API clients (e.g. the MCP connector, capped at 64 KB) can read a large library in pieces.
       const limitParam = req.query.limit ? parseInt(req.query.limit.toString(), 10) : NaN;
       const offsetParam = req.query.offset ? parseInt(req.query.offset.toString(), 10) : NaN;
@@ -258,6 +263,7 @@ export class SermonController extends ContentBaseController {
   @httpGet("/public/:churchId")
   public async loadPublicAll(@requestParam("churchId") churchId: string, req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapperAnon(req, res, async () => {
+      if (!churchId || churchId === "0") return this.json({ error: "Church not found" }, 404);
       return await this.repos.sermon.loadPublicAll(churchId);
     });
   }
@@ -265,6 +271,7 @@ export class SermonController extends ContentBaseController {
   @httpGet("/rss/:churchId")
   public async rss(@requestParam("churchId") churchId: string, req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapperAnon(req, res, async () => {
+      if (!churchId || churchId === "0") return this.json({ error: "Church not found" }, 404);
       const siteUrl = req.query.siteUrl ? req.query.siteUrl.toString().replace(/\/$/, "") : "";
       const sermons = await this.repos.sermon.loadPublicAll(churchId);
       const church = await getMembershipModuleGateway().loadChurch(churchId);
@@ -283,6 +290,7 @@ export class SermonController extends ContentBaseController {
   @httpGet("/public/download/:churchId/:sermonId")
   public async download(@requestParam("churchId") churchId: string, @requestParam("sermonId") sermonId: string, req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapperAnon(req, res, async () => {
+      if (!churchId || churchId === "0") return this.json({ error: "Church not found" }, 404);
       const sermon = await this.repos.sermon.loadById(sermonId, churchId);
       const published = sermon && (!sermon.publishDate || new Date(sermon.publishDate).getTime() <= Date.now());
       const url = published ? this.getEnclosureUrl(sermon) : "";
