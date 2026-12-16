@@ -150,7 +150,10 @@ def seed(work,web,live,verses):
 def status(work,web):
     details=aws('cloudformation','describe-stacks','--stack-name',stack)['Stacks'][0]
     print('Directory stack',details['StackStatus'])
-    if details['StackStatus']!='CREATE_COMPLETE': return
+    if details['StackStatus']!='CREATE_COMPLETE':
+        items=aws('cloudformation','list-stack-resources','--stack-name',stack)['StackResourceSummaries']
+        print('Pending resources', [(i['LogicalResourceId'], i['ResourceStatus']) for i in items if i['ResourceStatus']!='CREATE_COMPLETE'])
+        return
     root=prefix()
     keys=aws('s3api','list-objects-v2','--bucket',bucket).get('Contents',[])
     summary={}
@@ -180,3 +183,20 @@ def refresh(work,web):
         except RuntimeError: pass
         time.sleep(5)
     raise RuntimeError('No refreshed worker health')
+def drill(work,web):
+    live=web['Environment']['Variables'].get('PROD_DIRECTORY_SQLITE')=='1'
+    verify(work,web,live)
+    root='production' if live else prefix()+'/test'
+    generations=set()
+    for slot in ['', 'weekly/']:
+        sources={}
+        for name in ['shared','verses']:
+            key=root+'/'+slot+name+'.sqlite'
+            obj=objects(work,key)
+            sources[name]={'size':obj['ContentLength'],'sha':obj['ChecksumSHA256'],'url':sign('get',key)}
+        digests=tuple(s['sha'] for s in sources.values())
+        if digests not in generations:
+            invoke(work,'restore',web,sources)
+            generations.add(digests)
+        else:
+            print('Both backup generations have identical SHA-256 checksums')

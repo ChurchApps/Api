@@ -41,8 +41,8 @@ def invoke(work, source, web, extra=None):
     nonce=secrets.token_hex(16)
     fn='directory-transfer-'+nonce
     env=web['Environment']['Variables']
-    payload={'nonce':nonce,'urls':{k:env[k.upper()+'_CONNECTION_STRING'] for k in modules},**(extra or {})}
-    if source=='probe': del payload['urls']
+    urls={} if source in ['probe','restore'] else {k:env[k.upper()+'_CONNECTION_STRING'] for k in modules}
+    payload={'nonce':nonce,'urls':urls,**(extra or {})}
     body=json.dumps(payload,separators=(',',':'))
     digest=hashlib.sha256(body.encode()).hexdigest()
     (work/'event').write_text(json.dumps(body))
@@ -68,6 +68,9 @@ def main():
         op=os.environ['OPERATION']
         from storage import stage,verify
         web=configs['api-Prod-web']
+        if op=='restore':
+            from storage import drill
+            return drill(pathlib.Path(root),web)
         if op=='status':
             from storage import status
             return status(pathlib.Path(root),web)
