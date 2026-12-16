@@ -1,0 +1,41 @@
+name: Provision scoped deployment identities
+on:
+  workflow_dispatch:
+    inputs:
+      tier:
+        type: choice
+        options: [demo, Prod]
+        default: demo
+permissions:
+  contents: read
+concurrency:
+  group: release-identity
+  cancel-in-progress: false
+jobs:
+  provision:
+    if: github.repository == 'ChurchApps/Api' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - run: python3 -B -m unittest discover -s deploy/identity
+      - name: Demo bootstrap
+        if: inputs.tier == 'demo'
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a
+        with:
+          aws-access-key-id: ${{ secrets.STAGING_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.STAGING_AWS_SECRET_ACCESS_KEY }}
+          aws-region: us-east-2
+      - name: Production bootstrap
+        if: inputs.tier == 'Prod'
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: us-east-2
+      - name: Limit deployment permissions to the current stack resources
+        env:
+          TIER: ${{ inputs.tier }}
+        run: python3 -B deploy/identity/roles.py "$TIER"
