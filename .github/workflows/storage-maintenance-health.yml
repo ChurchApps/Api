@@ -1,0 +1,46 @@
+name: Check automatic church upgrades
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '27 * * * *'
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  health:
+    if: github.ref == 'refs/heads/main' && github.repository == 'ChurchApps/Api'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Checkout malware scanner
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          repository: ChurchApps/.github
+          ref: main
+          path: .polinrider
+          persist-credentials: false
+
+      # Step 1: the PolinRider malware scan. The scanner runs from outside the
+      # tree and is removed from it before scanning. A finding fails this step
+      # and nothing below it runs.
+      - name: Malware scan
+        run: |
+          cp .polinrider/scripts/polinrider_scan.py "$RUNNER_TEMP/polinrider_scan.py"
+          rm -rf .polinrider
+          python3 "$RUNNER_TEMP/polinrider_scan.py" --self-test
+          python3 "$RUNNER_TEMP/polinrider_scan.py" .
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          role-to-assume: arn:aws:iam::428019619026:role/github-api-Prod-release
+          role-session-name: storage-${{ github.run_id }}
+          aws-region: us-east-2
+      - name: Check all production schedulers and outstanding failures
+        run: STAGE=Prod node deploy/sqlite/worker-health.mjs watch

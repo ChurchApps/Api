@@ -98,7 +98,7 @@ if [[ $(jq length <<<"$hosts") == 0 ]]; then
     -subj /CN=registrations-relay.prod.internal -addext extendedKeyUsage=clientAuth -keyout "$dir/client.key" -out "$dir/client.pem"
   jq -nc --rawfile key "$dir/client.key" --rawfile client "$dir/client.pem" '{key:$key,client:$client}' >"$dir/tls"
   aws ssm put-parameter --name "/prod/registrations/tls-$token" --type SecureString --value "file://$dir/tls" >/dev/null
-  tar czf "$dir/app.tgz" -C deploy/church-store store.cjs lifecycle.cjs s3-backup.cjs archive.cjs -C "$dir" node layout.json client.pem
+  tar czf "$dir/app.tgz" -C deploy/church-store store.cjs lifecycle.cjs s3-backup.cjs automatic.cjs archive.cjs -C "$dir" node layout.json client.pem
   aws s3api put-object --bucket "$bucket" --key "staging/$token/app.tgz" --body "$dir/app.tgz" \
     --server-side-encryption AES256 --if-none-match '*' >/dev/null
   node "$base/../presign.mjs" "$bucket" "staging/$token" >"$dir/urls"

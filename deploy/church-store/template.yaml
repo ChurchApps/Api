@@ -131,7 +131,7 @@ Resources:
           tar --no-same-owner --no-same-permissions -xzf app.tgz
           rm app.tgz
           chmod 0755 node
-          chmod 0644 store.cjs lifecycle.cjs s3-backup.cjs control.cjs layout.json
+          chmod 0644 store.cjs lifecycle.cjs s3-backup.cjs automatic.cjs control.cjs layout.json
           cat > /etc/systemd/system/church-store.service <<'UNIT'
           [Unit]
           After=network.target

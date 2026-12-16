@@ -17,7 +17,7 @@ Use [Production shared directory](../../.github/workflows/prod-directory.yml) on
 
 Production stores the directory in `shared.sqlite` and attaches `verses.sqlite` for Bible verse text. A transaction can read both files and may write to just one. Church files remain separate. Directory upgrades use [schema.mjs](../../tools/shared-trial/schema.mjs) and the SQLite schema version. Review directory changes separately from church file migrations.
 
-The API deployer reads the live backend before rendering the template. It rejects a release targeting a different backend. Updating API code does not update the private worker. Schedule a separate worker rollout for changes to its code or schema.
+The API deployer reads the live backend before rendering the template. It rejects a release targeting a different backend. The [storage release workflow](../../.github/workflows/storage-release.yml) compares the directory package sources with the last verified release and deploys changed worker code before the API. Startup applies the versioned schema ledger. The operating system, Lessons service, church data and hosted Bible files stay separate.
 
 ## Recovery
 

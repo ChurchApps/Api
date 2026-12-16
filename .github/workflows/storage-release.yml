@@ -1,0 +1,171 @@
+name: Verify and update SQLite workers
+on:
+  workflow_call:
+    inputs:
+      stage:
+        type: string
+        required: true
+    secrets:
+      maintenance_id:
+        required: true
+      maintenance_secret:
+        required: true
+permissions:
+  contents: read
+  actions: read
+  id-token: write
+env:
+  STAGE: ${{ inputs.stage }}
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    outputs:
+      directory: ${{ steps.detect.outputs.directory }}
+      church: ${{ steps.detect.outputs.church }}
+      needed: ${{ steps.detect.outputs.needed }}
+      previous: ${{ steps.detect.outputs.previous }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Checkout malware scanner
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          repository: ChurchApps/.github
+          ref: main
+          path: .polinrider
+          persist-credentials: false
+
+      # Step 1: the PolinRider malware scan. The scanner runs from outside the
+      # tree and is removed from it before scanning. A finding fails this step
+      # and nothing below it runs.
+      - name: Malware scan
+        run: |
+          cp .polinrider/scripts/polinrider_scan.py "$RUNNER_TEMP/polinrider_scan.py"
+          rm -rf .polinrider
+          python3 "$RUNNER_TEMP/polinrider_scan.py" --self-test
+          python3 "$RUNNER_TEMP/polinrider_scan.py" .
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+      - run: node --test deploy/sqlite/worker-plan.test.mjs
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          role-to-assume: arn:aws:iam::428019619026:role/github-api-${{ inputs.stage }}-release
+          role-session-name: storage-${{ github.run_id }}
+          aws-region: us-east-2
+      - name: Check the last verified storage release
+        id: detect
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node deploy/sqlite/worker-plan.mjs plan
+
+  directory:
+    needs: changes
+    if: needs.changes.outputs.directory == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+      - name: Verify directory migrations and version checks
+        run: |
+          corepack enable
+          yarn install --immutable
+          node --import tsx --test tools/shared-trial/{schema,language,reader}.test.mjs deploy/directory-upgrade/upgrade.test.mjs
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          aws-access-key-id: ${{ secrets.maintenance_id }}
+          aws-secret-access-key: ${{ secrets.maintenance_secret }}
+          aws-region: us-east-2
+      - run: bash deploy/directory-upgrade/update.sh "${STAGE,,}" apply
+
+  demo:
+    needs: [changes, directory]
+    if: >-
+      !cancelled() && inputs.stage == 'demo' && needs.changes.outputs.church == 'true'
+      && contains(fromJSON('["skipped","success"]'), needs.directory.result)
+    uses: ./.github/workflows/rollout-demo-worker.yml
+    permissions:
+      contents: read
+    secrets:
+      STAGING_AWS_ACCESS_KEY_ID: ${{ secrets.maintenance_id }}
+      STAGING_AWS_SECRET_ACCESS_KEY: ${{ secrets.maintenance_secret }}
+
+  production:
+    needs: [changes, directory]
+    if: >-
+      !cancelled() && inputs.stage == 'Prod' && needs.changes.outputs.church == 'true'
+      && contains(fromJSON('["skipped","success"]'), needs.directory.result)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+      - name: Rehearse worker changes before using maintenance credentials
+        run: |
+          corepack enable
+          yarn install --immutable
+          node --test deploy/church-store/*test.cjs deploy/sqlite/{signing,relay-close,worker-health}.test.mjs
+          python3 -B -m unittest discover -s deploy/church-store/prod/inactive -p 'test_*.py'
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          aws-access-key-id: ${{ secrets.maintenance_id }}
+          aws-secret-access-key: ${{ secrets.maintenance_secret }}
+          aws-region: us-east-2
+      - name: Verify and release the private pilot
+        run: ACTION=upgrade TARGET=pilot INDEX_PHASE=all bash deploy/church-store/prod/inactive/upgrade.sh
+      - name: Verify and release Ironwood
+        run: ACTION=upgrade TARGET=ironwood INDEX_PHASE=all bash deploy/church-store/prod/inactive/upgrade.sh
+      - name: Test a synthetic church on the shared worker with background upgrades disabled
+        run: |
+          ACTION=upgrade OPERATION=index-recover INDEX_PHASE=canary bash deploy/church-store/prod/inactive/upgrade.sh
+          INDEX_PHASE=canary OPERATION=index-test node --import tsx deploy/sqlite/operations.mjs
+      - name: Enable automatic maintenance on the verified binary
+        run: |
+          ACTION=upgrade OPERATION=index-enable-recover INDEX_PHASE=all bash deploy/church-store/prod/inactive/upgrade.sh
+          INDEX_PHASE=all OPERATION=index-test node --import tsx deploy/sqlite/operations.mjs
+          node deploy/sqlite/worker-health.mjs watch
+
+  record:
+    needs: [changes, directory, demo, production]
+    if: >-
+      !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.needed == 'true'
+      && (needs.changes.outputs.directory == 'false' || needs.directory.result == 'success')
+      && (needs.changes.outputs.church == 'false' || needs.demo.result == 'success' || needs.production.result == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          role-to-assume: arn:aws:iam::428019619026:role/github-api-${{ inputs.stage }}-release
+          role-session-name: storage-${{ github.run_id }}
+          aws-region: us-east-2
+      - name: Store the successful revision in the existing deployment bucket
+        env:
+          PREVIOUS: ${{ needs.changes.outputs.previous }}
+        run: node deploy/sqlite/worker-plan.mjs record

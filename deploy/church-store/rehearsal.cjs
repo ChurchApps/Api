@@ -15,7 +15,7 @@ Object.assign(process.env, {
 });
 const life = require("./lifecycle.cjs");
 const { execute, restoreChurch, startMaintenance } = require("./store.cjs");
-const layout = life.configuredLayout(process.env.STORE_LAYOUT);
+const layout = JSON.parse(fs.readFileSync(process.env.STORE_LAYOUT, "utf8"));
 const id = "AUTO0000001", control = "AUTO0000002";
 const target = path.join(root, id + ".sqlite");
 const health = async () => (await execute({ op: "health" })).schemaMaintenance;

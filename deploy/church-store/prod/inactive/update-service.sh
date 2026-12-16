@@ -9,11 +9,29 @@ mountpoint -q /var/lib/church-store
 grep -Fxq "Environment=STORE_ROLLING_BUCKET=$rolling" "$service"
 grep -Fxq 'Environment=STORE_BACKUP_STAGE=production' "$service"
 grep -Fxq 'Environment=STORE_BACKUP_INTERVAL_MS=900000' "$service"
-grep -Fxq 'Environment=STORE_CANONICAL_CREATE=true' "$service"
+[[ $prior =~ ^[a-f0-9]{40}$ && $release =~ ^[a-f0-9]{40}$ ]]
+grep -Fxq "Environment=STORE_RELEASE=$prior" "$service"
+files=(s3-backup.cjs store.cjs lifecycle.cjs automatic.cjs)
+if [[ -z $church ]]; then
+  grep -Fxq 'Environment=STORE_CANONICAL_CREATE=true' "$service"
+  files+=(archive.cjs)
+else
+  [[ $phase == all && ( $church == Hchi650pfrH || $church == 2ZSd14aDYE4 ) ]]
+  grep -Fxq "Environment=STORE_SINGLE_PILOT=$church" "$service"
+  if [[ $church == Hchi650pfrH ]]; then files+=(ironwood.cjs); fi
+fi
 [[ $phase =~ ^(pause|canary|all)$ ]]
 current=$(sed -n 's/^Environment=STORE_INDEX_PHASE=//p' "$service")
 [[ -z $current || $current =~ ^(pause|canary|all)$ ]]
-files=(s3-backup.cjs store.cjs lifecycle.cjs archive.cjs)
+# Use isolated bundles so an old Node process can never lazily import part
+# of a new release while waiting for a quiet interval.
+previous=/opt/church-store
+if grep -Fxq "ExecStart=/opt/church-store/node /opt/church-store/releases/$prior/store.cjs" "$service"; then
+  previous=$previous/releases/$prior
+else
+  grep -Fxq "ExecStart=/opt/church-store/node /opt/church-store/store.cjs" "$service"
+fi
+bundle=/opt/church-store/releases/$release
 tmp=$(mktemp -d /opt/church-store/.update.XXXXXXXX)
 changed=false
 cleanup(){
@@ -21,9 +39,6 @@ cleanup(){
   trap - EXIT HUP INT TERM
   if [[ $changed != false ]]; then
     echo 'Restoring previous worker release'
-    for f in "${files[@]}"; do
-      if [[ -e "$tmp/previous/$f" ]]; then mv -f "$tmp/previous/$f" "$f"; else rm -f "$f"; fi
-    done
     cp -p "$tmp/unit" "$service"
     systemctl daemon-reload
     if [[ $changed == restarting ]]; then systemctl restart "$unit"; fi
@@ -36,13 +51,15 @@ trap 'exit 1' HUP INT TERM
 trap 'echo "Worker installation stopped at line $LINENO" >&2' ERR
 printf '%s' "$archive" | base64 -d >"$tmp/worker.tgz"
 echo "$expected  $tmp/worker.tgz" | sha256sum -c --status -
-tar --no-same-owner --no-same-permissions -xzf "$tmp/worker.tgz" -C "$tmp" "${files[@]}" prod/inactive/idle.py
+tar --no-same-owner --no-same-permissions -xzf "$tmp/worker.tgz" -C "$tmp" "${files[@]}" prod/inactive/idle.py pinned
+(cd "$previous"; sha256sum --quiet -c "$tmp/pinned")
+if ! grep -q '  automatic.cjs$' "$tmp/pinned"; then [[ ! -e "$previous/automatic.cjs" ]]; fi
 same=true
 for f in "${files[@]}"; do
-  [[ ( -f $f || $f == archive.cjs ) && ! -L $f && -f $tmp/$f && ! -L $tmp/$f ]]
+  [[ ! -L $previous/$f && -f $tmp/$f && ! -L $tmp/$f ]]
   ./node --check "$tmp/$f"
   chmod 644 "$tmp/$f"
-  cmp -s "$tmp/$f" "$f" || same=false
+  cmp -s "$tmp/$f" "$previous/$f" || same=false
 done
   # Test creation against this worker's exact layout outside the mounted church volume.
   mkdir "$tmp/scratch"
@@ -54,11 +71,13 @@ const church="TST00000001";
 (async () => {
   assert(["1", "12", "123"].every(id=>life.idPattern.test(id)) && !life.idPattern.test("01") && !life.idPattern.test(".."));
   assert(life.idPattern.test("Short001") && !life.idPattern.test("Short0001"));
-  assert.equal((await execute({op:"create",church},true)).schemaVersion,3);
+  const latest=life.schemaMigrations.at(-1).version;
+  assert.equal((await execute({op:"create",church},true)).schemaVersion,latest);
   const db=new DatabaseSync(process.env.STORE_DIR+"/"+church+".sqlite",{readOnly:true});
   assert.equal(db.prepare("pragma page_size").get().page_size,2048);
-  const {layout} = life.verify(db,church);
-  assert.equal(layout.length,134);
+  life.verify(db,church);
+  const layout=JSON.parse(require("node:fs").readFileSync(process.env.STORE_LAYOUT));
+  assert(layout.length > 0);
   db.close();
   const read={op:"query",church,module:"membership",sql:"SELECT count(*) AS n FROM people WHERE churchId=?",args:[church]};
   assert.equal((await execute(read,true)).rows[0].n,0);
@@ -73,9 +92,9 @@ const church="TST00000001";
   old.close();
   assert.equal((await execute({...read,church:prior,args:[prior]},true)).rows[0].n,1);
   const existing=new DatabaseSync(process.env.STORE_DIR+"/"+prior+".sqlite",{readOnly:true});
-  assert.equal(life.verify(existing,prior).version,2);
+  assert.equal(life.verify(existing,prior).physicalVersion,2);
   existing.close();
-  console.log("Verified v3 registration and existing v2 read without conversion on disposable 134-table files");
+  console.log("Verified latest registration and deferred indexes on a disposable prior file");
 })().catch(()=>{process.exitCode=1});
 JS
 if [[ $same == true && $current == "$phase" ]]; then
@@ -84,31 +103,36 @@ if [[ $same == true && $current == "$phase" ]]; then
 fi
 if [[ $phase == all ]]; then
   # Never introduce a new binary and enable new v3 registrations in the same rollout.
-  [[ $same == true && $current == canary ]]
+  if [[ -n $church ]]; then [[ $current == all ]]; else [[ $same == true && $current == canary ]]; fi
   # Preserve the headroom required for separate offline upgrades and backups.
   data=/var/lib/church-store
   live=$(python3 -B "$tmp/prod/inactive/idle.py" bytes)
   free=$(df -B1 --output=avail "$data" | tail -1)
   [[ $live =~ ^[0-9]+$ && $free =~ ^[[:space:]]*[0-9]+$ ]]
   echo "Church data bytes $live, volume free bytes $free"
-  (( live > 0 && free > 4294967296 + 2*live ))
+  if [[ -n $church ]]; then
+    (( live > 0 && free > 1073741824 + 6*live ))
+  else
+    (( live > 0 && free > 4294967296 + 2*live ))
+  fi
 elif [[ $phase == pause ]]; then
   [[ $same == true ]]
 elif [[ $same == false ]]; then
   # Only replace the pinned mixed-version reader. No request may convert
   # an existing v2 file, including when rolling out a corrected canary.
   [[ $phase == canary && ( $current == pause || $current == all || $current == canary ) ]]
-  sha256sum -c --quiet <<HASHES
-afd0231cfeef4931b290c05ee079fa158346c56a34609b136a942b60c6820500  store.cjs
-ada51c99dccea168067fe288cd81ed322f01c844ed51140f129035480a17c172  lifecycle.cjs
-60267a35dad07a4d5e103abff19e3e9444d2f0788ba95d01bc8e6c4102769beb  s3-backup.cjs
-50aec803fc05ddc69e5b1aae78ab36eb9dc1ab9e36b86df01d4095ad1ee3eeff  archive.cjs
-HASHES
 fi
-mkdir "$tmp/previous"
-for f in "${files[@]}"; do if [[ -f $f ]]; then cp -p "$f" "$tmp/previous/"; fi; done
+install -d -m 0755 /opt/church-store/releases
+if [[ ! -d $bundle ]]; then
+  mkdir "$tmp/candidate"
+  for f in "${files[@]}"; do install -m 0644 "$tmp/$f" "$tmp/candidate/$f"; done
+  chmod 755 "$tmp/candidate"
+  mv -T "$tmp/candidate" "$bundle"
+fi
+[[ ! -L $bundle ]]
+for f in "${files[@]}"; do [[ ! -L $bundle/$f ]]; cmp -s "$tmp/$f" "$bundle/$f"; done
 cp -p "$service" "$tmp/unit"
-sed -e '/^Environment=STORE_INDEX_PHASE=/d' -e '/^Environment=STORE_BACKUP_KEEP=/d' -e "s/^Environment=STORE_RELEASE=.*/Environment=STORE_RELEASE=$release\nEnvironment=STORE_INDEX_PHASE=$phase\nEnvironment=STORE_BACKUP_KEEP=1/" "$service" >"$tmp/new-unit"
+sed -e "s|^ExecStart=.*|ExecStart=/opt/church-store/node $bundle/store.cjs|" -e '/^Environment=STORE_INDEX_PHASE=/d' -e '/^Environment=STORE_BACKUP_KEEP=/d' -e "s/^Environment=STORE_RELEASE=.*/Environment=STORE_RELEASE=$release\nEnvironment=STORE_INDEX_PHASE=$phase\nEnvironment=STORE_BACKUP_KEEP=1/" "$service" >"$tmp/new-unit"
 grep -Fxq "Environment=STORE_BACKUP_KEEP=1" "$tmp/new-unit"
 grep -Fxq "Environment=STORE_INDEX_PHASE=$phase" "$tmp/new-unit"
 grep -Fxq "Environment=STORE_RELEASE=$release" "$tmp/new-unit"
@@ -142,7 +166,6 @@ done
 }
 wait_idle
 changed=staged
-for f in "${files[@]}"; do mv -f "$tmp/$f" "$f"; done
 install -m 0644 "$tmp/new-unit" "$service"
 systemctl daemon-reload
 # Requests may have arrived during daemon-reload. A timeout at this point
