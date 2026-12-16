@@ -34,6 +34,13 @@ jobs:
           aws-access-key-id: ${{ secrets.STAGING_AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.STAGING_AWS_SECRET_ACCESS_KEY }}
           aws-region: us-east-2
+      - name: Select authoritative directory
+        run: bash deploy/demo-directory/state.sh
+      - name: Check directory backup schedule
+        if: env.DEMO_DIRECTORY_ACTIVE == '1'
+        run: |
+          aws lambda invoke --function-name api-demo-directory --cli-binary-format raw-in-base64-out --payload '{"op":"health"}' "$RUNNER_TEMP/shared-health" >/dev/null
+          jq -e '.ok and .weekly>0 and .latest>0 and (now*1000-.weekly < 8*86400000) and (.saved==.writes or now*1000-.latest < 20*60000)' "$RUNNER_TEMP/shared-health"
       - name: Verify demo worker and select its private backup buckets
         run: |
           aws lambda invoke --function-name api-demo-church-store --cli-binary-format raw-in-base64-out --payload '{"op":"health"}' "$RUNNER_TEMP/health" >/dev/null

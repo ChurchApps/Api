@@ -1,3 +1,4 @@
+import { demoStore } from "../../../shared/infrastructure/demo/ChurchStore.js";
 import { createDemoResource, withDemoOwner } from "../../../shared/infrastructure/demo/PublicRouting.js";
 import { sql } from "kysely";
 import { injectable } from "inversify";
@@ -42,6 +43,8 @@ export class ConversationRepo {
   // Runs from the 30-minute timer. It used to run before every save, and a burst of new conversations
   // queued behind it for up to 18 s.
   public async cleanup() {
+    // The optional legacy MySQL procedure has no equivalent on a directory file.
+    if (demoStore()?.sqliteDirectory) return;
     try {
       await sql`CALL cleanup()`.execute(getDb());
     } catch {

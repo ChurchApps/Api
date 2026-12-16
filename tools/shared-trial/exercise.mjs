@@ -157,6 +157,15 @@ export async function exercise(db, dir, phase, layout, serve, directoryPool) {
         /rollback probe/,
       );
       assert.equal(await churches.loadCount(), previous);
+      if (directoryPool && !serve) {
+        // Only exercise maintenance on an empty synthetic service fixture.
+        const stale = await churches.save({ name: "Inactive", subDomain: slug + "c" });
+        await links.save({ churchId: stale.id, userId: user.id, personId: "STALEUSER01" });
+        db.prepare("UPDATE userChurches SET lastAccessed='2000-01-01' WHERE churchId=?").run(stale.id);
+        await churches.deleteAbandoned(7);
+        assert((await churches.load("", stale.id)).archivedDate);
+        assert(!(await churches.load("", first.id)).archivedDate);
+      }
       phase("authentication");
       const race = async (fn) =>
         assert.equal((await Promise.all(Array.from({ length: 32 }, fn))).filter(Boolean).length, 1);
@@ -189,6 +198,8 @@ export async function exercise(db, dir, phase, layout, serve, directoryPool) {
       assert((await jobs.loadRecentFailures()).some((r) => r.id === job.id));
       const assets = await (await repo("AssetRepo", "commons")).search({ pageSize: 3 });
       assert.equal(assets.assets.length, Math.min(assets.total, 3));
+      const songs = await (await repo("SongRepo", "commons")).loadPublishedSummaries();
+      assert(songs.every(({ rank }) => Number.isFinite(rank)));
       const connections = await repo("ConnectionRepo", "messaging");
       const socketId = randomBytes(8).toString("hex");
       await connections.save({

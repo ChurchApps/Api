@@ -217,6 +217,12 @@ export class ChurchRepo {
   }
 
   public async deleteAbandoned(noMonths = 7) {
+    // Preserve the file assignment and public ownership for an eventual restore.
+    if (demoStore()?.sqliteDirectory) {
+      await sql`UPDATE churches SET archivedDate = NOW() WHERE archivedDate IS NULL AND id IN
+        (SELECT churchId FROM userChurches GROUP BY churchId HAVING MAX(lastAccessed) <= DATE_SUB(NOW(), INTERVAL ${noMonths} MONTH))`.execute(getDb());
+      return;
+    }
     await sql`DELETE churches FROM churches LEFT JOIN (SELECT churchId, MAX(lastAccessed) lastAccessed FROM userChurches GROUP BY churchId) groupedChurches ON churches.id = groupedChurches.churchId WHERE groupedChurches.lastAccessed <= DATE_SUB(NOW(), INTERVAL ${noMonths} MONTH)`.execute(getDb());
   }
 
