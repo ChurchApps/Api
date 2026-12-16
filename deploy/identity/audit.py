@@ -1,5 +1,8 @@
 """Production backup metadata and RDS observation. No object reads or access to application secrets."""
+from collections import Counter
 from datetime import datetime, timedelta, timezone
+import math
+import re
 from roles import aws, ACCOUNT, REGION
 
 
@@ -38,37 +41,143 @@ def coverage(now):
     assert current and weekly and not missing, "Review church backup coverage"
 
 
-def observations(points, end):
-    hours = {end - timedelta(hours=i) for i in range(1, 169)}
-    complete, active = set(), set()
-    for p in points:
-        t = datetime.fromisoformat(p["Timestamp"])
-        if t not in hours:
+CUTOVER = datetime(2026, 12, 16, 19, tzinfo=timezone.utc)
+MINUTE = timedelta(minutes=1)
+WINDOW = timedelta(days=7)
+LAG = timedelta(minutes=10)
+CONNECTIONS = "DatabaseConnections"
+ATTEMPTS = "ConnectionAttempts"
+
+
+def inventory():
+    # Only these two existing instances are in scope. No endpoints, usernames,
+    # network configuration or environment variables in the CLI projection.
+    rows = aws("rds", "describe-db-instances", "--query",
+               "DBInstances[?Engine=='mysql'||Engine=='mariadb'||Engine=='aurora-mysql']."
+               "{id:DBInstanceIdentifier,arn:DBInstanceArn,engine:Engine,status:DBInstanceStatus,"
+               "created:InstanceCreateTime,protected:DeletionProtection,encrypted:StorageEncrypted,"
+               "retention:BackupRetentionPeriod,cluster:DBClusterIdentifier,source:ReadReplicaSourceDBInstanceIdentifier,"
+               "replicas:ReadReplicaDBInstanceIdentifiers,pending:keys(PendingModifiedValues || `{}`)}")
+    if len(rows) != 2 or len({r["id"] for r in rows}) != 2:
+        raise RuntimeError("RDS inventory changed. Reconfirm project scope before reporting activity.")
+    for row in rows:
+        if (not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]{0,62}", row["id"])
+                or row["arn"] != f"arn:aws:rds:{REGION}:{ACCOUNT}:db:{row['id']}"
+                or row["engine"] not in ("mysql", "mariadb", "aurora-mysql")
+                or datetime.fromisoformat(row["created"]) >= CUTOVER):
+            raise RuntimeError("Unexpected RDS resource. Reconfirm scope.")
+    return sorted(rows, key=lambda row: row["id"])
+
+
+def samples(identifier, metric, start, end):
+    # CloudWatch accepts at most 1,440 datapoints per request. Start is
+    # inclusive, end exclusive. Each minute must have one unambiguous value.
+    known, positive, seen = {}, {}, set()
+    while start < end:
+        stop = min(start + timedelta(days=1), end)
+        points = aws("cloudwatch", "get-metric-statistics", "--namespace", "AWS/RDS",
+                     "--metric-name", metric, "--dimensions", "Name=DBInstanceIdentifier,Value=" + identifier,
+                     "--start-time", start.isoformat(), "--end-time", stop.isoformat(),
+                     "--period", "60", "--statistics", "Maximum", "SampleCount")["Datapoints"]
+        for point in points:
+            time = datetime.fromisoformat(point["Timestamp"])
+            if time < start or time >= stop or time.second or time.microsecond:
+                continue
+            value = point.get("Maximum")
+            valid = type(value) in (int, float) and math.isfinite(value) and value >= 0
+            if valid and value > 0:
+                positive[time] = max(value, positive.get(time, 0))
+            if time in seen or not valid or point.get("SampleCount") != 1:
+                known.pop(time, None)
+            else:
+                known[time] = value
+            seen.add(time)
+        start = stop
+    return known, positive
+
+
+def cadence(known, start):
+    # A run might contain different clients. Infer no starts across gaps.
+    previous = onset = None
+    intervals = Counter()
+    longest = run = 0
+    for time, value in sorted(known.items()):
+        if time < start:
             continue
-        if p["SampleCount"] >= 60:
-            complete.add(t)
-        if p["Maximum"] > 0:
-            active.add(t)
-    return len(complete), len(active)
+        if previous is None or time != previous + MINUTE:
+            onset = None
+            run = 0
+        elif value > 0 and run == 0:
+            if onset is not None:
+                intervals[(time - onset) // MINUTE] += 1
+            onset = time
+        run = run + 1 if value > 0 else 0
+        longest = max(longest, run)
+        previous = time
+    spacing = [(mins, count) for mins, count in intervals.most_common(3) if count >= 3]
+    return longest, spacing, sum(intervals.values())
+
+
+def describe_metric(identifier, metric, end):
+    stable_end = end - LAG
+    start = stable_end - WINDOW
+    known, positive = samples(identifier, metric, start, end)
+    stable_missing = WINDOW // MINUTE - sum(t < stable_end for t in known)
+    after = max(start, CUTOVER)
+    post = [t for t in positive if t >= after]
+    latest = max(known, default=None)
+    last_active = max(positive, default=None)
+    past_hour = end - timedelta(hours=1)
+    recent_seen = sum(t >= past_hour for t in known)
+    recent_positive = sum(t >= past_hour for t in positive)
+    fresh = latest is not None and latest >= stable_end
+    print(metric, "latest valid minute", latest.isoformat() if latest else "unavailable",
+          "maximum then", known.get(latest, "unknown"), "fresh within ten minutes", fresh,
+          "peak in window", max(positive.values(), default=0) if known or positive else "unknown")
+    print("Last positive minute", last_active.isoformat() if last_active else "none observed",
+          ("before cutover" if last_active < CUTOVER else "at or after cutover") if last_active else "")
+    print("First positive minute in post-cutover window", min(post).isoformat() if post else "none observed")
+    print("Last hour including provisional minutes, valid", recent_seen, "of 60, positive", recent_positive)
+    post_minutes = max(0, (end - after) // MINUTE)
+    print("Stable seven-day window, missing or ambiguous minutes", stable_missing,
+          "of", WINDOW // MINUTE, "post-cutover window positive", len(post),
+          "valid", sum(t >= after for t in known), "of", post_minutes)
+    longest, spacing, intervals = cadence(known, after)
+    print("After cutover, longest positive run in minutes", longest,
+          "repeated start spacings (minutes, occurrences)", spacing, "of", intervals, "intervals")
+    return start >= CUTOVER and stable_missing == 0 and fresh and not positive
 
 
 def report(now):
-    end = (now - timedelta(minutes=10)).replace(minute=0, second=0, microsecond=0)
-    instances = [d for d in aws("rds", "describe-db-instances")["DBInstances"] if d["Engine"] in ("mysql", "mariadb", "aurora-mysql")]
-    print("Regional MySQL-compatible instances", len(instances))
-    for db in instances:
-        points = aws("cloudwatch", "get-metric-statistics", "--namespace", "AWS/RDS",
-                     "--metric-name", "DatabaseConnections", "--dimensions", "Name=DBInstanceIdentifier,Value=" + db["DBInstanceIdentifier"],
-                     "--start-time", (end-timedelta(days=7)).isoformat(), "--end-time", end.isoformat(),
-                     "--period", "3600", "--statistics", "Maximum", "SampleCount")["Datapoints"]
-        complete, active = observations(points, end)
-        print("Full hours", complete, "of 168. Hours with connections", active, "through", end.isoformat())
-        eligible = end - timedelta(days=7) >= datetime(2026, 12, 16, 19, tzinfo=timezone.utc) and complete == 168 and active == 0
-        print("Ready for final client inventory and snapshot review", eligible)
+    end = now.astimezone(timezone.utc).replace(second=0, microsecond=0)
+    start = end - LAG - WINDOW
+    print("Cutover checkpoint UTC", CUTOVER.isoformat(), "stable window", start.isoformat(),
+          "to", (end - LAG).isoformat(), "provisional through", end.isoformat(), "exclusive")
+    print("Earliest complete post-cutover window ends", (CUTOVER + WINDOW + LAG).isoformat())
+    ready = []
+    for db in inventory():
+        standalone = not any(db[k] for k in ("cluster", "source", "replicas"))
+        print("RDS", db["id"], db["engine"], "available", db["status"] == "available",
+              "standalone", standalone, "pending changes", bool(db["pending"]),
+              "deletion protection", db["protected"], "encrypted", db["encrypted"],
+              "automated retention days", db["retention"])
+        connected = describe_metric(db["id"], CONNECTIONS, end)
+        if db["engine"] == "mysql":
+            attempts = describe_metric(db["id"], ATTEMPTS, end)
+        else:
+            print("ConnectionAttempts unavailable for this engine. Separate review required.")
+            attempts = False
+        candidate = (connected and attempts and standalone and db["status"] == "available"
+                     and not db["pending"] and db["encrypted"] is True and db["retention"] > 0)
+        print("RDS metadata permits client and snapshot review only", candidate)
+        ready.append(candidate)
+    return all(ready)
 
 
 if __name__ == "__main__":
-    assert aws("sts", "get-caller-identity")["Account"] == ACCOUNT
+    if aws("sts", "get-caller-identity")["Account"] != ACCOUNT:
+        raise RuntimeError("Unexpected AWS account")
     now = datetime.now(timezone.utc)
-    report(now)
+    review = report(now)
     coverage(now)
+    print("All RDS metadata and backup coverage gates passed for manual review", review)

@@ -1,0 +1,107 @@
+import contextlib
+from datetime import timedelta
+import io
+import unittest
+from unittest.mock import patch
+
+import audit
+
+END = audit.CUTOVER + audit.WINDOW + audit.LAG
+MINUTE = audit.MINUTE
+
+
+def instance(name):
+    return dict(id=name, arn=f"arn:aws:rds:{audit.REGION}:{audit.ACCOUNT}:db:{name}",
+                engine="mysql", status="available", created=(audit.CUTOVER - timedelta(days=70)).isoformat(),
+                protected=True, encrypted=True, retention=7, cluster=None, source=None, replicas=[], pending=[],
+                ignored="SENSITIVE-SENTINEL")
+
+
+def sample(t, value=0, count=1):
+    return {"Timestamp": t.isoformat(), "Maximum": value, "SampleCount": count}
+
+
+class TestAudit(unittest.TestCase):
+    def test_only_two_preexisting_ids_in_account_and_region(self):
+        for rows in ([], [instance("one")], [instance(k) for k in "abc"],
+                     [instance("one"), instance("one")], [instance("one"), instance("bad.name")],
+                     [instance("one"), dict(instance("two"), arn="arn:aws:rds:eu-west-1:123:db:two")],
+                     [instance("one"), dict(instance("two"), created=audit.CUTOVER.isoformat())]):
+            with self.subTest(count=len(rows)), patch.object(audit, "aws", return_value=rows) as call:
+                self.assertRaises(RuntimeError, audit.inventory)
+                call.assert_called_once()
+
+    def test_seven_complete_days_and_recent_samples_are_required(self):
+        calls = []
+
+        def metadata(*args):
+            calls.append(args)
+            if args[:2] == ("rds", "describe-db-instances"):
+                self.assertNotIn("Endpoint", args[-1])
+                self.assertNotIn("Master", args[-1])
+                return [instance("church-apps"), instance("other-db")]
+            self.assertEqual(args[:2], ("cloudwatch", "get-metric-statistics"))
+            self.assertEqual(args[args.index("--namespace") + 1], "AWS/RDS")
+            self.assertIn(args[args.index("--metric-name") + 1], [audit.CONNECTIONS, audit.ATTEMPTS])
+            self.assertEqual(args[args.index("--period") + 1], "60")
+            start = audit.datetime.fromisoformat(args[args.index("--start-time") + 1])
+            stop = audit.datetime.fromisoformat(args[args.index("--end-time") + 1])
+            self.assertLessEqual(stop-start, timedelta(days=1))
+            return {"Datapoints": [sample(start + i * MINUTE) for i in reversed(range((stop-start)//MINUTE))]}
+
+        with patch.object(audit, "aws", metadata), contextlib.redirect_stdout(io.StringIO()) as log:
+            self.assertTrue(audit.report(END))
+        self.assertIn("church-apps mysql", log.getvalue())
+        self.assertNotIn("SENSITIVE-SENTINEL", log.getvalue())
+        self.assertEqual(len(calls), 1 + 2 * 2 * 8)
+        with patch.object(audit, "aws", metadata), contextlib.redirect_stdout(io.StringIO()):
+            self.assertFalse(audit.describe_metric("church-apps", audit.CONNECTIONS, END-MINUTE))
+
+    def test_invalid_or_missing_samples_cannot_fill_gaps_or_hide_positives(self):
+        start = END - 6 * MINUTE
+        rows = [sample(start-MINUTE, 6), sample(start), sample(start + MINUTE, 3),
+                sample(start + MINUTE), sample(start + 2*MINUTE, 0, 2),
+                sample(start + 3*MINUTE, -1), sample(start + 4*MINUTE, float("nan")),
+                sample(start + 5*MINUTE, 9, 0), sample(END, 8)]
+        with patch.object(audit, "aws", return_value={"Datapoints": rows}):
+            known, active = audit.samples("one", audit.CONNECTIONS, start, END)
+        self.assertEqual(known, {start: 0})
+        self.assertEqual(active, {start + MINUTE: 3, start + 5*MINUTE: 9})
+
+    def test_cutover_boundaries_and_unknown_data(self):
+        for offset, label in ((-1, "before cutover"), (0, "at or after cutover")):
+            t = audit.CUTOVER + MINUTE*offset
+            with patch.object(audit, "samples", return_value=({t: 1}, {t: 1})), contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertFalse(audit.describe_metric("one", audit.CONNECTIONS, END-MINUTE))
+            self.assertIn(label, out.getvalue())
+        with patch.object(audit, "samples", return_value=({}, {})), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertFalse(audit.describe_metric("one", audit.CONNECTIONS, END))
+        self.assertIn("unavailable", out.getvalue())
+        self.assertIn("missing or ambiguous minutes 10080", out.getvalue())
+
+    def test_attempts_alone_and_recent_or_stable_gaps_block_review(self):
+        all_zero = {audit.CUTOVER + i * MINUTE: 0 for i in range((END-audit.CUTOVER)//MINUTE)}
+        stale = {t: v for t, v in all_zero.items() if t < END-audit.LAG}
+        gap = dict(all_zero)
+        del gap[audit.CUTOVER]
+        attempt = {END - MINUTE: 1}
+        for attempts in ((stale, {}), (gap, {}), ({**all_zero, **attempt}, attempt)):
+            with patch.object(audit, "inventory", return_value=[instance("one")]), \
+                    patch.object(audit, "samples", side_effect=[(all_zero, {}), attempts]), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertFalse(audit.report(END))
+
+    def test_does_not_infer_periodic_clients_across_gaps_or_pre_cutover(self):
+        start = audit.CUTOVER
+        known = {start + i * MINUTE: int(i % 15 in (1, 2)) for i in range(-30, 60)}
+        self.assertEqual(audit.cadence(known, start), (2, [(15, 3)], 3))
+        del known[start+10*MINUTE]
+        self.assertEqual(audit.cadence(known, start), (2, [], 2))
+
+    def test_unsupported_engine_and_dependencies_require_separate_review(self):
+        for change in (dict(engine="mariadb"), dict(source="source"), dict(cluster="cluster"),
+                       dict(status="stopped"), dict(replicas=["replica"]), dict(pending=["class"]),
+                       dict(retention=0), dict(encrypted=False)):
+            with self.subTest(change=change), patch.object(audit, "inventory", return_value=[dict(instance("one"), **change)]), \
+                    patch.object(audit, "describe_metric", return_value=True), contextlib.redirect_stdout(io.StringIO()):
+                self.assertFalse(audit.report(END))

@@ -4,7 +4,7 @@ Production and demo each use a shared SQLite directory and separate church files
 
 ## Release and verify
 
-Use the **SQLite operations** workflow on main. Choose the stage explicitly. Check **inventory** for non-SQLite assignments, archive counts, pending operations and job index coverage. The inventory checks for churches missing an assignment as well as assignments using an unexpected engine. Compare the latest nonzero RDS connection sample with the cutover time. CloudWatch can lag, and Lambda environment checks cannot detect a connection string fetched at runtime. An empty sample or a quiet week alone cannot rule out other clients.
+Use the **SQLite operations** workflow on main. Choose the stage explicitly. Check **inventory** for non-SQLite assignments, archive counts, pending operations and job index coverage. The inventory checks for churches missing an assignment as well as assignments using an unexpected engine. Follow the [read-only RDS retirement review](../identity/RDS.md) before considering a manual snapshot. The client inventory can miss connection strings fetched at runtime.
 
 The **role** operation provisions the stage's API execution role. The API deployment adopts it with the dedicated role option and retains it on subsequent releases. The workers have their own permissions. Use **Roll out demo worker and confirm S3 backups** for demo and **worker** for production. Both require the expected previous deployment. Verify demo before rolling out production.
 
