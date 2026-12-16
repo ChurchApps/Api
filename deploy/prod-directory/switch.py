@@ -39,7 +39,7 @@ def validate_code(work, configs):
                 any(n.endswith(suffix) and marker.encode() in z.read(n) for n in z.namelist()),
                 "Missing directory runtime support: " + suffix,
             )
-    return deployment
+    return deployment, code
 
 
 def render(template):
@@ -123,11 +123,19 @@ def validate_changes(resources, affected):
 
 
 def changes(work, configs):
-    deployment = validate_code(work, configs)
-    raw = aws("cloudformation", "get-template", "--stack-name", stack, "--template-stage", "Original")[
-        "TemplateBody"
-    ]
-    template = json.loads(raw) if isinstance(raw, str) else raw
+    deployment, code = validate_code(work, configs)
+    # Read the deployer's original UTF-8 JSON. GetTemplate may re-encode
+    # non-ASCII characters inside GatewayResponse response templates.
+    releases = aws("s3api", "list-objects-v2", "--bucket", deployment, "--prefix", "cfn/api/Prod/releases/")
+    key = max(r["Key"] for r in releases["Contents"] if r["Key"].endswith("/release.json"))
+    release_path = work / "release.json"
+    aws("s3api", "get-object", "--bucket", deployment, "--key", key, str(release_path))
+    release = json.loads(release_path.read_text())
+    check(
+        release["params"]["Stage"] == "Prod" and release["params"]["CodeS3Key"] == code,
+        "The recorded release is not current",
+    )
+    template = release["template"]
     affected = render(template)
     change = "directory-" + secrets.token_hex(12)
     path = work / "template.json"
