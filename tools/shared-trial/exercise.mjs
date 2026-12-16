@@ -1,4 +1,4 @@
-// Test-only pool for the existing Kysely routing dialect. All sessions share one queue.
+// Test-only pool for the existing Kysely routing dialect. One writer queue and a separate read-only connection for directory scans.
 import assert from "node:assert/strict";
 import bcrypt from "bcryptjs";
 
@@ -12,7 +12,8 @@ import { DemoDialect } from "../../src/shared/infrastructure/demo/DemoDialect.ts
 import { sqliteSql } from "../../src/shared/infrastructure/demo/sqliteSql.ts";
 import { Environment } from "../../src/shared/helpers/Environment.ts";
 import { modules } from "../../src/shared/infrastructure/demo/ChurchStore.ts";
-import { adaptDirectorySql, withLanguage } from "./language.mjs";
+import { directoryReader } from "./reader.mjs";
+import { adaptDirectorySql, withLanguage, currentLanguage } from "./language.mjs";
 const schemas = [...modules, "commons", "reporting"];
 function bind(v) {
   if (v instanceof Date) return v.toISOString().slice(0, 19).replace("T", " ");
@@ -20,55 +21,65 @@ function bind(v) {
   if (v && typeof v === "object" && !ArrayBuffer.isView(v)) return JSON.stringify(v);
   return v ?? null;
 }
-function adapter(db) {
-  const waiting = [];
-  let busy = false;
-  const raw = {
-    release() {
-      const next = waiting.shift();
-      if (next) queueMicrotask(() => next(null, raw));
-      else busy = false;
-    },
-    query(sql, params, done) {
-      try {
-        // BEGIN IMMEDIATE already owns the single writer during a locked read.
-        if (/for update\s*$/i.test(sql)) assert(db.isTransaction);
-        const adapted = adaptDirectorySql(
-          sqliteSql(sql)
-            .replace(/for update\s*$/i, "")
-            .replaceAll(/collate ascii_general_ci/gi, "collate nocase")
-            .replace(/^begin$/i, "begin immediate"),
-          params,
-        );
-        const stmt = db.prepare(adapted.sql);
-        const fields = stmt.columns();
-        if (!fields.length) {
-          const { changes, lastInsertRowid } = stmt.run(...adapted.params.map(bind));
-          return done(null, { affectedRows: changes, changedRows: changes, insertId: lastInsertRowid });
-        }
-        const rows = adapted.finish(stmt.all(...adapted.params.map(bind)));
-        for (const row of rows)
-          for (const { name, type } of fields) {
-            if (row[name] == null) continue;
-            if (type === "BIT") row[name] = Boolean(row[name]);
-            if (type === "JSON_TEXT") row[name] = JSON.parse(row[name]);
-            if (["DATETIME", "DATE", "TIMESTAMP"].includes(type))
-              row[name] = new Date(row[name].replace(" ", "T") + (row[name].length === 10 ? "T00:00:00Z" : "Z"));
-          }
-        done(null, rows);
-      } catch (e) {
-        if ([1555, 2067].includes(e.errcode)) e.code = "ER_DUP_ENTRY";
-        done(e);
-      }
-    },
-  };
+function types(rows, fields) {
+  for (const row of rows)
+    for (const { name, type } of fields) {
+      if (row[name] == null) continue;
+      if (type === "BIT") row[name] = Boolean(row[name]);
+      if (type === "JSON_TEXT") row[name] = JSON.parse(row[name]);
+      if (["DATETIME", "DATE", "TIMESTAMP"].includes(type))
+        row[name] = new Date(row[name].replace(" ", "T") + (row[name].length === 10 ? "T00:00:00Z" : "Z"));
+    }
+
+  return rows;
+}
+export function adapter(db, reader) {
+  let tail = Promise.resolve();
   return {
     getConnection(cb) {
-      if (busy) waiting.push(cb);
-      else {
-        busy = true;
-        cb(null, raw);
-      }
+      // Acquire the writer on first use, and hold until release, including across
+      // BEGIN/COMMIT. Reads in a transaction always use the owning connection.
+      let release, acquired;
+      cb(null, {
+        release() {
+          release?.();
+        },
+        query(sql, params, done) {
+          async function execute() {
+            const statement = sqliteSql(sql)
+              .replace(/for update\s*$/i, "")
+              .replaceAll(/collate ascii_general_ci/gi, "collate nocase")
+              .replace(/^begin$/i, "begin immediate");
+            const adapted = adaptDirectorySql(statement, params);
+            if (!acquired && !/for update\s*$/i.test(sql) && adapted.sql.includes("shared_directory_like(")) {
+              const { rows, fields } = await reader.query(statement, params.map(bind), currentLanguage());
+              return types(rows, fields);
+            }
+            if (!acquired) {
+              acquired = tail;
+              tail = new Promise((resolve) => {
+                release = resolve;
+              });
+            }
+            await acquired;
+            if (/for update\s*$/i.test(sql)) assert(db.isTransaction);
+            const stmt = db.prepare(adapted.sql);
+            const fields = stmt.columns();
+            if (!fields.length) {
+              const { changes, lastInsertRowid } = stmt.run(...adapted.params.map(bind));
+              return { affectedRows: changes, changedRows: changes, insertId: lastInsertRowid };
+            }
+            return types(adapted.finish(stmt.all(...adapted.params.map(bind))), fields);
+          }
+          execute().then(
+            (result) => done(null, result),
+            (e) => {
+              if ([1555, 2067].includes(e.errcode)) e.code = "ER_DUP_ENTRY";
+              done(e);
+            },
+          );
+        },
+      });
     },
     end(cb) {
       cb();
@@ -92,7 +103,8 @@ export async function exercise(db, dir, phase, layout, serve) {
   assert(layout.length > 100);
   registerLocalWorker(async (input) => execute(input), { sqliteDirectory: true, layout });
   console.log("Verified tenant layout", layout.length);
-  const pool = adapter(db);
+  const reader = directoryReader(db.location());
+  const pool = adapter(db, reader);
   const scope = new Map(schemas.map((m) => [m, new Kysely({ dialect: new DemoDialect({ pool }, demoStore(), m) })]));
   try {
     await KyselyPool.withDatabases(scope, async () => {
@@ -307,6 +319,7 @@ export async function exercise(db, dir, phase, layout, serve) {
       }
     });
   } finally {
+    await reader.close();
     for (const client of scope.values()) await client.destroy();
   }
 }
