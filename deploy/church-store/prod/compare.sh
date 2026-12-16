@@ -31,7 +31,7 @@ jq -e --arg role "$role" '.role==$role and .stage=="Prod" and .environment=="Pro
 # No production credentials in code, function configuration, shell arguments or logs.
 if [[ ${1:-} == directory-size ]]; then
   aws lambda get-function-configuration --function-name api-Prod-web --query 'Environment.Variables.MEMBERSHIP_CONNECTION_STRING' |
-    jq -ce --arg nonce "$id" 'select(type=="string" and length>0) | {nonce:$nonce,url:.} | tojson' >"$dir/request"
+    jq -ce --arg nonce "$id" --arg report "${ROUTE_CERT:+yes}" 'select(type=="string" and length>0) | {nonce:$nonce,url:.,routes:($report=="yes")} | tojson' >"$dir/request"
 else
 aws lambda get-function-configuration --function-name api-Prod-web --query 'Environment.Variables' |
   jq -ce --arg nonce "$id" --slurpfile layout "$RUNNER_TEMP/synthetic-layout.json" '
@@ -53,6 +53,14 @@ aws lambda wait function-active-v2 --function-name "$fn"
 aws lambda invoke --function-name "$fn" --qualifier 1 --payload "fileb://$dir/request" "$dir/result" |jq -e '.StatusCode==200 and .FunctionError==null' >/dev/null
 web |jq -e --slurpfile before "$dir/web" '.==$before[0]' >/dev/null
 if [[ ${1:-} == directory-size ]]; then
+  if [[ -n ${ROUTE_CERT:-} ]]; then
+    jq -e 'has("phase") == false and (.groups | type=="array")' "$dir/result" >/dev/null
+    printf '%s' "$ROUTE_CERT" | base64 -d | openssl x509 -out "$dir/public.pem"
+    openssl x509 -in "$dir/public.pem" -checkend 600 -noout
+    openssl cms -encrypt -binary -aes-256-gcm -outform DER -in "$dir/result" -out "$RUNNER_TEMP/routes.cms" "$dir/public.pem"
+    jq -c '{groups:(.groups|length),unstable:([.groups[]|select(.owner==null)]|length),proposed:([.groups[].members[]|select(.next)]|length),skipped}' "$dir/result"
+    exit 0
+  fi
   jq -e 'has("phase") == false and (.users.rows>0) and (.churches.rows>0) and all(.. | scalars; type=="number")' "$dir/result" >/dev/null
   jq -cr '"Directory counts " + tojson' "$dir/result"
   exit 0
