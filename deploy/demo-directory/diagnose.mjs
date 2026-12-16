@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { createHash } from "node:crypto";
 import layout from "../../tools/shared-trial/tenants-v1.json" with { type: "json" };
 assert(
@@ -31,6 +31,12 @@ function inspect(sql) {
   return result.rows;
 }
 const counts = new Map();
+// Allow only filenames from this checkout. Never emit arbitrary stack text.
+const sources = new Set(
+  readdirSync("src", { recursive: true })
+    .filter((path) => path.endsWith(".ts"))
+    .map((path) => path.split("/").pop().replace(/\.ts$/, "")),
+);
 for (const name of ["web", "directory", "church-store", "timer15Min", "timerScheduledTasks", "timerWebhooks"]) {
   try {
     const result = JSON.parse(
@@ -40,7 +46,7 @@ for (const name of ["web", "directory", "church-store", "timer15Min", "timerSche
         "--log-group-name",
         "/aws/lambda/api-demo-" + name,
         "--start-time",
-        String(Date.now() - 30 * 60000),
+        String(Date.now() - 45 * 60000),
         "--filter-pattern",
         "?ERROR ?Exception ?Error ?SQLITE ?failed",
         "--max-items",
@@ -55,6 +61,38 @@ for (const name of ["web", "directory", "church-store", "timer15Min", "timerSche
           /(?:ChurchRepo|ChurchController|ChurchHelper|RoleHelper|RoleMemberRepo|DemoDirectoryPool|DemoDialect|ChurchStore|SiteRepo|KyselyPool|UserChurchRepo|RoleRepo|RolePermissionRepo|transaction|ownedRoutes)\.[jt]s:\d+(?::\d+)?|(?:SQLITE|DIRECTORY|TRANSACTION)_[A-Z_]{2,35}|ER_DUP_ENTRY|Missing SQLite storage assignment|requires an assigned church|Cannot mix transaction backends|Demo church storage error: (?:create|query|begin|commit)|Missing demo tenant layout|Demo SQLite directory error|PayloadTooLargeException|AccessDeniedException|TypeError|SyntaxError|Task timed out/g,
         ),
       );
+      for (const match of row.message.matchAll(/\/([A-Za-z0-9_-]+)\.[jt]s:(\d{1,5}):(\d{1,5})/g)) {
+        if (sources.has(match[1])) hits.add(match[1] + ":" + match[2] + ":" + match[3]);
+      }
+      for (const token of [
+        "AbortError",
+        "TimeoutError",
+        "ECONNRESET",
+        "ETIMEDOUT",
+        "TooManyRequestsException",
+        "socket hang up",
+        "relay unavailable",
+        "not authorized",
+        "Missing SQLite storage assignment",
+        "Bound church differs",
+        "Unknown demo church storage",
+        "AuditLogHelper",
+        "audit log",
+        "logLogin",
+        "client disconnected",
+        "Request aborted",
+        "unhandledRejection",
+        "Unhandled Promise Rejection",
+        "LambdaClient",
+        "Invalid demo SQLite directory reply",
+        "query failed",
+        "AccessLogRepo",
+        "request timed out",
+      ]) {
+        if (row.message.toLowerCase().includes(token.toLowerCase())) hits.add(token);
+      }
+      if (hits.size)
+        console.log("Diagnostic", name, new Date(row.timestamp).toISOString(), [...hits].slice(0, 18).join(" "));
       for (const hit of hits) counts.set(name + " " + hit, 1 + (counts.get(name + " " + hit) || 0));
     }
     console.log("Recent diagnostic events", name, result.events.length);
