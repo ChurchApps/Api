@@ -107,6 +107,16 @@ async function verifyRecoveryCopy(result, church, desired) {
       db.close();
     }
     if (!desired) return false;
+    if (church === "CHU00000001") {
+      for (const [label, current, next] of [["restore", original.layout, desired], ["create", desired, original.layout]]) {
+        try {
+          const diff = lifecycle.planUpgrade(church, current, next);
+          console.log("Reference layout", label, "changes", diff?.alterations.length ?? 0, "additions", diff?.additions.length ?? 0);
+        } catch (err) {
+          console.log("Reference layout", label, problem(err));
+        }
+      }
+    }
     const root = mkdtempSync(join(work, "restored-"));
     const archived = steps.length === 1;
     await lifecycle.restore(root, join(root, "backups"), archived ? original.layout : desired, church, file, steps);
@@ -144,6 +154,13 @@ async function inventory(assignments) {
   return additional.map(churchId => assigned.get(churchId) ?? { churchId, since: 0 });
 }
 
+// Show only schema identifiers and implementation locations, never stored values.
+function problem(err) {
+  const reason = /^(?:Column removed or changed|Table removed or renamed|Index removed or changed|Column requires an explicit migration|Unexpected database schema): [A-Za-z0-9_.]+$/.test(err.message)
+    ? err.message : err.name;
+  return reason + " at " + (err.stack?.match(/(?:audit-backups|lifecycle|s3-backup)\.[cm]js:\d+/)?.[0] ?? "restore");
+}
+
 async function run() {
   let directory;
   if (process.env.DEMO_DIRECTORY_ACTIVE === "1") {
@@ -177,6 +194,7 @@ async function run() {
     let activeVerified = 0;
     let waiting = 0;
     let missing = 0;
+    const failures = new Map();
     let archived = 0;
     // S3 timestamps can stay old when a church's database has not changed.
     for (const { churchId, since, active: isActive } of [...active, ...additional]) {
@@ -186,11 +204,19 @@ async function run() {
         else missing++;
         continue;
       }
-      if (await verifyRecoveryCopy(result, churchId, desired)) archived++;
+      try {
+        if (await verifyRecoveryCopy(result, churchId, desired)) archived++;
+      } catch (err) {
+        const reason = (isActive ? "active " : "other ") + problem(err);
+        failures.set(reason, (failures.get(reason) ?? 0) + 1);
+        failed++;
+        continue;
+      }
       verified++;
       if (isActive) activeVerified++;
     }
     failed += missing;
+    for (const [reason, count] of failures) console.error(label, count, reason);
     console.log(
       "Demo %s backups verified %d (%d active), within first 90 minutes %d, missing %d",
       label,
@@ -202,7 +228,7 @@ async function run() {
     if (desired)
       console.log("Verified isolated %s restores for %d files, %d on the archived baseline", label, verified, archived);
   }
-  assert.equal(failed, 0, "Missing demo church backups");
+  assert.equal(failed, 0, "Missing or incompatible demo church backups");
 }
 try {
   await run();
