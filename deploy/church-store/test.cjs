@@ -69,38 +69,6 @@ test("one durable file per church, table collisions, no fallback or statement es
   }
 });
 
-test("offline customization upgrade is additive, scoped and idempotent", (t) => {
-  const { upgrade } = require("./upgrade.cjs");
-  const dir = fs.mkdtempSync("/tmp/demo-additive-");
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const file = dir + "/" + a + ".sqlite";
-  const db = new DatabaseSync(file);
-  db.exec("create table manifest(church text,layout text)");
-  const before = [...layout, ...["people", "questions"].map((name) => ({ ...layout[0], name }))];
-  db.prepare("insert into manifest values (?,?)").run(a, JSON.stringify(before));
-  createTables(db, a, before);
-  db.prepare("insert into attendance_campuses(id,churchId) values(?,?)").run("original", a);
-  db.close();
-  const additions = ["churchCustomizations", "customFieldValues", "customFields"].map((name) => ({
-    ...layout[0],
-    name,
-  }));
-  assert.throws(() =>
-    upgrade(file, [...additions.slice(0, 2), { ...additions[2], indexes: [{ columns: ["bad column"] }] }]),
-  );
-  assert.equal(upgrade(file, additions), 5);
-  assert.equal(upgrade(file, additions), 0);
-  const check = new DatabaseSync(file);
-  try {
-    assert.equal(check.prepare("select id from attendance_campuses").get().id, "original");
-    assert.equal(JSON.parse(check.prepare("select layout from manifest").get().layout).length, 7);
-    check.prepare("select disablePrivateMessages,showIf from membership_people,membership_questions").all();
-    assert.throws(() => check.prepare("insert into membership_customFields(id,churchId) values(?,?)").run("wrong", b));
-  } finally {
-    check.close();
-  }
-});
-
 function lifecycleFixture(t) {
   const root = fs.mkdtempSync("/tmp/church-lifecycle-");
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

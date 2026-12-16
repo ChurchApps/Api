@@ -4,7 +4,6 @@
     "node_modules",
     "dist",
     "tools/**/*.spec.ts",
-    "src/shared/helpers/DatabaseUrlParser.ts",
     "src/**/*.spec.ts",
     "src/**/*.test.ts",
     "src/playground/**/*"

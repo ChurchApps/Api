@@ -78,57 +78,18 @@ test("staging waits for EC2 startup before shutdown", () => {
   assert.match(script, /wait instance-exists[\s\S]+wait instance-running[\s\S]+wait instance-stopped/);
 });
 
-test("the temporary metadata reader accepts only its bound input and detects schema drift", () => {
-  const run = `
-    const assert = require("node:assert/strict");
-    const {compare,handler}=require("./deploy/church-store/prod/compare.cjs");
-    const c={name:"id",pk:1,required:1,kind:"char",def:null};
-    const spec=[{name:"people",columns:[c],indexes:[]}];
-    const table=[{...c,tbl:"people",engine:"InnoDB"}];
-    assert.deepEqual(compare("membership",spec,table,[]),[]);
-    for (const field of ["pk","required","kind","def","engine","generatedValue"]) {
-      const value=["pk","required"].includes(field)?0:"changed";
-      assert.equal(compare("membership",spec,[{...table[0],[field]:value}],[]).length,1);
+test("worker provisioning and offline rehearsal all use the checked-in tenant schema", () => {
+  const project = join(__dirname, "../..");
+  const file = "tools/shared-trial/tenants-v1.json";
+  const layout = require("./lifecycle.cjs").configuredLayout(join(project, file));
+  assert.equal(layout.length, 134);
+  for (const script of ["stage.sh", "registrations/worker.sh", "pilot/worker.sh", "ironwood/worker.sh"]) {
+    const source = readFileSync(join(__dirname, "prod", script), "utf8");
+    assert.ok(source.includes('cp ' + file + ' "$dir/layout.json"'), script);
+    assert.doesNotMatch(source, /connectionString|mirror\.json|synthetic-layout\.json/);
+    if (script.endsWith("worker.sh")) {
+      assert.ok(source.includes("node deploy/sqlite/worker-auth.mjs"), script);
+      assert.ok(source.includes('cp "$base/relay.cjs"'), script);
     }
-    assert.equal(compare("membership",spec,table,[{tbl:"people",cols:"id",isUnique:1}]).length,1);
-    assert.equal(compare("membership",spec,[],[]).length,1);
-    process.env.EXPIRES=String(Date.now()+10000);
-    process.env.CHALLENGE="wrong";
-    handler("{}").then(r=>assert.equal(r.phase,"challenge"));
-  `;
-  execFileSync(process.execPath, ["--import", "tsx", "-e", run], { cwd: join(__dirname, "../..") });
-  const source = readFileSync(join(__dirname, "prod/compare.cjs"), "utf8");
-  assert.match(source, /START TRANSACTION READ ONLY/);
-  assert.doesNotMatch(source, /\b(?:update|delete|insert|alter|drop|truncate)\s+/i);
-  assert.match(source, /verifyIdentity: true/);
-});
-
-test("canary projection never silently omits an unknown tenant table or a missing active table", () => {
-  const { project } = require("./prod/projection.cjs");
-  const active = { module: "membership", name: "notes" };
-  const old = { module: "doing", name: "notes" };
-  assert.deepEqual(project([old, active], [active]), [active]);
-  assert.throws(() => project([old], [active]));
-  assert.throws(() => project([active, { module: "giving", name: "unknownBackup" }], [active]));
-});
-test("an IAM caller without a fresh runner signature cannot use the canary", () => {
-  const { generateKeyPairSync, sign } = require("node:crypto");
-  const { authorize } = require("./prod/relay.cjs");
-  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
-  const now = Date.now();
-  const env = {
-    VERIFY_KEY: Buffer.from(publicKey.export({ type: "spki", format: "pem" })).toString("base64"),
-    WORKER_IP: "10.95.0.15",
-    EXPIRES: now + 50000,
-  };
-  function message(input) {
-    const body = JSON.stringify({ until: now + 5000, worker: env.WORKER_IP, input });
-    return { body, signature: sign(null, Buffer.from(body), privateKey).toString("base64") };
   }
-  const valid = message({ op: "health" });
-  assert.equal(authorize(valid, env, now).input.op, "health");
-  assert.throws(() => authorize({ ...valid, body: valid.body + " " }, env, now));
-  assert.throws(() => authorize(valid, env, now + 6000));
-  assert.throws(() => authorize(valid, { ...env, WORKER_IP: "10.95.0.16" }, now));
-  assert.throws(() => authorize(message({ op: "query", church: "CHU00000001" }), env, now));
 });

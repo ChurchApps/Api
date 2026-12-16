@@ -4,7 +4,7 @@ umask 077
 [[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_REF:-} == refs/heads/main && ${AWS_REGION:-} == us-east-2 ]]
 [[ ${GITHUB_REPOSITORY:-} == ChurchApps/Api && $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
 [[ $(aws sts get-caller-identity --query Account --output text) == 428019619026 ]]
-[[ $ACTION =~ ^(audit|provision|activate|verify)$ && ! -e .env ]]
+[[ $ACTION =~ ^(audit|provision)$ && ! -e .env ]]
 dir=$(mktemp -d)
 trap 'rm -rf -- "$dir"' EXIT
 trap 'echo "Pilot check stopped at line $LINENO" >&2' ERR
@@ -40,7 +40,7 @@ hosts=$(aws ec2 describe-instances --filters "Name=tag:Name,Values=$fn" 'Name=in
 if [[ $(jq length <<<"$hosts") == 0 ]];then
   [[ $ACTION == provision ]]
   token=$(openssl rand -hex 16)
-  cp "$RUNNER_TEMP/mirror.json" "$dir/layout.json"
+  cp tools/shared-trial/tenants-v1.json "$dir/layout.json"
   cp "$(command -v node)" "$dir/node"
   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 365 \
     -subj /CN=pilot.prod.internal -addext extendedKeyUsage=clientAuth -keyout "$dir/client.key" -out "$dir/client.pem"
@@ -103,42 +103,3 @@ aws lambda get-function-configuration --function-name "$fn" --qualifier 1 \
   jq -e --arg ip "$ip" --arg sg "$source" --arg subnet "$subnet" '.ip==$ip and .network.SecurityGroupIds==[$sg] and .network.SubnetIds==[$subnet] and .role=="arn:aws:iam::428019619026:role/ChurchAppsRole"' >/dev/null
 rolling=api-prod-church-rolling-428019619026-us-east-2
 node "$base/check.mjs" "$dir" "$rolling" "$ACTION"
-if [[ $ACTION == activate || $ACTION == verify ]];then
-  # Confirm the actual web package has both guards before publishing any identity.
-  aws lambda get-function --function-name api-Prod-web --query '{url:Code.Location,hash:Configuration.CodeSha256,status:Configuration.LastUpdateStatus}' >"$dir/code"
-  node --input-type=module - "$dir" <<'JS'
-import {readFileSync,writeFileSync} from "node:fs";
-import {createHash} from "node:crypto";
-const dir=process.argv[2];
-try {
-  const {url,hash,status}=JSON.parse(readFileSync(dir+"/code"));
-  if(status!=="Successful" || !url.startsWith("https://")) throw Error();
-  const res=await fetch(url,{redirect:"error"});
-  const bytes=Buffer.from(await res.arrayBuffer());
-  if(!res.ok || hash!==createHash("sha256").update(bytes).digest("base64"))throw Error();
-  writeFileSync(dir+"/web.zip",bytes);
-} catch { console.error("Unable to confirm live production package"); process.exitCode=1; }
-JS
-  unzip -p "$dir/web.zip" dist/shared/infrastructure/demo/productionPilot.js >"$dir/pilot"
-  grep -q '2ZSd14aDYE4' "$dir/pilot"
-  grep -q '_oo5XFrDlRA' "$dir/pilot"
-  unzip -p "$dir/web.zip" dist/shared/infrastructure/demo/ChurchStore.js >"$dir/store"
-  grep -q 'api-Prod-church-pilot:1' "$dir/store"
-  echo "Verified deployed web package and pilot identifiers"
-  if [[ $ACTION == activate ]];then
-    if ! aws lambda get-policy --function-name "$fn" --qualifier 1 --query Policy --output text >"$dir/policy" 2>"$dir/check";then
-      grep -q ResourceNotFoundException "$dir/check"
-      aws lambda add-permission --function-name "$fn" --qualifier 1 --statement-id PilotWebRole \
-        --principal arn:aws:iam::428019619026:role/ChurchAppsRole --action lambda:InvokeFunction >/dev/null
-    fi
-    if ! aws ssm get-parameter --name /prod/churchPilot/password --query Parameter.Version >/dev/null 2>"$dir/check";then
-      grep -q ParameterNotFound "$dir/check"
-      openssl rand -hex 32 |tr -d '\n' >"$dir/new"
-      aws ssm put-parameter --name /prod/churchPilot/password --type SecureString --value "file://$dir/new" >/dev/null
-    fi
-  fi
-  aws ssm get-parameter --name /prod/churchPilot/password --with-decryption --query Parameter.Value --output text >"$dir/password"
-  node -e 'const fs=require("node:fs");const password=fs.readFileSync(process.argv[1],"utf8").trim();if(!/^[a-f0-9]{64}$/.test(password))process.exit(1);process.stdout.write(require("bcryptjs").hashSync(password,12))' "$dir/password" >"$dir/hash"
-  bash "$base/directory.sh" "$dir"
-  node "$base/live.mjs" "$dir" "$rolling" "$ACTION"
-fi

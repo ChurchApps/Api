@@ -1,7 +1,6 @@
 // Demo only. Output numeric counts and latency percentiles, never raw log events.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { createConnection } from "mysql2/promise";
 import { pathToFileURL } from "node:url";
 
 export function summarize(events) {
@@ -86,9 +85,8 @@ async function main() {
     }).trim();
   const end = Date.now();
   let ok = true;
-  const sqlite = process.env.DEMO_DIRECTORY_ACTIVE === "1";
-  const groups = ["api-demo-web", "api-demo-church-store"];
-  if (sqlite) groups.push("api-demo-directory");
+  assert.equal(process.env.DEMO_DIRECTORY_ACTIVE, "1");
+  const groups = ["api-demo-web", "api-demo-church-store", "api-demo-directory"];
   for (const group of groups) {
     try {
       const { events } = JSON.parse(
@@ -135,47 +133,6 @@ async function main() {
         }
       }
     }
-  }
-  if (sqlite) {
-    if (!ok) process.exitCode = 1;
-    return;
-  }
-  try {
-    const url = aws(
-      "ssm",
-      "get-parameter",
-      "--name",
-      "/demo/membershipApi/connectionString",
-      "--with-decryption",
-      "--query",
-      "Parameter.Value",
-      "--output",
-      "text",
-    );
-    const db = await createConnection(url);
-    try {
-      const [settings] = await db.query("SELECT @@max_connections AS capacity, @@session.wait_timeout AS idleSeconds");
-      console.log(
-        "MySQL session capacity",
-        Number(settings[0].capacity),
-        "idle timeout seconds",
-        Number(settings[0].idleSeconds),
-      );
-      const [rows] = await db.query(
-        "SHOW GLOBAL STATUS WHERE Variable_name IN ('Threads_connected','Threads_running','Max_used_connections','Connection_errors_max_connections','Uptime')",
-      );
-      for (const row of rows)
-        if (/^[A-Za-z_]+$/.test(row.Variable_name)) console.log(row.Variable_name, Number(row.Value));
-    } finally {
-      await db.end();
-    }
-  } catch (error) {
-    console.error(
-      error.code === "ER_CON_COUNT_ERROR"
-        ? "Demo MySQL refused a new connection at capacity"
-        : "Demo MySQL counters unavailable",
-    );
-    ok = false;
   }
   if (!ok) process.exitCode = 1;
 }

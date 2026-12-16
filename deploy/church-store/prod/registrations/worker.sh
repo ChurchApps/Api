@@ -91,8 +91,8 @@ if [[ $(jq length <<<"$hosts") == 0 ]]; then
   [[ $ACTION == provision ]] || { echo "Registrations worker is absent" >&2; exit 1; }
   step="starting the registrations worker"
   token=$(openssl rand -hex 16)
-  node -e 'const layout=require("./deploy/church-store/lifecycle.cjs").configuredLayout(process.argv[1]);if(layout.length!==134)throw Error("Expected the 134-table production projection")' "$RUNNER_TEMP/mirror.json"
-  cp "$RUNNER_TEMP/mirror.json" "$dir/layout.json"
+  node -e 'const layout=require("./deploy/church-store/lifecycle.cjs").configuredLayout(process.argv[1]);if(layout.length!==134)throw Error("Expected the 134-table production projection")' "$PWD/tools/shared-trial/tenants-v1.json"
+  cp tools/shared-trial/tenants-v1.json "$dir/layout.json"
   cp "$(command -v node)" "$dir/node"
   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 365 \
     -subj /CN=registrations-relay.prod.internal -addext extendedKeyUsage=clientAuth -keyout "$dir/client.key" -out "$dir/client.pem"

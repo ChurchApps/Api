@@ -38,7 +38,7 @@ api_hash(){
 }
 before=$(api_hash)
 trap 'echo "Staging failed at line $LINENO" >&2' ERR
-mv "$RUNNER_TEMP/synthetic-layout.json" "$dir/layout.json"
+cp tools/shared-trial/tenants-v1.json "$dir/layout.json"
 aws cloudformation validate-template --template-body "file://$base/storage.yaml" >/dev/null
 describe(){ aws cloudformation describe-stacks --stack-name "$stack" --query 'Stacks[0]'; }
 if ! describe >"$dir/stack" 2>"$dir/error"; then

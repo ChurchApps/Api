@@ -26,5 +26,4 @@
 **/*.sqlite*
 **/*.db*
 **/.env*
-src/shared/helpers/DatabaseUrlParser.ts
 **/*.spec.ts
