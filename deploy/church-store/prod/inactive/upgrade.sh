@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Upgrade only the registration worker through temporary private access.
+# Reach one selected worker through temporary private access.
 set -euo pipefail
 umask 077
 [[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_REF:-} == refs/heads/main && ${AWS_REGION:-} == us-east-2 ]]
@@ -35,6 +35,10 @@ remote(){
       printf 'phase=%q\n' "${INDEX_PHASE:-canary}"
       printf 'expected=%q\narchive=%q\nrolling=%q\nrelease=%q\n' "$(sha256sum "$dir/worker.tgz"|cut -d' ' -f1)" "$(base64 -w0 "$dir/worker.tgz")" "$rolling" "$GITHUB_SHA"
       cat "$base/update-service.sh"
+    elif [[ $ACTION == dedicated-audit || $ACTION == dedicated-upgrade ]];then
+      printf 'church=%q\nserial=%q\noperation=%q\nbucket=%q\nrolling=%q\nrelease=%q\n' "$church" "${volume/-/}" "$ACTION" "$bucket" "$rolling" "$GITHUB_SHA"
+      printf 'expected=%q\narchive=%q\n' "$(sha256sum "$dir/worker.tgz"|cut -d' ' -f1)" "$(base64 -w0 "$dir/worker.tgz")"
+      cat "$base/dedicated.sh"
     elif [[ $ACTION == retention-audit || $ACTION == retention-prune ]];then
       printf 'serial=%q\noperation=%q\nexpected=%q\narchive=%q\n' "${volume/-/}" "$ACTION" "$(sha256sum "$dir/retention.tgz"|cut -d' ' -f1)" "$(base64 -w0 "$dir/retention.tgz")"
       cat "$base/retention.sh"
@@ -78,6 +82,30 @@ if [[ $ACTION == capacity || $ACTION == grow || $ACTION == retention-audit || $A
     done
     [[ $state == optimizing || $state == completed ]]
     remote grow
+  fi
+  exit 0
+fi
+if [[ $ACTION == dedicated-audit || $ACTION == dedicated-upgrade ]];then
+  volume=$(jq -er '.BlockDeviceMappings[]|select(.DeviceName=="/dev/sdf" and .Ebs.DeleteOnTermination==false)|.Ebs.VolumeId' <<<"$host")
+  [[ $volume =~ ^vol-[a-f0-9]+$ && $bucket =~ ^api-prod-church-storage-bucket-[a-z0-9]+$ ]]
+  aws ec2 describe-volumes --volume-ids "$volume" --query 'Volumes[0]' |
+    jq -e --arg id "$instance" '.Encrypted and .VolumeType=="gp3" and .State=="in-use" and [.Attachments[].InstanceId]==[$id] and .Size==16' >/dev/null
+  [[ $(aws s3api get-bucket-versioning --bucket "$bucket" --query Status --output text) == Enabled ]]
+  cp "$base"/../../{lifecycle,s3-backup,store,ironwood}.cjs "$base/dedicated.cjs" "$dir/"
+  extra=()
+  if [[ $TARGET == pilot ]];then
+    # Only the original internal pilot needs v1 conversion. Keep it out of the current service.
+    bash "$base/historical.sh" "$dir"
+    extra=(historical.cjs)
+  fi
+  tar czf "$dir/worker.tgz" -C "$dir" store.cjs lifecycle.cjs s3-backup.cjs ironwood.cjs dedicated.cjs "${extra[@]}"
+  node --import tsx "$base/dedicated-probe.mjs" "$church" "$rolling"
+  remote "$ACTION"
+  if [[ $ACTION == dedicated-upgrade ]];then
+    installed=$(sed -nE 's/^Installed release ([a-f0-9]{40})$/\1/p' "$dir/installed")
+    [[ $installed =~ ^[a-f0-9]{40}$ ]]
+    node --import tsx "$base/dedicated-probe.mjs" "$church" "$rolling" "$installed"
+    aws ec2 create-tags --resources "$instance" --tags "Key=Release,Value=$installed"
   fi
   exit 0
 fi

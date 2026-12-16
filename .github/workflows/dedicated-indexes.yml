@@ -1,0 +1,78 @@
+name: Dedicated SQLite worker indexes
+on:
+  workflow_dispatch:
+    inputs:
+      worker:
+        type: choice
+        options: [pilot, ironwood]
+        default: pilot
+      action:
+        type: choice
+        options: [dedicated-audit, dedicated-upgrade]
+        default: dedicated-audit
+permissions:
+  contents: read
+concurrency:
+  group: deploy-prod
+  cancel-in-progress: false
+jobs:
+  stage:
+    if: github.ref == 'refs/heads/main' && github.repository == 'ChurchApps/Api'
+    runs-on: ubuntu-latest
+    env:
+      ACTION: ${{ inputs.action }}
+      TARGET: ${{ inputs.worker }}
+    timeout-minutes: 35
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Checkout malware scanner
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          repository: ChurchApps/.github
+          ref: main
+          path: .polinrider
+          persist-credentials: false
+
+      # Step 1: the PolinRider malware scan. The scanner runs from outside the
+      # tree and is removed from it before scanning. A finding fails this step
+      # and nothing below it runs.
+      - name: Malware scan
+        run: |
+          cp .polinrider/scripts/polinrider_scan.py "$RUNNER_TEMP/polinrider_scan.py"
+          rm -rf .polinrider
+          python3 "$RUNNER_TEMP/polinrider_scan.py" --self-test
+          python3 "$RUNNER_TEMP/polinrider_scan.py" .
+
+      - name: Enable Corepack
+        run: corepack enable
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+          cache: "yarn"
+
+      - name: Test storage and check production defaults
+        run: |
+          yarn install --immutable
+          node --import tsx --test tools/church-store/production-guard.test.ts
+          bash deploy/church-store/prod/inactive/historical.sh "$RUNNER_TEMP"
+          HISTORICAL="$RUNNER_TEMP/historical.cjs" node --test deploy/church-store/*test.cjs
+          node --import tsx --test deploy/church-store/prod/registrations/*.test.cjs
+          for script in deploy/church-store/prod/inactive/*.sh; do bash -n "$script"; done
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: us-east-2
+
+      - name: Rehearse privately and apply only when requested
+        run: |
+          [[ "$ACTION" == dedicated-audit || "$ACTION" == dedicated-upgrade ]]
+          bash deploy/church-store/prod/inactive/upgrade.sh
