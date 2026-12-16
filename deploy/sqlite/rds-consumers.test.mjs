@@ -13,6 +13,10 @@ const config = (url, group, version) => ({
 });
 
 function metadata(...args) {
+  return metadataAt(now, ...args);
+}
+
+function metadataAt(end, ...args) {
   const flag = key => args[args.indexOf(key) + 1];
   const id = flag("--db-instance-identifier");
   const production = id === "lcdprod2-instance-1";
@@ -43,8 +47,8 @@ function metadata(...args) {
       const proxy = flag("--dimensions") === "Name=ProxyName,Value=eligible";
       assert.equal(flag("--namespace"), "AWS/RDS");
       assert.equal(flag("--period"), "60");
-      assert.equal(flag("--start-time"), stamp(1440));
-      assert.equal(flag("--end-time"), stamp(0));
+      assert.equal(Date.parse(flag("--start-time")), end - 1440 * 60000);
+      assert.equal(Date.parse(flag("--end-time")), end);
       assert.equal(flag("--statistics"), proxy ? "Sum" : "Maximum");
       return flag("--metric-name") === "QueryRequests" ? [] : [[stamp(1), 0], [stamp(2), 2]];
     }
@@ -207,4 +211,72 @@ test("denied alias lookup, malformed settings and missing latest values keep par
   const missing = await inspect(metadata, scenario((_, page) => page.Environment ? config(null, "other") : page), now);
   assert.equal(missing.complete, false);
   assert.equal(missing.applications["api-Prod"].latest.unreadable, 1);
+});
+
+const resource = "db-" + "A".repeat(26);
+async function loadReport(elapsed, insights, respond, identifier = resource) {
+  const calls = [];
+  const aws = (...args) => {
+    if (args[0] === "pi") {
+      calls.push(args);
+      return respond(calls.length);
+    }
+    const result = metadataAt(now + elapsed * 60000, ...args);
+    if (args[1] === "describe-db-instances") {
+      assert.match(args.at(-1), /insights:PerformanceInsightsEnabled/);
+      return { ...result, insights, resource: identifier };
+    }
+    return result;
+  };
+  const report = await inspect(aws, lambdaFixture(), now + elapsed * 60000);
+  assert.equal(report.demo.performanceInsights, undefined);
+  assert.doesNotMatch(JSON.stringify(report), /SENSITIVE|rdsadmin|unknown-user|127\.0\.0\.1|db-AAAA|membership|AccessDenied|sample-secret/i);
+  return { calls, summary: report.production.performanceInsights };
+}
+
+test("PI requests only two named Aurora dimensions and emits positive load key counts", async () => {
+  const { calls, summary } = await loadReport(15, true, n => ({
+    start: stamp(0), end: stamp(-15), more: n === 2,
+    keys: (n === 1 ? ["rdsadmin", "unknown-user", "sample-secret", null] :
+      ["mysql", "membership", "lessons", hidden, "127.0.0.1"]).map(name => ({ name, total: 0.1 }))
+      .concat({ name: "ignored", total: 0 }),
+  }));
+  assert.equal(calls.length, 2);
+  for (const [i, group] of ["db.user", "db"].entries()) {
+    const dimension = group + ".name";
+    assert.deepEqual(calls[i].slice(0, -1), ["pi", "describe-dimension-keys", "--service-type", "RDS", "--identifier", resource,
+      "--start-time", stamp(0), "--end-time", stamp(-15), "--metric", "db.load.avg", "--period-in-seconds", "60",
+      "--group-by", JSON.stringify({ Group: group, Dimensions: [dimension], Limit: 25 }), "--max-results", "25", "--no-paginate", "--query"]);
+    assert.ok(calls[i].at(-1).includes('Dimensions."' + dimension + '"'));
+    assert.doesNotMatch(calls[i].join(" "), /db\.host|sql|statement|digest|Partition|filter|additional/i);
+  }
+  assert.deepEqual(summary, {
+    users: { available: true, possiblyTruncated: false, counts: { system: 1, other: 2, unknown: 1 } },
+    databases: { available: true, possiblyTruncated: true, counts: { system: 1, api: 1, lessons: 1, other: 2, unknown: 0 } },
+  });
+});
+
+test("PI skips disabled, unknown, pre-cutover or unscoped resources", async () => {
+  for (const [elapsed, flag, id] of [[5, false], [5, undefined], [5, "true"], [5, true, "wrong"], [0, true], [-1, true]]) {
+    const { calls, summary } = await loadReport(elapsed, flag, null, id);
+    assert.equal(calls.length, 0);
+    assert.equal(summary.status, flag === false ? "disabled" : "unavailable");
+  }
+});
+
+test("PI never expands its window or page, and denial, missing or misaligned data stay inconclusive", async () => {
+  const page = { start: stamp(-60), end: stamp(-120), more: false, keys: [] };
+  const { calls, summary } = await loadReport(120, true, n => {
+    if (n === 1) throw Error("AccessDenied " + hidden);
+    return { ...page, keys: Array.from({ length: 25 }, (_, i) => ({ name: hidden + i, total: 1 })) };
+  });
+  assert.equal(calls.length, 2);
+  assert.ok(calls.every(args => args[args.indexOf("--start-time") + 1] === page.start));
+  assert.deepEqual(summary.users, { available: false });
+  assert.equal(summary.databases.possiblyTruncated, true);
+  assert.equal(summary.databases.counts.other, 25);
+  const empty = await loadReport(120, true, n => n === 1 ? page :
+    { ...page, start: stamp(1), keys: [{ name: hidden, total: 4 }] });
+  assert.equal(empty.summary.users.available, false);
+  assert.deepEqual(empty.summary.databases, { available: false });
 });

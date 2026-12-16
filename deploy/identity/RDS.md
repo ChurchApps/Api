@@ -12,6 +12,14 @@ Run [SQLite operations](../../.github/workflows/sqlite-operations.yml) on main w
 * Each configuration contributes at most once to each count. A case-insensitive MySQL URL or a connection setting is a lead even without a known host. The instance, cluster and proxy counts match known endpoint strings in memory, including custom cluster and proxy endpoints. The group counts compare Lambda security group assignments with directly referenced source groups on the database or proxy port. A group match cannot establish access or activity.
 * Treat unreadable configurations, dynamic discovery, custom DNS aliases, external jobs and workloads outside these prefixes as unresolved. The report never reads query text or logs. It cannot prove which client used a particular connection or authorize retirement.
 
+### Optional Performance Insights sample
+
+Only when the known production Aurora instance already reports Performance Insights enabled, the manual review requests [DescribeDimensionKeys](https://docs.aws.amazon.com/performance-insights/latest/APIReference/API_DescribeDimensionKeys.html) for `db.load.avg` over the latest 60 whole UTC minutes, shortened to exclude any time before cutover. It uses just two [dimensions](https://docs.aws.amazon.com/performance-insights/latest/APIReference/API_DimensionGroup.html), `db.user.name` in `db.user` and `db.name` in `db`. It never requests SQL, hosts or session details. The CLI pipes values to the in-memory classifier. Only category counts and availability flags reach the report. The check never enables the feature or grants access.
+
+Each count represents a returned dimension key with positive sampled load. User categories distinguish known internal accounts, other names and missing or placeholder labels. The database categories distinguish known system, Api and Lessons schema names, other names and missing or placeholder labels. Matching is exact. Other names may include additional system activity. The two lists are independent. Neither identifies a connection owner or proves who issued a statement. Idle sessions can be absent.
+
+A token or a full 25-key page sets `possiblyTruncated`. The diagnostic never requests a second page. Disabled collection, missing or empty results, misaligned times, denied reads and partial coverage are inconclusive. Keep the separate Aurora review even if every sampled key is internal.
+
 ## Interpreting activity
 
 The observation checkpoint is **2026-12-16 19:00 UTC**. A last positive sample before that time can reflect the former workload. A positive sample in or after that minute calls for investigation. If a later client cutoff is confirmed, restart the observation window from that point.
