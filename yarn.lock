@@ -832,9 +832,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@churchapps/helpers@npm:^2.18.2":
-  version: 2.18.2
-  resolution: "@churchapps/helpers@npm:2.18.2"
+"@churchapps/helpers@npm:^2.18.3":
+  version: 2.18.3
+  resolution: "@churchapps/helpers@npm:2.18.3"
   dependencies:
     dayjs: "npm:^1.11.20"
   peerDependencies:
@@ -842,7 +842,7 @@ __metadata:
   peerDependenciesMeta:
     rrule:
       optional: true
-  checksum: 10c0/0287dc46f3aa1f477a5101fd44845aa90e2a5e457cdac8d2972954a949ab354d6be4489c76c3c04fde5086055105ca4405f32eae370055b6043e06f1df3ddf02
+  checksum: 10c0/00d61beaf19a26fc6edb4043a84963dded748be9646bfef0ffae54695dffdbea177cbe7e052625c96e236dc8aa4f1bb9c286f796ad4db6b630e64afc7fa27cf2
   languageName: node
   linkType: hard
 
@@ -2204,7 +2204,7 @@ __metadata:
     "@churchapps/apihelper": "npm:^1.2.0"
     "@churchapps/content-providers": "npm:^0.18.4"
     "@churchapps/customizations": "npm:^0.1.0"
-    "@churchapps/helpers": "npm:^2.18.2"
+    "@churchapps/helpers": "npm:^2.18.3"
     "@churchapps/texting": "npm:^0.6.0"
     "@codegenie/serverless-express": "npm:^4.15.0"
     "@hubspot/api-client": "npm:^13.1.0"
