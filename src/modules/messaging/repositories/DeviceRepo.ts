@@ -1,3 +1,4 @@
+import { directoryTables } from "../../../shared/infrastructure/demo/directoryTables.js";
 import { createHash } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { sql, type ExpressionBuilder, type Kysely } from "kysely";
@@ -21,12 +22,12 @@ async function saveWebPushRoute(model: Device, previous?: Device) {
   const newEndpoint = model.fcmToken?.startsWith("webpush:") ? DeviceRepo.parseWebPush(model.fcmToken)?.endpoint : undefined;
   if ((!oldEndpoint && !newEndpoint) || !(await store.owns(model.churchId))) return;
   if (oldEndpoint && (oldEndpoint !== newEndpoint || previous?.churchId !== model.churchId)) {
-    await sql`delete from demoOwnedRoutes where kind='webpush' and routeKey=${webPushRouteKey(oldEndpoint, previous.churchId)} and entityId in (${model.id},${"renewed:" + model.id})`.execute(store.directory());
+    await sql`delete from ${directoryTables.routes} where kind='webpush' and routeKey=${webPushRouteKey(oldEndpoint, previous.churchId)} and entityId in (${model.id},${"renewed:" + model.id})`.execute(store.directory());
   }
   if (newEndpoint) {
-    const { rows } = await sql<{ present: number }>`select 1 as present from demoOwnedRoutes where kind='webpushDeleted' and routeKey=${webPushRoutePrefix(newEndpoint)}`.execute(store.directory());
+    const { rows } = await sql<{ present: number }>`select 1 as present from ${directoryTables.routes} where kind='webpushDeleted' and routeKey=${webPushRoutePrefix(newEndpoint)}`.execute(store.directory());
     const entityId = rows.length ? `renewed:${model.id}` : model.id;
-    await sql`insert into demoOwnedRoutes(kind,routeKey,churchId,entityId) values('webpush',${webPushRouteKey(newEndpoint, model.churchId)},${model.churchId},${entityId}) on conflict(kind,routeKey) do update set churchId=excluded.churchId,entityId=excluded.entityId`.execute(store.directory());
+    await sql`insert into ${directoryTables.routes}(kind,routeKey,churchId,entityId) values('webpush',${webPushRouteKey(newEndpoint, model.churchId)},${model.churchId},${entityId}) on conflict(kind,routeKey) do update set churchId=excluded.churchId,entityId=excluded.entityId`.execute(store.directory());
   }
 }
 
@@ -43,8 +44,8 @@ async function filterDeletedWebPush<T extends Device>(churchId: string, devices:
   const deleted = new Map<string, string>();
   for (let i = 0; i < keys.length; i += 100) {
     const { rows } = await sql<{ routeKey: string; entityId?: string }>`
-      SELECT d.routeKey, r.entityId FROM demoOwnedRoutes d
-      LEFT JOIN demoOwnedRoutes r ON r.kind='webpush' AND r.routeKey=d.routeKey || ${churchId}
+      SELECT d.routeKey, r.entityId FROM ${directoryTables.routes} d
+      LEFT JOIN ${directoryTables.routes} r ON r.kind='webpush' AND r.routeKey=d.routeKey || ${churchId}
       WHERE d.kind='webpushDeleted' AND d.routeKey IN (${sql.join(keys.slice(i, i + 100))})`.execute(store.directory());
     for (const row of rows) deleted.set(row.routeKey, row.entityId);
   }
@@ -414,16 +415,16 @@ export class DeviceRepo {
     const store = demoStore();
     if (!store?.sqliteDirectory) return remove();
     const prefix = webPushRoutePrefix(endpoint);
-    await sql`insert into demoOwnedRoutes(kind,routeKey,churchId,entityId) values('webpushDeleted',${prefix},'0',${Date.now().toString()}) on conflict(kind,routeKey) do update set entityId=excluded.entityId`.execute(store.directory());
-    const { rows } = await sql<{ churchId: string }>`select r.churchId from demoOwnedRoutes r
+    await sql`insert into ${directoryTables.routes}(kind,routeKey,churchId,entityId) values('webpushDeleted',${prefix},'0',${Date.now().toString()}) on conflict(kind,routeKey) do update set entityId=excluded.entityId`.execute(store.directory());
+    const { rows } = await sql<{ churchId: string }>`select r.churchId from ${directoryTables.routes} r
       where r.kind='webpush' and r.routeKey >= ${prefix} and r.routeKey < ${prefix + "~"}
-      and not exists(select 1 from demoOwnedRoutes c where c.kind='cold' and c.routeKey=r.churchId)`.execute(store.directory());
+      and not exists(select 1 from ${directoryTables.routes} c where c.kind='cold' and c.routeKey=r.churchId)`.execute(store.directory());
     const churches = [...new Set(rows.map(row => row.churchId))];
     await screenDirectory(remove);
     for (let i = 0; i < churches.length; i += 3) {
       await Promise.all(churches.slice(i, i + 3).map(async (churchId) => {
         await withActiveOwnedChurch(churchId, remove);
-        await sql`delete from demoOwnedRoutes where kind='webpush' and routeKey=${webPushRouteKey(endpoint, churchId)}`.execute(store.directory());
+        await sql`delete from ${directoryTables.routes} where kind='webpush' and routeKey=${webPushRouteKey(endpoint, churchId)}`.execute(store.directory());
       }));
     }
   }
@@ -439,16 +440,16 @@ export class DeviceRepo {
         const endpoint = typeof row.fcmToken === "string" ? DeviceRepo.parseWebPush(row.fcmToken)?.endpoint : undefined;
         if (!endpoint) continue;
         const routeKey = webPushRouteKey(endpoint, churchId);
-        const { rows: tombstone } = await sql`select 1 from demoOwnedRoutes where kind='webpushDeleted' and routeKey=${webPushRoutePrefix(endpoint)}`.execute(store.directory());
-        const { rows: currentRoute } = await sql<{ entityId: string }>`select entityId from demoOwnedRoutes where kind='webpush' and routeKey=${routeKey}`.execute(store.directory());
+        const { rows: tombstone } = await sql`select 1 from ${directoryTables.routes} where kind='webpushDeleted' and routeKey=${webPushRoutePrefix(endpoint)}`.execute(store.directory());
+        const { rows: currentRoute } = await sql<{ entityId: string }>`select entityId from ${directoryTables.routes} where kind='webpush' and routeKey=${routeKey}`.execute(store.directory());
         if (tombstonedLegacy(!!tombstone.length, currentRoute.find(route => route.entityId.startsWith("renewed:"))?.entityId ?? currentRoute[0]?.entityId)) {
           await getDb().deleteFrom("devices").where("id", "=", row.id).execute();
-          await sql`delete from demoOwnedRoutes where kind='webpush' and routeKey=${routeKey}`.execute(store.directory());
+          await sql`delete from ${directoryTables.routes} where kind='webpush' and routeKey=${routeKey}`.execute(store.directory());
           continue;
         }
         if (currentRoute.length) continue;
         const entityId = row.id;
-        await sql`insert into demoOwnedRoutes(kind,routeKey,churchId,entityId) values('webpush',${routeKey},${churchId},${entityId}) on conflict(kind,routeKey) do nothing`.execute(store.directory());
+        await sql`insert into ${directoryTables.routes}(kind,routeKey,churchId,entityId) values('webpush',${routeKey},${churchId},${entityId}) on conflict(kind,routeKey) do nothing`.execute(store.directory());
       }
     });
   }

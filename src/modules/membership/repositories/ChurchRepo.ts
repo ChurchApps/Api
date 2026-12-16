@@ -1,3 +1,4 @@
+import { directoryTables } from "../../../shared/infrastructure/demo/directoryTables.js";
 import { inPilot, reservedPilot } from "../../../shared/infrastructure/demo/productionPilot.js";
 import { productionChurchStorageEnabled } from "../../../shared/infrastructure/demo/productionChurchStorage.js";
 import { demoStore, registrationStore } from "../../../shared/infrastructure/demo/ChurchStore.js";
@@ -41,7 +42,7 @@ export class ChurchRepo {
       // Provision before taking directory locks. Recheck the policy at commit so
       // pausing admissions also fences registrations already in flight.
       const admissions = async (lock: boolean) => {
-        const { rows } = await sql<{ newChurchEngine: string }>`select newChurchEngine from demoStorageSettings where id=1 ${lock ? sql`for update` : sql``}`.execute(getDb());
+        const { rows } = await sql<{ newChurchEngine: string }>`select newChurchEngine from ${directoryTables.settings} where id=1 ${lock ? sql`for update` : sql``}`.execute(getDb());
         const engine = rows[0]?.newChurchEngine;
         if (rows.length !== 1 || !store.allowsRegistrationEngine(engine)) throw new Error("Invalid church storage registration policy");
         return engine;
@@ -56,7 +57,7 @@ export class ChurchRepo {
         await withMembershipTransaction(async () => {
           if (await admissions(true) !== engine) throw new Error("Church storage registration policy changed, retry registration");
           await getDb().insertInto("churches").values(values).execute();
-          if (engine !== "mysql") await sql`insert into demoChurchStorage (churchId, engine) values (${churchId}, ${engine})`.execute(getDb());
+          if (engine !== "mysql") await sql`insert into ${directoryTables.assignments} (churchId, engine) values (${churchId}, ${engine})`.execute(getDb());
           if (engine !== "sqlite2") await initializeDirectory?.(churchId);
         });
       });
@@ -180,7 +181,7 @@ export class ChurchRepo {
       : links.leftJoin("people as p", (join) => {
         const people = join.onRef("p.id", "=", "uc.personId").onRef("p.churchId", "=", "uc.churchId").on((eb) =>
           eb.or([eb("p.removed", "=", false), eb("p.removed", "is", null)]));
-        return store ? people.on(sql<boolean>`NOT EXISTS (SELECT 1 FROM demoChurchStorage s WHERE s.churchId=uc.churchId ${personEngine})`) : people;
+        return store ? people.on(sql<boolean>`NOT EXISTS (SELECT 1 FROM ${directoryTables.assignments} s WHERE s.churchId=uc.churchId ${personEngine})`) : people;
       }).select(["p.id as personId", "p.membershipStatus"]))
       .execute();
     const visibleRows = rows.filter((row) => !reservedPilot(row.id) || inPilot());

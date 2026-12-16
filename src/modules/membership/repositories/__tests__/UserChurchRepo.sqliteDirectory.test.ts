@@ -26,7 +26,7 @@ test("SQLite directory hydrates people only from assigned files and keeps server
       city TEXT, state TEXT, zip TEXT, country TEXT, registrationDate TEXT, latitude REAL, longitude REAL, firstDayOfWeek INTEGER);
     CREATE TABLE userChurches (id TEXT, churchId TEXT, userId TEXT, personId TEXT);
     CREATE TABLE demoChurchStorage (churchId TEXT PRIMARY KEY, engine TEXT);
-    CREATE TABLE demoOwnedRoutes (kind TEXT, entityId TEXT, churchId TEXT);
+    CREATE TABLE demoOwnedRoutes (kind TEXT, entityId TEXT, churchId TEXT, routeKey TEXT);
     CREATE TABLE roles (id TEXT, churchId TEXT);
     CREATE TABLE roleMembers (roleId TEXT, churchId TEXT, userId TEXT);
     CREATE TABLE rolePermissions (roleId TEXT, churchId TEXT, apiName TEXT, contentType TEXT, contentId TEXT, action TEXT);
@@ -35,7 +35,7 @@ test("SQLite directory hydrates people only from assigned files and keeps server
     INSERT INTO userChurches VALUES ('LINK1', '${first}', 'user', 'PERSON'), ('LINK2', '${second}', 'user', 'PERSON'),
       ('LINK3', '${archived}', 'user', 'PERSON');
     INSERT INTO demoChurchStorage VALUES ('${first}', 'sqlite2'), ('${second}', 'sqlite2');
-    INSERT INTO demoOwnedRoutes VALUES ('roleUser', 'user', '${first}');
+    INSERT INTO demoOwnedRoutes VALUES ('roleUser', 'user', '${first}', 'user/${first}');
     INSERT INTO roles VALUES ('global', '0'), ('legacy', '${second}');
     INSERT INTO roleMembers VALUES ('global', '0', 'user'), ('legacy', '${second}', 'user');
     INSERT INTO rolePermissions VALUES ('global', '0', 'MembershipApi', 'Server', '', 'View'),

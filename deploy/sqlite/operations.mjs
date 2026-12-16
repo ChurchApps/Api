@@ -56,6 +56,8 @@ try {
     const stats = (await sql`SELECT
       (SELECT count(*) FROM demoChurchStorage WHERE engine<>'sqlite2') otherAssignments,
       (SELECT count(*) FROM demoOwnedRoutes WHERE kind='cold') cold,
+      (SELECT coalesce(max(cast(entityId as integer)),0) FROM demoOwnedRoutes
+        WHERE kind='storagePolicy' AND routeKey='archive180') archiveLimit,
       (SELECT count(*) FROM demoOwnedRoutes WHERE kind='cold' AND length(entityId)=36) pending,
       (SELECT count(*) FROM demoOwnedRoutes WHERE kind='emptyScan') emptyHints,
       (SELECT count(*) FROM demoOwnedRoutes WHERE kind='webpush') webPushRoutes,
@@ -83,6 +85,9 @@ try {
         "--period", "3600", "--statistics", "Maximum");
       console.log("RDS weekly hourly samples", Datapoints.length, "peak connections",
         Datapoints.length ? Math.max(...Datapoints.map(d => d.Maximum)) : "unknown");
+      const recent = Datapoints.filter(d => Date.parse(d.Timestamp) >= end - 3 * 3600000);
+      console.log("Recent hourly samples", recent.length, "peak connections",
+        recent.length ? Math.max(...recent.map(d => d.Maximum)) : "unknown");
       console.log("Lambda functions referencing one RDS instance", count, "deletion protection", !!instance.DeletionProtection);
     }
   }
