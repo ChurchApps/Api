@@ -2,6 +2,8 @@ import { MysqlDialect, type MysqlDialectConfig, type Driver, type CompiledQuery,
 import { sharedTable, type ChurchStore } from "./ChurchStore.js";
 import { inPilot, reservedPilot } from "./productionPilot.js";
 
+const directoryRoleTables = new Set(["roles", "rolemembers", "rolepermissions"]);
+
 // Registered controllers use the authenticated church. For public lookups and jobs
 // without a principal, read only the server's bound churchId, never a church header.
 function target(q: CompiledQuery) {
@@ -48,6 +50,13 @@ class DemoConnection implements DatabaseConnection {
       if (placement && placement.sqlite && !sharedTable(this.module, table, placement.owned)) {
         if (this.inMysqlTransaction || (this.tx && this.tx.church !== id)) throw new Error("Cannot mix transaction backends");
         return this.store.query<R>(id, this.module, q, this.tx?.id);
+      }
+      const serverRole = this.module === "membership" && directoryRoleTables.has(table.toLowerCase())
+        && (active?.church === "0" || active?.church === "" || church === "0") && (!church || church === "0");
+      const pendingScreen = (this.module === "messaging" || this.module === "membership") && table.toLowerCase() === "devices"
+        && active?.church === "0" && (!church || church === "0");
+      if (this.store.sqliteDirectory && !serverRole && !pendingScreen) {
+        throw new Error("Demo SQLite tenant query requires an assigned church");
       }
     }
     if (this.tx) throw new Error("Cannot mix transaction backends");

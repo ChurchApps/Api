@@ -65,12 +65,13 @@ export async function writeOwnedNamespace<T>(
   const store = demoStore();
   if (!store) return write();
   const owned = await store.owns(route.churchId);
+  if (store.sqliteDirectory && !owned) throw new Error("Owned route requires an assigned church");
   const writeToOwner = () => owned ? withActiveOwnedChurch(route.churchId, write) : inDirectory(write);
   if (!ownedRouteKey(value)) return writeToOwner();
 
   const previous = await findOwnedRoute(kind, value);
   await reserveOwnedRoute(kind, value, route);
-  const collision = await inDirectory(legacy);
+  const collision = store.sqliteDirectory ? undefined : await inDirectory(legacy);
   if (collision && (collision.churchId !== route.churchId || collision.entityId !== route.entityId)) {
     if (!previous) await releaseOwnedRoute(kind, value, route);
     throw new Error("Demo " + kind + " routing key is already in use");

@@ -90,7 +90,7 @@ export class QuestionRepo {
         .orderBy("q.sort");
       if (owner) query = query.where("q.churchId", "=", owner);
       return query.execute();
-    });
+    }, []);
   }
 
   public async moveQuestionUp(churchId: string, id: string) {

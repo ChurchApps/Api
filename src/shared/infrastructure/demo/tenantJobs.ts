@@ -13,10 +13,12 @@ export async function runTenantJob<T>(action: () => Promise<T>, ownedOnly = fals
 
   const errors: Error[] = [];
   let result: T;
-  try {
-    result = await (ownedOnly ? store.run("0", action) : action());
-  } catch (cause) {
-    errors.push(new Error("Tenant job failed in MySQL", { cause }));
+  if (!store.sqliteDirectory) {
+    try {
+      result = await (ownedOnly ? store.run("0", action) : action());
+    } catch (cause) {
+      errors.push(new Error("Tenant job failed in MySQL", { cause }));
+    }
   }
 
   let churches: string[] = [];

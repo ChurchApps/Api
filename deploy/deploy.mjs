@@ -311,6 +311,14 @@ function buildRelease(stage, { offline = false } = {}) {
     ...(offline ? ssmPlaceholders(source, stage) : readSsm(source, stage))
   };
   const template = renderTemplate(source, stage, params);
+  if (stage === "demo" && process.env.DEMO_DIRECTORY_ACTIVE === "1") {
+    for (const resource of Object.values(template.Resources)) {
+      if (resource.Type !== "AWS::Lambda::Function") continue;
+      const variables = resource.Properties.Environment.Variables;
+      for (const key of Object.keys(variables)) if (key.endsWith("_CONNECTION_STRING")) delete variables[key];
+      variables.DEMO_DIRECTORY_SQLITE = "1";
+    }
+  }
   writeFileSync(join(OUT, "template.json"), JSON.stringify(template, null, 2) + "\n");
   writeFileSync(join(OUT, "parameters.json"), JSON.stringify(publicParams(params), null, 2) + "\n");
   if (offline) {

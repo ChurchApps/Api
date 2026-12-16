@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import mysql from "mysql2/promise";
 import profiles from "aws-ssl-profiles";
 import { sharedTable, modules } from "../../src/shared/infrastructure/demo/ChurchStore.ts";
+import { pendingDevices } from "./schema.mjs";
 import { DatabaseUrlParser } from "../../src/shared/helpers/DatabaseUrlParser.ts";
 export const schemas = [...modules, "commons", "reporting"];
 export const ident = (s) => {
@@ -68,11 +69,12 @@ function declaration(c) {
 }
 const line = (row) =>
   JSON.stringify(row, (_k, x) => (x instanceof Uint8Array ? { bytes: Buffer.from(x).toString("hex") } : x)) + "\n";
-async function copyTable(db, sqlite, name, table, cols, indexes) {
+async function copyTable(db, sqlite, name, table, cols, indexes, pending = false) {
   const physical = ident(table.startsWith("kysely_") ? name + "_" + table : table);
   const ddl = cols.map(declaration);
   const primary = indexes.filter((i) => i.k === "PRIMARY").map((i) => ident(i.c));
   if (primary.length) ddl.push("PRIMARY KEY (" + primary.join(",") + ")");
+  if (pending) ddl.push("CHECK " + pendingDevices);
   sqlite.exec("CREATE TABLE " + physical + " (" + ddl.join(",") + ")");
   const insert = sqlite.prepare("INSERT INTO " + physical + " VALUES (" + cols.map(() => "?").join(",") + ")");
   const sql =
@@ -81,7 +83,7 @@ async function copyTable(db, sqlite, name, table, cols, indexes) {
     " FROM \x60" +
     table +
     "\x60" +
-    (sharedTable(name, table) ? "" : " WHERE churchId='0'");
+    (pending ? " WHERE " + pendingDevices : sharedTable(name, table) ? "" : " WHERE churchId='0'");
   const before = createHash("sha256"),
     after = createHash("sha256");
   let n = 0;
@@ -170,6 +172,7 @@ export async function copy(sqlite, demo, phase, layout, rollbackDdl) {
       let count = 0,
         rows = 0;
       for (const table of new Set(columns.map((c) => c.t))) {
+        const pending = name === "messaging" && table === "devices";
         if (!sharedTable(name, table)) {
           const cols = columns.filter((c) => c.t === table);
           const ix = indexes.filter((i) => i.t === table);
@@ -188,7 +191,7 @@ export async function copy(sqlite, demo, phase, layout, rollbackDdl) {
               " WHERE churchId IS NULL OR churchId=''" +
               (sharedRoles ? "" : " OR churchId='0'")
           );
-          if (Number(n)) console.log("Review unscoped rows", name, table, Number(n));
+          if (Number(n) && !pending) console.log("Review unscoped rows", name, table, Number(n));
           layout.push({
             module: name,
             name: table,
@@ -207,7 +210,7 @@ export async function copy(sqlite, demo, phase, layout, rollbackDdl) {
               })),
           });
           // Keep server-wide permissions in the directory. Never copy a tenant's grants.
-          if (!sharedRoles) continue;
+          if (!sharedRoles && !pending) continue;
         }
         ident(table);
         phase(name + "." + table);
@@ -222,7 +225,8 @@ export async function copy(sqlite, demo, phase, layout, rollbackDdl) {
           name,
           table,
           columns.filter((c) => c.t === table),
-          indexes.filter((i) => i.t === table)
+          indexes.filter((i) => i.t === table),
+          pending
         );
         count++;
       }

@@ -1,3 +1,4 @@
+import { demoDirectorySqliteEnabled } from "../infrastructure/demo/ChurchStore.js";
 import { EnvironmentBase } from "@churchapps/apihelper";
 import { readSsmParameters } from "./SsmParameters.js";
 import { DatabaseUrlParser, DatabaseConfig } from "./DatabaseUrlParser.js";
@@ -173,7 +174,10 @@ export class Environment extends EnvironmentBase {
     }
 
     this.initializeModuleConfigs(data);
-    await this.initializeDatabaseConnections(data);
+    if (demoDirectorySqliteEnabled()) {
+      if (Object.keys(process.env).some(key => key.endsWith("_CONNECTION_STRING") && process.env[key])) throw new Error("SQLite demo must not have database credentials");
+      this.dbConnections.clear();
+    } else await this.initializeDatabaseConnections(data);
     await this.initializeAppConfigs(data);
   }
 
@@ -345,7 +349,7 @@ export class Environment extends EnvironmentBase {
     const expectedModules = [
       "membership", "attendance", "content", "giving", "messaging", "doing", "reporting", "commons"
     ];
-    const loadedModules = Array.from(this.dbConnections.keys()).filter((key) => !key.includes("-"));
+    const loadedModules = demoDirectorySqliteEnabled() ? expectedModules : Array.from(this.dbConnections.keys()).filter((key) => !key.includes("-"));
     const missing = expectedModules.filter((m) => !loadedModules.includes(m));
 
     return {

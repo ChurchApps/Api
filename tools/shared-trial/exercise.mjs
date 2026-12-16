@@ -86,7 +86,7 @@ export function adapter(db, reader) {
     },
   };
 }
-export async function exercise(db, dir, phase, layout, serve) {
+export async function exercise(db, dir, phase, layout, serve, directoryPool) {
   process.env.ENVIRONMENT = "dev";
   Environment.currentEnvironment = "dev";
   Environment.jwtSecret = randomBytes(32).toString("hex");
@@ -103,8 +103,8 @@ export async function exercise(db, dir, phase, layout, serve) {
   assert(layout.length > 100);
   registerLocalWorker(async (input) => execute(input), { sqliteDirectory: true, layout });
   console.log("Verified tenant layout", layout.length);
-  const reader = directoryReader(db.location());
-  const pool = adapter(db, reader);
+  const reader = directoryPool ? null : directoryReader(db.location());
+  const pool = directoryPool ?? adapter(db, reader);
   const scope = new Map(schemas.map((m) => [m, new Kysely({ dialect: new DemoDialect({ pool }, demoStore(), m) })]));
   try {
     await KyselyPool.withDatabases(scope, async () => {
@@ -319,7 +319,7 @@ export async function exercise(db, dir, phase, layout, serve) {
       }
     });
   } finally {
-    await reader.close();
+    await reader?.close();
     for (const client of scope.values()) await client.destroy();
   }
 }

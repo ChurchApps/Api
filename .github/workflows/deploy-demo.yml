@@ -52,6 +52,8 @@ jobs:
           aws-secret-access-key: ${{ secrets.STAGING_AWS_SECRET_ACCESS_KEY }}
           aws-region: us-east-2
 
+      - name: Check active demo database
+        run: bash deploy/demo-directory/state.sh
       - name: Install dependencies
         if: ${{ !inputs.rollback_release }}
         run: yarn install --immutable
@@ -73,7 +75,7 @@ jobs:
         run: yarn build-layer
 
       - name: Ensure demo routing tables exist
-        if: ${{ !inputs.plan && !inputs.rollback_release && github.ref == 'refs/heads/main' }}
+        if: ${{ env.DEMO_DIRECTORY_ACTIVE != '1' && !inputs.plan && !inputs.rollback_release && github.ref == 'refs/heads/main' }}
         run: node deploy/church-store/registry.mjs
 
       # plan: create the CloudFormation change set, print it, check it, compare the live functions, delete it.
@@ -89,6 +91,10 @@ jobs:
             echo "::error::Real deploys only run from main; use plan=true to preview from $GITHUB_REF"
             exit 1
           fi
+          if [ "$DEMO_DIRECTORY_ACTIVE" = 1 ] && [ -n "$ROLLBACK_RELEASE" ]; then
+            echo "A recorded release could revert storage. Redeploy compatible code from main."
+            exit 1
+          fi
           if [ -n "$ROLLBACK_RELEASE" ]; then
             node deploy/deploy.mjs rollback --stage demo --release "$ROLLBACK_RELEASE" --allow-changes "$ALLOW_CHANGES" $([ "$PLAN" = "true" ] && echo --plan)
           else
@@ -98,7 +104,7 @@ jobs:
       # autoBaseline (demo only): a module with no migration history is baselined from
       # its live schema first, the same detect/baseline Server Admin does, then run.
       - name: Run database migrations
-        if: ${{ !inputs.plan && !inputs.rollback_release }}
+        if: ${{ env.DEMO_DIRECTORY_ACTIVE != '1' && !inputs.plan && !inputs.rollback_release }}
         run: |
           run_migrations() {
             aws lambda invoke \
