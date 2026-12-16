@@ -31,7 +31,8 @@ def parallel(fn, items):
 
 
 account = "428019619026"
-role = f"arn:aws:iam::{account}:role/ChurchAppsRole"
+runtime_role = f"arn:aws:iam::{account}:role/api-Prod-sqlite-runtime"
+transfer_role = f"arn:aws:iam::{account}:role/ChurchAppsRole"
 names = sorted(
     "api-Prod-" + k
     for k in [
@@ -67,6 +68,18 @@ def concurrency(name):
     )
 
 
+def verify_runtime(configs):
+    for cfg in configs.values():
+        env = cfg["Environment"]["Variables"]
+        check(
+            cfg["Role"] == runtime_role
+            and env.get("PROD_DIRECTORY_SQLITE") == "1"
+            and "DEMO_DIRECTORY_SQLITE" not in env
+            and not any(k.endswith("_CONNECTION_STRING") for k in env),
+            "Unexpected SQLite API runtime",
+        )
+
+
 def inventory():
     actual = aws(
         "cloudformation",
@@ -95,11 +108,11 @@ def inventory():
             env.get("PROD_DIRECTORY_SQLITE") == "1",
             flush=True,
         )
+    verify_runtime(configs)
     web = configs["api-Prod-web"]
     vpc = web["VpcConfig"]
     check(
-        web["Role"] == role
-        and vpc["SubnetIds"] == ["subnet-01a6b61d749d10c46"]
+        vpc["SubnetIds"] == ["subnet-01a6b61d749d10c46"]
         and vpc["SecurityGroupIds"] == ["sg-052314a1eec2f2567"],
         "Unexpected production network",
     )
@@ -123,7 +136,7 @@ def invoke(work, source, web, extra=None):
         "--function-name",
         fn,
         "--role",
-        role,
+        transfer_role,
         "--runtime",
         "nodejs24.x",
         "--handler",
@@ -188,7 +201,7 @@ def main():
             from metrics import report
 
             return report()
-        from storage import stage, verify
+        from storage import verify
 
         web = configs["api-Prod-web"]
         if op == "restore":
@@ -200,38 +213,8 @@ def main():
 
             return status(pathlib.Path(root), web)
         if op == "verify":
-            return verify(
-                pathlib.Path(root), web, web["Environment"]["Variables"].get("PROD_DIRECTORY_SQLITE") == "1"
-            )
-        check(
-            all(
-                "PROD_DIRECTORY_SQLITE" not in c["Environment"]["Variables"]
-                and c["Environment"]["Variables"]["JWT_SECRET"] == web["Environment"]["Variables"]["JWT_SECRET"]
-                for c in configs.values()
-            ),
-            "Not on shared MySQL or signing configuration differs",
-        )
-        if op == "refresh":
-            from storage import refresh
-
-            return refresh(pathlib.Path(root), web)
-        if op == "probe":
-            from storage import auth
-
-            return invoke(pathlib.Path(root), "probe", web, {"auth": auth(web)})
-        if op in ("plan", "activate"):
-            from switch import promote
-
-            return promote(pathlib.Path(root), configs, op == "plan")
-        if op == "stage":
-            return stage(pathlib.Path(root), web)
-        check(op in ["inventory", "rehearse", "verses"], "Unknown operation")
-        invoke(
-            pathlib.Path(root),
-            "inventory" if op == "inventory" else "export",
-            configs["api-Prod-web"],
-            {"verses": op == "verses"},
-        )
+            return verify(pathlib.Path(root), web, True)
+        raise RuntimeError("Unsupported directory maintenance operation")
 
 
 if __name__ == "__main__":

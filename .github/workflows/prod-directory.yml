@@ -5,7 +5,7 @@ on:
       operation:
         type: choice
         description: Inspect production or run the isolated restore check.
-        options: [status, metrics, probe, restore]
+        options: [status, metrics, verify, restore]
         default: status
 permissions:
   contents: read
