@@ -2,6 +2,10 @@ name: Measure shared directory demand
 on:
   workflow_dispatch:
     inputs:
+      confirm_plan:
+        description: Apply the one reviewed production subdomain plan by exact SHA-256. Leave blank for read-only.
+        required: false
+        type: string
       certificate:
         description: Optional public X.509 certificate in base64 to request an encrypted subdomain preview
         required: false
@@ -49,7 +53,7 @@ jobs:
           node-version: "24"
           cache: "yarn"
 
-      - name: Bundle aggregate-only reader
+      - name: Bundle directory task
         run: |
           set -euo pipefail
           yarn install --immutable
@@ -66,8 +70,9 @@ jobs:
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: us-east-2
 
-      - name: Count directory identities in a read-only snapshot
+      - name: Inspect directory or apply the confirmed one-time plan
         env:
+          CONFIRM_PLAN: ${{ inputs.confirm_plan }}
           ROUTE_CERT: ${{ inputs.certificate }}
         run: bash deploy/church-store/prod/compare.sh directory-size
       - name: Retain only encrypted subdomain preview
@@ -79,5 +84,5 @@ jobs:
           if-no-files-found: error
           retention-days: 1
       - name: Summarize eight days of Lambda metrics including peak concurrency
-        if: inputs.certificate == '' && steps.credentials.outcome == 'success'
+        if: inputs.certificate == '' && inputs.confirm_plan == '' && steps.credentials.outcome == 'success'
         run: node deploy/church-store/prod/pressure.mjs

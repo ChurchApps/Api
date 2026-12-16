@@ -30,8 +30,11 @@ role=arn:aws:iam::428019619026:role/ChurchAppsRole
 jq -e --arg role "$role" '.role==$role and .stage=="Prod" and .environment=="Prod" and .state=="Active" and .network.SubnetIds==["subnet-01a6b61d749d10c46"] and .network.SecurityGroupIds==["sg-052314a1eec2f2567"]' "$dir/web" >/dev/null
 # No production credentials in code, function configuration, shell arguments or logs.
 if [[ ${1:-} == directory-size ]]; then
+  if [[ -n ${CONFIRM_PLAN:-} ]]; then
+    [[ -z ${ROUTE_CERT:-} && $CONFIRM_PLAN =~ ^[0-9a-f]{64}$ ]]
+  fi
   aws lambda get-function-configuration --function-name api-Prod-web --query 'Environment.Variables.MEMBERSHIP_CONNECTION_STRING' |
-    jq -ce --arg nonce "$id" --arg report "${ROUTE_CERT:+yes}" 'select(type=="string" and length>0) | {nonce:$nonce,url:.,routes:($report=="yes")} | tojson' >"$dir/request"
+    jq -ce --arg nonce "$id" --arg report "${ROUTE_CERT:+yes}" --arg confirm "${CONFIRM_PLAN:-}" 'select(type=="string" and length>0) | {nonce:$nonce,url:.,confirm:$confirm,routes:($report=="yes")} | tojson' >"$dir/request"
 else
 aws lambda get-function-configuration --function-name api-Prod-web --query 'Environment.Variables' |
   jq -ce --arg nonce "$id" --slurpfile layout "$RUNNER_TEMP/synthetic-layout.json" '
@@ -53,6 +56,11 @@ aws lambda wait function-active-v2 --function-name "$fn"
 aws lambda invoke --function-name "$fn" --qualifier 1 --payload "fileb://$dir/request" "$dir/result" |jq -e '.StatusCode==200 and .FunctionError==null' >/dev/null
 web |jq -e --slurpfile before "$dir/web" '.==$before[0]' >/dev/null
 if [[ ${1:-} == directory-size ]]; then
+  if [[ -n ${CONFIRM_PLAN:-} ]]; then
+    jq -e '. == {applied:115,preserved:93}' "$dir/result" >/dev/null || { jq -r '.phase // "unexpected response"' "$dir/result"; exit 1; }
+    jq -c '{applied,preserved}' "$dir/result"
+    exit 0
+  fi
   if [[ -n ${ROUTE_CERT:-} ]]; then
     jq -e 'has("phase") == false and (.groups | type=="array")' "$dir/result" >/dev/null
     printf '%s' "$ROUTE_CERT" | base64 -d | openssl x509 -out "$dir/public.pem"
