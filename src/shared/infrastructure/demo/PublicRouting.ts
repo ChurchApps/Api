@@ -13,8 +13,8 @@ type Kind = keyof typeof resources;
 
 // These public URLs carry a resource ID and may be opened while signed into a
 // different church. A miss must look in the original, unscoped MySQL directory.
-export async function withDemoOwner<T>(kind: Kind, id: string, action: (owner?: string) => Promise<T>): Promise<T> {
-  if (ironwoodRuntime() && !inIronwoodScope() && !productionChurchStorageEnabled()) return discoverIronwood(() => withDemoOwner(kind, id, action));
+export async function withDemoOwner<T>(kind: Kind, id: string, action: (owner?: string) => Promise<T>, missing: T = null): Promise<T> {
+  if (ironwoodRuntime() && !inIronwoodScope() && !productionChurchStorageEnabled()) return discoverIronwood(() => withDemoOwner(kind, id, action, missing));
   const store = demoStore();
   if (!store) return action();
 
@@ -28,6 +28,7 @@ export async function withDemoOwner<T>(kind: Kind, id: string, action: (owner?: 
     if (rows.length && (rows.length !== 1 || !["sqlite", "sqlite2"].includes(rows[0].engine))) throw new Error("Invalid demo resource assignment");
     owner = rows[0]?.churchId;
   }
+  if (!owner && store.sqliteDirectory) return missing;
   return store.run(owner ?? "", () => {
     if (owner && !store.current()?.sqlite) throw new Error("Demo resource assignment changed");
     return action(owner);
@@ -39,11 +40,13 @@ export async function createDemoResource<T>(kind: Kind, id: string, churchId: st
   if (!store) return create();
   return store.run(churchId, async () => {
     if (store.current()?.sqlite) {
-      const [module, table] = resources[kind];
-      const db = store.directory(module);
-      const query = sql`select id from ${sql.table(table)} where id=${id}`;
-      const existing = await store.run("", () => query.execute(db));
-      if (existing.rows.length) throw new Error("Demo resource ID already exists");
+      if (!store.sqliteDirectory) {
+        const [module, table] = resources[kind];
+        const db = store.directory(module);
+        const query = sql`select id from ${sql.table(table)} where id=${id}`;
+        const existing = await store.run("", () => query.execute(db));
+        if (existing.rows.length) throw new Error("Demo resource ID already exists");
+      }
       // Reserve before creating. An ambiguous write leaves a route to a
       // missing resource and cannot fall through to another church.
       await sql`insert into demoPublicOwners (kind, resourceId, churchId) values (${kind}, ${id}, ${churchId})`.execute(store.directory());

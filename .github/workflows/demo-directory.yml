@@ -6,7 +6,7 @@ on:
         required: true
         type: choice
         default: audit
-        options: [audit]
+        options: [audit, activate, verify]
 permissions:
   contents: read
 concurrency:
@@ -14,6 +14,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   exercise:
+    concurrency: deploy-demo
     if: github.ref == 'refs/heads/main'
     environment: demo
     runs-on: ubuntu-latest
@@ -31,6 +32,7 @@ jobs:
         run: |
           yarn install --immutable
           node --test deploy/church-store/*test.cjs
+          node --import tsx --test deploy/demo-directory/service.test.mjs tools/shared-trial/{schema,language,reader}.test.mjs
       - name: Configure demo credentials
         id: credentials
         uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
@@ -38,5 +40,17 @@ jobs:
           aws-access-key-id: ${{ secrets.STAGING_AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.STAGING_AWS_SECRET_ACCESS_KEY }}
           aws-region: us-east-2
-      - name: Check demo handlers and storage assignments
+      - name: Check deployed demo state
+        run: bash deploy/demo-directory/state.sh
+      - name: Inventory
+        if: env.DEMO_DIRECTORY_ACTIVE != '1'
         run: node --import tsx deploy/demo-directory/audit.mjs
+      - name: Drain and migrate demo data, verify backups and activate all demo handlers
+        if: inputs.operation == 'activate' && env.DEMO_DIRECTORY_ACTIVE != '1'
+        run: python3 deploy/demo-directory/switch.py
+      - name: Verify the active directory without MySQL configuration
+        if: inputs.operation != 'audit' || env.DEMO_DIRECTORY_ACTIVE == '1'
+        run: node --import tsx deploy/demo-directory/audit.mjs handlers
+      - name: Exercise app routes, tenant isolation and registration on the live demo endpoint
+        if: inputs.operation != 'audit'
+        run: node deploy/church-store/check.mjs --directory

@@ -49,6 +49,7 @@ export class ApiKeyRepo {
       if (!key || ownedRouteKey(key.prefix) !== ownedRouteKey(prefix)) return null;
       return key;
     }
+    if (store?.sqliteDirectory) return null;
     const row = await inDirectory(() => getDb().selectFrom("apiKeys").selectAll().where("prefix", "=", prefix).executeTakeFirst());
     if (row && await store?.owns(row.churchId)) return null;
     return this.rowToModel(row);

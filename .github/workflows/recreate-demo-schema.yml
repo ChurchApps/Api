@@ -3,6 +3,10 @@ name: Recreate Demo Database Schema
 on:
   workflow_dispatch: # Allows manual triggering
 
+concurrency:
+  group: deploy-demo
+  cancel-in-progress: false
+
 permissions:
   contents: read
 
@@ -34,7 +38,10 @@ jobs:
           aws-secret-access-key: ${{ secrets.STAGING_AWS_SECRET_ACCESS_KEY }}
           aws-region: us-east-2
 
+      - name: Check active demo database
+        run: bash deploy/demo-directory/state.sh
       - name: Recreate All Module Database Schemas
+        if: env.DEMO_DIRECTORY_ACTIVE != '1'
         run: |
           # Define all modules in correct initialization order
           MODULES=("membership" "attendance" "content" "giving" "messaging" "doing")

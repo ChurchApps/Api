@@ -1,24 +1,46 @@
 import { createHash } from "node:crypto";
-import { sql } from "kysely";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { sql, type ExpressionBuilder, type Kysely } from "kysely";
 import { KyselyPool } from "../../../shared/infrastructure/KyselyPool.js";
 import { UniqueIdHelper } from "@churchapps/apihelper";
 import { demoStore } from "../../../shared/infrastructure/demo/ChurchStore.js";
 import { getDb } from "../db/index.js";
+import type { MessagingDatabase } from "../db/DatabaseTypes.js";
 import { Device } from "../models/index.js";
 
 import { findOwnedRoute, inDirectory, ownedRouteKey, releaseOwnedRoute, replaceOwnedRoute, reserveOwnedRoute, withActiveOwnedChurch } from "../../../shared/infrastructure/demo/ownedRoutes.js";
 
-const screenDirectory = inDirectory;
+const screenTransaction = new AsyncLocalStorage<Kysely<unknown>>();
 
-async function lockOwnedDevice<T>(deviceId: string, action: () => Promise<T>): Promise<T> {
-  const name = createHash("sha256").update("demo-screen:" + ownedRouteKey(deviceId)).digest("hex");
+function screenDirectory<T>(action: () => Promise<T>) {
+  return inDirectory(() => {
+    const db = screenTransaction.getStore();
+    return db ? KyselyPool.withDatabases(new Map([["membership", db], ["messaging", db]]), action) : action();
+  });
+}
+
+function withSqliteScreenTransaction<T>(action: () => Promise<T>) {
   const store = demoStore();
+  const messaging = store.directory("messaging");
+  return inDirectory(() => store.directory().transaction().execute((db) => screenTransaction.run(db, () =>
+    KyselyPool.withDatabases(new Map([["membership", db as Kysely<unknown>], ["messaging", messaging]]), action))));
+}
+
+async function lockOwnedDevice<T>(deviceId: string, action: (afterCommit: (work: () => Promise<void>) => Promise<void>) => Promise<T>): Promise<T> {
+  const store = demoStore();
+  if (store.sqliteDirectory) {
+    const cleanups: (() => Promise<void>)[] = [];
+    const result = await withSqliteScreenTransaction(() => action(async (work) => { cleanups.push(work); }));
+    for (const cleanup of cleanups) await withSqliteScreenTransaction(cleanup);
+    return result;
+  }
+  const name = createHash("sha256").update("demo-screen:" + ownedRouteKey(deviceId)).digest("hex");
   const messagingDb = store.directory("messaging");
   return inDirectory(() => store.directory().connection().execute(async (db) => {
     const { rows } = await sql<{ acquired: number }>`SELECT GET_LOCK(${name}, 5) AS acquired`.execute(db);
     if (Number(rows[0]?.acquired) !== 1) throw new Error("Demo screen is busy");
     try {
-      return await KyselyPool.withDatabases(new Map([["membership", db], ["messaging", messagingDb]]), action);
+      return await KyselyPool.withDatabases(new Map([["membership", db], ["messaging", messagingDb]]), () => action((work) => work()));
     } finally {
       await sql`SELECT RELEASE_LOCK(${name})`.execute(db);
     }
@@ -44,6 +66,7 @@ async function devicesIncludingScreens<T extends { id?: string; secret?: string;
 
 async function deviceWrite<T>(church: string, id: string, work: () => Promise<T>) {
   const store = demoStore();
+  if (store?.sqliteDirectory && (!church || church === "0")) return screenDirectory(work);
   if (!church || !(await store?.assigned(church))) return work();
   if (await store.owns(church)) return withActiveOwnedChurch(church, work);
   const screen = await screenDirectory(() => getDb().selectFrom("devices").select("id")
@@ -127,7 +150,7 @@ export class DeviceRepo {
     const source = await findOwnedRoute("device", key);
     const targetOwned = await store.owns(model.churchId);
     if (source && !await store.owns(source.churchId)) throw new Error("Demo screen assignment changed");
-    return lockOwnedDevice(key, async () => {
+    return lockOwnedDevice(key, async (afterCommit) => {
       const currentRoute = await findOwnedRoute("device", key);
       if (currentRoute?.churchId !== source?.churchId || currentRoute?.entityId !== source?.entityId) return;
       const original = source
@@ -165,7 +188,13 @@ export class DeviceRepo {
           await releaseOwnedRoute("device", key, source);
         }
         if (source) {
-          await withActiveOwnedChurch(source.churchId, () => this.removeScreen(source.churchId, source.entityId));
+          await afterCommit(async () => {
+            if (store.sqliteDirectory) {
+              const owner = await findOwnedRoute("device", key);
+              if (owner?.churchId === source.churchId && owner.entityId === source.entityId) return;
+            }
+            await withActiveOwnedChurch(source.churchId, () => this.removeScreen(source.churchId, source.entityId));
+          });
         } else if (original) {
           await screenDirectory(() => this.removeScreen(original.churchId, original.id));
         }
@@ -254,8 +283,9 @@ export class DeviceRepo {
   public async saveStatus(churchId: string, id: string, status: unknown, ipAddress?: string) {
     const update: Record<string, unknown> = { status: JSON.stringify(status ?? null), lastActiveDate: new Date() };
     if (ipAddress) update.ipAddress = ipAddress;
+    const nullChurch = demoStore()?.sqliteDirectory && churchId == null;
     await deviceWrite(churchId, id, () => getDb().updateTable("devices").set(update)
-      .where("id", "=", id).where("churchId", "=", churchId).execute());
+      .where("id", "=", id).where("churchId", nullChurch ? "is" : "=", nullChurch ? null : churchId).execute());
   }
 
   // Merge syncRequestedAt into each device's status JSON without touching lastActiveDate (so offline screens stay offline).
@@ -277,8 +307,13 @@ export class DeviceRepo {
     const result = await this.loadOwnedScreen("device", deviceId);
     if (result.routed) return result.row ?? null;
     const lookup = () => getDb().selectFrom("devices").selectAll().where("deviceId", "=", deviceId).executeTakeFirst();
+    const store = demoStore();
+    if (store?.sqliteDirectory) {
+      const local = store.current()?.sqlite ? await lookup() : null;
+      return local && !local.secret ? local : (await screenDirectory(lookup)) ?? null;
+    }
     const local = await lookup();
-    if (local || !demoStore()?.current()?.sqlite) return local ?? null;
+    if (local || !store?.current()?.sqlite) return local ?? null;
     const shared = await screenDirectory(lookup);
     return shared?.secret ? shared : null;
   }
@@ -292,7 +327,7 @@ export class DeviceRepo {
   public async loadByWebPushEndpointInChurch(churchId: string, endpoint: string): Promise<Device | undefined> {
     const query = getDb().selectFrom("devices").selectAll()
       .where("churchId", "=", churchId)
-      .where("fcmToken", "like", DeviceRepo.webPushEndpointPattern(endpoint))
+      .where((eb) => DeviceRepo.webPushEndpointMatch(eb, DeviceRepo.webPushEndpointPattern(endpoint)))
       .orderBy("lastActiveDate", "desc");
     if (await demoStore()?.owns(churchId)) return (await devicesIncludingScreens(churchId, () => query.execute()))[0] ?? null;
     return (await query.executeTakeFirst()) ?? null;
@@ -313,14 +348,27 @@ export class DeviceRepo {
   }
 
   public async deleteByFcmToken(fcmToken: string) {
-    await getDb().deleteFrom("devices").where("fcmToken", "=", fcmToken).execute();
+    const remove = () => getDb().deleteFrom("devices").where("fcmToken", "=", fcmToken).execute();
+    const store = demoStore();
+    if (!store?.sqliteDirectory || store.current()?.sqlite) await remove();
+    else await this.deleteFromDirectoryAndChurches(remove);
   }
 
   public async deleteByWebPushEndpoint(endpoint: string) {
     const escaped = DeviceRepo.escapeLike(endpoint);
-    await getDb().deleteFrom("devices")
-      .where("fcmToken", "like", `webpush:{"endpoint":"${escaped}"%`)
-      .execute();
+    const remove = () => getDb().deleteFrom("devices")
+      .where((eb) => DeviceRepo.webPushEndpointMatch(eb, `webpush:{"endpoint":"${escaped}"%`)).execute();
+    if (demoStore()?.sqliteDirectory) await this.deleteFromDirectoryAndChurches(remove);
+    else await remove();
+  }
+
+  private async deleteFromDirectoryAndChurches(remove: () => Promise<unknown>) {
+    const store = demoStore();
+    await screenDirectory(remove);
+    const churches = await store.sqliteChurches(true, true);
+    for (let i = 0; i < churches.length; i += 3) {
+      await Promise.all(churches.slice(i, i + 3).map((churchId) => withActiveOwnedChurch(churchId, remove)));
+    }
   }
 
   private static parseJson(value: unknown) {
@@ -341,11 +389,15 @@ export class DeviceRepo {
     return `webpush:{"endpoint":"${DeviceRepo.escapeLike(endpoint)}","keys"%`;
   }
 
+  private static webPushEndpointMatch(eb: ExpressionBuilder<MessagingDatabase, "devices">, pattern: string) {
+    return demoStore()?.sqliteDirectory ? sql<boolean>`fcmToken LIKE ${pattern} ESCAPE ${"\\"}` : eb("fcmToken", "like", pattern);
+  }
+
   public async deleteByWebPushEndpointExceptId(churchId: string, endpoint: string, keepId: string) {
     await getDb().deleteFrom("devices")
       .where("churchId", "=", churchId)
       .where("id", "!=", keepId)
-      .where("fcmToken", "like", DeviceRepo.webPushEndpointPattern(endpoint))
+      .where((eb) => DeviceRepo.webPushEndpointMatch(eb, DeviceRepo.webPushEndpointPattern(endpoint)))
       .execute();
   }
 
@@ -353,12 +405,19 @@ export class DeviceRepo {
     const store = demoStore();
     const device = await store?.owns(churchId) ? await this.loadById(churchId, id) : null;
     if (device?.secret && device.deviceId) {
-      await lockOwnedDevice(device.deviceId, async () => {
+      await lockOwnedDevice(device.deviceId, async (afterCommit) => {
         const route = await findOwnedRoute("device", device.deviceId);
         if (route?.churchId !== churchId || route.entityId !== id) return;
-        await withActiveOwnedChurch(churchId, () => this.removeScreen(churchId, id));
+        const remove = () => withActiveOwnedChurch(churchId, () => this.removeScreen(churchId, id)).then((): void => {});
+        if (!store.sqliteDirectory) await remove();
         await releaseOwnedRoute("device", device.deviceId, route);
         await releaseOwnedRoute("pairing", device.pairingCode, route);
+        if (store.sqliteDirectory) {
+          await afterCommit(async () => {
+            const owner = await findOwnedRoute("device", device.deviceId);
+            if (owner?.churchId !== churchId || owner.entityId !== id) await remove();
+          });
+        }
       });
     } else {
       await deviceWrite(churchId, id, () => this.removeScreen(churchId, id));

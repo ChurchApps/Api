@@ -4,7 +4,8 @@ import { productionChurchStorageEnabled } from "./demo/productionChurchStorage.j
 import { AsyncLocalStorage } from "node:async_hooks";
 import { Kysely, MysqlDialect } from "kysely";
 import { createPool, TypeCastField } from "mysql2";
-import { demoStore, modules, registerDemoPool } from "./demo/ChurchStore.js";
+import { demoDirectorySqliteEnabled, demoStore, modules, registerDemoPool } from "./demo/ChurchStore.js";
+import { createDemoDirectoryPool, demoDirectoryLanguage } from "./demo/DemoDirectoryPool.js";
 import { demoWebPool, trackDemoSessions } from "./demo/idleMysql.js";
 import { DemoDialect } from "./demo/DemoDialect.js";
 import { Environment } from "../helpers/Environment.js";
@@ -30,6 +31,7 @@ export class KyselyPool {
   }
 
   static getDb<T>(moduleName: string): Kysely<T> {
+    const sqliteDirectory = demoDirectorySqliteEnabled();
     const scope = this.scope.getStore();
     if (scope) {
       const db = scope?.get(moduleName);
@@ -37,9 +39,17 @@ export class KyselyPool {
       return db as Kysely<T>;
     }
     // Scope-specific dialects must stay isolated in the same warm Lambda.
-    const backend = productionChurchStorageEnabled() ? "production" : inIronwoodScope() ? "ironwood" : inPilot() ? "pilot" : "default";
+    const backend = sqliteDirectory ? "demo-sqlite-directory"
+      : productionChurchStorageEnabled() ? "production" : inIronwoodScope() ? "ironwood" : inPilot() ? "pilot" : "default";
     const cacheKey = backend + ":" + moduleName;
     let instance = this.instances.get(cacheKey) as Kysely<T> | undefined;
+
+    if (!instance && sqliteDirectory) {
+      const pool = createDemoDirectoryPool(undefined, moduleName, moduleName === "membership" ? demoDirectoryLanguage : undefined);
+      const store = demoStore();
+      instance = new Kysely<T>({ dialect: modules.includes(moduleName) ? new DemoDialect({ pool }, store, moduleName) : new MysqlDialect({ pool }) });
+      this.instances.set(cacheKey, instance as Kysely<unknown>);
+    }
 
     if (!instance) {
       const dbConfig = Environment.getDatabaseConfig(moduleName);

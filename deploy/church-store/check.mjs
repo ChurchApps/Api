@@ -14,7 +14,37 @@ assert.match(process.env.GITHUB_RUN_ID, /^\d+$/);
 const aws = (...args) => execFileSync("aws", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 const root = mkdtempSync(join(tmpdir(), "demo-verify-"));
 const connections = new Map();
+const directory = process.argv[2] === "--directory";
+function sharedConnection() {
+  return {
+    async execute(sql, args = []) {
+      const output = join(root, "directory.json");
+      aws(
+        "lambda",
+        "invoke",
+        "--function-name",
+        "api-demo-directory",
+        "--cli-binary-format",
+        "raw-in-base64-out",
+        "--payload",
+        JSON.stringify({ op: "query", module: "membership", sql, args }),
+        output,
+      );
+      const reply = JSON.parse(readFileSync(output, "utf8"));
+      assert.ok(reply.ok, "Directory query failed");
+      return [reply.rows ?? { affectedRows: reply.changes }];
+    },
+    query(sql) {
+      return this.execute(sql);
+    },
+  };
+}
+
 async function db(module) {
+  if (directory) {
+    assert.equal(module, "membership");
+    return sharedConnection();
+  }
   if (!connections.has(module)) {
     const url = aws(
       "ssm",
@@ -58,8 +88,10 @@ async function registry(id) {
   return rows[0]?.engine;
 }
 async function verify(id, module, table) {
-  const [rows] = await (await db(module)).execute("select count(*) as n from `" + table + "` where churchId=?", [id]);
-  assert.equal(Number(rows[0].n), 0, "unexpected MySQL data in " + module + "." + table);
+  if (!directory) {
+    const [rows] = await (await db(module)).execute("select count(*) as n from `" + table + "` where churchId=?", [id]);
+    assert.equal(Number(rows[0].n), 0, "unexpected MySQL data in " + module + "." + table);
+  }
   const data = {
     op: "query",
     church: id,
@@ -96,17 +128,23 @@ try {
   assert(!initial.unavailableChurchIds?.length, "Login skipped an unavailable church");
   const originalJwt = initial.userChurches.find((c) => c.church.id === original)?.jwt;
   assert.ok(originalJwt, "Missing demo login");
-  assert.equal(await registry(original), undefined);
+  assert.equal(await registry(original), directory ? "sqlite2" : undefined);
   const before = await request("/attendance/services", originalJwt);
-  const [oldRows] = await (
-    await db("attendance")
-  ).execute("select id from services where churchId=? and removed=0", [original]);
-  assert.ok(
-    oldRows.length > 0 && oldRows.every((row) => before.some((s) => s.id === row.id)),
-    "Existing church must read MySQL services",
-  );
+  if (directory) {
+    assert.ok(before.length > 0, "Missing original demo services");
+    await verify(original, "membership", "people");
+    await verify(original, "attendance", "services");
+  } else {
+    const [oldRows] = await (
+      await db("attendance")
+    ).execute("select id from services where churchId=? and removed=0", [original]);
+    assert.ok(
+      oldRows.length > 0 && oldRows.every((row) => before.some((s) => s.id === row.id)),
+      "Existing church must read MySQL services",
+    );
+  }
   assert.ok(Array.isArray(await request("/membership/personfields", originalJwt)));
-  console.log("Verified existing MySQL church and person fields");
+  console.log("Verified existing church and person fields");
   const church = await request("/membership/churches/add", originalJwt, {
     name: prefix,
     address1: "1 Demo Way",
@@ -198,16 +236,18 @@ try {
     }
     await verify(created, "messaging", "devices");
   }
-  const [jobs] = await (
-    await db("membership")
-  ).execute(
-    "SELECT status,durationMs FROM jobRuns WHERE jobName='scheduledNotifications' AND startedAt >= UTC_TIMESTAMP() - INTERVAL 5 MINUTE ORDER BY startedAt DESC LIMIT 3",
-  );
-  console.log(
-    "Recent scheduled notification runs",
-    jobs.map(({ status, durationMs }) => ({ status, durationMs })),
-  );
-  assert(jobs.length && jobs[0].status === "success", "No recent successful scheduled notification sweep");
+  if (!directory) {
+    const [jobs] = await (
+      await db("membership")
+    ).execute(
+      "SELECT status,durationMs FROM jobRuns WHERE jobName='scheduledNotifications' AND startedAt >= UTC_TIMESTAMP() - INTERVAL 5 MINUTE ORDER BY startedAt DESC LIMIT 3",
+    );
+    console.log(
+      "Recent scheduled notification runs",
+      jobs.map(({ status, durationMs }) => ({ status, durationMs })),
+    );
+    assert(jobs.length && jobs[0].status === "success", "No recent successful scheduled notification sweep");
+  }
 } catch (err) {
   console.error(
     err instanceof Error && (/^Unexpected HTTP/.test(err.message) || err.name === "AssertionError")

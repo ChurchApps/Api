@@ -38,6 +38,12 @@ export function demoStorageEnabled() {
   );
 }
 
+export function demoDirectorySqliteEnabled() {
+  if (process.env.DEMO_DIRECTORY_SQLITE !== "1") return false;
+  if (!demoStorageEnabled()) throw new Error("SQLite directory requires a deployed demo function");
+  return true;
+}
+
 interface Column {
   tbl: string;
   name: string;
@@ -67,9 +73,9 @@ interface Reply {
   types?: Record<string, string>;
 }
 export type Request = { op: string; church: string; tx?: string; layout?: unknown[]; module?: string; sql?: string; args?: unknown[] };
-interface LocalSqliteDirectoryOptions {
+interface SqliteDirectoryOptions {
   sqliteDirectory: true;
-  layout: unknown[];
+  layout: unknown[] | (() => Promise<unknown[]>);
 }
 let client: Connection;
 const transports = {
@@ -111,11 +117,11 @@ export class ChurchStore {
   constructor(
     private readonly database: (module: string) => Db,
     private readonly transport = invoke,
-    private readonly localSqliteDirectory?: LocalSqliteDirectoryOptions
+    private readonly directoryOptions?: SqliteDirectoryOptions
   ) {}
 
   get sqliteDirectory() {
-    return this.localSqliteDirectory?.sqliteDirectory === true;
+    return this.directoryOptions?.sqliteDirectory === true;
   }
 
   directory(module = "membership") {
@@ -207,8 +213,10 @@ export class ChurchStore {
 
   async provision(church: string, owned = true) {
     if (!/^[A-Za-z0-9_-]{11}$/.test(church)) throw new Error("Invalid demo church ID");
-    if (this.sqliteDirectory && !owned) throw new Error("Local SQLite directory requires owned church storage");
-    const layout = this.localSqliteDirectory?.layout ?? (await Promise.all(modules.map((m) => this.schema(m, owned)))).flat();
+    if (this.sqliteDirectory && !owned) throw new Error("SQLite directory requires owned church storage");
+    const storedLayout = this.directoryOptions?.layout;
+    const layout = typeof storedLayout === "function" ? await storedLayout()
+      : storedLayout ?? (await Promise.all(modules.map((m) => this.schema(m, owned)))).flat();
     await this.call({ op: "create", church, layout });
   }
 
@@ -242,6 +250,7 @@ export class ChurchStore {
 }
 
 let store: ChurchStore | undefined;
+let sqliteDirectoryStore: ChurchStore | undefined;
 let local: ChurchStore | undefined;
 let pilot: ChurchStore | undefined;
 let ironwood: ChurchStore | undefined;
@@ -365,7 +374,7 @@ class ProductionPilot extends ChurchStore {
 
 // A local Playwright bootstrap injects the worker before creating the API. No
 // environment switch can activate a local transport in a deployed Lambda.
-export function registerLocalWorker(transport: (request: Request) => Promise<Reply>, options?: LocalSqliteDirectoryOptions) {
+export function registerLocalWorker(transport: (request: Request) => Promise<Reply>, options?: SqliteDirectoryOptions & { layout: unknown[] }) {
   if (process.env.ENVIRONMENT !== "dev" || process.env.AWS_LAMBDA_FUNCTION_NAME || local || store) throw new Error("Local worker requires a fresh dev process");
   if (options && (options.sqliteDirectory !== true || !Array.isArray(options.layout) || !options.layout.length)) {
     throw new Error("Local SQLite directory requires a stored tenant layout");
@@ -373,6 +382,17 @@ export function registerLocalWorker(transport: (request: Request) => Promise<Rep
   local = new ChurchStore((module) => pool(module), transport, options);
 }
 export function demoStore() {
+  if (demoDirectorySqliteEnabled()) {
+    return (sqliteDirectoryStore ??= new ChurchStore((module) => pool(module), invoke, {
+      sqliteDirectory: true,
+      async layout() {
+        const { rows } = await sql<{ body: string }>`SELECT body FROM directoryLayouts WHERE version=1`.execute(pool("membership"));
+        const layout = rows.length === 1 && JSON.parse(rows[0].body);
+        if (!Array.isArray(layout) || !layout.length) throw new Error("Missing demo tenant layout");
+        return layout;
+      }
+    }));
+  }
   if (inPilot()) return (pilot ??= new ProductionPilot((module) => pool(module), (input) => invoke(input, "pilot")));
   if (productionChurchStorageEnabled()) {
     return (production ??= new ProductionChurchStore((module) => pool(module), (input) =>
@@ -405,7 +425,7 @@ export async function readAcrossChurches<T>(read: () => Promise<T>, includeArchi
   if (ironwoodRuntime() && !inIronwoodScope() && !productionChurchStorageEnabled()) return discoverIronwood(() => readAcrossChurches(read, includeArchived, scan));
   const store = demoStore();
   if (!store) return [await read()];
-  const results = [await store.run("0", read)];
+  const results = store.sqliteDirectory ? [] : [await store.run("0", read)];
   const churches = await store.sqliteChurches(false, includeArchived, scan);
   for (let i = 0; i < churches.length; i += 3) {
     results.push(...await Promise.all(churches.slice(i, i + 3).map(id => store.run(id, async () => {

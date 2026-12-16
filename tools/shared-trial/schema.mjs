@@ -4,6 +4,8 @@ import baseline from "./directory-v1.json" with { type: "json" };
 import tenants from "./tenants-v1.json" with { type: "json" };
 import { registerLanguage, identityIndexSql, identityValidationSql } from "./language.mjs";
 
+export const pendingDevices = "(churchId IS NULL OR churchId IN ('', '0'))";
+
 // The first shared trial used user_version=1 and no manifest. Never edit a
 // published step in place. Every statement and its receipt commit together.
 const steps = [
@@ -20,6 +22,18 @@ const steps = [
   ],
   [...identityIndexSql, ...identityValidationSql],
   ["CREATE TABLE directoryIdentityVersion(id INTEGER PRIMARY KEY CHECK(id=1), signature TEXT NOT NULL)"],
+  [
+    `CREATE TABLE IF NOT EXISTS devices (
+      id TEXT COLLATE NOCASE PRIMARY KEY NOT NULL,
+      appName TEXT COLLATE NOCASE, deviceId TEXT COLLATE NOCASE, churchId TEXT COLLATE NOCASE CHECK ${pendingDevices},
+      personId TEXT COLLATE NOCASE, fcmToken TEXT COLLATE NOCASE, label TEXT COLLATE NOCASE,
+      registrationDate DATETIME, lastActiveDate DATETIME, deviceInfo TEXT COLLATE NOCASE, admId TEXT COLLATE NOCASE,
+      pairingCode TEXT COLLATE NOCASE, ipAddress TEXT COLLATE NOCASE, contentType TEXT COLLATE NOCASE,
+      contentId TEXT COLLATE NOCASE, secret TEXT COLLATE NOCASE, status JSON_TEXT
+    )`,
+    "CREATE INDEX IF NOT EXISTS shared_devices_deviceId ON devices(deviceId)",
+    "CREATE INDEX IF NOT EXISTS shared_devices_pairingCode ON devices(pairingCode)",
+  ],
 ];
 export const latest = steps.length;
 const digest = (v) =>

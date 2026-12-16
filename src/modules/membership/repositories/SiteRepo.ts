@@ -59,6 +59,7 @@ export class SiteRepo {
       const row = await withActiveOwnedChurch(route.churchId, () => this.load(route.churchId, route.entityId));
       return row && ownedRouteKey(row.subDomain) === ownedRouteKey(subDomain) ? row : null;
     }
+    if (store?.sqliteDirectory) return null;
     const row = await inDirectory(() => getDb().selectFrom("sites").selectAll().where("subDomain", "=", subDomain).executeTakeFirst());
     return row && !(await store?.owns(row.churchId)) ? row : null;
   }

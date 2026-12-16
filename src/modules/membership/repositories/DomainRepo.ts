@@ -99,6 +99,7 @@ export class DomainRepo {
           return { ...row, subDomain };
         });
       }
+      if (store?.sqliteDirectory) return null;
       const row = await inDirectory(() => getDb().selectFrom("domains as d")
         .leftJoin("churches as c", "c.id", "d.churchId")
         .leftJoin("sites as s", "s.id", "d.siteId")
