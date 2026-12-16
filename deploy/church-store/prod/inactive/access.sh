@@ -10,7 +10,15 @@ rolling=$(outputs api-prod-church-rolling | jq -er .Bucket)
 vpc=$(jq -er .Network <<<"$network")
 subnet=$(jq -er .Private <<<"$network")
 source=$(jq -er .WorkerGroup <<<"$network")
-registrations=$(outputs api-prod-registrations-access)
+case ${ACTION:-} in
+  dedicated-audit|dedicated-upgrade)
+    case "$TARGET" in
+      pilot) fn_worker=api-Prod-church-pilot; church=2ZSd14aDYE4; worker=$(outputs api-prod-single-church-access) ;;
+      ironwood) fn_worker=api-Prod-ironwood-store; church=Hchi650pfrH; worker=$(outputs api-prod-ironwood-access) ;;
+      *) exit 1 ;;
+    esac ;;
+  *) fn_worker=api-Prod-church-store; worker=$(outputs api-prod-registrations-access) ;;
+esac
 # Use only the boot console for the server key. Never log the console contents.
 hostkey(){
   for option in --latest ""; do
@@ -28,8 +36,6 @@ hostkey(){
   done
   return 1
 }
-worker=$registrations
-fn_worker=api-Prod-church-store
   group=$(jq -er .Group <<<"$worker")
   profile=$(jq -er .Profile <<<"$worker")
   [[ $group =~ ^sg-[a-f0-9]+$ && $group != "$source" ]]
@@ -43,7 +49,7 @@ fn_worker=api-Prod-church-store
   ssh-keygen -q -t ed25519 -N '' -f "$dir/key"
 stack="api-prod-inactive-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 aws cloudformation create-stack --stack-name "$stack" --template-body "file://$base/access.yaml" \
-  --parameters "ParameterKey=Network,ParameterValue=$vpc" "ParameterKey=Private,ParameterValue=$subnet" "ParameterKey=Registrations,ParameterValue=$(jq -er .Group <<<"$registrations")" \
+  --parameters "ParameterKey=Network,ParameterValue=$vpc" "ParameterKey=Private,ParameterValue=$subnet" "ParameterKey=Registrations,ParameterValue=$(jq -er .Group <<<"$worker")" \
   --timeout-in-minutes 10 --on-failure DELETE --query StackId --output text >"$dir/stack"
 
 

@@ -29,6 +29,12 @@ The empty database shrank by 84 KiB with 2 KiB pages. Populating just these four
 
 A self-hosted worker without a backup stage defaults to all. Hosted workers without an explicit phase default to pause. The deployment operations are separate from archive enable and pause.
 
+## Dedicated worker release
+
+The two single-church hosts use **Dedicated SQLite worker indexes** separately. Start with **pilot**, then **ironwood**. For each run **dedicated-audit**, then **dedicated-upgrade**. The first step checks the signed relay, wrong-tenant rejection, both rolling S3 keys and the encrypted retained disk. It rehearses migration on a private disposable copy and checks every logical table. The release repeats the checks, waits for idle TCP connections, stops only that worker, takes a confirmed S3 pre-upgrade snapshot, and applies the schema steps in one transaction. The upgrade verifies all rows inside the transaction and preserves the original file inode. Ironwood keeps its existing import identity. Each release also selects one verified local periodic copy.
+
+The original pilot uses v1. Its rehearsal and migration fetch the exact SHA-256-pinned v2 prefix migration from commit `74e9f52d`. Only the pilot staging directory receives this historical module. The installed runtime and Ironwood have no rename code. A failed transaction can restart the prior binaries while the database still has the prior version. After a v3 commit keep the new reader installed. Check the signed relay and refreshed rolling backup if the post-release checks fail.
+
 ## Retention and capacity
 
 The demo and production registration installers set `STORE_BACKUP_KEEP=1`. After a successful rolling backup the worker keeps the newest local periodic snapshot. It removes older periodic snapshots only if they match a confirmed current or weekly digest, or the current digest that a successful upload just replaced. A failed S3 confirmation leaves the local files intact. The S3 schedule remains one current object checked every 15 minutes for changes and one weekly object. The two dedicated workers keep their own configuration.
