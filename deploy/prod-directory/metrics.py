@@ -72,6 +72,7 @@ def report():
         for stamp, count in zip(series["Timestamps"], series["Values"]):
             print("Daily timer", stamp, queries[int(series["Id"][1:])]["Label"], int(count))
     handler_health()
+    login_health(end)
 
 
 def handler_health():
@@ -149,3 +150,50 @@ def handler_health():
                 if any(marker in msg for marker in strings):
                     totals[key] += 1
         print("Handler categories", suffix, dict(totals), "partial", bool(result.get("NextToken")))
+
+
+def login_health(end):
+    """Only emit aggregate durations for the fixed login route, never request contents."""
+    import re
+    from collections import defaultdict
+    from math import ceil
+
+    result = aws(
+        "logs",
+        "filter-log-events",
+        "--log-group-name",
+        "/aws/lambda/api-Prod-web",
+        "--start-time",
+        str(int((end - timedelta(hours=2)).timestamp() * 1000)),
+        "--end-time",
+        str(int(end.timestamp() * 1000)),
+        "--filter-pattern",
+        '"POST" "login"',
+        "--max-items",
+        "3000",
+    )
+    groups = defaultdict(list)
+    for event in result.get("events", []):
+        match = re.search(
+            r"\b(SLOW|TIMING) POST (?:/membership)?(?:/users)?/login/? (\d{3}) (\d{1,9})ms\b", event["message"]
+        )
+        if match:
+            stamp = datetime.fromtimestamp(event["timestamp"] / 1000, timezone.utc)
+            groups[(stamp.strftime("%H:%M"), match[1], "2xx" if match[2].startswith("2") else "other")].append(
+                int(match[3])
+            )
+    print("Login metrics partial", bool(result.get("NextToken")))
+    for key, values in sorted(groups.items()):
+        values.sort()
+        print(
+            "Login ms",
+            *key,
+            "count",
+            len(values),
+            "p50",
+            values[ceil(len(values) * 0.5) - 1],
+            "p95",
+            values[ceil(len(values) * 0.95) - 1],
+            "max",
+            values[-1],
+        )
