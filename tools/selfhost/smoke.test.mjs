@@ -1,15 +1,19 @@
 // Run against an isolated temporary directory after compiling the API.
 import assert from "node:assert/strict";
-import { after, test } from "node:test";
+import { test } from "node:test";
 import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, rmSync, symlinkSync, existsSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, rmSync, symlinkSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createServer } from "node:net";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { randomBytes } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
+import life from "../../deploy/church-store/lifecycle.cjs";
+import directoryV1 from "../shared-trial/directory-v1.json" with { type: "json" };
+import tenantsV1 from "../shared-trial/tenants-v1.json" with { type: "json" };
+import { latest } from "../shared-trial/schema.mjs";
 import { bibleLookup, hostedBible } from "../../dist/shared/infrastructure/hostedBible.js";
 
 test("Bible text is fetched from the public hosted API without caching or forwarding credentials", async t => {
@@ -39,11 +43,9 @@ test("Bible text is fetched from the public hosted API without caching or forwar
   assert.equal(hits, 2);
 });
 
-const cwd = mkdtempSync(join(tmpdir(), "churchapps-test-"));
-after(() => rmSync(cwd, { recursive: true, force: true }));
-for (const dir of ["config", "tools", "reports"]) symlinkSync(resolve(dir), join(cwd, dir), "dir");
-
-test("fresh SQLite sign-up, login, church provisioning, disk content and restart", { timeout: 60000 }, async t => {
+async function server(t) {
+  const cwd = mkdtempSync(join(tmpdir(), "churchapps-test-"));
+  for (const dir of ["config", "tools", "reports"]) symlinkSync(resolve(dir), join(cwd, dir), "dir");
   const socket = createServer().listen(0, "127.0.0.1");
   await once(socket, "listening");
   const port = socket.address().port;
@@ -75,7 +77,15 @@ test("fresh SQLite sign-up, login, church provisioning, disk content and restart
     assert.equal(res.status, 200, path);
     return res.json();
   }
-  t.after(stop);
+  t.after(async () => {
+    await stop();
+    rmSync(cwd, { recursive: true, force: true });
+  });
+  return { start, stop, root, home, opts, post };
+}
+
+test("fresh SQLite sign-up, login, church provisioning, disk content and restart", { timeout: 60000 }, async t => {
+  const { start, stop, root, home, opts, post } = await server(t);
   await start();
   assert.equal((await fetch(root + "/content/bibles/stats")).status, 404);
   const email = "smoke@example.org";
@@ -116,4 +126,62 @@ test("fresh SQLite sign-up, login, church provisioning, disk content and restart
   assert(again.userChurches.some(c => c.church.id === church.id));
   assert(again.userChurches[0].apis.some(api => api.permissions.some(p => p.contentType === "Server" && p.action === "Admin")));
   assert(key.equals(readFileSync(join(home, "keys/jwt"))));
+});
+
+test("ordinary self-host startup upgrades the directory and an idle v2 church without a request", { timeout: 60000 }, async t => {
+  const { home, start, stop } = await server(t);
+  const church = "TESTUP12345";
+  const path = join(home, "churches", church + ".sqlite");
+  const directory = join(home, "shared.sqlite");
+  mkdirSync(join(home, "churches"), { recursive: true });
+  mkdirSync(join(home, "keys"));
+  for (const key of ["jwt", "encryption"]) {
+    writeFileSync(join(home, "keys", key), randomBytes(16).toString("hex"), { mode: 0o600 });
+  }
+  const shared = new DatabaseSync(directory);
+  try {
+    for (const sql of directoryV1) shared.exec(sql);
+    shared.exec("PRAGMA user_version=1");
+    shared.prepare("INSERT INTO churches(id,subDomain) VALUES(?,?)").run(church, "mychurch");
+  } finally {
+    shared.close();
+  }
+  const old = new DatabaseSync(path);
+  try {
+    life.beginNewChurch(old);
+    old.exec("CREATE TABLE manifest (church TEXT PRIMARY KEY, layout TEXT NOT NULL)");
+    old.prepare("INSERT INTO manifest VALUES (?,?)").run(church, JSON.stringify(tenantsV1));
+    life.createTables(old, church, tenantsV1, 2);
+    life.initializeSchema(old, life.schemaMigrations.slice(0, 2));
+    old.prepare("INSERT INTO membership_people(id,churchId,lastName) VALUES('one',?,?)").run(church, "山田");
+    old.exec("COMMIT");
+  } finally {
+    old.close();
+  }
+
+  function inspect(file, check) {
+    const db = new DatabaseSync(file, { readOnly: true });
+    try {
+      return check(db);
+    } finally {
+      db.close();
+    }
+  }
+  const version = db => db.prepare("PRAGMA user_version").get().user_version;
+  await start();
+  inspect(directory, db => {
+    assert.equal(version(db), latest);
+    assert.equal(db.prepare("SELECT subDomain FROM churches WHERE id=?").get(church).subDomain, "mychurch");
+  });
+  for (let tries = 0; tries < 150 && inspect(path, version) === 2; tries++) await sleep(100);
+  await stop();
+  const history = () => inspect(path, db => {
+    assert.equal(life.verify(db, church).version, life.schemaMigrations.length);
+    assert.equal(db.prepare("SELECT lastName FROM membership_people").get().lastName, "山田");
+    return db.prepare("SELECT * FROM schema_migrations ORDER BY version").all();
+  });
+  const first = history();
+  await start();
+  await stop();
+  assert.deepEqual(history(), first);
 });

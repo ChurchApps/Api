@@ -20,7 +20,7 @@ COPY tools/selfhost/start.mjs tools/selfhost/storage.mjs tools/selfhost/grant-ad
 COPY tools/shared-trial/directory-v1.json tools/shared-trial/tenants-v1.json tools/shared-trial/schema.mjs tools/shared-trial/language.mjs tools/shared-trial/reader.mjs ./tools/shared-trial/
 COPY deploy/demo-directory/service.mjs deploy/demo-directory/gateway.mjs ./deploy/demo-directory/
 COPY src/shared/infrastructure/demo/sqliteSql.ts ./src/shared/infrastructure/demo/
-COPY deploy/church-store/lifecycle.cjs deploy/church-store/s3-backup.cjs deploy/church-store/store.cjs ./deploy/church-store/
+COPY deploy/church-store/automatic.cjs deploy/church-store/lifecycle.cjs deploy/church-store/s3-backup.cjs deploy/church-store/store.cjs ./deploy/church-store/
 RUN install -d -o node -g node -m 0700 /data /keys /app/content
 USER node
 EXPOSE 8084
