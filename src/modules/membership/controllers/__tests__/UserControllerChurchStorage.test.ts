@@ -121,7 +121,7 @@ function controller() {
         }
       },
       groupMember: { loadForPeople: async () => [] },
-      user: { loadByEmail: async () => null, loadCount: async () => 1, save: async (row: User) => ({ ...row, id: user.id }) },
+      user: { recordLogin: async (id: string) => { assert.equal(id, user.id); }, loadByEmail: async () => null, loadCount: async () => 1, save: async (row: User) => ({ ...row, id: user.id }) },
       userChurch
     }
   });

@@ -82,6 +82,7 @@ function userController(initial: User | null) {
       loadByAuthGuid: mock.fn(snapshot),
       loadByEmail: mock.fn(snapshot),
       load: mock.fn(snapshot),
+      recordLogin: mock.fn(async (id: string, timestamp: Date) => { if (row?.id === id) row.lastLogin = timestamp; }),
       save: mock.fn(async (u: User) => { if (row) Object.assign(row, u); return u; }),
       consumeAuthGuid: mock.fn(async (id: string, expected: string, replacement: string) => {
         if (!row || row.id !== id || row.authGuid !== expected || expected === replacement) return false;
@@ -125,7 +126,8 @@ describe("UserController authGuid", () => {
     const first = await controller.login(req({ body: { authGuid: minted.raw } }), res) as Result;
     assert.equal(first.status, 200);
     assert.equal(AuthGuidHelper.canLogin(row.authGuid), false);
-    assert.ok(repos.user.save.mock.callCount() > 0);
+    assert.equal(repos.user.recordLogin.mock.callCount(), 1);
+    assert.equal(repos.user.save.mock.callCount(), 0);
 
     const second = await controller.login(req({ body: { authGuid: minted.raw } }), res) as Result;
     assert.equal(second.status, 401);
@@ -165,11 +167,11 @@ describe("UserController authGuid", () => {
     const minted = AuthGuidHelper.mint();
     const { controller, repos, row } = userController({ id: "u1", email: "a@b.c", firstName: "A", authGuid: minted.stored });
     let saved = false;
-    repos.user.save.mock.mockImplementation(async (u: User) => {
+    repos.user.recordLogin.mock.mockImplementation(async (id: string, timestamp: Date) => {
       await new Promise((resolve) => setTimeout(resolve, 5));
-      Object.assign(row, u);
+      assert.equal(id, row.id);
+      row.lastLogin = timestamp;
       saved = true;
-      return u;
     });
 
     const result = await controller.login(req({ body: { authGuid: minted.raw } }), res) as Result;
