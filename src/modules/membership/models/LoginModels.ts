@@ -4,7 +4,12 @@ import { User } from "./User.js";
 import { Setting } from "./Setting.js";
 import { Api } from "./Api.js";
 
-export interface LoginRequest {
+export interface LoginSelection {
+  churchMode?: "selected";
+  churchId?: string;
+}
+
+export interface LoginRequest extends LoginSelection {
   email: string;
   password: string;
   appName?: string;
@@ -22,6 +27,7 @@ export interface LoginResponse {
 }
 
 export interface LoginUserChurch {
+  deferred?: boolean;
   church: {
     id: string;
     name: string;

@@ -5,7 +5,7 @@ import express from "express";
 import bcrypt from "bcryptjs";
 import crypto from "crypto";
 import { body, oneOf, validationResult, CustomSanitizer } from "express-validator";
-import { LoginRequest, User, ResetPasswordRequest, LoadCreateUserRequest, RegisterUserRequest, EmailPassword, NewPasswordRequest, LoginUserChurch, Person } from "../models/index.js";
+import { LoginSelection, LoginRequest, User, ResetPasswordRequest, LoadCreateUserRequest, RegisterUserRequest, EmailPassword, NewPasswordRequest, LoginUserChurch, Person } from "../models/index.js";
 import { AuthenticatedUser } from "../auth/index.js";
 import { MembershipBaseController } from "./MembershipBaseController.js";
 import { AuthGuidHelper, UserHelper, UserChurchHelper, UniqueIdHelper, Environment, Permissions, AuditLogHelper, LoginRateLimiter, MauticHelper, ChurchHelper, PublicPersonRateLimiter } from "../helpers/index.js";
@@ -126,7 +126,7 @@ export class UserController extends MembershipBaseController {
           await LoginRateLimiter.clearFailures(this.repos, account, rateLimitIp);
           return this.json({ mfaRequired: true, mfaToken: MfaHelper.createLoginToken(user.id) }, 200);
         } else {
-          return await this.completeLogin(user, req.body.appName, ip, isJwtRefresh ? null : async () => LoginRateLimiter.clearFailures(this.repos, account, rateLimitIp));
+          return await this.completeLogin(user, req.body.appName, ip, isJwtRefresh ? null : async () => LoginRateLimiter.clearFailures(this.repos, account, rateLimitIp), {}, req.body);
         }
       } catch (e) {
         if (Environment.currentEnvironment === "dev") {
@@ -139,14 +139,16 @@ export class UserController extends MembershipBaseController {
   }
 
   /** The response every successful sign-in returns, whichever credential proved it. */
-  private async completeLogin(user: User, appName: string, ip: string, onSuccess: (() => Promise<void>) | null, auditDetails: object = {}): Promise<unknown> {
-    return withPilotIdentity(user.id, () => withIronwoodLogin(user.id, () => this.finishLogin(user, appName, ip, onSuccess, auditDetails)));
+  private async completeLogin(user: User, appName: string, ip: string, onSuccess: (() => Promise<void>) | null, auditDetails: object = {}, selection?: LoginSelection): Promise<unknown> {
+    return withPilotIdentity(user.id, () => withIronwoodLogin(user.id, () => this.finishLogin(user, appName, ip, onSuccess, auditDetails, selection)));
   }
 
-  private async finishLogin(user: User, appName: string, ip: string, onSuccess: (() => Promise<void>) | null, auditDetails: object): Promise<unknown> {
+  private async finishLogin(user: User, appName: string, ip: string, onSuccess: (() => Promise<void>) | null, auditDetails: object, selection?: LoginSelection): Promise<unknown> {
     const unavailableChurchIds: string[] = [];
     const incompleteRoleLookups = new Set<string>();
-    const userChurches = await this.getUserChurches(user.id, unavailableChurchIds, incompleteRoleLookups);
+    const selected = demoStore()?.sqliteDirectory && selection?.churchMode === "selected"
+      ? (typeof selection.churchId === "string" ? selection.churchId : "") : undefined;
+    const userChurches = await this.getUserChurches(user.id, unavailableChurchIds, incompleteRoleLookups, selected);
     const churchesOnly = userChurches.map((uc) => uc.church);
     const store = demoStore();
     if (!store) await ChurchHelper.appendLogos(churchesOnly);
@@ -155,12 +157,15 @@ export class UserController extends MembershipBaseController {
       uc.church.settings = foundChurch?.settings || [];
     });
 
-    const result = store ? await AuthenticatedUser.login(userChurches, user, true) : await AuthenticatedUser.login(userChurches, user);
+    // Only mint credentials for resolved churches. A requested ID never creates a link.
+    const resolved = userChurches.filter(uc => !uc.deferred);
+    const result = store ? await AuthenticatedUser.login(resolved, user, true) : await AuthenticatedUser.login(userChurches, user);
     if (result === null) return this.denyAccess(["No permissions"]);
     user.lastLogin = new Date();
     await this.repos.user.recordLogin(user.id, user.lastLogin);
     if (!inPilot()) MauticHelper.trackLogin(user.email, appName).catch(() => {});
-    const selectedChurch = userChurches[0];
+    if (selected !== undefined) result.userChurches = userChurches;
+    const selectedChurch = resolved[0] ?? userChurches[0];
     const audit = selectedChurch && AuditLogHelper.logLogin(this.repos, selectedChurch.church.id, user.id, true, ip, { email: user.email, ...auditDetails });
     // The audit insert and clearing account limits are independent. Wait for both
     // on the SQLite directory so Lambda cannot freeze a pending church lookup.
@@ -203,7 +208,7 @@ export class UserController extends MembershipBaseController {
   }
 
   @httpPost("/loginWithCode", body("email").isEmail().customSanitizer(keepTypedEmail).trim().normalizeEmail({ gmail_remove_dots: false }).withMessage("enter a valid email address"), body("code").isString().isLength({ min: 6, max: 6 }).withMessage("enter a 6-digit code"))
-  public async loginWithCode(req: express.Request<{}, {}, { email: string; code: string; appName?: string }>, res: express.Response): Promise<unknown> {
+  public async loginWithCode(req: express.Request<{}, {}, LoginSelection & { email: string; code: string; appName?: string }>, res: express.Response): Promise<unknown> {
     return this.actionWrapperAnon(req, res, async () => {
       try {
         const errors = validationResult(req);
@@ -238,7 +243,7 @@ export class UserController extends MembershipBaseController {
         await LoginRateLimiter.clearFailures(this.repos, account, rateLimitIp);
         // A code proves the mailbox, not the second factor: MFA accounts get the same challenge as a password login.
         if (await this.repos.userMfa.isEnabled(user.id)) return this.json({ mfaRequired: true, mfaToken: MfaHelper.createLoginToken(user.id) }, 200);
-        return await this.completeLogin(user, req.body.appName, ip, null, { method: "emailCode" });
+        return await this.completeLogin(user, req.body.appName, ip, null, { method: "emailCode" }, req.body);
       } catch (e) {
         if (Environment.currentEnvironment === "dev") throw e;
         this.logger.error(e);
@@ -257,18 +262,24 @@ export class UserController extends MembershipBaseController {
     return user;
   }
 
-  private async getUserChurches(id: string, unavailableChurchIds: string[] = [], incompleteRoleLookups = new Set<string>()): Promise<LoginUserChurch[]> {
+  private async getUserChurches(id: string, unavailableChurchIds: string[] = [], incompleteRoleLookups = new Set<string>(), selected?: string): Promise<LoginUserChurch[]> {
     const store = demoStore();
-    const [roleUserChurches, userChurches] = store
-      ? await Promise.all([this.repos.rolePermission.loadForUser(id, true, incompleteRoleLookups), this.repos.church.loadForUser(id, false)])
-      : [await this.repos.rolePermission.loadForUser(id, true), await this.repos.church.loadForUser(id)] as const;
+    const LoginReader = store?.sqliteDirectory ? (await import("../repositories/LoginQueries.js")).LoginChurchReader : undefined;
     const directoryPersonIds = new Map<string, string>();
-    userChurches.forEach((uc) => {
-      if (store && "directoryPersonId" in uc) {
+    const links = store && this.repos.church.loadForUser(id, false).then(churches => {
+      for (const uc of churches) {
+        if (!("directoryPersonId" in uc)) continue;
         const candidate = uc.directoryPersonId ?? "";
         const prior = directoryPersonIds.get(uc.church.id);
         directoryPersonIds.set(uc.church.id, prior === undefined || prior === candidate ? candidate : "");
       }
+      return churches;
+    });
+    const login = LoginReader ? new LoginReader(links, directoryPersonIds, selected) : undefined;
+    const [roleUserChurches, userChurches] = store
+      ? await Promise.all([this.repos.rolePermission.loadForUser(id, true, incompleteRoleLookups, login), links])
+      : [await this.repos.rolePermission.loadForUser(id, true), await this.repos.church.loadForUser(id)] as const;
+    userChurches.forEach((uc) => {
       const existing = ArrayHelper.getOne(roleUserChurches, "church.id", uc.church.id);
       if (!existing) roleUserChurches.push(store ? { church: uc.church, person: uc.person, apis: uc.apis } : uc);
       else if (!existing.person?.id && uc.person?.id) existing.person = uc.person;
@@ -305,17 +316,27 @@ export class UserController extends MembershipBaseController {
           unavailableChurchIds.push(churchId);
           return;
         }
-        let sqlite = false;
+        if (login && !login.wants(churchId)) {
+          // The previous profile ID is needed to redirect self-profile links on switch.
+          uc.deferred = true;
+          uc.church = { id: churchId, name: uc.church.name, subDomain: uc.church.subDomain };
+          uc.apis = [];
+          uc.person = { id: directoryPersonIds.get(churchId) || "" };
+          return;
+        }
+        const existing = login?.results.get(churchId);
+        let sqlite = !!existing;
         try {
-          await store.run(churchId, async () => {
-            sqlite = store.current()?.sqlite;
+          const hydrate = async () => {
+            sqlite = !!existing || store.current()?.sqlite;
             if (!sqlite) {
               directoryChurches.push(uc);
               return;
             }
             const personId = directoryPersonIds.get(churchId);
             const logoKeys = ["logoLight", "logoDark"];
-            const [details, settings] = await Promise.all([
+            const snapshot = existing ?? (login && await login.read(churchId));
+            const [details, settings] = snapshot ? [snapshot.details, snapshot.settings] : await Promise.all([
               personId ? this.repos.person.loadLoginPerson(churchId, personId) : null,
               this.repos.setting.loadMulipleChurches(personId ? [...logoKeys, MembershipStatusHelper.SETTING_KEY] : logoKeys, [churchId])
             ]);
@@ -326,8 +347,10 @@ export class UserController extends MembershipBaseController {
               const config = settings.find((setting) => setting.keyName === MembershipStatusHelper.SETTING_KEY)?.value;
               uc.person.membershipStatusBase = MembershipStatusHelper.resolve(uc.person.membershipStatus, MembershipStatusHelper.parse(config));
             }
-            await EveryonePermissionHelper.apply([uc], this.repos, true);
-          });
+            await EveryonePermissionHelper.apply([uc], this.repos, true, snapshot?.everyone);
+          };
+          if (existing) await hydrate();
+          else await store.run(churchId, hydrate);
         } catch (error) {
           if (!sqlite) throw error;
           unavailableChurchIds.push(churchId);
@@ -341,7 +364,7 @@ export class UserController extends MembershipBaseController {
     }
 
     const availableChurches = roleUserChurches.filter((uc) => !unavailableChurchIds.includes(uc.church.id));
-    UserHelper.addAllReportingPermissions(availableChurches);
+    UserHelper.addAllReportingPermissions(availableChurches.filter(uc => !uc.deferred));
     return availableChurches;
   }
 

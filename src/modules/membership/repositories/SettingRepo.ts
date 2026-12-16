@@ -73,7 +73,7 @@ export class SettingRepo {
   }
 
   // Duplicate (churchId, keyName) rows make public settings last-write-win; keep the lowest id so admin and the public gate agree.
-  private keepOnePerKey<T extends Setting>(rows: T[]): T[] {
+  public static keepOnePerKey<T extends Setting>(rows: T[]): T[] {
     if (!rows?.length) return rows || [];
     const best = new Map<string, T>();
     for (const row of rows) {
@@ -93,11 +93,11 @@ export class SettingRepo {
   }
 
   public async loadAll(churchId: string) {
-    return this.keepOnePerKey(await getDb().selectFrom("settings").selectAll().where("churchId", "=", churchId).execute());
+    return SettingRepo.keepOnePerKey(await getDb().selectFrom("settings").selectAll().where("churchId", "=", churchId).execute());
   }
 
   public async loadPublicSettings(churchId: string) {
-    return this.keepOnePerKey(await getDb().selectFrom("settings").selectAll().where("churchId", "=", churchId).where(sql.ref<boolean>("public"), "=", true).execute());
+    return SettingRepo.keepOnePerKey(await getDb().selectFrom("settings").selectAll().where("churchId", "=", churchId).where(sql.ref<boolean>("public"), "=", true).execute());
   }
 
   public async loadMulipleChurches(keyNames: string[], churchIds: string[]) {
@@ -113,7 +113,7 @@ export class SettingRepo {
   }
 
   private async publicByChurches(keyNames: string[], churchIds: string[]) {
-    return this.keepOnePerKey(await getDb().selectFrom("settings").selectAll()
+    return SettingRepo.keepOnePerKey(await getDb().selectFrom("settings").selectAll()
       .where("keyName", "in", keyNames)
       .where("churchId", "in", churchIds)
       .where(sql.ref<boolean>("public"), "=", true)
@@ -122,7 +122,7 @@ export class SettingRepo {
 
   // Cross-church: the midnight promotion job sweeps every church's setting in one pass.
   public async loadAllByKeyName(keyName: string) {
-    return this.keepOnePerKey(await getDb().selectFrom("settings").selectAll().where("keyName", "=", keyName).execute());
+    return SettingRepo.keepOnePerKey(await getDb().selectFrom("settings").selectAll().where("keyName", "=", keyName).execute());
   }
 
   public saveAll(models: Setting[]) {

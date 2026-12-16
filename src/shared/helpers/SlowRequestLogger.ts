@@ -19,8 +19,10 @@ export const slowRequestLogger = (req: express.Request, res: express.Response, n
   const start = process.hrtime.bigint();
   res.on("finish", () => {
     const ms = Math.round(Number(process.hrtime.bigint() - start) / 1e6);
-    if (ms < slowRequestThreshold()) return;
-    console.log(`SLOW ${req.method} ${routePattern(req)} ${res.statusCode} ${ms}ms`);
+    const route = routePattern(req);
+    const login = req.method === "POST" && ["/membership/users/login", "/users/login", "/login"].includes(route);
+    if (!login && ms < slowRequestThreshold()) return;
+    console.log(`${login ? "TIMING" : "SLOW"} ${req.method} ${route} ${res.statusCode} ${ms}ms`);
   });
   next();
 };

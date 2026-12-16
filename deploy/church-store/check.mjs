@@ -248,6 +248,27 @@ try {
   ]);
   assert.ok(!existing.some((s) => s.id === service.id) && fresh.length === 1 && fresh[0].id === service.id);
   console.log("Verified re-login and separate simultaneous reads");
+  if (directory) {
+    for (const churchId of [original, created, original]) {
+      const start = performance.now();
+      const refreshed = await request("/membership/users/login", null, {
+        jwt: initial.user.jwt,
+        churchMode: "selected",
+        churchId,
+        appName: "B1Admin",
+      });
+      console.log("Selected church refresh completed in %d ms", Math.round(performance.now() - start));
+      const active = refreshed.userChurches.filter((uc) => uc.jwt);
+      assert.equal(active.length, 1);
+      assert.equal(active[0].church.id, churchId);
+      assert.equal(active[0].person.id, churchId === created ? again.person.id : initial.userChurches.find((uc) => uc.church.id === original).person.id);
+      const other = refreshed.userChurches.find((uc) => uc.church.id === (churchId === created ? original : created));
+      assert(other?.deferred && !other.jwt && !other.apis.length);
+      const services = await request("/attendance/services", active[0].jwt);
+      assert.equal(services.some((s) => s.id === service.id), churchId === created);
+    }
+    console.log("Verified selected login, switching and separate access");
+  }
   if (engine === "sqlite2") {
     await exerciseOwnership(request, again);
     await checkApps(request, again);
