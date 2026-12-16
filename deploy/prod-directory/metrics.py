@@ -28,6 +28,8 @@ def report():
     for name in names + ["api-Prod-directory"]:
         for key in ["Invocations", "Errors", "Throttles"]:
             add("Lambda", key, "FunctionName", name)
+        if name.startswith("api-Prod-timer"):
+            add("Lambda", "Duration", "FunctionName", name, "Maximum")
     for key in ["Count", "5XXError"]:
         add("ApiGateway", key, "ApiName", "Prod-api", "SampleCount" if key == "Count" else "Sum")
     end = datetime.now(timezone.utc).replace(second=0, microsecond=0)
