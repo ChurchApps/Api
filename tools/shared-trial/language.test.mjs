@@ -70,12 +70,15 @@ test("email identity is independent of search locale and keeps distinct mailbox 
   create.run("u4", "I@fass.example");
   create.run("u5", "Straße@example.invalid");
   create.run("u6", "Strasse@example.invalid");
+  create.run("u7", '"name@tag"@example.invalid');
   assert.equal(run(userByEmail("i@xn--fa-hia.example"))[0].id, "u1");
   assert.equal(run(userByEmail("i\u0307@faß.example"))[0].id, "u2");
   assert.equal(run(userByEmail("ı@faß.example"))[0].id, "u3");
   assert.equal(run(userByEmail("i@fass.example"))[0].id, "u4");
   assert.equal(run(userByEmail("STRAẞE@example.invalid"))[0].id, "u5");
   assert.equal(run(userByEmail("STRASSE@example.invalid"))[0].id, "u6");
+  assert.equal(run(userByEmail('"NAME@tag"@example.invalid'))[0].id, "u7");
+  assert.deepEqual(run(userByEmail("NAME@tag@example.invalid")), []);
 });
 
 test("church routing uses DNS identity and reserves it on both writes and updates", (t) => {

@@ -30,17 +30,19 @@ function domainKey(value, singleLabel = false) {
 
 export function emailKey(value) {
   if (typeof value !== "string" || !value.isWellFormed()) return null;
-  const pieces = value.split("@");
-  if (pieces.length !== 2) return null;
-  const [local, host] = pieces;
-  if (
-    !local ||
+  const separator = value.lastIndexOf("@");
+  if (separator < 1) return null;
+  const local = value.slice(0, separator);
+  if (/\p{Default_Ignorable_Code_Point}/u.test(local)) return null;
+  if (local.startsWith('"')) {
+    // Keep quotes and escapes in the key because mail servers can treat local parts differently.
+    if (!/^"(?:[^"\\\p{C}\p{Zl}\p{Zp}]|\\[ -~])*"$/u.test(local)) return null;
+  } else if (
     /[^\p{L}\p{M}\p{N}\p{S}\p{P}]/u.test(local) ||
-    /[()<>,:;\\"\[\]]|\p{Default_Ignorable_Code_Point}/u.test(local) ||
-    /(^\.|\.\.|\.$)/u.test(local)
+    /[()<>,:;@\\"\[\]]|(^\.|\.\.|\.$)/u.test(local)
   )
     return null;
-  const domain = domainKey(host);
+  const domain = domainKey(value.slice(separator + 1));
   // The application uses case-insensitive email login. Retain accents, punctuation,
   // and compatibility distinctions to avoid aliasing different mailboxes.
   const mailbox = local.normalize("NFC").toLowerCase().replaceAll("ς", "σ").normalize("NFC");
