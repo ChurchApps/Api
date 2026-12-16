@@ -117,7 +117,7 @@ async function invoke(input: Request, target: keyof typeof transports = "demo"):
 }
 
 export class ChurchStore {
-  private readonly scope = new AsyncLocalStorage<{ church: string; sqlite: boolean; owned: boolean; inactive?: boolean }>();
+  private readonly scope = new AsyncLocalStorage<{ church: string; sqlite: boolean; owned: boolean; inactive?: boolean; cold?: boolean }>();
   constructor(
     private readonly database: (module: string) => Db,
     private readonly transport = invoke,
@@ -142,7 +142,8 @@ export class ChurchStore {
     const mysql = { church, sqlite: false, owned: false };
     if (!church || church === "0") return mysql;
     const collation = this.sqliteDirectory ? sql`NOCASE` : sql`ascii_general_ci`;
-    const { rows } = await sql<{ churchId: string; engine: string }>`select churchId, engine from demoChurchStorage where churchId COLLATE ${collation}=${church}`.execute(
+    const cold = this.sqliteDirectory ? sql`, exists(select 1 from demoOwnedRoutes r where r.kind='cold' and r.routeKey=demoChurchStorage.churchId) as cold` : sql``;
+    const { rows } = await sql<{ churchId: string; engine: string; cold?: number }>`select churchId, engine ${cold} from demoChurchStorage where churchId COLLATE ${collation}=${church}`.execute(
       this.database("membership")
     );
     if (!rows.length) {
@@ -151,7 +152,7 @@ export class ChurchStore {
     }
     const supportedEngines = this.sqliteDirectory ? ["sqlite2"] : ["sqlite", "sqlite2"];
     if (rows.length !== 1 || !supportedEngines.includes(rows[0].engine) || rows[0].churchId !== church) throw new Error("Unknown demo church storage assignment");
-    return { church, sqlite: true, owned: rows[0].engine === "sqlite2" };
+    return { church, sqlite: true, owned: rows[0].engine === "sqlite2", ...(rows[0].cold ? { cold: true } : {}) };
   }
 
   async assigned(church: string) {
@@ -320,7 +321,8 @@ class ProductionChurchStore extends ChurchStore {
     if (!church || church === "0") return mysql;
     const sqliteDirectory = this.sqliteDirectory;
     const collation = sqliteDirectory ? sql`NOCASE` : sql`ascii_general_ci`;
-    const { rows } = await sql<{ churchId: string; engine: string; inactive?: number }>`select s.churchId, s.engine,
+    const { rows } = await sql<{ churchId: string; engine: string; inactive?: number; cold?: number }>`select s.churchId, s.engine,
+      exists(select 1 from demoOwnedRoutes a where a.kind='cold' and a.routeKey=s.churchId) as cold,
       exists(select 1 from demoOwnedRoutes i where i.kind='inactive' and i.routeKey=s.churchId) as inactive
       from demoChurchStorage s where s.churchId COLLATE ${collation}=${church.trim()}`.execute(this.directory());
     if (!rows.length) {
@@ -334,7 +336,7 @@ class ProductionChurchStore extends ChurchStore {
       const name = isIronwood(church) ? "Ironwood Church" : "Church";
       throw Object.assign(Error(name + " storage is temporarily paused"), { statusCode: 503 });
     }
-    return { church, sqlite: true, owned: true, ...(rows[0].inactive ? { inactive: true } : {}) };
+    return { church, sqlite: true, owned: true, ...(rows[0].inactive ? { inactive: true } : {}), ...(rows[0].cold ? { cold: true } : {}) };
   }
 
   async sqliteChurches(_ownedOnly = false, includeArchived = false, scan?: string) {
