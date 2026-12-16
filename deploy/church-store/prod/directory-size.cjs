@@ -91,7 +91,7 @@ exports.handler = async (event) => {
       assert(routes === false);
       const preview = await require("./subdomain-plan.cjs").preview(db, churches, sites);
       phase = "verify-and-apply";
-      return await require("./number-subdomains.cjs")(db, preview, confirm);
+      return await require("./number-subdomains.cjs")(db, preview, confirm, (name) => { phase = name; });
     }
     if (routes === true) {
       phase = "owners";
