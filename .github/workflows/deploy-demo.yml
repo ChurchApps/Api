@@ -67,7 +67,9 @@ jobs:
 
       - name: Prepare Lambda Layer
         if: ${{ !inputs.rollback_release }}
-        run: yarn build-layer
+        run: |
+          yarn build-layer
+          node tools/check-lambda.mjs
 
       - name: Configure AWS Credentials
         uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
