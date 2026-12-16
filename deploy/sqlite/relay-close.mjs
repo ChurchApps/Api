@@ -109,7 +109,7 @@ function probe(dir, call, fn, env) {
     const result = call("lambda", "invoke", "--function-name", fn, "--payload", "fileb://" + input, output);
     const data = JSON.parse(readFileSync(output));
     check(result.StatusCode === 200 && !result.FunctionError && (refuse ? data.ok === false && data.code === "STORE_REJECTED" :
-      data.ok && data.engine === "sqlite" && data.mtls && data.canonicalCreate && data.rollingBackups && data.schemaVersion === 3),
+      data.ok && data.engine === "sqlite" && data.mtls && data.canonicalCreate && data.rollingBackups && Number.isSafeInteger(data.schemaVersion) && data.schemaVersion >= 3),
     "Registration relay health or authentication probe failed");
   }
 }

@@ -19,13 +19,14 @@ const {
   lockStore,
   migrate,
   physical,
+  physicalVersionForSteps,
+  releasedLayout,
   planUpgrade,
   quote,
   readManifest,
   restoreInBackground,
   scheduleBackups,
   snapshot,
-  validateLayout,
   verify,
 } = require("./lifecycle.cjs");
 const root = process.env.STORE_DIR || "/var/lib/church-store";
@@ -174,7 +175,7 @@ function rewriteTables(sql, names) {
 }
 
 function provision(target, church, layout) {
-  validateLayout(layout);
+  if (layout !== desired) layout = releasedLayout(layout);
   if (desired) {
     // Older Lambdas can still provision churches without the ownership tables.
     const change = planUpgrade(church, layout, desired);
@@ -197,7 +198,7 @@ function provision(target, church, layout) {
     db.exec("CREATE TABLE manifest (church TEXT PRIMARY KEY, layout TEXT NOT NULL)");
     db.prepare("INSERT INTO manifest VALUES (?, ?)").run(church, JSON.stringify(layout));
     const steps = targetSteps(0, church);
-    createTables(db, church, layout, steps.length);
+    createTables(db, church, layout, physicalVersionForSteps(steps));
     initializeSchema(db, steps);
     verify(db, church);
     db.exec("COMMIT");
@@ -224,7 +225,7 @@ function open(target, church) {
 
 function configure(db, { layout, version, legacy, physicalVersion }, archived = false) {
   // A valid v2 index layout stays readable across ordinary opens and restores.
-  if (!(demoV1 && physicalVersion === 1) && (legacy || !(archived && version === 2) && version !== targetSteps(version).length))
+  if (!(demoV1 && schemaMigrations.length <= 3 && physicalVersion === 1) && (legacy || !(archived && version === 2) && version !== targetSteps(version).length))
     throw Error("Pending church schema migrations");
   const tables = new Map(layout.map((t) => [key(t.module, t.name, physicalVersion), t]));
   const logicalNames = new Map();
@@ -319,6 +320,25 @@ function persistFreeze(church, receipt) {
 const drillFixtures = new Set();
 const inProgress = new Set();
 let maintenanceLock;
+let automatic;
+
+function evict(church) {
+  const entry = cached.get(church);
+  if (!entry) return;
+  entry.db.close();
+  cached.delete(church);
+}
+
+function eligible(church) {
+  if (paused.has(church) || requests.has(church) || writers.has(church) || migrations.has(church) || inProgress.has(church))
+    return false;
+  if (canonicalCreate && /^(Hchi650pfrH|2ZSd14aDYE4)$/i.test(church)) return false;
+  if (ironwood) {
+    if (ironwood.skipBackup(church)) return false;
+    ironwood.assertAvailable();
+  }
+  return !fs.existsSync(path.join(root, church + ".frozen")) && !cold?.frozen(church);
+}
 
 function claimWrite(church) {
   let queue = writers.get(church);
@@ -385,22 +405,23 @@ async function prepareFile(target, church) {
       }
     }
     // Existing demo files keep their original table names and version.
-    if (demoV1 && readManifest(db, church).physicalVersion === 1) {
+    if (demoV1 && schemaMigrations.length <= 3 && readManifest(db, church).physicalVersion === 1) {
       verify(db, church);
       return;
     }
   } finally {
     if (!retained) db.close();
   }
-  await migrate(target, church, desired, backups);
+  if (automatic) await automatic.required(church);
+  else await migrate(target, church, desired, backups);
 }
 
 async function ensureCurrent(target, church) {
   if (cached.has(church)) return;
   if (!migrations.has(church)) {
     const pending = prepareFile(target, church).catch((err) => {
-      if (err.message !== "Missing database")
-        console.error("Church schema upgrade failed for %s: %s", church, err.message);
+      if (err.message !== "Missing database" && err.message !== "Required schema upgrade failed")
+        console.error("Church schema verification or upgrade failed");
       throw err;
     });
     migrations.set(
@@ -462,6 +483,7 @@ async function execute(input, mtls = false) {
       ok: true,
       version: 1,
       schemaVersion: schemaMigrations.at(-1).version,
+      schemaMaintenance: automatic ? { ...automatic.status } : { enabled: false, active: false },
       indexPhase,
       engine: "sqlite",
       release: process.env.STORE_RELEASE,
@@ -477,18 +499,19 @@ async function execute(input, mtls = false) {
   if (typeof church !== "string" || !idPattern.test(church)) throw Error("Invalid church");
   if (canonicalCreate && (!mtls || /^(Hchi650pfrH|2ZSd14aDYE4)$/i.test(church) || op.startsWith("drill")))
     throw Error("Outside registration worker scope");
+  // During preparation the live file remains authoritative. Any traffic
+  // invalidates the candidate. Only a final checkpoint/rename waits here.
+  const barrier = automatic?.touch(church);
+  if (barrier) await barrier;
   if (op === "archive" || op === "reactivate") {
     if (!cold || !mtls || !process.env.STORE_ROLLING_BUCKET || !/^[a-f0-9-]{36}$/.test(input.token) ||
         (input.digest !== undefined && !/^[a-f0-9]{64}$/.test(input.digest))) throw Error("Invalid archive operation");
-    if (paused.has(church) || requests.has(church) || writers.has(church) || inProgress.has(church))
+    if (automatic?.busy(church) || paused.has(church) || requests.has(church) || writers.has(church) || inProgress.has(church))
       throw Object.assign(Error("Church storage is busy"), { code: "STORE_PAUSED" });
+    automatic?.forget(church);
     paused.add(church);
     try {
-      const entry = cached.get(church);
-      if (entry) {
-        cached.delete(church);
-        entry.db.close();
-      }
+      evict(church);
       if (op === "archive") return { ok: true, church, digest: await cold.archive(church, input.token) };
       await cold.reactivate(church, input.token, input.digest);
       return { ok: true, church };
@@ -496,7 +519,7 @@ async function execute(input, mtls = false) {
   }
   if (ironOperations.has(op)) {
     if (!ironwood || !mtls) throw Error("Ironwood operations require its dedicated mTLS worker");
-    if (paused.has(church) || requests.has(church) || writers.has(church)) throw Error("Ironwood storage is busy");
+    if (automatic?.busy(church) || paused.has(church) || requests.has(church) || writers.has(church)) throw Error("Ironwood storage is busy");
     paused.add(church);
     try {
       return { ok: true, church, ...(await ironwood.operate(input)) };
@@ -512,6 +535,7 @@ async function execute(input, mtls = false) {
   if (op === "drillBackup" || op === "drillFreeze") {
     if (
       !drillFixtures.has(church) ||
+      automatic?.busy(church) ||
       paused.has(church) ||
       requests.has(church) ||
       writers.has(church) ||
@@ -645,17 +669,20 @@ function startMaintenance() {
   process.umask(0o077);
   const interval = duration("STORE_BACKUP_INTERVAL_MS", 900000);
   const keep = Number(process.env.STORE_BACKUP_KEEP ?? 3);
+  const upgrades = require("./automatic.cjs");
   const lock = lockStore(root);
-  // Only the process holding the volume lock may clean interrupted downloads.
-  for (const name of fs.readdirSync(root)) {
-    if (/^\.cold-(view|copy)-[a-f0-9-]{36}$/.test(name))
-      fs.rmSync(path.join(root, name), { recursive: true, force: true });
-  }
   let timer;
   try {
-    const backupPause = ironwood ? { has: (church) => paused.has(church) || ironwood.skipBackup(church) } : paused;
+    upgrades.cleanup(root, backups);
+    // Only the process holding the volume lock may clean interrupted downloads.
+    for (const name of fs.readdirSync(root)) {
+      if (/^\.cold-(view|copy)-[a-f0-9-]{36}$/.test(name))
+        fs.rmSync(path.join(root, name), { recursive: true, force: true });
+    }
+    const backupPause = { has: church => paused.has(church) || automatic?.busy(church) || migrations.has(church) || ironwood?.skipBackup(church) };
     timer = scheduleBackups(root, backups, interval, keep, { paused: backupPause, inProgress });
     if (process.env.STORE_CONTROL) require("./control.cjs").listen(process.env.STORE_CONTROL, backups, restoreChurch);
+    automatic = upgrades.schedule({ root, backups, desired, duration, eligible, evict });
     maintenanceLock = lock;
   } catch (err) {
     clearInterval(timer);
@@ -672,17 +699,16 @@ async function restoreChurch(church, source) {
   if (!maintenanceLock) throw Error("Church store maintenance is not running");
   if (pilot && church !== pilot) throw Error("Wrong pilot");
   if (ironwood) throw Error("Ironwood requires its dedicated import");
-  if (cold?.frozen(church)) throw Error("Reactivate the church before restoring a backup");
   if (typeof church !== "string" || !idPattern.test(church)) throw Error("Invalid church");
-  if (paused.has(church) || requests.has(church) || writers.has(church) || inProgress.has(church))
+  const barrier = automatic?.touch(church);
+  if (barrier) await barrier;
+  if (cold?.frozen(church)) throw Error("Reactivate the church before restoring a backup");
+  if (automatic?.busy(church) || paused.has(church) || requests.has(church) || writers.has(church) || inProgress.has(church))
     throw Error("Church storage is busy");
+  automatic?.forget(church);
   paused.add(church);
   try {
-    const entry = cached.get(church);
-    if (entry) {
-      cached.delete(church);
-      entry.db.close();
-    }
+    evict(church);
     return await restoreInBackground(root, backups, desired, church, source);
   } finally {
     paused.delete(church);

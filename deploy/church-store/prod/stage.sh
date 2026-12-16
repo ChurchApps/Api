@@ -90,7 +90,7 @@ if [[ $(jq length <<<"$hosts") == 0 ]]; then
   release=$GITHUB_SHA
   prefix="staging/$token"
   cp "$(command -v node)" "$dir/node"
-  tar czf "$dir/app.tgz" -C deploy/church-store store.cjs lifecycle.cjs s3-backup.cjs control.cjs \
+  tar czf "$dir/app.tgz" -C deploy/church-store store.cjs lifecycle.cjs s3-backup.cjs automatic.cjs control.cjs \
     -C prod fixture.cjs certificates.sh -C "$dir" node layout.json
   sha=$(sha256sum "$dir/app.tgz"|cut -d' ' -f1)
   aws s3api put-object --bucket "$bucket" --key "$prefix/app.tgz" --body "$dir/app.tgz" \

@@ -11,6 +11,7 @@ import { createDemoDirectoryPool } from "../../src/shared/infrastructure/demo/De
 import { demoTenantLayout } from "../../src/shared/infrastructure/demo/demoTenantLayout.ts";
 import { ChurchStore } from "../../src/shared/infrastructure/demo/ChurchStore.ts";
 import { archiveIdleChurches, eligibleForArchive } from "../../src/shared/infrastructure/demo/churchArchive.ts";
+import lifecycle from "../church-store/lifecycle.cjs";
 import { sql } from "kysely";
 
 const { STAGE: stage, OPERATION: operation, AWS_REGION, GITHUB_REF, GITHUB_REPOSITORY, RUNNER_TEMP } = process.env;
@@ -100,7 +101,7 @@ try {
     assert(health.archive);
     const indexes = operation === "index-test";
     if (indexes) {
-      assert.equal(health.schemaVersion, 3);
+      assert.equal(health.schemaVersion, lifecycle.schemaMigrations.at(-1).version);
       assert.equal(health.indexPhase, process.env.INDEX_PHASE);
       console.log("Verified worker index phase", health.indexPhase);
     }
@@ -108,7 +109,7 @@ try {
     const church = indexes ? "IDX16" + randomBytes(6).toString("base64url").slice(0, 6) : "ARC" + randomBytes(6).toString("base64url");
     const layout = prod ? {} : { layout: demoTenantLayout(JSON.parse((await sql`SELECT body FROM directoryLayouts WHERE version=1`.execute(db)).rows[0].body)) };
     const created = worker({ op: "create", church, ...layout });
-    if (indexes) assert.equal(created.schemaVersion, health.indexPhase === "pause" ? 2 : 3);
+    if (indexes) assert.equal(created.schemaVersion, health.indexPhase === "pause" && health.schemaVersion === 3 ? 2 : health.schemaVersion);
     const read = { op: "query", church, module: "membership", sql: "SELECT count(*) AS n FROM people", args: [] };
     assert.equal(worker(read).rows[0].n, 0);
     const token = randomUUID();

@@ -22,7 +22,7 @@ async function inspect() {
   };
   const health = await query({ op: "health", church });
   assert(health.ok && health.mtls && health.rollingBackups && health.engine === "sqlite");
-  if (release) assert(health.release === release && health.schemaVersion === 3 && health.indexPhase === "all");
+  if (release) assert(health.release === release && health.schemaVersion >= 3 && health.indexPhase === "all");
   assert((await query({ op: "health", church: "CHU00000001" })).code === "PILOT_REJECTED");
   const result = await query({
     op: "query",

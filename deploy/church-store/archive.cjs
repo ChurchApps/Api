@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 const { DatabaseSync } = require("node:sqlite");
-const { snapshot, verify, idPattern, restoreInBackground } = require("./lifecycle.cjs");
+const { snapshot, verify, idPattern, restoreInBackground, prepareViewInBackground } = require("./lifecycle.cjs");
 const s3 = require("./s3-backup.cjs");
 
 function sync(dir) {
@@ -39,11 +39,12 @@ function coldStorage(root, backups, desired, io = s3) {
       fs.rmSync(view.file, { force: true });
     }
   }
-  async function download(id, record) {
+  async function download(id, record, viewOnly = false) {
     const file = path.join(root, ".cold-view-" + randomUUID());
     try {
       await io.fetchArchive(file, id, record.digest);
-      inspect(file, id);
+      // A public view verifies the full file on its preparation thread.
+      if (!viewOnly) inspect(file, id);
       return file;
     } catch (error) {
       fs.rmSync(file, { force: true });
@@ -61,7 +62,18 @@ function coldStorage(root, backups, desired, io = s3) {
         discard(oldest[0]);
       }
       const entry = {};
-      entry.ready = download(id, record).then(file => {
+      entry.ready = download(id, record, true).then(async file => {
+        // Migrate only a private disposable view. Never rewrite the S3
+        // object, its verified digest, or the bytes used for reactivation.
+        const temp = path.join(root, ".cold-view-" + randomUUID());
+        try {
+          const result = await prepareViewInBackground(file, id, desired, temp);
+          if (result.changed) fs.renameSync(temp, file);
+        } catch (error) {
+          fs.rmSync(file, { force: true });
+          fs.rmSync(temp, { force: true });
+          throw error;
+        }
         entry.file = file;
         entry.timer = setTimeout(() => discard(id), 120000).unref();
         return file;

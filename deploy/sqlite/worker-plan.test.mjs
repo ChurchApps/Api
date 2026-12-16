@@ -1,0 +1,27 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { plan, verifyDemo } from "./worker-plan.mjs";
+
+test("catch up skipped releases and ignore API-only changes", () => {
+  const before = "a".repeat(40), after = "e".repeat(40);
+  const directory = ["tools/shared-trial/schema.mjs"];
+  const compare = file => plan(before, after, directory, (...args) => {
+    assert.ok(args.includes(before) && args.includes(after));
+    return args.includes(file) ? file : "";
+  });
+  for (const module of ["lifecycle", "automatic", "store", "s3-backup", "archive"]) {
+    assert.deepEqual(compare("deploy/church-store/" + module + ".cjs"), { church: true, directory: false });
+  }
+  assert.deepEqual(compare(directory[0]), { church: false, directory: true });
+  assert.deepEqual(compare("src/api.ts"), { church: false, directory: false });
+  assert.throws(() => plan("BAD", after, directory));
+  assert.throws(() => plan(before, after, directory, () => { throw Error("nonancestor"); }));
+});
+
+test("require demo success for this exact push from this repo", () => {
+  const good = { head_branch: "main", head_sha: "a", event: "push", conclusion: "success", head_repository: { full_name: "ChurchApps/Api" } };
+  verifyDemo([good], "a");
+  assert.throws(() => verifyDemo([], "a"));
+  for (const mismatch of [{ head_sha: "b" }, { conclusion: "failure" }, { event: "workflow_dispatch" }, { head_repository: null }])
+    assert.throws(() => verifyDemo([{ ...good, ...mismatch }], "a"));
+});

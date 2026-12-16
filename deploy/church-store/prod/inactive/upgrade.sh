@@ -27,6 +27,28 @@ trap 'exit 143' TERM
 trap 'echo "Transfer setup stopped at line $LINENO" >&2' ERR
 store=api-prod-church-storage
 base=deploy/church-store/prod/inactive
+if [[ $ACTION == upgrade ]]; then
+  TARGET=${TARGET:-registrations}
+  [[ $TARGET =~ ^(pilot|ironwood|registrations)$ ]]
+  export TARGET
+  prior=$(node deploy/sqlite/worker-health.mjs prior)
+  [[ $prior =~ ^[a-f0-9]{40}$ ]]
+  # A signed health response names the installed release. Verify its actual
+  # files against the corresponding ancestor, never a hash supplied by the host.
+  git merge-base --is-ancestor "$prior" "$GITHUB_SHA"
+  files=(store.cjs lifecycle.cjs s3-backup.cjs automatic.cjs)
+  if [[ $TARGET == registrations ]]; then files+=(archive.cjs); fi
+  if [[ $TARGET == ironwood ]]; then files+=(ironwood.cjs); fi
+  mkdir "$dir/package"
+  for file in "${files[@]}"; do
+    if [[ $file == automatic.cjs ]] && ! git cat-file -e "$prior:deploy/church-store/$file" 2>/dev/null; then
+      [[ $prior == cb6f83a7b28ae69be33a9dbbae825653fdfa5b3f || $prior == 560fb6f6a477632ff207effa062b439454d4c235 ]]
+      continue
+    fi
+    hash=$(git show "$prior:deploy/church-store/$file" | sha256sum | cut -d' ' -f1)
+    printf '%s  %s\n' "$hash" "$file" >>"$dir/package/pinned"
+  done
+fi
 source "$base/access.sh"
 tunnel=750
 remote(){
@@ -35,6 +57,7 @@ remote(){
   {
     if [[ $ACTION == upgrade ]]; then
       [[ ${INDEX_PHASE:-canary} =~ ^(pause|canary|all)$ ]]
+      printf 'prior=%q\nchurch=%q\n' "$prior" "${church:-}"
       printf 'recovery=%q\n' "$1"
       printf 'phase=%q\n' "${INDEX_PHASE:-canary}"
       printf 'expected=%q\narchive=%q\nrolling=%q\nrelease=%q\n' "$(sha256sum "$dir/worker.tgz"|cut -d' ' -f1)" "$(base64 -w0 "$dir/worker.tgz")" "$rolling" "$GITHUB_SHA"
@@ -114,7 +137,14 @@ if [[ $ACTION == dedicated-audit || $ACTION == dedicated-upgrade ]];then
   exit 0
 fi
 [[ $ACTION == upgrade ]]
-tar czf "$dir/worker.tgz" -C "$base/../.." store.cjs lifecycle.cjs s3-backup.cjs archive.cjs prod/inactive/idle.py
+volume=$(jq -er '.BlockDeviceMappings[]|select(.DeviceName=="/dev/sdf" and .Ebs.DeleteOnTermination==false)|.Ebs.VolumeId' <<<"$host")
+[[ $volume =~ ^vol-[a-f0-9]+$ ]]
+aws ec2 describe-volumes --volume-ids "$volume" --query 'Volumes[0]' |
+  jq -e --arg id "$instance" '.Encrypted and .VolumeType=="gp3" and .State=="in-use" and [.Attachments[].InstanceId]==[$id]' >/dev/null
+if [[ $TARGET != registrations ]]; then
+  node --import tsx "$base/dedicated-probe.mjs" "$church" "$rolling"
+fi
+tar czf "$dir/worker.tgz" -C "$base/../.." "${files[@]}" prod/inactive/idle.py -C "$dir/package" pinned
 if [[ ${OPERATION:-} == index-recover || ${OPERATION:-} == index-enable-recover ]]; then
   [[ $STAGE == Prod && ( "$OPERATION:$INDEX_PHASE" == index-recover:canary || "$OPERATION:$INDEX_PHASE" == index-enable-recover:all ) ]]
   # A successful ordinary install, EIC error or worker preflight failure must
@@ -132,4 +162,8 @@ fi
     installed=$(sed -nE 's/^Installed release ([a-f0-9]{40})$/\1/p' "$dir/installed")
     [[ $installed =~ ^[a-f0-9]{40}$ ]]
     aws ec2 create-tags --resources "$instance" --tags "Key=Release,Value=$installed"
-echo "Verified registration service upgrade"
+if [[ $TARGET != registrations ]]; then
+  node --import tsx "$base/dedicated-probe.mjs" "$church" "$rolling" "$installed"
+fi
+EXPECTED_WORKER="$installed" node deploy/sqlite/worker-health.mjs verify
+echo "Verified $TARGET worker installation"

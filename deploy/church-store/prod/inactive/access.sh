@@ -10,7 +10,9 @@ rolling=$(outputs api-prod-church-rolling | jq -er .Bucket)
 vpc=$(jq -er .Network <<<"$network")
 subnet=$(jq -er .Private <<<"$network")
 source=$(jq -er .WorkerGroup <<<"$network")
-case ${ACTION:-} in
+scope=${ACTION:-}
+if [[ $scope == upgrade && ${TARGET:-registrations} != registrations ]]; then scope=dedicated-upgrade; fi
+case $scope in
   dedicated-audit|dedicated-upgrade)
     case "$TARGET" in
       pilot) fn_worker=api-Prod-church-pilot; church=2ZSd14aDYE4; worker=$(outputs api-prod-single-church-access) ;;

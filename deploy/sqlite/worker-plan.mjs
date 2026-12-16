@@ -1,0 +1,63 @@
+// A successful worker rollout has its own receipt. Application-only, plan and
+// rollback runs cannot mark an uninstalled migration as deployed.
+import { execFileSync } from "node:child_process";
+import { readFileSync, writeFileSync, appendFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+import { privateFiles, requireSafe as guard, signingAws as aws } from "./signing.mjs";
+
+const baseline = "cfac1dbe3986b6bfa449ffd0e22a5731149960df";
+const church = ["store", "lifecycle", "archive", "s3-backup", "automatic", "ironwood", "control"]
+  .map(name => "deploy/church-store/" + name + ".cjs");
+const revision = /^[a-f0-9]{40}$/;
+const git = (...args) => execFileSync("git", args, { encoding: "utf8", stdio: "pipe" }).trim();
+export function plan(previous, current, directory, run = git) {
+  guard(revision.test(previous) && revision.test(current), "Unknown worker receipt");
+  run("merge-base", "--is-ancestor", previous, current);
+  const changed = paths => Boolean(run("diff", "--name-only", previous, current, "--", ...paths));
+  guard(Array.isArray(directory) && directory.includes("tools/shared-trial/schema.mjs") &&
+    directory.every(path => /^[A-Za-z0-9_./-]+$/.test(path) && !path.includes("..")), "Unexpected directory manifest");
+  return { church: changed(church), directory: changed(directory) };
+}
+
+export function verifyDemo(runs, sha) {
+  guard(runs.some(run => run.head_sha === sha && run.head_branch === "main" && run.event === "push"
+    && run.conclusion === "success" && run.head_repository?.full_name === "ChurchApps/Api"),
+  "A successful Deploy Demo run on this exact main commit is required before production worker updates");
+}
+
+function main(action) {
+  const { STAGE: stage, GITHUB_SHA: current, GITHUB_REPOSITORY, GITHUB_REF, GITHUB_ACTIONS, GITHUB_OUTPUT } = process.env;
+  guard(["demo", "Prod"].includes(stage) && ["plan", "record"].includes(action) && GITHUB_ACTIONS === "true"
+    && GITHUB_REPOSITORY === "ChurchApps/Api" && GITHUB_REF === "refs/heads/main" && git("rev-parse", "HEAD") === current
+    && aws("sts", "get-caller-identity").Account === "428019619026", "Invalid worker delivery scope");
+  const bucket = aws("cloudformation", "describe-stack-resource", "--stack-name", "api-" + stage,
+    "--logical-resource-id", "ServerlessDeploymentBucket").StackResourceDetail.PhysicalResourceId;
+  const key = "cfn/api/" + stage + "/storage/worker-commit.txt";
+  const dest = ["--bucket", bucket, "--key", key];
+  const listing = aws("s3api", "list-objects-v2", "--bucket", bucket, "--prefix", key);
+  guard(!listing.IsTruncated && listing.KeyCount <= 1, "Unknown worker receipt inventory");
+  const etag = listing.Contents?.[0]?.ETag;
+  if (listing.KeyCount) guard(listing.Contents[0].Key === key && listing.Contents[0].Size === 40 && !!etag, "Unknown worker receipt object");
+  const previous = !listing.KeyCount ? baseline : privateFiles(file => {
+    const path = file("receipt");
+    aws("s3api", "get-object", ...dest, "--if-match", etag, path);
+    return readFileSync(path, "utf8");
+  });
+  const changes = plan(previous, current, JSON.parse(readFileSync("deploy/directory-upgrade/sources.json")));
+  const needed = changes.church || changes.directory;
+  console.log("Worker changes", changes);
+  if (action === "plan") {
+    if (needed && stage === "Prod") {
+      const url = "repos/ChurchApps/Api/actions/workflows/deploy-demo.yml/runs?event=push&head_sha=" + current;
+      const response = JSON.parse(execFileSync("gh", ["api", url], { encoding: "utf8", stdio: "pipe" }));
+      verifyDemo(response.workflow_runs, current);
+    }
+    for (const [key, value] of Object.entries({ ...changes, needed, previous })) appendFileSync(GITHUB_OUTPUT, key + "=" + value + "\n");
+  } else {
+    guard(needed && previous === process.env.PREVIOUS, "Changed worker baseline during release");
+    privateFiles(file => aws("s3api", "put-object", ...dest, "--body", file("receipt", current),
+      "--server-side-encryption", "AES256", ...(etag ? ["--if-match", etag] : ["--if-none-match", "*"])));
+    console.log("Recorded verified worker delivery", current);
+  }
+}
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main(process.argv[2]);

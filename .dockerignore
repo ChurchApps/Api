@@ -18,6 +18,7 @@
 !tools/shared-trial/reader.mjs
 !deploy/demo-directory/service.mjs
 !deploy/demo-directory/gateway.mjs
+!deploy/church-store/automatic.cjs
 !deploy/church-store/lifecycle.cjs
 !deploy/church-store/s3-backup.cjs
 !deploy/church-store/store.cjs

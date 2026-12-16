@@ -4,15 +4,15 @@ umask 077
 [[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_REF:-} == refs/heads/main && ${AWS_REGION:-} == us-east-2 ]]
 stack=api-demo-church-store
 dir=$(mktemp -d)
-trap 'rm -f "$dir"/{params.json,stack.yaml,node,store.cjs,lifecycle.cjs,s3-backup.cjs,control.cjs,layout.json,worker.tgz,check.json}; rmdir "$dir"' EXIT
+trap 'rm -f "$dir"/{params.json,stack.yaml,node,store.cjs,lifecycle.cjs,s3-backup.cjs,automatic.cjs,control.cjs,layout.json,worker.tgz,check.json}; rmdir "$dir"' EXIT
 bucket=$(aws cloudformation describe-stack-resource --stack-name api-demo --logical-resource-id ServerlessDeploymentBucket --query StackResourceDetail.PhysicalResourceId --output text)
 [[ $(aws lambda get-function-configuration --function-name api-demo-web --query Environment.Variables.STAGE --output text) == demo ]]
 if ! aws cloudformation describe-stacks --stack-name "$stack" >/dev/null 2>&1; then
   node --import tsx tools/church-store/demo-layout.ts "$dir/layout.json"
   cd deploy/church-store
   cp "$(command -v node)" "$dir/node"
-  cp store.cjs lifecycle.cjs s3-backup.cjs control.cjs "$dir/"
-  tar czf "$dir/worker.tgz" -C "$dir" node store.cjs lifecycle.cjs s3-backup.cjs control.cjs layout.json
+  cp store.cjs lifecycle.cjs s3-backup.cjs automatic.cjs control.cjs "$dir/"
+  tar czf "$dir/worker.tgz" -C "$dir" node store.cjs lifecycle.cjs s3-backup.cjs automatic.cjs control.cjs layout.json
   sha=$(sha256sum "$dir/worker.tgz" | cut -d' ' -f1)
   key="church-store/$sha.tgz"
   aws s3 cp "$dir/worker.tgz" "s3://$bucket/$key" --only-show-errors

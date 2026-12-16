@@ -96,7 +96,7 @@ bucket=$(aws cloudformation describe-stack-resource --stack-name api-demo --logi
   --query StackResourceDetail.PhysicalResourceId --output text)
 [[ $bucket =~ ^[a-z0-9][a-z0-9.-]+$ ]]
 cp "$(command -v node)" "$dir/node"
-tar -czf "$dir/bundle.tgz" -C deploy/church-store store.cjs lifecycle.cjs s3-backup.cjs replacement-check.cjs \
+tar -czf "$dir/bundle.tgz" -C deploy/church-store store.cjs lifecycle.cjs s3-backup.cjs automatic.cjs replacement-check.cjs \
   -C "$dir" node receipt.json
 release=$(sha256sum "$dir/bundle.tgz" | cut -d' ' -f1)
 uploaded=true

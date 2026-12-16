@@ -29,10 +29,23 @@ concurrency:
 
 permissions:
   contents: read
+  actions: read
   id-token: write
 
 jobs:
+  storage:
+    if: github.ref == 'refs/heads/main' && !inputs.plan && !inputs.rollback_release
+    uses: ./.github/workflows/storage-release.yml
+    with:
+      stage: demo
+    secrets:
+      maintenance_id: ${{ secrets.STAGING_AWS_ACCESS_KEY_ID }}
+      maintenance_secret: ${{ secrets.STAGING_AWS_SECRET_ACCESS_KEY }}
   deploy:
+    needs: storage
+    if: >-
+      !cancelled() && (needs.storage.result == 'success'
+      || (needs.storage.result == 'skipped' && (inputs.plan || inputs.rollback_release)))
     name: Deploy Demo
     runs-on: ubuntu-latest
 

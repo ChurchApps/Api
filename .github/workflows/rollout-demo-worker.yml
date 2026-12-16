@@ -1,6 +1,12 @@
 name: Roll out demo worker and confirm S3 backups
 on:
   workflow_dispatch:
+  workflow_call:
+    secrets:
+      STAGING_AWS_ACCESS_KEY_ID:
+        required: true
+      STAGING_AWS_SECRET_ACCESS_KEY:
+        required: true
 permissions:
   contents: read
 concurrency:
@@ -48,6 +54,8 @@ jobs:
           node deploy/church-store/check.mjs "${args[@]}"
       - name: Verify schema v3 creation and archive restore
         run: STAGE=demo OPERATION=index-test INDEX_PHASE=all node --import tsx deploy/sqlite/operations.mjs
+      - name: Verify automatic schema maintenance
+        run: STAGE=demo node deploy/sqlite/worker-health.mjs verify
       - name: Verify deployed privacy controls
         run: bash deploy/church-store/check-privacy.sh
       - name: Confirm fixed-key demo backups

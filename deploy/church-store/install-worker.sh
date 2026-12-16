@@ -7,6 +7,11 @@ trap 'report "failed at line $LINENO" || true' ERR
 cd "$(mktemp -d)"
 curl -fsS --proto "=https" --tlsv1.2 --retry 4 --retry-all-errors --max-time 120 "$url" -o bundle.tgz
 echo "$sha  bundle.tgz" | sha256sum --check -
+# Rehearse on the disposable instance before opening the OS clone. No
+# credentials, certificates or production data are copied into this directory.
+mkdir rehearsal
+tar --no-same-owner --no-same-permissions -xzf bundle.tgz -C rehearsal node layout.json store.cjs lifecycle.cjs s3-backup.cjs automatic.cjs archive.cjs rehearsal.cjs
+(cd rehearsal && chmod 755 node && timeout 100 ./node rehearsal.cjs)
 udevadm settle
 for _ in {1..120}; do
   disk=$(lsblk -dnpo NAME,SERIAL | awk -v id="$serial" '$2==id { print $1 }')
@@ -25,6 +30,7 @@ test -f root/usr/bin/aws
 dest=root/opt/church-store
 test -f "$dest/store.cjs"
 tar --no-same-owner --no-same-permissions -xzf bundle.tgz -C "$dest"
+rm -f "$dest/rehearsal.cjs"
 chmod 755 "$dest/node"
 chmod 644 "$dest"/*.cjs "$dest/layout.json"
 # Only public certificates travel via the installer status object or bundle.
@@ -46,6 +52,9 @@ Environment=STORE_S3_BUCKET=$backups
 Environment=STORE_ROLLING_BUCKET=$rolling
 Environment=STORE_BACKUP_STAGE=demo
 Environment=STORE_INDEX_PHASE=all
+Environment=STORE_UPGRADE_START_MS=3000
+Environment=STORE_UPGRADE_INTERVAL_MS=5000
+Environment=STORE_UPGRADE_IDLE_MS=5000
 Environment=STORE_BACKUP_KEEP=1
 Environment=STORE_BACKUP_INTERVAL_MS=900000
 Environment=STORE_RELEASE=$release

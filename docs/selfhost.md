@@ -60,4 +60,14 @@ Bible lookups require outbound HTTPS to api.churchapps.org. Only public reading,
 | keys | /keys/jwt and /keys/encryption |
 | lessons-data | Optional Lessons database and content |
 
-The workers apply numbered SQLite migrations on open. The church worker periodically checks for changes and keeps local snapshots. Local copies do not protect against disk loss. Before upgrades and as part of regular backups, stop both services with `docker compose --profile lessons stop` and take encrypted off-host backups of every volume together, preserving keys, ownership, file permissions, SQLite journals and WAL files. Start them again with the same profile and project name. To restore, stop the services, restore a matching set to clean volumes, start the stack and verify sign-in, church selection, uploads and the health endpoints. Losing the encryption key makes encrypted credentials unreadable. Do not use `docker compose down -v` on a live installation.
+### Automatic schema upgrades
+
+Install the new API release using the same project name and volumes. For this repository run `docker compose up -d --build --wait` after updating the checkout. For a standalone Node service, rebuild the API and restart it with the original storage and keys. For a B1Admin stack, use `./deploy/b1 upgrade` from its installation folder. There is no separate SQL command or migration flag.
+
+The API validates and upgrades the shared directory before accepting requests. The church worker checks idle files in the background and applies required upgrades before serving an older church. Index work can continue after the health endpoint becomes available. A busy church can take longer. Restored files use the same version checks. An upgrade uses a checked copy so conflicting or invalid data cannot silently replace the original. If an upgrade fails, preserve the original file and backups, inspect the worker logs, and fix the underlying issue before retrying. Never change `PRAGMA user_version` by hand.
+
+For releases that change a column's name or type, the developer must supply an explicit versioned migration with the conversion rule. Released SQL steps, baseline layouts and receipts are immutable. The worker runs these steps automatically, including after a skipped release. It cannot infer whether two columns have equivalent meanings.
+
+### Recovery
+
+The church worker periodically checks for changes and keeps local snapshots. Local copies do not protect against disk loss. Before upgrades and as part of regular backups, stop both services with `docker compose --profile lessons stop` and take encrypted off-host backups of every volume together, preserving keys, ownership, file permissions, SQLite journals and WAL files. Start them again with the same profile and project name. To restore, stop the services, restore a matching set to clean volumes, start the stack and verify sign-in, church selection, uploads and the health endpoints. Losing the encryption key makes encrypted credentials unreadable. Do not use `docker compose down -v` on a live installation.

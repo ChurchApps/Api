@@ -200,7 +200,7 @@ function rollingReceipt(dir, destination) {
   return saved;
 }
 
-async function uploadRolling(file, church, destination, slot, sha256) {
+async function uploadRolling(file, church, destination, slot, sha256, receiptDir = path.dirname(file)) {
   const pilot = process.env.STORE_SINGLE_PILOT;
   const dir = path.dirname(file);
   if (
@@ -216,8 +216,14 @@ async function uploadRolling(file, church, destination, slot, sha256) {
   )
     throw Error("Invalid rolling church snapshot");
 
-  const receiptFile = rollingReceiptPath(dir);
-  const saved = rollingReceipt(dir, destination);
+  // Prepared snapshots are private until generation and S3 are confirmed.
+  // Accept a separate receipt only for this church under the same backup root.
+  if (receiptDir !== dir && (path.basename(receiptDir) !== church ||
+      path.dirname(path.dirname(dir)) !== path.dirname(receiptDir) ||
+      !/^\.prepare-[a-zA-Z0-9]{6}$/.test(path.basename(path.dirname(dir)))))
+    throw Error("Invalid rolling receipt directory");
+  const receiptFile = rollingReceiptPath(receiptDir);
+  const saved = rollingReceipt(receiptDir, destination);
   // A lost response or failed receipt write can leave the stable key replaced.
   // Invalidate its previous checksum durably before attempting the overwrite.
   if (saved[slot]) {
