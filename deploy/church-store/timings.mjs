@@ -38,7 +38,7 @@ export function summarize(events) {
 // The web role may have no runtime REPORT records. CloudWatch service
 // metrics are independent of application logging and contain no request data.
 export function serviceStats(aws, group, end) {
-  assert(["api-demo-web", "api-demo-church-store"].includes(group));
+  assert(["api-demo-web", "api-demo-church-store", "api-demo-directory"].includes(group));
   const { Datapoints } = JSON.parse(
     aws(
       "cloudwatch",
@@ -86,7 +86,10 @@ async function main() {
     }).trim();
   const end = Date.now();
   let ok = true;
-  for (const group of ["api-demo-web", "api-demo-church-store"]) {
+  const sqlite = process.env.DEMO_DIRECTORY_ACTIVE === "1";
+  const groups = ["api-demo-web", "api-demo-church-store"];
+  if (sqlite) groups.push("api-demo-directory");
+  for (const group of groups) {
     try {
       const { events } = JSON.parse(
         aws(
@@ -132,6 +135,10 @@ async function main() {
         }
       }
     }
+  }
+  if (sqlite) {
+    if (!ok) process.exitCode = 1;
+    return;
   }
   try {
     const url = aws(
