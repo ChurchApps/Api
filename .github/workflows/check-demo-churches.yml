@@ -41,5 +41,9 @@ jobs:
         env:
           CLEAN_INSTALLER: ${{ inputs.cleanup_installer }}
         run: bash deploy/church-store/postflight.sh
+      - run: bash deploy/demo-directory/state.sh
       - name: Check new and existing churches through the demo API and archive the test church
-        run: node deploy/church-store/check.mjs
+        run: |
+          args=()
+          if [[ $DEMO_DIRECTORY_ACTIVE == 1 ]]; then args+=(--directory); fi
+          node deploy/church-store/check.mjs "${args[@]}"

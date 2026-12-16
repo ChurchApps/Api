@@ -52,3 +52,13 @@ test("real repositories, directory transactions, files and login over serialized
   const pool = createDemoDirectoryPool(async (req) => wire(await execute(wire(req))));
   await exercise(db, dir, () => {}, layout, undefined, pool);
 });
+
+test("Commons ranking preserves fractional weights and extracts translated submission names", async (t) => {
+  const { execute } = open(t);
+  const result = await execute({
+    module: "commons", op: "query",
+    sql: "SELECT round(1 / greatest(1, 4) * 60 + 1 / greatest(1, 2) * 40) AS score, greatest(0, -1) AS saves, json_unquote(json_extract(?, '$.name')) AS title",
+    args: [JSON.stringify({name: "Aleluya – 歌"})]
+  });
+  assert.deepEqual(result.rows, [{ score: 35, saves: 0, title: "Aleluya – 歌" }]);
+});

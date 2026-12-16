@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createConnection } from "mysql2/promise";
 import { S3Client, GetObjectCommand, PutObjectCommand, paginateListObjectsV2 } from "@aws-sdk/client-s3";
+import { restoreDirectory } from "../demo-directory/recovery.mjs";
 import lifecycle from "./lifecycle.cjs";
 import { unpackRolling } from "./s3-backup.cjs";
 
@@ -131,6 +132,7 @@ async function inventory(assignments) {
   const ids = new Set();
   for await (const page of paginateListObjectsV2({ client: s3 }, { Bucket: rollingBucket, Prefix: "demo/" })) {
     for (const item of page.Contents ?? []) {
+      if (process.env.DEMO_DIRECTORY_ACTIVE === "1" && ["demo/shared.sqlite", "demo/weekly/shared.sqlite"].includes(item.Key)) continue;
       const match = /^demo\/(?:churches|weekly)\/([a-zA-Z0-9_-]{11})\.sqlite$/.exec(item.Key);
       assert(match && item.Size > 0, "Unexpected demo backup key or size");
       ids.add(match[1]);
@@ -143,15 +145,28 @@ async function inventory(assignments) {
 }
 
 async function run() {
-  const directory = await routing();
-  await saveRouting(directory);
+  let directory;
+  if (process.env.DEMO_DIRECTORY_ACTIVE === "1") {
+    for (const Key of ["demo/shared.sqlite", "demo/weekly/shared.sqlite"]) {
+      const result = await s3.send(new GetObjectCommand({Bucket: rollingBucket, Key, ChecksumMode: "ENABLED"}));
+      const copy = await restoreDirectory(result, temp);
+      console.log("Restored %s from %s with %d assignments and %d active identity links", Key, result.LastModified.toISOString(), copy.assignments.length, copy.links);
+      if (Key === "demo/shared.sqlite") directory = copy;
+    }
+  } else {
+    directory = await routing();
+    await saveRouting(directory);
+  }
   // A manual audit also proves that the next worker can open every stored
   // recovery copy. Never alter the downloaded snapshot or a deployed file.
   let desired;
   if (process.env.GITHUB_EVENT_NAME === "workflow_dispatch") {
-    const path = join(temp, "layout.json");
-    execFileSync(process.execPath, ["--import", "tsx", "tools/church-store/demo-layout.ts", path], { stdio: "pipe" });
-    desired = lifecycle.configuredLayout(path);
+    if (directory.layout) desired = directory.layout;
+    else {
+      const path = join(temp, "layout.json");
+      execFileSync(process.execPath, ["--import", "tsx", "tools/church-store/demo-layout.ts", path], { stdio: "pipe" });
+      desired = lifecycle.configuredLayout(path);
+    }
   }
   const active = directory.assignments.filter((row) => row.active);
   const additional = desired ? await inventory(directory.assignments) : [];

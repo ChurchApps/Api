@@ -152,6 +152,11 @@ export function registerLanguage(db, { locale = directoryLocale } = {}) {
   const search = collator(locale, "search");
   db.function("shared_email_key", { deterministic: true }, emailKey);
   db.function("shared_domain_key", { deterministic: true }, subDomainKey);
+  // Commons ranking divides counts by these maxima. Return a JS number so
+  // SQLite keeps fractional scores even when both counts are integers.
+  db.function("greatest", { deterministic: true }, (a, b) => (a == null || b == null ? null : Math.max(a, b)));
+  // SQLite json_extract already returns unquoted scalar strings.
+  db.function("json_unquote", { deterministic: true }, (value) => (value == null ? null : String(value)));
   let lastPattern;
   let tokens;
   db.function("shared_directory_like", (value, pattern) => {
