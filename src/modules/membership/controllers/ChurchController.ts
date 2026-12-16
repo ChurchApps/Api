@@ -442,16 +442,20 @@ export class ChurchController extends MembershipBaseController {
         const userChurch = (await this.fetchChurchPermissions(au, churchId)) ?? (await this.joinAsMember(au, churchId));
         if (!userChurch) return this.json({ message: "Church not found" }, 404);
         if (demoStore()?.current()?.sqlite) await UserHelper.replaceDomainAdminPermissions([userChurch]);
-        await EveryonePermissionHelper.apply([userChurch], this.repos);
+        // The membership claim is complete. Resolve the account and Everyone
+        // grants independently, then sign only once both have succeeded.
+        const [user] = await Promise.all([
+          this.repos.user.load(au.id),
+          EveryonePermissionHelper.apply([userChurch], this.repos)
+        ]);
         if (demoStore()?.current()?.sqlite) {
           // The single-church lookup omits the reporting container that login
           // uses to qualify existing grants with the owning API in the JWT.
           if (!userChurch.apis.some((api) => api.keyName === "ReportingApi")) userChurch.apis.unshift({ keyName: "ReportingApi", permissions: [] });
           UserHelper.addAllReportingPermissions([userChurch]);
         }
-        const user = await this.repos.user.load(au.id);
-
-        const data = await AuthenticatedUser.login([userChurch], user);
+        // Reuse a custom status resolved by Everyone in this same request.
+        const data = await AuthenticatedUser.login([userChurch], user, true);
         return this.json(data.userChurches[0], 200);
       });
     });
@@ -459,8 +463,10 @@ export class ChurchController extends MembershipBaseController {
 
   private async appendPersonInfo(userChurch: LoginUserChurch, au: AuthenticatedUser, churchId: string) {
     const uc = (await PersonHelper.claim(au, churchId)).userChurch;
-    const p = (await this.repos.person.load(uc.churchId, uc.personId)) as Person;
-    const groups: Group[] = (await this.repos.group.loadAllForPerson(uc.personId)) as Group[];
+    const [p, groups] = await Promise.all([
+      this.repos.person.load(uc.churchId, uc.personId),
+      this.repos.group.loadAllForPerson(uc.personId)
+    ]) as [Person, Group[]];
     if (p) {
       userChurch.person = {
         id: p.id,

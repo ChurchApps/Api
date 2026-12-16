@@ -282,19 +282,29 @@ export class RolePermissionRepo {
 
   private async loadOwnedPermissions(churchId: string, userId?: string, login?: LoginChurchReader): Promise<PermissionRow[]> {
     const store = demoStore();
-    const church = await getDb().selectFrom("churches")
+    const details = getDb().selectFrom("churches")
       .select([
         "name as churchName", "subDomain", "archivedDate", "address1", "address2", "city", "state", "zip", "country"
       ])
-      .where("id", "=", churchId).executeTakeFirst();
-    if (!church || (userId !== undefined && church.archivedDate)) return [];
-    return store.run(churchId, async () => {
-      if (!store.current()?.owned) throw new Error("Demo church ownership assignment changed");
-      const rows = login && login.wants(churchId)
-        ? (await login.read(churchId, userId)).roles
-        : await ownedPermissionsQuery(churchId, userId).execute();
-      return rows.map((permission) => ({ ...church, churchId, ...permission }));
-    });
+      .where("id", "=", churchId).executeTakeFirst()
+      .then(church => userId !== undefined && church?.archivedDate ? undefined : church);
+    if (!login && !(await details)) return [];
+
+    // On login, let placement and the fresh church record load concurrently.
+    // Observe both promises even when placement fails before the callback.
+    const [, permissions] = await Promise.all([
+      details,
+      store.run(churchId, async () => {
+        const church = await details;
+        if (!church) return [];
+        if (!store.current()?.owned) throw new Error("Demo church ownership assignment changed");
+        const rows = login && login.wants(churchId)
+          ? (await login.read(churchId, userId)).roles
+          : await ownedPermissionsQuery(churchId, userId).execute();
+        return rows.map((permission) => ({ ...church, churchId, ...permission }));
+      })
+    ]);
+    return permissions;
   }
 
   // Apply site admin priviledges that aren't tied to a specific church.
