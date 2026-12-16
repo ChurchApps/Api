@@ -68,15 +68,12 @@ try {
   }
   if (operation === "inventory") {
     const stats = await inventory();
-    const functions = aws("lambda", "list-functions").Functions;
-    const otherApps = functions.filter(f => !f.FunctionName.startsWith(api+"-") &&
-      Object.values(f.Environment?.Variables || {}).some(value => /^mysql:/i.test(value)));
-    console.log("Other Lambda functions with MySQL connections", otherApps.length);
-    const instances = aws("rds", "describe-db-instances").DBInstances.filter(r => ["mysql", "mariadb"].includes(r.Engine));
+    // The separate rds-consumers review handles scoped Lambda references,
+    // cluster and proxy endpoints without collecting all regional environments.
+    const instances = aws("rds", "describe-db-instances", "--query",
+      "DBInstances[?Engine=='mysql'||Engine=='mariadb'||Engine=='aurora-mysql'].{DBInstanceIdentifier:DBInstanceIdentifier,DeletionProtection:DeletionProtection}");
     console.log("Regional MySQL-compatible RDS instances", instances.length);
     for (const instance of instances) {
-      const count = functions.filter(f => Object.values(f.Environment?.Variables || {}).some(value =>
-        value.includes(instance.Endpoint.Address))).length;
       const end = Math.floor(Date.now() / 60000) * 60000;
       const connections = (start, period) => aws("cloudwatch", "get-metric-statistics", "--namespace", "AWS/RDS",
         "--metric-name", "DatabaseConnections", "--dimensions", "Name=DBInstanceIdentifier,Value=" + instance.DBInstanceIdentifier,
@@ -93,7 +90,7 @@ try {
         lastConnectionSample: active.at(-1)?.Timestamp ?? "none observed",
         peak: minutes.length ? Math.max(...minutes.map(d => d.Maximum)) : "unknown"
       });
-      console.log("Lambda functions referencing one RDS instance", count, "deletion protection", !!instance.DeletionProtection);
+      console.log("RDS deletion protection", !!instance.DeletionProtection);
     }
     assert.equal(stats.missingSQLite, 0);
   }
