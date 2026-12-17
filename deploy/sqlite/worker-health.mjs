@@ -21,11 +21,13 @@ export function check(data, phase, release) {
     data.schemaVersion === lifecycle.schemaMigrations.at(-1).version, "Worker release or schema differs");
   const status = data.schemaMaintenance;
   guard(status && status.enabled === (phase === "all") && typeof status.active === "boolean", "Wrong worker scheduler state");
+  if (release) guard(status.mode === "on-access", "Expected access-triggered index maintenance");
   const counts = {};
   for (const key of ["checked","upgraded","current","deferred","failed","retries","remaining","passes","unresolved","persistent"]) {
     guard(Number.isSafeInteger(status[key]) && status[key] >= 0, "Unknown scheduler counters");
     counts[key] = status[key];
   }
+  if (status.mode === "on-access") console.log("Verified on-access index maintenance");
   console.log("Verified worker schema", data.schemaVersion, "phase", phase, "active", status.active, JSON.stringify(counts));
   guard(!counts.persistent, "Automatic SQLite upgrades need attention after repeated failures");
   return counts;

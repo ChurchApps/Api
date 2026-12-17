@@ -90,12 +90,12 @@ function physicalIndexes(t, version) {
   return result;
 }
 
-function upgradeIndexes({ db, layout }) {
+function upgradeIndexes({ db, layout, previousVersion, physicalVersion }) {
   for (const t of layout) {
-    const previous = physicalIndexes(t, 2);
-    const next = physicalIndexes(t, 3);
-    for (const id of previous.keys()) if (!next.has(id)) db.exec("DROP INDEX " + quote(id));
-    for (const [id, sql] of next) if (!previous.has(id)) db.exec(sql);
+    const previous = physicalIndexes(t, previousVersion);
+    const next = physicalIndexes(t, physicalVersion);
+    for (const id of previous.keys()) if (next.get(id) !== previous.get(id)) db.exec("DROP INDEX " + quote(id));
+    for (const [id, sql] of next) if (previous.get(id) !== sql) db.exec(sql);
   }
   // Analyze selectively after DDL. Running this on every open could turn a
   // read-only visit into a write and cause an otherwise unnecessary upload.
@@ -123,7 +123,7 @@ const schemaMigrations = [
   { version: 1, name: "2026-12-13_manifest_baseline" },
   // Existing v1 files are only supported as recovery sources.
   { version: 2, name: "2026-12-14_module_table_prefixes", baseline: true },
-  { version: 3, name: "2026-12-16_single_church_indexes", up: upgradeIndexes },
+  { version: 3, name: "2026-12-16_single_church_indexes", indexes: true, up: upgradeIndexes },
   // Append required steps here. layout(layout) maps the immutable baseline to
   // the current schema for fresh files. up(ctx) transforms existing data in
   // the same transaction as the ledger. See MIGRATIONS.md for a rebuild.
@@ -135,22 +135,28 @@ const indexPhase = process.env.STORE_INDEX_PHASE || (process.env.STORE_BACKUP_ST
 if (!["pause", "canary", "all"].includes(indexPhase)) throw Error("Invalid STORE_INDEX_PHASE");
 // A required release can pass v3 without claiming the optional indexes were
 // installed. Record that choice explicitly, never accept an unexplained gap.
-const deferred = { version: 3, name: schemaMigrations[2].name + "_deferred", up() {} };
 function physicalVersionForSteps(steps) {
-  return steps[2]?.name === deferred.name ? 2 : Math.min(3, steps.length);
+  return steps.findLast(step => step.indexes && !step.deferred)?.version ?? Math.min(2, steps.length);
 }
 
 function targetSteps(current = 0, creating = "", steps = schemaMigrations) {
-  if (steps.length < 3 || current >= 3 || (!current && (indexPhase === "all" ||
-      (indexPhase === "canary" && /^IDX16[A-Za-z0-9_-]{6}$/.test(creating))))) return steps;
-  return steps.length === 3 ? steps.slice(0, 2) : steps.with(2, deferred);
+  if (!current && (indexPhase === "all" ||
+      (indexPhase === "canary" && /^IDX16[A-Za-z0-9_-]{6}$/.test(creating)))) return steps;
+  // Leave optional releases off the end of the ledger. If a required step
+  // follows, use an explicit placeholder until the index job commits.
+  const pending = step => step.indexes && step.version > current;
+  if (!steps.some(pending)) return steps;
+  const last = steps.findLastIndex(step => !pending(step));
+  return steps.slice(0, last + 1).map(step => pending(step)
+    ? { version: step.version, name: step.name + "_deferred", indexes: true, deferred: true, up() {} }
+    : step);
 }
 
 function checkSequence(steps) {
   if (
     !steps.length ||
     steps.some((s, i) => s.version !== i + 1 || !s.name || (i && !s.baseline && typeof s.up !== "function") ||
-      s.up?.constructor.name === "AsyncFunction" || (s.layout !== undefined && typeof s.layout !== "function"))
+      s.up?.constructor.name === "AsyncFunction" || (s.indexes && (s.version < 3 || s.layout || s.baseline)) || (s.layout !== undefined && typeof s.layout !== "function"))
   )
     throw Error("Invalid SQLite migration sequence");
 }
@@ -181,19 +187,22 @@ function readHistory(db, steps) {
   if (marker !== applicationId || history?.sql !== historySql) throw Error("Invalid SQLite migration history");
   if (version > steps.length) throw Error("Database requires a newer church store");
   const applied = db.prepare("SELECT version,name FROM schema_migrations ORDER BY version").all();
-  const retained = version >= 4 && applied[2]?.name === deferred.name &&
-    [schemaMigrations[2].name, deferred.name].includes(steps[2]?.name);
-  if (
-    !version ||
-    applied.length !== version ||
-    applied.some((s, i) => s.version !== steps[i].version || s.name !== (retained && i === 2 ? deferred.name : steps[i].name))
-  )
-    throw Error("Inconsistent SQLite migration history");
-  return {
-    version,
-    legacy: false,
-    physicalVersion: retained ? 2 : Math.min(version, 3),
-  };
+  let physicalVersion = Math.min(version, 2);
+  let deferred = false;
+  if (!version || applied.length !== version) throw Error("Inconsistent SQLite migration history");
+  for (const [i, receipt] of applied.entries()) {
+    const step = steps[i];
+    const name = step.deferred ? step.name : step.name + "_deferred";
+    const skipped = step.indexes && receipt.name === name;
+    // Only a subsequent required migration can justify a placeholder.
+    // Installed index revisions must always form a contiguous prefix.
+    if (receipt.version !== step.version || (!skipped && receipt.name !== step.name) ||
+        (skipped && steps[version - 1].indexes) || (step.indexes && !skipped && deferred))
+      throw Error("Inconsistent SQLite migration history");
+    if (skipped) deferred = true;
+    else if (step.indexes) physicalVersion = step.version;
+  }
+  return { version, legacy: false, physicalVersion };
 }
 
 function physicalVersion(db, steps = schemaMigrations) {
@@ -356,7 +365,7 @@ function currentManifest(db, church, layout, serialized) {
   const rows = db.prepare("SELECT church, layout FROM manifest").all();
   if (rows.length !== 1 || rows[0].church !== church) throw Error("Church mismatch");
   const history = readHistory(db, schemaMigrations);
-  if (history.legacy || history.version !== targetSteps(history.version).length) return null;
+  if (history.legacy || history.version !== targetSteps(history.physicalVersion).length) return null;
   const exact = rows[0].layout === serialized;
   const meta = { layout: exact ? layout : JSON.parse(rows[0].layout), ...history };
   if (!exact && planUpgrade(church, meta.layout, layout)) return null;
@@ -475,7 +484,7 @@ function needsUpgrade(church, meta, desired, steps) {
   if (!meta.legacy && steps.slice(version).some((s) => s.baseline))
     throw Error("Snapshot predates the worker baseline");
   if (steps.slice(version).some((s) => s.up && s.up !== upgradeIndexes)) return true;
-  if (version >= 4 && meta.physicalVersion === 2 && physicalVersionForSteps(steps) === 3) return true;
+  if (meta.physicalVersion < physicalVersionForSteps(steps.slice(0, version))) return true;
   return Boolean(planUpgrade(church, meta.layout, desired ?? meta.layout) || version < steps.length);
 }
 
@@ -511,13 +520,13 @@ function releasedLayout(layout, steps = schemaMigrations) {
   return result;
 }
 
-function runStep(db, church, layout, step, version) {
+function runStep(db, church, layout, step, version, previousVersion) {
   const next = step.layout && validateLayout(step.layout(structuredClone(layout)));
   const context = {
-    db, church, layout: structuredClone(layout), next, physicalVersion: version,
+    db, church, layout: structuredClone(layout), next, physicalVersion: version, previousVersion,
     rebuildTable: (from, to, expressions) => rebuildTable(db, church, version, from, to, expressions)
   };
-  if (step.version <= 3) return step.up?.(context);
+  if (step.version <= 3 || step.up === upgradeIndexes) return step.up?.(context);
   // The worker owns transaction boundaries. An accidental COMMIT in an
   // authored migration must not make half a release durable.
   db.setAuthorizer(action => [C.SQLITE_TRANSACTION, C.SQLITE_ATTACH, C.SQLITE_DETACH, C.SQLITE_PRAGMA].includes(action)
@@ -536,14 +545,22 @@ function upgradeInTransaction(db, church, meta, desired, steps) {
     db.exec(historySql);
     db.exec("PRAGMA application_id=" + applicationId);
   }
-  if (meta.version >= 4 && !meta.legacy && meta.physicalVersion === 2 && version === 3) {
-    upgradeIndexes({ db, layout: current });
-    const updated = db.prepare("UPDATE schema_migrations SET name=?, appliedAt=CURRENT_TIMESTAMP WHERE version=3 AND name=?")
-      .run(steps[2].name, deferred.name);
+  let installed = Math.max(2, meta.physicalVersion);
+  const applied = meta.legacy ? 0 : meta.version;
+  // Reconcile earlier deferrals against today's table names. Never replay
+  // later data migrations or use a future index layout during a rebuild.
+  for (const step of steps.slice(0, applied)) {
+    if (!step.indexes || step.deferred || step.version <= installed) continue;
+    upgradeIndexes({ db, layout: current, previousVersion: installed, physicalVersion: step.version });
+    const updated = db.prepare("UPDATE schema_migrations SET name=?, appliedAt=CURRENT_TIMESTAMP WHERE version=? AND name=?")
+      .run(step.name, step.version, step.name + "_deferred");
     if (updated.changes !== 1) throw Error("Inconsistent deferred index history");
+    installed = step.version;
   }
-  for (const step of steps.slice(meta.legacy ? 0 : meta.version)) {
-    const result = runStep(db, church, current, step, version);
+  for (const step of steps.slice(applied)) {
+    const previous = installed;
+    if (step.indexes && !step.deferred) installed = step.version;
+    const result = runStep(db, church, current, step, installed, previous);
     if (result !== undefined) {
       current = validateLayout(result);
       if (db.prepare("UPDATE manifest SET layout=? WHERE church=?").run(JSON.stringify(current), church).changes !== 1)

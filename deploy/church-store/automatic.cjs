@@ -94,7 +94,7 @@ async function run({ root, backups, church, desired, required, cancelled, temp }
       if (!await authorize() || !current()) return "deferred";
       guard.close();
       guard = null;
-      await life.migrate(target, church, desired, backups, life.schemaMigrations);
+      await life.migrate(target, church, desired, backups, life.schemaMigrations, { indexes: true });
       return "upgraded";
     }
 
@@ -107,7 +107,7 @@ async function run({ root, backups, church, desired, required, cancelled, temp }
     sync(temp);
     if (!await authorize() || !current()) return "deferred";
     // No new requests, backup, archive or restore may enter this church now.
-    // A crash before rename leaves a complete v2 database; after it, v3.
+    // A crash before rename leaves the previous database. After it, the verified replacement.
     if (guard.prepare("PRAGMA journal_mode=DELETE").get().journal_mode !== "delete")
       throw Error("Could not checkpoint source");
     guard.close();
@@ -167,34 +167,49 @@ function schedule({ root, backups, desired, duration, eligible, evict }) {
   const interval = Math.max(process.env.STORE_BACKUP_STAGE === "production" ? 5000 : 1,
     duration("STORE_UPGRADE_INTERVAL_MS", hosted ? 30000 : 2000));
   const idle = duration("STORE_UPGRADE_IDLE_MS", hosted ? 120000 : 2000);
-  const batch = Math.min(64, duration("STORE_UPGRADE_BATCH", 16));
   const enabled = Boolean(desired && life.indexPhase === "all");
-  const status = { enabled, active: false, checked: 0, upgraded: 0, current: 0, deferred: 0, failed: 0,
+  const status = { enabled, mode: "on-access", active: false, checked: 0, upgraded: 0, current: 0, deferred: 0, failed: 0,
     retries: 0, unresolved: 0, persistent: 0, remaining: 0, passes: 0 };
-  const current = new Set();
-  const deferred = new Set();
-  const recentlyUsed = new Map();
   const failures = new Map();
   const args = { root, backups, desired };
-  let queue = [];
+  // Only verified, accessed files enter this queue. A restart simply leaves
+  // their durable index receipts pending until the next access.
+  const queue = new Map();
+  let available = performance.now() + startup;
+  let timer, wakeAt = Infinity, running = false;
   let job;
   const waiting = [];
   let urgent = 0;
 
+  function wake(at) {
+    at = Math.max(at, available);
+    if (running || at >= wakeAt) return;
+    clearTimeout(timer);
+    wakeAt = at;
+    timer = setTimeout(tick, Math.max(1, Math.ceil(at - performance.now()))).unref();
+  }
+
+  function enqueue(church) {
+    if (!enabled || (pilot && pilot !== church) || queue.has(church)) return;
+    const after = performance.now() + idle;
+    queue.set(church, { after, retry: false });
+    status.remaining = queue.size;
+    wake(after);
+  }
+
   function touch(church) {
-    if (!enabled) return;
-    recentlyUsed.delete(church);
-    recentlyUsed.set(church, performance.now());
-    if (recentlyUsed.size > 32768) recentlyUsed.delete(recentlyUsed.keys().next().value);
+    const item = queue.get(church);
+    if (item) item.after = performance.now() + (item.retry ? Math.min(idle, 5000) : idle);
     if (job?.church !== church) return;
     if (job.fenced) return job.done.promise;
     // Even a read cancels preparation. This covers future write paths too.
     Atomics.store(job.cancelled, 0, 1);
   }
 
-  function free(church) {
-    const threshold = deferred.has(church) ? Math.min(idle, 5000) : idle;
-    return !urgent && eligible(church) && performance.now() - (recentlyUsed.get(church) ?? -Infinity) >= threshold;
+  function forget(church) {
+    queue.delete(church);
+    status.remaining = queue.size;
+    record(church, false);
   }
 
   function record(church, failed) {
@@ -202,7 +217,7 @@ function schedule({ root, backups, desired, duration, eligible, evict }) {
       const previous = failures.get(church);
       const delay = Math.min(86400000, (previous?.delay || Math.max(30000, interval)) * 2);
       const count = (previous?.count || 0) + 1;
-      failures.set(church, { delay, until: Date.now() + delay, count });
+      failures.set(church, { delay, until: performance.now() + delay, count });
       status.failed++;
       if (count === 3) status.persistent++;
       console.error("Automatic church schema maintenance failed", { consecutive: count });
@@ -220,7 +235,7 @@ function schedule({ root, backups, desired, duration, eligible, evict }) {
     status.active = true;
     try {
       return await child({ ...args, church, temp, cancelled }, () => {
-        if (Atomics.load(cancelled, 0) || !free(church)) return false;
+        if (Atomics.load(cancelled, 0) || urgent || !eligible(church)) return false;
         job.fenced = true;
         evict(church);
         return true;
@@ -237,69 +252,61 @@ function schedule({ root, backups, desired, duration, eligible, evict }) {
   }
 
   async function tick() {
-    let next = interval;
+    running = true;
+    wakeAt = Infinity;
+    let next = Infinity;
     try {
-      if (urgent) return;
-      if (!queue.length) {
-        const files = await fs.promises.readdir(root, { withFileTypes: true });
-        queue = files.filter(file => file.isFile() && file.name.endsWith(".sqlite"))
-          .map(file => file.name.slice(0, -7))
-          .filter(id => life.idPattern.test(id) && (!pilot || id === pilot) && !current.has(id)).sort().reverse();
-        status.remaining = queue.length;
-        record("scan", false);
+      if (urgent) {
+        next = performance.now() + interval;
+        return;
       }
-      // Recheck only unresolved or new files on later passes. Even the first
-      // pass starts at most one worker per tick, including version probes.
-      next = Math.min(1000, Math.max(100, Math.floor(interval / batch)));
-      for (let i = 0; i < batch && queue.length; i++) {
-        if (urgent) return;
-        const church = queue.pop();
-        status.remaining = queue.length;
-        const failure = failures.get(church);
+      for (const [church, item] of queue) {
+        const due = Math.max(item.after, failures.get(church)?.until ?? 0);
+        if (due > performance.now()) {
+          next = Math.min(next, due);
+          continue;
+        }
+        let outcome;
         try {
-          if (failure?.until > Date.now() || !free(church)) {
-            deferred.add(church);
+          if (!eligible(church)) {
+            item.after = performance.now() + interval;
+            next = Math.min(next, item.after);
+            item.retry = true;
             status.deferred++;
             continue;
           }
-          if (failure || deferred.has(church)) status.retries++;
-          const outcome = await attempt(church);
+          if (item.retry) status.retries++;
+          outcome = await attempt(church);
           status.checked++;
-          if (outcome !== "current") next = interval;
-          if (outcome === "failed") record(church, true);
-          else {
-            status[outcome]++;
-            if (outcome === "deferred") deferred.add(church);
-            else {
-              record(church, false);
-              current.add(church);
-              deferred.delete(church);
-            }
-          }
         } catch {
-          record(church, true);
-          next = interval;
+          outcome = "failed";
         }
+        if (outcome === "failed") record(church, true);
+        else status[outcome]++;
+        if (outcome === "current" || outcome === "upgraded") forget(church);
+        else {
+          item.retry = true;
+          // A busy or failing church must not starve other active churches.
+          queue.delete(church);
+          queue.set(church, item);
+        }
+        available = performance.now() + interval;
+        next = available;
         return;
       }
-    } catch {
-      record("scan", true);
-      next = failures.get("scan").delay;
     } finally {
-      if (!queue.length) {
-        status.passes++;
-        next = Math.max(next, deferred.size || failures.size ? interval : hosted ? 3600000 : 30000);
-      }
-      setTimeout(tick, next).unref();
+      running = false;
+      if (queue.size) wake(next);
+      else status.passes++;
     }
   }
 
-  if (enabled) setTimeout(tick, startup).unref();
   return {
     status,
     touch,
+    enqueue,
     busy: church => job?.church === church,
-    forget: church => current.delete(church),
+    forget,
     async required(church) {
       urgent++;
       status.active = true;

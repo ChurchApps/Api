@@ -1,3 +1,4 @@
+import { withChurchAccess } from "../shared/infrastructure/demo/churchAccess.js";
 import { ApiGatewayManagementApiClient, PostToConnectionCommand } from "@aws-sdk/client-apigatewaymanagementapi";
 import { APIGatewayProxyEvent, APIGatewayProxyResult, Context } from "aws-lambda";
 
@@ -43,9 +44,9 @@ export const handleSocket = async (event: APIGatewayProxyEvent, context: Context
     console.log(`WebSocket ${eventType} for connection ${connectionId}`);
 
     switch (eventType) {
-      case "CONNECT": return await handleConnect(event, context);
+      case "CONNECT": return await withChurchAccess(() => handleConnect(event, context));
       case "DISCONNECT": return await handleDisconnect(event, context);
-      case "MESSAGE": return await handleMessage(event, context);
+      case "MESSAGE": return await withChurchAccess(() => handleMessage(event, context));
       default:
         console.log("Unknown eventType:", eventType);
         return { statusCode: 400, body: "Unknown event type" };

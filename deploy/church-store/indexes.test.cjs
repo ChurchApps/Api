@@ -205,3 +205,41 @@ test("production phases select new files only, including first access, transacti
   assert.equal(open((db) => life.verify(db, church).version), 2);
   assert.equal(fs.existsSync(join(root, "backups", church)), false);
 });
+
+test("future optional releases wait for access even across required changes, with no replay", async t => {
+  const { file, root, backups, open } = fixture(t);
+  // Load a real future worker without changing the production release or files.
+  const code = fs.readFileSync(join(__dirname, "lifecycle.cjs"), "utf8")
+    .replace("const indexPhase =", `schemaMigrations.push(
+      { version: 4, name: "people_lookup", indexes: true, up: upgradeIndexes }
+    );
+    const indexPhase =`)
+    .replace("return result;\n}\n\nfunction upgradeIndexes", `
+      if (version >= 4 && name === "membership_people") add(name + "_v4", { columns: ["lastName"] });
+      return result;
+    }
+
+    function upgradeIndexes`);
+  fs.writeFileSync(join(root, "future.cjs"), code);
+  fs.copyFileSync(join(__dirname, "s3-backup.cjs"), join(root, "s3-backup.cjs"));
+  const release = require(join(root, "future.cjs"));
+  const pending = () => open(db => release.pendingUpgrade(db, church, layout, { indexes: true }));
+  const apply = (indexes = false) => release.migrate(file, church, layout, backups, undefined, { indexes });
+  assert.equal(await apply(), false);
+  assert.equal(pending(), true);
+  assert.equal(open(db => release.currentManifest(db, church, layout, JSON.stringify(layout))).version, 2);
+  release.schemaMigrations.push({ version: 5, name: "required", up({ db }) {
+    db.exec("UPDATE membership_people SET lastName=lastName||'!'");
+  } });
+  assert.equal(await apply(), true);
+  assert.equal(await apply(), false);
+  assert.equal(open(db => release.verify(db, church)).physicalVersion, 2);
+  assert.equal(open(indexes).some(i => i.name === "membership_people_v4"), false);
+  assert.equal(pending(), true);
+  assert.equal(await apply(true), true);
+  assert.equal(pending(), false);
+  assert.equal(await apply(true), false);
+  assert.equal(open(db => release.verify(db, church)).physicalVersion, 4);
+  assert.equal(open(indexes).some(i => i.name === "membership_people_v4"), true);
+  assert.equal(open(db => db.prepare("SELECT lastName FROM membership_people").get().lastName), "山田!");
+});

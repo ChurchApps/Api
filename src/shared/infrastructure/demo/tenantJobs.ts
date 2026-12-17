@@ -1,3 +1,4 @@
+import { withoutChurchAccess } from "./churchAccess.js";
 import { randomUUID } from "node:crypto";
 import { sql } from "kysely";
 import { productionDirectorySqliteEnabled } from "./productionChurchStorage.js";
@@ -56,7 +57,11 @@ export function runOwnedTenantJob<T>(action: () => Promise<T>, scan = "owned"): 
   return runTenantJob(action, true, scan);
 }
 
-export async function runTenantJob<T>(action: () => Promise<T>, ownedOnly = false, scan?: string): Promise<T> {
+export function runTenantJob<T>(action: () => Promise<T>, ownedOnly = false, scan?: string): Promise<T> {
+  return withoutChurchAccess(() => scanChurches(action, ownedOnly, scan));
+}
+
+async function scanChurches<T>(action: () => Promise<T>, ownedOnly: boolean, scan?: string): Promise<T> {
   const store = demoStore();
   if (!store) return action();
 

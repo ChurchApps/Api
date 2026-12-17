@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CompiledQuery, Kysely, sql } from "kysely";
+import { withChurchAccess, withoutChurchAccess } from "../churchAccess.js";
+import { runTenantJob } from "../tenantJobs.js";
 import { ChurchStore, demoStorageEnabled, type Request } from "../ChurchStore.js";
 import { DemoDialect } from "../DemoDialect.js";
 
@@ -96,4 +98,21 @@ test("date-only and datetime columns preserve the local calendar including all-d
   const midnight = new Date(2026, 11, 20);
   const result = await store.query(current, "content", CompiledQuery.raw("select ?", [midnight]));
   assert.deepEqual(result.rows, [{ start: midnight, birthDate: midnight }]);
+});
+
+test("only direct requests opt in to index work, including across concurrent async contexts", async () => {
+  const church = "NEW00000001";
+  const store = new ChurchStore(() => { throw new Error("Unexpected database"); }, async (input) =>
+    ({ ok: true, church, rows: [{ direct: input.interactive === true }] }));
+  const read = async () => {
+    await Promise.resolve();
+    return (await store.query<{ direct: boolean }>(church, "membership", CompiledQuery.raw("select 1"))).rows[0].direct;
+  };
+  assert.deepEqual(await Promise.all([
+    read(),
+    withChurchAccess(read),
+    withChurchAccess(() => runTenantJob(read)),
+    withChurchAccess(() => withoutChurchAccess(read)),
+    read()
+  ]), [false, true, false, false, false]);
 });
