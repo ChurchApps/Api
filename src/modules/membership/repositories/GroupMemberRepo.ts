@@ -119,7 +119,7 @@ export class GroupMemberRepo {
       ])
       .where("gm.churchId", "=", churchId)
       .where("gm.groupId", "=", groupId)
-      .orderBy("gm.leader", "desc")
+      .orderBy(sql`COALESCE(gm.leader, 0)`, "desc")
       .orderBy("p.lastName")
       .orderBy("p.firstName")
       .execute();
@@ -168,7 +168,7 @@ export class GroupMemberRepo {
       .where("g.removed", "=", false)
       .where("g.publicRoster", "=", true)
       .where((eb) => eb.or([eb("g.archived", "is", null), eb("g.archived", "=", false)]))
-      .orderBy("gm.leader", "desc")
+      .orderBy(sql`COALESCE(gm.leader, 0)`, "desc")
       .orderBy("p.lastName")
       .orderBy("p.firstName")
       .execute();
@@ -182,7 +182,7 @@ export class GroupMemberRepo {
       .select(["p.photoUpdated", "p.displayName", "p.firstName", "p.lastName", "p.email"])
       .where("gm.churchId", "=", churchId)
       .where("gm.groupId", "in", groupIds)
-      .orderBy("gm.leader", "desc")
+      .orderBy(sql`COALESCE(gm.leader, 0)`, "desc")
       .orderBy("p.lastName")
       .orderBy("p.firstName")
       .execute();
