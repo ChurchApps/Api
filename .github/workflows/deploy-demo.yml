@@ -133,3 +133,8 @@ jobs:
           body=$(curl -fsS https://api.demo.churchapps.org/health)
           echo "$body"
           echo "$body" | node -e 'const j=JSON.parse(require("fs").readFileSync(0,"utf8")); if(!String(j.node||"").startsWith("v24.")){console.error("expected Node 24, got", j.node); process.exit(1)}'
+
+
+      - name: Confirm storage receipt survived release cleanup
+        if: ${{ !inputs.plan && !inputs.rollback_release }}
+        run: STAGE=demo node deploy/sqlite/worker-plan.mjs verify

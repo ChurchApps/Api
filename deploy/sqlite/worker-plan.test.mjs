@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { plan, verifyDemo, receipt } from "./worker-plan.mjs";
+import { staleArtifacts } from "../release-retention.mjs";
+import { baseline, plan, verifyDemo, receipt } from "./worker-plan.mjs";
 
 test("catch up skipped releases and ignore API-only changes", () => {
   const before = "a".repeat(40), after = "e".repeat(40);
@@ -42,4 +43,18 @@ test("a changed installer exercises the live demo image without restarting a cur
   const run = stage => plan("1".repeat(40),"2".repeat(40),["tools/shared-trial/schema.mjs"],change,stage);
   assert.deepEqual(run("demo"), { church: false, directory: true });
   assert.deepEqual(run("Prod"), { church: false, directory: false });
+});
+
+test("Lambda rollback cleanup leaves worker receipts intact across releases", () => {
+  for (const stage of ["demo","Prod"]) {
+    const prefix = "cfn/api/" + stage + "/";
+    const hash = "f".repeat(64);
+    const marker = prefix + "storage/worker-commit.txt";
+    const keep = new Set([prefix + "api-" + hash + ".zip"]);
+    const remove = [prefix + "dependencies-" + hash + ".zip", prefix + "templates/" + hash + ".json", prefix + "releases/old/release.json"];
+    const keys = [...keep, ...remove, marker, prefix + "releases/new/release.json", prefix + "other", "unrelated/" + remove[0]];
+    assert.deepEqual(staleArtifacts(keys, prefix, new Set(["new"]), keep), remove);
+    assert.deepEqual(plan(baseline[stage], "f".repeat(40), ["tools/shared-trial/schema.mjs"], () => "", stage),
+      { church: false, directory: false });
+  }
 });
