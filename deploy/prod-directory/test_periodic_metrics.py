@@ -31,6 +31,11 @@ class PeriodicMetricsTests(unittest.TestCase):
             pattern = args[args.index("--filter-pattern")+1]
             group = args[args.index("--log-group-name")+1]
             if group == "/aws/lambda/api-Prod-web":
+                if "SLOW_PENDING" in pattern:
+                    return {"events": [
+                        sample({"message": "SLOW_PENDING abcdef1234567890"}, 10),
+                        sample({"message": "SLOW_PENDING " + PRIVATE}),
+                    ]}
                 if "SLOW_MANIFEST_PENDING" in pattern:
                     return {"events": [
                         sample({"message": "SLOW_MANIFEST_PENDING 20000ms waiting=files:" + PRIVATE}, 10),
@@ -57,12 +62,16 @@ class PeriodicMetricsTests(unittest.TestCase):
                 sample({"message": "[job] escalation starting: " + PRIVATE}),
             ]}
 
-        with patch.object(metrics, "aws", aws), contextlib.redirect_stdout(io.StringIO()) as out:
+        with patch.object(metrics, "registered_handlers", return_value={"abcdef1234567890": "FixtureController-12"}), \
+                patch.object(metrics, "aws", aws), contextlib.redirect_stdout(io.StringIO()) as out:
             metrics.periodic_health(END)
         self.assertEqual(out.getvalue().splitlines(), [
             "Completion metrics web partial False",
             "Completion 2026-12-16T22:21Z web {'error': 1, 'failure': 1, 'maxMs': 14}",
             "Completion 2026-12-16T22:51Z web {'timeout': 2, 'maxMs': 30000}",
+            "Completion metrics pending partial False",
+            "Completion 2026-12-16T22:50Z FixtureController-12 {'waiting': 1}",
+            "Completion 2026-12-16T22:51Z FixtureController-12 {'timeout': 1}",
             "Completion metrics manifest partial False",
             "Completion 2026-12-16T22:50Z manifest {'waiting': 1}",
             "Completion 2026-12-16T22:51Z manifest {'timeout': 1}",
@@ -85,3 +94,15 @@ class PeriodicMetricsTests(unittest.TestCase):
         for key in ["web.Duration", "Prod-api.IntegrationLatency"]:
             self.assertEqual(stats[key]["Stat"], "Maximum")
             self.assertEqual(stats[key]["Period"], 60)
+
+    def test_template_map_uses_registered_paths_and_only_emits_source_locations(self):
+        from hashlib import sha256
+        from pathlib import Path
+        body = '@controller("/module/example/")\n  @httpGet("/")\n  @httpPost("/:id")'
+        with patch.object(Path, "glob", return_value=[Path("ExampleController.ts")]), \
+                patch.object(Path, "read_text", return_value=body):
+            tags = metrics.registered_handlers()
+        self.assertEqual(tags, {
+            sha256(b"GET /module/example").hexdigest()[:16]: "ExampleController-2",
+            sha256(b"POST /module/example/:id").hexdigest()[:16]: "ExampleController-3",
+        })

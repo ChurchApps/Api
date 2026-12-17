@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
 import assert from "node:assert/strict";
 import { after, afterEach, before, beforeEach, describe, it, mock, type Mock } from "node:test";
 import express from "express";
@@ -77,4 +79,23 @@ describe("slowRequestLogger", () => {
     assert.equal(lines.length, 1);
     assert.match(lines[0], /^SLOW GET <unmatched> 404 \d+ms$/);
   });
+});
+
+it("tags only the registered template before a timeout and cancels on close and finish", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const warn = t.mock.method(console, "warn", () => {});
+  const run = () => {
+    const req = { method: "GET", baseUrl: "/private", url: "/private/id?key=secret", route: { path: "/:id" } };
+    const res = new EventEmitter();
+    slowRequestLogger(req as express.Request, res as express.Response, () => {});
+    return res;
+  };
+  run().emit("close");
+  run().emit("finish");
+  run();
+  t.mock.timers.tick(14999);
+  assert.equal(warn.mock.callCount(), 0);
+  t.mock.timers.tick(1);
+  const tag = createHash("sha256").update("GET /:id").digest("hex").slice(0, 16);
+  assert.deepEqual(warn.mock.calls.map(call => call.arguments), [["SLOW_PENDING " + tag]]);
 });

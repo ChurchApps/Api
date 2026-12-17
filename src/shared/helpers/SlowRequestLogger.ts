@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import express from "express";
 
 const DEFAULT_SLOW_MS = 1000;
@@ -17,7 +18,21 @@ export const routePattern = (req: express.Request) => {
 // Logs one `SLOW <METHOD> <route pattern> <status> <ms>ms` line when a request runs past SLOW_REQUEST_MS.
 export const slowRequestLogger = (req: express.Request, res: express.Response, next: express.NextFunction) => {
   const start = process.hrtime.bigint();
-  res.on("finish", () => {
+  // A Lambda timeout never reaches finish. Use only the registered Express
+  // template, never baseUrl, params or the requested URL. The inventory of
+  // controller decorators lets the health report resolve this opaque tag.
+  const pending = setTimeout(() => {
+    const path = req.route?.path;
+    const tag = typeof path === "string"
+      ? createHash("sha256").update(req.method + " " + path).digest("hex").slice(0, 16)
+      : "unmatched";
+    console.warn("SLOW_PENDING " + tag);
+  }, 15000);
+  pending.unref();
+  const cancel = () => clearTimeout(pending);
+  res.once("close", cancel);
+  res.once("finish", () => {
+    cancel();
     const ms = Math.round(Number(process.hrtime.bigint() - start) / 1e6);
     const route = routePattern(req);
     const login = req.method === "POST" && ["/membership/users/login", "/users/login", "/login"].includes(route);
