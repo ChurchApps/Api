@@ -40,9 +40,9 @@ export class GatewayController extends GivingBaseController {
   public async get(@requestParam("id") id: string, req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
       if (!au.checkAccess(Permissions.settings.edit)) return this.json(null, 401);
-      else {
-        return this.repos.gateway.convertToModel(au.churchId, await this.repos.gateway.load(au.churchId, id));
-      }
+      const gateway = await this.repos.gateway.load(au.churchId, id);
+      if (!gateway) return this.json({}, 404);
+      return this.repos.gateway.convertToModel(au.churchId, gateway);
     });
   }
 

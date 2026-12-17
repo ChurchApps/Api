@@ -65,5 +65,10 @@ test("B1 clients can use a new SQLite fixture and a new registration without ext
   ]) {
     assert.equal((await fetch(origin + path)).status, 200, path);
   }
+  const absentGateway = origin + "/giving/gateways/NoSuchID815";
+  assert.equal((await fetch(absentGateway)).status, 401);
+  const missing = await fetch(absentGateway, { headers: { authorization: "Bearer " + selected.jwt } });
+  assert.equal(missing.status, 404);
+  assert.deepEqual(await missing.json(), {});
   execFileSync(process.execPath, ["tools/church-store/apps.mjs", origin], { env, timeout: 45000, stdio: "inherit" });
 });
