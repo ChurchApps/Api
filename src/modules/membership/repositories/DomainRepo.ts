@@ -3,9 +3,27 @@ import { sql } from "kysely";
 import { getDb } from "../db/index.js";
 import { UniqueIdHelper } from "@churchapps/apihelper";
 import { Domain } from "../models/index.js";
+import { directoryTables } from "../../../shared/infrastructure/demo/directoryTables.js";
 import { demoStore } from "../../../shared/infrastructure/demo/ChurchStore.js";
 import { findOwnedRoute, inDirectory, ownedRouteKey, releaseOwnedRoute, replaceOwnedRoute, withActiveOwnedChurch, writeOwnedNamespace } from "../../../shared/infrastructure/demo/ownedRoutes.js";
 import { runOwnedTenantJob } from "../../../shared/infrastructure/demo/tenantJobs.js";
+
+type DomainCandidate = { id: string; churchId: string; domainName: string; siteId: string; site: string | null };
+type DomainOwner = { routeKey: string; churchId: string; entityId: string; subDomain: string };
+
+export function verifiedHostPairs(candidates: DomainCandidate[], routes: DomainOwner[]) {
+  const owners = new Map(routes.map(row => [row.routeKey, row]));
+  const pairs: { host: string; dial: string | null }[] = [];
+  for (const domain of candidates) {
+    const host = domain.domainName;
+    if (!host || host.toLowerCase().includes("www.") || host.includes(" ")) continue;
+    const owner = owners.get(ownedRouteKey(host));
+    if (!owner || owner.churchId !== domain.churchId || owner.entityId !== domain.id) continue;
+    const subDomain = (domain.siteId && domain.site) || owner.subDomain;
+    pairs.push({ host, dial: subDomain == null ? null : subDomain + ".b1.church:443" });
+  }
+  return pairs;
+}
 
 @injectable()
 export class DomainRepo {
@@ -125,8 +143,20 @@ export class DomainRepo {
   public async loadPairs() {
     const store = demoStore();
     const pairs: { host: string; dial: unknown }[] = [];
+    const candidates: DomainCandidate[] = [];
     await runOwnedTenantJob(async () => {
       const current = store?.current();
+      if (store?.sqliteDirectory) {
+        if (!current?.owned) throw new Error("Missing domain owner");
+        // One tenant read per owner. A site in a different church can never
+        // override the fallback address, even with a matching site ID.
+        const domains = await getDb().selectFrom("domains as d")
+          .leftJoin("sites as s", join => join.onRef("s.id", "=", "d.siteId").onRef("s.churchId", "=", "d.churchId"))
+          .select(["d.id", "d.churchId", "d.domainName", "d.siteId", "s.subDomain as site"])
+          .where("d.churchId", "=", current.church).execute();
+        for (const domain of domains) candidates.push(domain);
+        return;
+      }
       if (current?.owned) {
         const domains = await this.loadAll(current.church);
         for (const domain of domains) {
@@ -151,6 +181,17 @@ export class DomainRepo {
         if (!(await store?.owns(churchId))) pairs.push({ host, dial });
       }
     }, store?.sqliteDirectory ? "domainPairs" : "owned");
+    if (candidates.length) {
+      // Validate the current directory mapping after all tenant reads. Do not
+      // publish a stale route or fail over to a different record of the same name.
+      const { rows } = await sql<DomainOwner>`
+        SELECT r.routeKey, r.churchId, r.entityId, c.subDomain FROM ${directoryTables.routes} r
+        JOIN churches c ON c.id = r.churchId
+        WHERE r.kind='domain' AND c.archivedDate IS NULL
+          AND NOT EXISTS (SELECT 1 FROM ${directoryTables.routes} a WHERE a.kind='cold' AND a.routeKey=r.churchId)
+      `.execute(store.directory());
+      return verifiedHostPairs(candidates, rows);
+    }
     return pairs;
   }
 
