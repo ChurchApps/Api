@@ -33,7 +33,7 @@ process.env.API_SQLITE_HOME = home;
 const storage = await import("./storage.mjs");
 if (fixture || operation === "--seed" || operation === "--reset-demo") {
   const { seed } = await import("./seed.mjs");
-  await seed(storage);
+  await seed(storage, { fixture });
   // Only ephemeral loopback browser tests exercise server administration and MFA resets.
   if (fixture) {
     const { execFileSync } = await import("node:child_process");

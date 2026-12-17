@@ -9,7 +9,7 @@ import { upgrade } from "../shared-trial/schema.mjs";
 
 const sql = name => readFileSync(new URL("./fixtures/" + name + ".sql", import.meta.url), "utf8");
 
-export async function seed({ file, churches, layout, execute }) {
+export async function seed({ file, churches, layout, execute }, { fixture = false } = {}) {
   const db = new DatabaseSync(file);
   try {
     upgrade(db);
@@ -18,6 +18,7 @@ export async function seed({ file, churches, layout, execute }) {
       assert(!db.prepare("SELECT 1 FROM " + table + " LIMIT 1").get(), "Use an empty development database");
     }
     db.exec(sql("shared"));
+    if (fixture) db.exec(sql("commons-browser"));
     const route = db.prepare("INSERT INTO demoPublicOwners(kind,resourceId,churchId) VALUES (?,?,?)");
     const registry = {
       execute(statement, args) {
