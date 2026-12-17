@@ -168,6 +168,8 @@ async function main() {
   const apiPort = await port(18084);
   const api = "http://" + bind + ":" + apiPort;
   const adminPort = await port(13101);
+  const transferPort = await port(13102);
+  const checkinPort = await port(18096);
   const admin = "http://" + bind + ":" + adminPort;
   const appPort = await port(13301);
   const app = "http://grace.localhost:" + appPort;
@@ -275,7 +277,7 @@ async function main() {
       console.log(a, app);
     } else if (a === "checkin") {
       const dist = join(work, "kiosk");
-      const p = await port(18096);
+      const p = checkinPort;
       await run(a, dir, ["sh", "scripts/selfhost.sh", "--output-dir", dist], {
         EXPO_PUBLIC_API_ROOT: api,
         EXPO_PUBLIC_CONTENT_ROOT: api + "/content",
@@ -284,7 +286,7 @@ async function main() {
       run(a, dir, [process.execPath, "scripts/serve-selfhost.mjs"], { PORT: p, DIST_DIR: dist }, true);
       console.log(a, "http://" + bind + ":" + p);
     } else {
-      const p = a === "admin" ? adminPort : await port(13102);
+      const p = a === "admin" ? adminPort : transferPort;
       run(
         a,
         dir,
@@ -297,6 +299,9 @@ async function main() {
           REACT_APP_MESSAGING_API_SOCKET: ws,
           REACT_APP_B1_ROOT: app,
           REACT_APP_B1ADMIN_ROOT: admin,
+          VITE_LOCAL_STACK: "1",
+          VITE_SELFHOST_TRANSFER: selected.has("transfer") ? "http://" + bind + ":" + transferPort : "",
+          VITE_SELFHOST_CHECKIN: selected.has("checkin") ? "http://" + bind + ":" + checkinPort : "",
           VITE_STAGE: "dev",
           VITE_API_BASE_URL: api,
           VITE_CONTENT_ROOT: api + "/content",
