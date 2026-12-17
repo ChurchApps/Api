@@ -44,7 +44,8 @@ Install the Playwright Chromium browser from B1Admin with `yarn playwright insta
 ```sh
 ./churchapps test
 ./churchapps test calendar-conflicts.spec.ts engagement.spec.ts
+./churchapps test website.spec.ts:1321
 node --test tools/selfhost/dev.test.mjs tools/selfhost/engagement.test.mjs
 ```
 
-The browser command starts a disposable SQLite process, builds an isolated copy of B1Admin and runs the engagement test by default. Filenames select other Admin specs. Read their requirements before running integrations. The demo account has server privileges only in the temporary fixture. Normal self-hosted installations are excluded by the browser guard. The disposable build and database are removed on exit. Browser artifacts remain under the private results directory shown in the log.
+The browser command starts a disposable SQLite process, builds an isolated copy of B1Admin and runs the engagement test by default. Filenames select other Admin specs. Add a line number to run one case. Selecting website.spec.ts also starts a temporary B1App from its sibling checkout so phone previews read the same disposable database. The host grace.localhost must resolve to loopback for this check. Read their requirements before running integrations. The demo account has server privileges only in the temporary fixture. Normal self-hosted installations are excluded by the browser guard. The disposable build and database are removed on exit. Browser artifacts remain under the private results directory shown in the log.

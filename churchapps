@@ -87,9 +87,10 @@ async function port(preferred) {
     throw e;
   }
 }
-async function wait(url) {
-  for (let i = 0; i < 120 && !stopping; i++) {
-    const r = await fetch(url, { signal: AbortSignal.timeout(2000) }).catch(() => null);
+async function wait(url, timeout = 2000) {
+  const deadline = Date.now() + 90000;
+  while (!stopping && Date.now() < deadline) {
+    const r = await fetch(url, { signal: AbortSignal.timeout(timeout) }).catch(() => null);
     if (r?.ok) return r;
     await sleep(500);
   }
@@ -102,7 +103,7 @@ function name(value) {
 async function main() {
   if (!["dev", "test", "doctor", "install", "snapshot", "restore", "reset", "list"].includes(command)) {
     console.log(
-      "churchapps dev|doctor|install [admin app transfer checkin | all | api]\nchurchapps test [Playwright file names]\nchurchapps snapshot NAME | list | restore NAME | reset"
+      "churchapps dev|doctor|install [admin app transfer checkin | all | api]\nchurchapps test [file.spec.ts[:line] ...]\nchurchapps snapshot NAME | list | restore NAME | reset"
     );
     return;
   }
@@ -112,7 +113,8 @@ async function main() {
   if (command === "test") {
     selected.clear();
     selected.add("admin");
-    for (const arg of args) assert(/^[a-zA-Z0-9_/-]+\.spec\.ts$/.test(arg), "Specify test filenames only");
+    for (const arg of args) assert(/^[a-zA-Z0-9_/-]+\.spec\.ts(?::[1-9]\d*)?$/.test(arg), "Specify a test filename with optional line number");
+    if (args.some(arg => /(^|\/)website\.spec\.ts(:|$)/.test(arg))) selected.add("app");
   }
   if (["dev", "doctor", "install", "test"].includes(command)) {
     for (const a of ["api", ...selected]) {
@@ -192,6 +194,59 @@ async function main() {
   );
   console.log("API", api, "· demo@b1.church / password · synthetic data only");
   const ws = "ws://" + bind + ":" + apiPort;
+  if (selected.has("app")) {
+    const a = "app";
+    const dir = repo(a);
+    // Isolate Next's generated config, lock, .env and cache while keeping the live source tree.
+    const site = test ? join(cwd, "site") : join(work, "site" + suffix);
+    mkdirSync(site, { recursive: true });
+    // Next's filesystem router needs real directories to discover pages.
+    const source = join(dir, "src");
+    const mirror = join(site, "src");
+    rmSync(mirror, { recursive: true, force: true });
+    cpSync(source, mirror, { recursive: true });
+    if (!test) watchers.push(watch(source, { recursive: true }, (_, file) => {
+      if (!file || file.split("/").includes("..")) return;
+      const src = join(source, file);
+      const dest = join(mirror, file);
+      try {
+        if (existsSync(src)) cpSync(src, dest, { recursive: true });
+        else rmSync(dest, { recursive: true, force: true });
+      } catch (e) { console.warn("Could not mirror", file, e.message); }
+    }));
+    for (const d of ["node_modules", "public"]) {
+      if (!existsSync(join(site, d))) symlinkSync(join(dir, d), join(site, d));
+    }
+    for (const f of [
+      "next.config.mjs",
+      "package.json",
+      "tsconfig.json",
+      "webpackSplitChunks.mjs",
+      "sentry.edge.config.ts",
+      "sentry.server.config.ts",
+    ]) {
+      if (existsSync(join(dir, f))) cpSync(join(dir, f), join(site, f));
+    }
+    run(
+      a,
+      site,
+      ["node_modules/.bin/next", "dev", "--webpack", "-H", bind, "-p", appPort],
+      {
+        NEXT_STAGE: "dev",
+        NEXT_PUBLIC_STAGE: "dev",
+        NEXT_PUBLIC_API_BASE: api,
+        NEXT_PUBLIC_MESSAGING_API_SOCKET: ws,
+        NEXT_TELEMETRY_DISABLED: "1",
+      },
+      true
+    );
+    console.log(a, app);
+    if (test) {
+      const homepage = await wait(app, 60000);
+      assert((await homepage.text()).includes("/_next/"), "Expected the local B1App homepage");
+    }
+    selected.delete("app");
+  }
   if (test) {
     // Keep Playwright storage state, build output, environment and browser artifacts
     // separate from the developer's checkout and any other running suite.
@@ -223,6 +278,7 @@ async function main() {
     console.log("Browser artifacts", results);
     await run("test", client, ["node_modules/.bin/playwright", "test", "--config", "stack.config.ts", "--workers=1", "--output", results, ...(args.length ? args : ["engagement.spec.ts"])], {
       BASE_URL: admin,
+      B1APP_URL: app,
       API_BASE: api,
       REACT_APP_MESSAGING_API_SOCKET: ws,
     });
@@ -230,52 +286,7 @@ async function main() {
   }
   for (const a of selected) {
     const dir = repo(a);
-    if (a === "app") {
-      // Isolate Next's generated config, lock, .env and cache while keeping the live source tree.
-      const site = join(work, "site" + suffix);
-      mkdirSync(site, { recursive: true });
-      // Next's filesystem router needs real directories to discover pages.
-      const source = join(dir, "src");
-      const mirror = join(site, "src");
-      rmSync(mirror, { recursive: true, force: true });
-      cpSync(source, mirror, { recursive: true });
-      watchers.push(watch(source, { recursive: true }, (_, file) => {
-        if (!file || file.split("/").includes("..")) return;
-        const src = join(source, file);
-        const dest = join(mirror, file);
-        try {
-          if (existsSync(src)) cpSync(src, dest, { recursive: true });
-          else rmSync(dest, { recursive: true, force: true });
-        } catch (e) { console.warn("Could not mirror", file, e.message); }
-      }));
-      for (const d of ["node_modules", "public"]) {
-        if (!existsSync(join(site, d))) symlinkSync(join(dir, d), join(site, d));
-      }
-      for (const f of [
-        "next.config.mjs",
-        "package.json",
-        "tsconfig.json",
-        "webpackSplitChunks.mjs",
-        "sentry.edge.config.ts",
-        "sentry.server.config.ts",
-      ]) {
-        if (existsSync(join(dir, f))) cpSync(join(dir, f), join(site, f));
-      }
-      run(
-        a,
-        site,
-        ["node_modules/.bin/next", "dev", "--webpack", "-H", bind, "-p", appPort],
-        {
-          NEXT_STAGE: "dev",
-          NEXT_PUBLIC_STAGE: "dev",
-          NEXT_PUBLIC_API_BASE: api,
-          NEXT_PUBLIC_MESSAGING_API_SOCKET: ws,
-          NEXT_TELEMETRY_DISABLED: "1",
-        },
-        true
-      );
-      console.log(a, app);
-    } else if (a === "checkin") {
+    if (a === "checkin") {
       const dist = join(work, "kiosk");
       const p = checkinPort;
       await run(a, dir, ["sh", "scripts/selfhost.sh", "--output-dir", dist], {
