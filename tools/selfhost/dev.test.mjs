@@ -50,6 +50,8 @@ test("B1 clients can use a new SQLite fixture and a new registration without ext
   assert(selected);
   const church = selected.church.id;
   for (const path of [
+    "/membership/people/recent", "/membership/people/list", "/membership/people/PER00000082",
+    "/membership/people/timeline?personIds=PER00000082", "/membership/people/basic?ids=PER00000082",
     "/giving/gateways", "/doing/tasks", "/doing/tasks/cards/my",
     "/doing/plans", "/doing/plans/presenter", "/doing/plans/types/NoSuchID815", "/doing/plans/NoSuchID815",
     "/content/eventBookings/pending", "/membership/groups/my", "/membership/groups/my/standard"

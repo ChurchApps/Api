@@ -106,6 +106,7 @@ export class PersonController extends MembershipBaseController {
   @httpGet("/timeline")
   public async timeline(req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
+      if (!au.id || !au.churchId || au.churchId === "0") return this.json({}, 401);
       const result: { people: Person[]; groups: Group[] } = { people: [], groups: [] };
       const peopleIds: string[] = req.query.personIds ? req.query.personIds.toString().split(",") : [];
       const groupIds: string[] = req.query.groupIds ? req.query.groupIds.toString().split(",") : [];
@@ -340,6 +341,7 @@ export class PersonController extends MembershipBaseController {
   @httpGet("/basic")
   public async getBasic(req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
+      if (!au.id || !au.churchId || au.churchId === "0") return this.json({}, 401);
       const idList = (req.query.ids?.toString() ?? "").split(",").filter(Boolean);
       const ids: string[] = [];
       idList.forEach((id) => ids.push(id));
@@ -837,6 +839,8 @@ export class PersonController extends MembershipBaseController {
   // (Staff / Members / Regular Attendees / Everyone), not a fixed Member-or-Staff check.
   // "Staff" is labelled Admins Only: callers already let People View through, so nobody else gets in.
   private async canViewDirectory(au: AuthenticatedUser): Promise<boolean> {
+    // Visibility is a tenant setting. Sign-in and church selection must precede its lookup.
+    if (!au.id || !au.churchId || au.churchId === "0") return false;
     const directoryVisibility = await this.getDirectoryVisibilitySetting(au.churchId);
     if (directoryVisibility === "Staff") return false;
     return this.shouldShowInDirectory(au.membershipStatus, directoryVisibility);
