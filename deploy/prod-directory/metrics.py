@@ -81,6 +81,30 @@ def report():
     login_health(end)
 
 
+def registered_handlers():
+    """Map template fingerprints to source labels only. No log values become labels."""
+    from hashlib import sha256
+    from pathlib import Path
+    import re
+
+    def segment(value):
+        # Match InversifyExpressServer.mergePaths, including slash-only routes.
+        part = value if value.startswith(("/", ".")) else "/" + value
+        return part[:-1] if value.endswith("/") else part
+
+    tags = {}
+    for path in Path("src/modules").glob("*/controllers/*Controller.ts"):
+        body = path.read_text()
+        base = re.search(r'@controller\("([^"]+)"', body)
+        if not base:
+            continue
+        for route in re.finditer(r'@http(Get|Post|Put|Delete|Patch)\("([^"]*)"', body):
+            template = route[1].upper() + " " + segment(base[1]) + segment(route[2])
+            tag = sha256(template.encode()).hexdigest()[:16]
+            tags[tag] = path.stem + "-" + str(body.count("\n", 0, route.start()) + 1)
+    return tags
+
+
 def periodic_health(end):
     """Two hours of completion minutes. Lambda metrics instead use invocation time."""
     from collections import Counter, defaultdict
@@ -94,8 +118,10 @@ def periodic_health(end):
     # Non-success system reports are WARN with JSON logging. They can be
     # absent from the ERROR filter. Count only report, never runtimeDone too.
     timed_out = {}
+    handlers = registered_handlers()
     for suffix, pattern in (
         ("web", '{ ($.type = "platform.report") && ($.record.status != "success") }'),
+        ("web", '"SLOW_PENDING"'),
         ("web", '"SLOW_MANIFEST_PENDING"'),
         ("timer15Min", '"[job]"'),
     ):
@@ -103,6 +129,8 @@ def periodic_health(end):
                      "--start-time", str(int(start.timestamp() * 1000)), "--end-time", str(int(end.timestamp() * 1000)),
                      "--filter-pattern", pattern, "--max-items", "3000")
         manifest = "SLOW_MANIFEST_PENDING" in pattern
+        slow = "SLOW_PENDING" in pattern
+        seen = set()
         rows = defaultdict(Counter)
         for item in result.get("events", []):
             try:
@@ -113,6 +141,18 @@ def periodic_health(end):
             if not start <= stamp < end or not isinstance(event, dict):
                 continue
             minute = stamp.strftime("%Y-%m-%dT%H:%MZ")
+            if slow:
+                message = event.get("message")
+                match = isinstance(message, str) and re.fullmatch(r"SLOW_PENDING ([0-9a-f]{16}|unmatched)", message)
+                if not match:
+                    continue
+                handler = handlers.get(match[1], "unidentified")
+                rows[minute, handler]["waiting"] += 1
+                request = event.get("requestId")
+                if isinstance(request, str) and request in timed_out and request not in seen:
+                    rows[timed_out[request], handler]["timeout"] += 1
+                    seen.add(request)
+                continue
             if manifest:
                 # Match in memory only. Never output IDs, messages or provider details.
                 message = event.get("message")
@@ -148,7 +188,7 @@ def periodic_health(end):
             counts[status] += 1
             if type(duration) in (int, float) and 0 <= duration <= 1000000 and math.isfinite(duration):
                 counts["maxMs"] = max(counts["maxMs"], math.ceil(duration))
-        print("Completion metrics", "manifest" if manifest else suffix, "partial", bool(result.get("NextToken")))
+        print("Completion metrics", "manifest" if manifest else "pending" if slow else suffix, "partial", bool(result.get("NextToken")))
         for (minute, category), counts in sorted(rows.items()):
             print("Completion", minute, category, dict(counts))
 
