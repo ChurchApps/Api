@@ -56,9 +56,8 @@ export function summarizeEngagement(
   const serving = new Set<string>();
   const ministryCounts = new Map<string, { current: Set<string>; previous: Set<string> }>();
   for (const { personId, ministryId, currentPeriod } of volunteers || []) {
-    if (!members.has(personId)) continue;
+    if (!members.has(personId) || !visibleGroups.has(ministryId)) continue;
     if (currentPeriod) serving.add(personId);
-    if (!visibleGroups.has(ministryId)) continue;
     const counts = ministryCounts.get(ministryId) ?? { current: new Set<string>(), previous: new Set<string>() };
     (currentPeriod ? counts.current : counts.previous).add(personId);
     ministryCounts.set(ministryId, counts);

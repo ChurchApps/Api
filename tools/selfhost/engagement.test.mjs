@@ -47,6 +47,7 @@ test("historical relatives prevent false new household counts, weeks count disti
     { personId: "e", ministryId: "music", currentPeriod: 1 },
     { personId: "e", ministryId: "music", currentPeriod: 1 },
     { personId: "b", ministryId: "music", currentPeriod: 0 },
+    { personId: "a", ministryId: "hidden", currentPeriod: 1 },
     { personId: "removed", ministryId: "music", currentPeriod: 1 }
   ]);
   assert.deepEqual(allowed.ministries, [{ id: "music", name: "Music", current: 1, previous: 1 }]);
