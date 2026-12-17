@@ -1,6 +1,8 @@
 import "reflect-metadata";
 import assert from "node:assert/strict";
-import { afterEach, describe, it, mock } from "node:test";
+import { after, afterEach, before, beforeEach, describe, it, mock } from "node:test";
+import { sqliteFixture } from "../../../../__tests__/sqliteFixture.spec.js";
+import type { MembershipDatabase } from "../../db/DatabaseTypes.js";
 import type { Person } from "../../models/index.js";
 
 const getDb = mock.fn();
@@ -30,7 +32,7 @@ describe("GroupMemberRepo.loadPublicForGroup gating", () => {
   // jest.restoreAllMocks() (Jest 29): getDb is the only mock, so reset it.
   afterEach(() => { getDb.mock.mockImplementation(() => undefined); getDb.mock.resetCalls(); });
 
-  it("scopes by church + group and requires a non-removed, non-archived, opted-in group, leaders first", async () => {
+  it("scopes by church + group and requires a non-removed, non-archived, opted-in group", async () => {
     const { proxy, calls } = recordingDb([]);
     getDb.mock.mockImplementation(() => proxy);
     await new GroupMemberRepo().loadPublicForGroup("c1", "g1");
@@ -42,8 +44,6 @@ describe("GroupMemberRepo.loadPublicForGroup gating", () => {
     assert.equal(wheres.some((c) => c.args[0] === "g.publicRoster" && c.args[2] === true), true);
     // archived exclusion is expressed as an OR callback
     assert.equal(wheres.some((c) => typeof c.args[0] === "function"), true);
-    const orderBy = calls.filter((c) => c.method === "orderBy");
-    assert.deepEqual(orderBy[0].args, ["gm.leader", "desc"]);
   });
 });
 
@@ -124,4 +124,34 @@ describe("GroupMemberRepo.loadForPeople", () => {
     assert.equal(wheres.some((c) => c.args[0] === "gm.personId" && c.args[1] === "in"), true);
     assert.equal(wheres.some((c) => c.args[0] === "g.removed" && c.args[2] === false), true);
   });
+});
+
+// Issue #1818: leader is saved as 0 or NULL for non-leaders, and the 0 rows sorted above the NULL rows.
+describe("GroupMemberRepo roster order", () => {
+  const db = sqliteFixture<MembershipDatabase>("membership");
+
+  before(async () => {
+    const people = [["p1", "Amy", "Adams"], ["p2", "Ben", "Baker"], ["p3", "Cal", "Harris"], ["p4", "Dee", "Harris"], ["p5", "Zoe", "Young"]];
+    const leader: Record<string, number | null> = { p1: null, p2: 0, p3: null, p4: 0, p5: 1 };
+    await db.insertInto("groups").values({ id: "g1", churchId: "c1", name: "Choir", removed: 0, publicRoster: 1 } as never).execute();
+    for (const [id, firstName, lastName] of people) {
+      await db.insertInto("people").values({ id, churchId: "c1", firstName, lastName, displayName: `${firstName} ${lastName}`, removed: 0 } as never).execute();
+      await db.insertInto("groupMembers").values({ id: "gm" + id, churchId: "c1", groupId: "g1", personId: id, leader: leader[id] } as never).execute();
+    }
+  });
+  beforeEach(() => getDb.mock.mockImplementation(() => db));
+  afterEach(() => { getDb.mock.mockImplementation(() => undefined); getDb.mock.resetCalls(); });
+  after(() => db.destroy());
+
+  const loaders: Record<string, () => Promise<{ personId?: string }[]>> = {
+    loadForGroup: () => new GroupMemberRepo().loadForGroup("c1", "g1"),
+    loadPublicForGroup: () => new GroupMemberRepo().loadPublicForGroup("c1", "g1"),
+    loadForGroups: () => new GroupMemberRepo().loadForGroups("c1", ["g1"])
+  };
+  for (const [name, load] of Object.entries(loaders)) {
+    it(`${name} lists leaders first, then everyone else by last and first name`, async () => {
+      const rows = await load();
+      assert.deepEqual(rows.map((r) => r.personId), ["p5", "p1", "p2", "p3", "p4"]);
+    });
+  }
 });
