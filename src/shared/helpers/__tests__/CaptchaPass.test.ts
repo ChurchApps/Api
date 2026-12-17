@@ -31,7 +31,8 @@ describe("CaptchaPass", () => {
     const [body, sig] = CaptchaPass.create("CHU1").split(".");
     const forged = Buffer.from(JSON.stringify({ p: "give", c: "CHU1", exp: 9999999999 })).toString("base64url");
     assert.equal(CaptchaPass.verify(req(`${forged}.${sig}`), "CHU1"), false);
-    assert.equal(CaptchaPass.verify(req(`${body}.x${sig.slice(1)}`), "CHU1"), false);
+    const changed = sig.startsWith("x") ? "y" : "x";
+    assert.equal(CaptchaPass.verify(req(`${body}.${changed}${sig.slice(1)}`), "CHU1"), false);
     assert.equal(CaptchaPass.verify(req("garbage"), "CHU1"), false);
   });
 

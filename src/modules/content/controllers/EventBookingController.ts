@@ -34,6 +34,8 @@ interface ApprovalBookingRow extends EventBooking {
 
 @controller("/content/eventBookings")
 export class EventBookingController extends ContentBaseController {
+  protected override readonly requiresChurch = true;
+
   @httpGet("/event/:eventId")
   public async getForEvent(@requestParam("eventId") eventId: string, req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {

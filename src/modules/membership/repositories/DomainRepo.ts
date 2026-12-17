@@ -150,7 +150,7 @@ export class DomainRepo {
       for (const { churchId, host, dial } of rows) {
         if (!(await store?.owns(churchId))) pairs.push({ host, dial });
       }
-    });
+    }, store?.sqliteDirectory ? "domainPairs" : "owned");
     return pairs;
   }
 

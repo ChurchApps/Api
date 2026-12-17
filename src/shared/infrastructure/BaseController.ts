@@ -91,6 +91,10 @@ function deriveEntityType(baseUrl: string): string {
 export class BaseController extends CustomBaseController {
   protected moduleName: string;
 
+  // Opt in only when every actionWrapper route uses a selected church.
+  // Public endpoints use actionWrapperAnon and keep their explicit routing.
+  protected readonly requiresChurch: boolean = false;
+
   // Overrides + opt-outs only. Everything not listed is audited with derived defaults.
   private static AUDIT_REGISTRY: Record<string, AuditRouteConfig> = {
     "/membership/people": { category: "person", entityType: "person", dbModule: "membership", table: "people" },
@@ -259,6 +263,8 @@ export class BaseController extends CustomBaseController {
   // Ensure repositories are hydrated per request without duplicating code in module controllers
   public actionWrapper(req: express.Request, res: express.Response, action: (au: AuthenticatedUser) => Promise<unknown>) {
     return super.actionWrapper(req, res, (au) => withPilotIdentity(au.id, () => withDemoChurch(au.churchId, async () => {
+      if (this.requiresChurch && (!au.id || !au.churchId || au.churchId === "0")) return this.json({ errors: ["Sign in to a church"] }, 401);
+
       // Legacy clients can switch using a previously issued church token.
       // Only a verified principal may promote that token's own church.
       const store = demoStore();

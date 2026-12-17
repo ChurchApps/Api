@@ -12,6 +12,8 @@ import { getMembershipModuleGateway, getMessagingModuleGateway } from "../../../
 
 @controller("/doing/tasks")
 export class TaskController extends DoingBaseController {
+  protected override readonly requiresChurch = true;
+
   @httpGet("/timeline")
   public async getTimeline(req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {

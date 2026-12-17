@@ -3013,3 +3013,12 @@ INSERT INTO messaging_privateMessages (id, churchId, fromPersonId, toPersonId, c
 INSERT INTO messaging_deviceContents (id, churchId, deviceId, contentType, contentId) VALUES
     ('DCT00000001', 'CHU00000001', 'DEV00000005', 'playlist', 'PLY00000001'),
     ('DCT00000002', 'CHU00000001', 'DEV00000005', 'streamingService', 'STR00000001');
+
+-- Only the first church owns custom domains. The host map uses the selected
+-- site's address and falls back to the church address when no site is linked.
+INSERT INTO membership_sites (id, churchId, subDomain) VALUES
+('SIT00000001', 'CHU00000001', 'grace-events');
+INSERT INTO membership_domains (id, churchId, domainName, siteId) VALUES
+('DOM00000001', 'CHU00000001', 'grace.example.invalid', ''),
+('DOM00000002', 'CHU00000001', 'events.example.invalid', 'SIT00000001'),
+('DOM00000003', 'CHU00000001', 'www.grace.example.invalid', '');

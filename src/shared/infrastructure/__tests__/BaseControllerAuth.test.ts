@@ -24,8 +24,9 @@ import type { Request, Response } from "express";
 import type { AuthenticatedUser } from "@churchapps/apihelper";
 const { BaseController } = await import("../BaseController.js");
 
-function makeController(au: Partial<AuthenticatedUser>) {
+function makeController(au: Partial<AuthenticatedUser>, requiresChurch = false) {
   class TestController extends BaseController {
+    protected override readonly requiresChurch = requiresChurch;
     constructor() { super("commons"); (this as this & { _au: unknown })._au = au; }
   }
   return new TestController();
@@ -49,5 +50,22 @@ describe("BaseController.actionWrapperAuth", () => {
     const ctrl = makeController(au);
     assert.deepEqual(await ctrl.actionWrapperAuth(req, res, handler), { id: "u1" });
     assertCalledWith(handler, au);
+  });
+});
+
+describe("BaseController selected church actions", () => {
+  it("requires both a user and a selected church, even when a church is supplied in the request", async () => {
+    const handler = mock.fn(async () => ({ secret: true }));
+    const claimed = { ...req, headers: { "x-church-id": "ch1" }, query: { churchId: "ch1" }, body: { churchId: "ch1" } } as Request;
+    for (const au of [{}, { id: "u1" }, { id: "u1", churchId: "0" }, { churchId: "ch1" }]) {
+      const ctrl = makeController(au, true);
+      assert.deepEqual(await ctrl.actionWrapper(claimed, res, handler), { json: { errors: ["Sign in to a church"] }, statusCode: 401 });
+    }
+    assert.equal(handler.mock.callCount(), 0);
+  });
+
+  it("still accepts a user token without church scope on global actions", async () => {
+    const ctrl = makeController({ id: "u1" });
+    assert.deepEqual(await ctrl.actionWrapperAuth(req, res, async au => ({ id: au.id })), { id: "u1" });
   });
 });

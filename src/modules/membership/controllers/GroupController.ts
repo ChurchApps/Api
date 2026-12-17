@@ -17,6 +17,8 @@ interface MonthlyStatRow { month: string; action: string; count: number | string
 
 @controller("/membership/groups")
 export class GroupController extends MembershipBaseController {
+  protected override readonly requiresChurch = true;
+
   @httpGet("/search")
   public async search(req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {

@@ -166,6 +166,10 @@ test("production SQLite routes canonical assignments and preserves the isolated 
     placements.run(church, church === paused ? "mysql" : "sqlite2");
   }
   for (const church of [inactive, indexed]) routes.run("inactive", church, church, null);
+  for (const church of [active, indexed, inactive, pilotChurch, paused]) {
+    routes.run("domain", church.toLowerCase() + ".test", church, "domain-id");
+  }
+  routes.run("domain", "another.test", active, "second-id");
   routes.run("scan", inactive.toLowerCase() + "/owned", inactive, String(Math.floor(Date.now() / 1000) + 120));
   routes.run("scan", indexed + "/owned", indexed, String(Math.floor(Date.now() / 1000) - 1));
   routes.run("scan", negativeCached + "/workflowSnoozed", negativeCached, "positive-hint");
@@ -187,6 +191,7 @@ test("production SQLite routes canonical assignments and preserves the isolated 
   assert.deepEqual(await store.placement(inactive), { church: inactive, owned: true, sqlite: true, inactive: true });
   assert.equal(await store.owns("97"), true);
   assert.equal(await store.owns(ironwoodId), true);
+  assert.deepEqual(await store.sqliteChurches(true, false, "domainPairs"), [active, indexed]);
   assert.deepEqual(await store.sqliteChurches(false, false, "owned"), ["97", active, indexed, negativeCached, ironwoodId]);
   assert.deepEqual(await store.sqliteChurches(false, false, "workflowSnoozed"), ["97", active, ironwoodId]);
   service.db.prepare("update demoOwnedRoutes set entityId=? where kind='emptyScan' and routeKey=?")

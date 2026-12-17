@@ -106,3 +106,15 @@ class PeriodicMetricsTests(unittest.TestCase):
             sha256(b"GET /module/example").hexdigest()[:16]: "ExampleController-2",
             sha256(b"POST /module/example/:id").hexdigest()[:16]: "ExampleController-3",
         })
+
+    def test_hostmap_timing_only_counts_the_internal_route(self):
+        result = {"events": [
+            sample({"message": "TIMING GET /membership/domains/hostmap 200 490ms"}),
+            sample({"message": "SLOW GET /membership/domains/hostmap 200 25300ms"}),
+            sample({"message": "SLOW GET /membership/domains/" + PRIVATE + " 200 1060ms"}),
+        ]}
+        with patch.object(metrics, "aws", return_value=result), contextlib.redirect_stdout(io.StringIO()) as out:
+            metrics.login_health(END, hostmap=True)
+        self.assertIn("Host map ms 22:51 TIMING 2xx count 1 p50 490", out.getvalue())
+        self.assertIn("Host map ms 22:51 SLOW 2xx count 1 p50 25300", out.getvalue())
+        self.assertNotIn(PRIVATE, out.getvalue())
