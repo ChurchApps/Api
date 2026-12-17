@@ -16,6 +16,7 @@
 // Zips, templates and release records go to the stack's own ServerlessDeploymentBucket under cfn/api/<Stage>/.
 // The ${ssm:...} values Serverless resolved at deploy time are read here (aws ssm get-parameter, decrypted) and
 // passed as NoEcho stack parameters; their values are never printed or stored in release records.
+import { staleArtifacts } from "./release-retention.mjs";
 import { configureSigning, guardRelease, probeSigning, runtimeStack } from "./sqlite/signing.mjs";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -577,7 +578,7 @@ function listReleases(stage, bucket) {
   return ids.sort().reverse();
 }
 
-// Keeps the artifacts of the newest KEEP releases (the rollback window) and deletes older cfn/ objects.
+// Keeps the artifacts of the newest KEEP releases (the rollback window) and deletes only older Lambda artifacts.
 // Objects Serverless left under serverless/api/ are not touched.
 const KEEP = 10;
 function prune(stage, bucket) {
@@ -597,10 +598,7 @@ function prune(stage, bucket) {
     all.push(...(r?.Contents || []).map((o) => o.Key));
     token = r?.NextContinuationToken;
   } while (token);
-  const stale = all.filter((k) => {
-    if (k.startsWith(releasesPrefix(stage))) return !keepReleases.has(k.slice(releasesPrefix(stage).length).split("/")[0]);
-    return !keepKeys.has(k); // also clears templates/ (only needed while a change set is created)
-  });
+  const stale = staleArtifacts(all, `cfn/${SERVICE}/${stage}/`, keepReleases, keepKeys);
   for (let i = 0; i < stale.length; i += 500) {
     const file = join(OUT, "delete.json");
     writeFileSync(file, JSON.stringify({ Objects: stale.slice(i, i + 500).map((Key) => ({ Key })), Quiet: true }));

@@ -5,7 +5,12 @@ import { readFileSync, writeFileSync, appendFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { privateFiles, requireSafe as guard, signingAws as aws } from "./signing.mjs";
 
-const baseline = "cfac1dbe3986b6bfa449ffd0e22a5731149960df";
+// Last verified installations before Lambda pruning was restricted to its
+// own artifacts. A missing receipt must still catch every later worker change.
+export const baseline = {
+  demo: "d508153b9349a9fdd0dcb9f0a11c250f13cfddf8", // run 49925538300
+  Prod: "50e6ff8f910a3d498ba151e6bb549c5fa13920c7", // run 49929013325
+};
 const church = ["store", "lifecycle", "archive", "s3-backup", "automatic", "ironwood", "control"]
   .map(name => "deploy/church-store/" + name + ".cjs");
 const revision = /^[a-f0-9]{40}$/;
@@ -44,7 +49,7 @@ export function receipt(listing, key) {
 
 function main(action) {
   const { STAGE: stage, GITHUB_SHA: current, GITHUB_REPOSITORY, GITHUB_REF, GITHUB_ACTIONS, GITHUB_OUTPUT } = process.env;
-  guard(["demo", "Prod"].includes(stage) && ["plan", "record"].includes(action) && GITHUB_ACTIONS === "true"
+  guard(["demo", "Prod"].includes(stage) && ["plan", "record", "verify"].includes(action) && GITHUB_ACTIONS === "true"
     && GITHUB_REPOSITORY === "ChurchApps/Api" && GITHUB_REF === "refs/heads/main" && git("rev-parse", "HEAD") === current
     && aws("sts", "get-caller-identity").Account === "428019619026", "Invalid worker delivery scope");
   const bucket = aws("cloudformation", "describe-stack-resource", "--stack-name", "api-" + stage,
@@ -53,13 +58,19 @@ function main(action) {
   const dest = ["--bucket", bucket, "--key", key];
   const listing = aws("s3api", "list-objects-v2", "--bucket", bucket, "--prefix", key, "--no-paginate", "--max-keys", "2");
   const etag = receipt(listing, key);
-  const previous = !etag ? baseline : privateFiles(file => {
+  const previous = !etag ? baseline[stage] : privateFiles(file => {
     const path = file("receipt");
     aws("s3api", "get-object", ...dest, "--if-match", etag, path);
     return readFileSync(path, "utf8");
   });
+  if (action === "verify") {
+    guard(etag && revision.test(previous), "Missing worker receipt after application deployment");
+    console.log("Verified retained worker delivery", previous);
+    return;
+  }
   const changes = plan(previous, current, JSON.parse(readFileSync("deploy/directory-upgrade/sources.json")), git, stage);
-  const needed = changes.church || changes.directory;
+  // Recreate missing metadata even when both deployed runtimes are current.
+  const needed = !etag || changes.church || changes.directory;
   console.log("Worker changes", changes);
   if (action === "plan") {
     if (needed && stage === "Prod") {
