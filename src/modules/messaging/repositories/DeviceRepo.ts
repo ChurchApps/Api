@@ -1,3 +1,4 @@
+import { withoutChurchAccess } from "../../../shared/infrastructure/demo/churchAccess.js";
 import { directoryTables } from "../../../shared/infrastructure/demo/directoryTables.js";
 import { createHash } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -445,7 +446,7 @@ export class DeviceRepo {
     await screenDirectory(remove);
     const churches = await store.sqliteChurches(true, true);
     for (let i = 0; i < churches.length; i += 3) {
-      await Promise.all(churches.slice(i, i + 3).map((churchId) => withActiveOwnedChurch(churchId, remove)));
+      await Promise.all(churches.slice(i, i + 3).map((churchId) => withoutChurchAccess(() => withActiveOwnedChurch(churchId, remove))));
     }
   }
 

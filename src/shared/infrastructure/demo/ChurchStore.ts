@@ -1,3 +1,4 @@
+import { isChurchAccess, withoutChurchAccess } from "./churchAccess.js";
 import { signingSlot, storageRelay } from "./storageSigning.js";
 import { localDirectory } from "../localSQLite.js";
 import { directoryNames, directoryTables } from "./directoryTables.js";
@@ -60,7 +61,7 @@ interface Reply {
   changes?: number;
   types?: Record<string, string>;
 }
-export type Request = { token?: string; digest?: string; op: string; church: string; tx?: string; layout?: unknown[]; module?: string; sql?: string; args?: unknown[] };
+export type Request = { interactive?: true; token?: string; digest?: string; op: string; church: string; tx?: string; layout?: unknown[]; module?: string; sql?: string; args?: unknown[] };
 interface SqliteDirectoryOptions {
   sqliteDirectory: true;
   layout: unknown[] | (() => Promise<unknown[]>);
@@ -227,7 +228,7 @@ export class ChurchStore {
       return value ?? null;
     });
     const statement = sqliteSql(q.sql);
-    const reply = await this.call({ op: "query", church, module, sql: statement, args, tx });
+    const reply = await this.call({ op: "query", church, module, sql: statement, args, tx, ...(isChurchAccess() && { interactive: true }) });
     const rows = reply.rows || [];
     for (const row of rows) {
       for (const [key, kind] of Object.entries(reply.types || {})) {
@@ -530,7 +531,7 @@ export async function readAcrossChurches<T>(read: () => Promise<T>, includeArchi
   for (let i = 0; i < churches.length; i += 3) {
     results.push(...await Promise.all(churches.slice(i, i + 3).map(id => store.run(id, async () => {
       if (!store.current()?.sqlite) throw new Error("Assignment changed during church lookup");
-      return read();
+      return withoutChurchAccess(read);
     }))));
   }
   return results;

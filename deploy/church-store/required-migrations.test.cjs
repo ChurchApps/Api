@@ -215,7 +215,7 @@ test("a shipped release upgrades active, archived-view and restored files using 
   const format = step => "{version:" + step.version + ",name:" + JSON.stringify(step.name) + "," +
     [step.layout, step.up].filter(Boolean).map(fn => fn.toString()).join(",") + "}";
   const code = fs.readFileSync(join(__dirname, "lifecycle.cjs"), "utf8")
-    .replace("const deferred = {", "schemaMigrations.push(" + [rename, backfill].map(format).join(",") + ");\nconst deferred = {");
+    .replace("const indexPhase =", "schemaMigrations.push(" + [rename, backfill].map(format).join(",") + ");\nconst indexPhase =");
   fs.writeFileSync(join(root, "lifecycle.cjs"), code);
   for (const filename of ["archive.cjs", "s3-backup.cjs", "store.cjs", "automatic.cjs"])
     fs.copyFileSync(join(__dirname, filename), join(root, filename));

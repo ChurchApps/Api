@@ -8,7 +8,8 @@ const { spawnSync } = require("node:child_process");
 const { test } = require("node:test");
 
 const scenarios = {
-  upgrade: "idle v2 upgrades off-thread, reopens cached WAL data and queues writes during atomic publication",
+  lazy: "startup, timers, failed queries and current files cannot queue upgrades; direct accesses coalesce",
+  upgrade: "accessed v2 upgrades off-thread, reopens cached WAL data and queues writes during atomic publication",
   busy: "ordinary writes during preparation discard the stale candidate without blocking",
   external: "a separate WAL commit invalidates the prepared generation",
   reserved: "backups, transactions, frozen files stay untouched",
@@ -27,7 +28,7 @@ if (!process.argv[2]) {
     const result = spawnSync(process.execPath, [__filename, scenario], {
       env: { STORE_DIR: dir.path, STORE_LAYOUT: require.resolve("../../tools/shared-trial/tenants-v1.json"),
         STORE_INDEX_PHASE: scenario.startsWith("required") ? "pause" : "all", STORE_UPGRADE_INTERVAL_MS: "50",
-        STORE_UPGRADE_IDLE_MS: "5", STORE_UPGRADE_START_MS: "100", STORE_UPGRADE_BATCH: "3" },
+        STORE_UPGRADE_IDLE_MS: "5", STORE_UPGRADE_START_MS: "100" },
       encoding: "utf8", timeout: 15000,
     });
     assert.equal(result.status, 0, result.stderr);
@@ -106,7 +107,7 @@ async function exercise(scenario) {
 
   const { execute, startMaintenance } = require("./store.cjs");
   const status = async () => (await execute({ op: "health" })).schemaMaintenance;
-  const query = (church, sql, args, tx) => execute({ op: "query", church, module: "membership", sql, args, tx });
+  const query = (church, sql, args, tx) => execute({ op: "query", interactive: true, church, module: "membership", sql, args, tx });
   const read = async church => (await query(church, "select lastName from people where id=?", ["id"])).rows[0].lastName;
   const write = (church, value, tx) => query(church, "update people set lastName=? where id=?", [value, "id"], tx);
   const waitFor = async condition => {
@@ -117,10 +118,37 @@ async function exercise(scenario) {
     assert.fail(JSON.stringify(await status()));
   };
   assert.equal((await status()).enabled, false);
+  if (scenario === "lazy") {
+    create(a);
+    create(b);
+    create(c, 3);
+    create(d);
+    const before = fs.statSync(path(d));
+    startMaintenance();
+    await execute({ op: "query", church: a, module: "membership", sql: "select id from people", args: [] });
+    await assert.rejects(query(b, "select * from missingTable", []));
+    await read(c);
+    await delay(300);
+    assert.equal(started, 0);
+    assert.equal((await status()).remaining, 0);
+    assert.equal((await status()).mode, "on-access");
+    await Promise.all(Array.from({ length: 20 }, () => read(a)));
+    assert.equal((await status()).remaining, 1);
+    await waitFor(state => state.upgraded === 1);
+    await read(a);
+    await delay(150);
+    assert.equal(started, 1);
+    assert.equal((await status()).remaining, 0);
+    assert.equal(inspect(a).version, 3);
+    assert.equal(inspect(b).version, 2);
+    assert.deepEqual(fs.statSync(path(d)), before);
+    return;
+  }
   if (scenario === "dedicated") {
     create(a);
     create(b);
     startMaintenance();
+    await read(a);
     await waitFor(state => state.passes);
     assert.equal((await status()).enabled, true);
     assert.equal((await status()).checked, 1);
@@ -171,8 +199,12 @@ async function exercise(scenario) {
     await write(a, "changed", tx.id);
     startMaintenance();
     backup.inProgress.add(d);
-    await waitFor(state => state.passes);
-    assert.equal((await status()).deferred, 3);
+    await write(a, "changed", tx.id);
+    await read(c);
+    await read(d);
+    await waitFor(state => state.deferred >= 3);
+    assert.equal(started, 0);
+    assert.equal((await status()).remaining, 3);
     await execute({ op: "commit", church: a, tx: tx.id });
     assert.equal(await read(a), "changed");
     for (const id of [a, c, d]) assert.equal(inspect(id).version, 2);
@@ -184,10 +216,12 @@ async function exercise(scenario) {
   startMaintenance();
   assert(!fs.existsSync(abandoned) && !fs.existsSync(abandoned + "-journal") && !fs.existsSync(scratch));
   assert.equal((await status()).enabled, true);
+  await read(a);
+  if (scenario === "fault") await read(b);
   await waitFor(state => state.active);
   // The owner can service other churches while the worker is busy.
   assert.equal(await read(b), "山田");
-  await waitFor(state => scenario === "fault" ? state.passes : state.checked);
+  await waitFor(state => scenario === "fault" ? state.upgraded : state.checked);
   if (waiting) await waiting;
   const state = await status();
   assert(!JSON.stringify(state).includes(a));

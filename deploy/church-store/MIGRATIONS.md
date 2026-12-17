@@ -43,6 +43,12 @@ Supply only reviewed SQL expressions. Never interpolate request data, values fro
 
 If a step changes DDL, make its final physical objects match the declared layout, including index names and constraints. Use the rebuild helper when changing existing table definitions. An `up` callback must leave transaction management to the lifecycle code and throw on any failure. Keep the work local and deterministic. A discarded background preparation can be attempted again.
 
+## Shipping optional indexes
+
+For a performance-only index change, append an entry like `{ version: 4, name: "people_lookup", indexes: true, up: upgradeIndexes }` at the next unused version. Add the corresponding physical index definitions to `physicalIndexes(table, version)` behind the same version check. Preserve the definitions for older versions. Check table and column existence because a later required step may rename them. Use a required release for unique constraints, logical layout changes or anything that the application depends on for correctness.
+
+Fresh files get the released indexes. Each existing church keeps its verified physical indexes until a direct request queues it and the worker finds a quiet interval. A later required release can pass any number of pending index steps. The worker records each deferral and reconciles them in order against the current tables. Tests in `indexes.test.cjs` exercise an optional release followed by a required change. No operator command, full-volume upgrade scan or church action is needed.
+
 ## Opening a dormant church
 
 The reader validates the application ID, `PRAGMA user_version`, migration names, manifest, tenant and physical schema. Each committed step has an `appliedAt` timestamp. Unknown newer versions, gaps, changed names and unexpected schema objects stop processing. Unmarked files have an arbitrary historical counter. Their complete physical schema must match a known shape. Recovery and background preparation can normalize historic names from the verified manifest before executing later required releases.

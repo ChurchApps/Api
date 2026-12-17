@@ -128,8 +128,8 @@ test("fresh SQLite sign-up, login, church provisioning, disk content and restart
   assert(key.equals(readFileSync(join(home, "keys/jwt"))));
 });
 
-test("ordinary self-host startup upgrades the directory and an idle v2 church without a request", { timeout: 60000 }, async t => {
-  const { home, start, stop } = await server(t);
+test("self-host startup upgrades the directory and waits for direct access to upgrade an idle v2 church", { timeout: 60000 }, async t => {
+  const { home, start, stop, root } = await server(t);
   const church = "TESTUP12345";
   const path = join(home, "churches", church + ".sqlite");
   const directory = join(home, "shared.sqlite");
@@ -173,6 +173,15 @@ test("ordinary self-host startup upgrades the directory and an idle v2 church wi
     assert.equal(version(db), latest);
     assert.equal(db.prepare("SELECT subDomain FROM churches WHERE id=?").get(church).subDomain, "mychurch");
   });
+  const active = new DatabaseSync(directory);
+  try {
+    active.prepare("INSERT INTO demoChurchStorage(churchId,engine) VALUES(?, 'sqlite2')").run(church);
+  } finally { active.close(); }
+  await sleep(3000);
+  assert.equal(inspect(path, version), 2);
+  const response = await fetch(root + "/content/pages/public/" + church);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), []);
   for (let tries = 0; tries < 150 && inspect(path, version) === 2; tries++) await sleep(100);
   await stop();
   const history = () => inspect(path, db => {

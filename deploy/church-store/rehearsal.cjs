@@ -29,8 +29,8 @@ function failure(error) {
   console.error("Rehearsal counters", line, last.checked || 0, last.deferred || 0,
     last.upgraded || 0, last.failed || 0, last.retries || 0, last.passes || 0);
 }
-const read = async church => (await execute({
-  op: "query", church, module: "membership", sql: "SELECT id FROM people WHERE churchId=?", args: [church],
+const read = async (church, interactive = true) => (await execute({
+  op: "query", church, interactive, module: "membership", sql: "SELECT id FROM people WHERE churchId=?", args: [church],
 })).rows.map(row => row.id).sort();
 const write = (key, tx) => execute({
   op: "query", church: id, module: "membership", sql: "INSERT INTO people(id,churchId) VALUES(?,?)", args: [key, id], tx,
@@ -68,6 +68,10 @@ async function main() {
   assert.equal(version(backup), 2);
   phase = "concurrent-write";
   startMaintenance();
+  assert.deepEqual(await read(id, false), ["before"]);
+  assert.equal((await health()).remaining, 0);
+  assert.deepEqual(await read(id), ["before"]);
+  assert.equal((await health()).remaining, 1);
   await waitFor(state => state.active && !state.checked);
   const tx = (await execute({ op: "begin", church: id })).id;
   await write("during", tx);

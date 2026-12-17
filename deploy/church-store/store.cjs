@@ -225,7 +225,7 @@ function open(target, church) {
 
 function configure(db, { layout, version, legacy, physicalVersion }, archived = false) {
   // A valid v2 index layout stays readable across ordinary opens and restores.
-  if (!(demoV1 && schemaMigrations.length <= 3 && physicalVersion === 1) && (legacy || !(archived && version === 2) && version !== targetSteps(version).length))
+  if (!(demoV1 && schemaMigrations.length <= 3 && physicalVersion === 1) && (legacy || !(archived && version === 2) && version !== targetSteps(physicalVersion).length))
     throw Error("Pending church schema migrations");
   const tables = new Map(layout.map((t) => [key(t.module, t.name, physicalVersion), t]));
   const logicalNames = new Map();
@@ -288,7 +288,7 @@ function configure(db, { layout, version, legacy, physicalVersion }, archived = 
     const stmt = db.prepare(rewriteTables(sql, logicalNames.get(module)));
     return { stmt, writes };
   };
-  return { db, tables, authorize, prepare };
+  return { db, tables, authorize, prepare, pendingIndexes: !archived && physicalVersion >= 2 && physicalVersion < physicalVersionForSteps(schemaMigrations) };
 }
 
 const cached = new Map();
@@ -514,6 +514,7 @@ async function execute(input, mtls = false) {
       evict(church);
       if (op === "archive") return { ok: true, church, digest: await cold.archive(church, input.token) };
       await cold.reactivate(church, input.token, input.digest);
+      automatic?.enqueue(church);
       return { ok: true, church };
     } finally { paused.delete(church); }
   }
@@ -560,7 +561,12 @@ async function execute(input, mtls = false) {
   if (paused.has(church)) throw Object.assign(Error("Church storage is paused for restore"), { code: "STORE_PAUSED" });
   requests.set(church, (requests.get(church) || 0) + 1);
   try {
-    return await executeChurch(input);
+    const result = await executeChurch(input);
+    if (op === "query" && input.interactive === true) {
+      const entry = input.tx ? transactions.get(input.tx) : cached.get(church);
+      if (entry?.pendingIndexes) automatic?.enqueue(church);
+    }
+    return result;
   } finally {
     const remaining = requests.get(church) - 1;
     if (remaining) requests.set(church, remaining);
@@ -709,7 +715,9 @@ async function restoreChurch(church, source) {
   paused.add(church);
   try {
     evict(church);
-    return await restoreInBackground(root, backups, desired, church, source);
+    const previous = await restoreInBackground(root, backups, desired, church, source);
+    automatic?.enqueue(church);
+    return previous;
   } finally {
     paused.delete(church);
   }

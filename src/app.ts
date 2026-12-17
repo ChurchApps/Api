@@ -1,3 +1,4 @@
+import { withChurchAccess } from "./shared/infrastructure/demo/churchAccess.js";
 import { localDirectory } from "./shared/infrastructure/localSQLite.js";
 import { hostedBible } from "./shared/infrastructure/hostedBible.js";
 import { discoverIronwood, isIronwood } from "./shared/infrastructure/demo/ironwood.js";
@@ -36,6 +37,7 @@ export const createApp = async () => {
   server.setConfig((app) => {
     app.disable("x-powered-by");
     app.use(slowRequestLogger);
+    app.use((_req, _res, next) => withChurchAccess(next));
     if (localDirectory() || productionDirectorySqliteEnabled() || demoDirectorySqliteEnabled()) {
       app.use((req, _res, next) => withDemoDirectoryLanguage(req.get("accept-language"), next));
     }
