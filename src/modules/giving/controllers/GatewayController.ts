@@ -9,6 +9,8 @@ import { GatewayInput } from "./types.js";
 
 @controller("/giving/gateways")
 export class GatewayController extends GivingBaseController {
+  protected override readonly requiresChurch = true;
+
   @httpGet("/churchId/:churchId")
   public async getForChurch(@requestParam("churchId") churchId: string, req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapperAnon(req, res, async () => {

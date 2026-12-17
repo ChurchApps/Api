@@ -43,5 +43,27 @@ test("B1 clients can use a new SQLite fixture and a new registration without ext
   const { userChurches } = await response.json();
   assert.deepEqual(userChurches.map(link => link.church.name), ["Accra Community Church", "Grace Community Church"]);
   assert.equal(userChurches[1].person.id, "PER00000082");
+  const selected = userChurches.find(link => link.jwt);
+  assert(selected);
+  const church = selected.church.id;
+  for (const path of [
+    "/giving/gateways", "/doing/tasks", "/doing/tasks/cards/my",
+    "/doing/plans", "/doing/plans/presenter", "/doing/plans/types/NoSuchID815", "/doing/plans/NoSuchID815",
+    "/content/eventBookings/pending", "/membership/groups/my", "/membership/groups/my/standard"
+  ]) {
+    for (const headers of [{}, { authorization: "Bearer invalid", "x-church-id": church }]) {
+      const denied = await fetch(origin + path, { headers });
+      assert.equal(denied.status, 401, path);
+    }
+    const allowed = await fetch(origin + path, { headers: { authorization: "Bearer " + selected.jwt } });
+    assert.equal(allowed.status, 200, path);
+  }
+  for (const path of [
+    "/giving/gateways/configured/" + church, "/giving/gateways/churchId/" + church,
+    "/doing/plans/public/signup/" + church, "/doing/plans/public/current/NoSuchID815",
+    "/membership/groups/public/" + church + "/list"
+  ]) {
+    assert.equal((await fetch(origin + path)).status, 200, path);
+  }
   execFileSync(process.execPath, ["tools/church-store/apps.mjs", origin], { env, timeout: 45000, stdio: "inherit" });
 });

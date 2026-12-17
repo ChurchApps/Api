@@ -18,6 +18,8 @@ type PlanCopyBody = Plan & { copyMode?: string; copyServiceOrder?: boolean; targ
 
 @controller("/doing/plans")
 export class PlanController extends DoingBaseController {
+  protected override readonly requiresChurch = true;
+
   @httpGet("/overview")
   public async getOverview(req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
