@@ -1,3 +1,4 @@
+import { acceptedVolunteers } from "../../modules/doing/repositories/EngagementRepo.js";
 import { RepoManager } from "../infrastructure/RepoManager.js";
 import type { Repos as DoingRepos } from "../../modules/doing/repositories/index.js";
 import type { DoingDatabase } from "../../modules/doing/db/DatabaseTypes.js";
@@ -5,6 +6,7 @@ import type { Assignment, BlockoutDate, Position, Task } from "../../modules/doi
 
 // Gateway: the only seam through which other modules read doing data.
 export interface DoingModuleGateway {
+  acceptedVolunteers: typeof acceptedVolunteers;
   loadAssignmentsByPerson(churchId: string, personId: string): Promise<Assignment[]>;
   // Tasks the person is assigned or created, any status.
   loadTasksByPerson(churchId: string, personId: string): Promise<Task[]>;
@@ -29,6 +31,7 @@ export interface DoingModuleGateway {
 }
 
 class DoingModuleGatewayDb implements DoingModuleGateway {
+  public acceptedVolunteers = acceptedVolunteers;
   private async repos() {
     return RepoManager.getRepos<DoingRepos>("doing");
   }
