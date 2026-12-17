@@ -4,9 +4,9 @@ import { getMembershipModuleGateway } from "../../../../shared/modules/Membershi
 import { singleDateOccurrence } from "../../../../shared/helpers/CivilDate.js";
 import { DoingRepos, ForeignPlanRow } from "../ForeignRepos.js";
 import { ReminderAdapter, ReminderOccurrenceInfo, ReminderRecipient } from "../ReminderAdapter.js";
+import { LEADER_GAPS_MODE } from "../../models/ReminderDefinition.js";
 
-// Leader gap alert: goes to the leaders of the plan's ministry group, and only when the plan has gaps.
-export const LEADER_GAPS_MODE = "leaderGaps";
+export { LEADER_GAPS_MODE };
 
 // Plan-type-scoped serving reminders with legacy Accept/Decline email buttons.
 export const PlanReminderAdapter: ReminderAdapter<ForeignPlanRow> = {

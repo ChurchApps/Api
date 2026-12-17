@@ -28,6 +28,10 @@ If pending counts persist, pause new archives and check worker health, available
 
 The physical directory names `demoChurchStorage`, `demoOwnedRoutes`, `demoPublicOwners` and `demoStorageSettings` occur in both stages. They are retained for compatibility with deployed workers, old backups and signed schema migrations. They do not indicate which environment is running.
 
+Scoped plan reminders have two storage keys. Volunteer reminders use `plan` and gap alerts for leaders use `plan:leaderGaps`. The API and reminder engine see `plan` for both. The first volunteer save alongside an older leader-only reminder moves that alert to its own key in the same transaction. Its ID, pending occurrences and scope are preserved. Roll forward from application failures or retain the current `ReminderDefinitionRepo` reader in any rollback of web and timer functions. Older readers can miss leader alerts.
+
+**SQLite operations** → **inventory** compares the directory roster to current, weekly and archive metadata in the selected environment. Extra objects can include unassigned drill data. A name alone cannot establish ownership or justify removal. The inventory does not download or restore tenant files.
+
 ## Production relay signing
 
 A random 256-bit root in the active slot under `/prod/sqliteSigning/{a,b}` is independent of login JWTs. Each relay receives a different HMAC key derived from that root. The API deployment reads one SecureString into a NoEcho parameter. The API runtime role has no read grant for the signing parameters. The four private relays have dedicated execution permissions, connect to the existing workers over mTLS and have no function URLs. They carry neither the root nor an Ironwood management key.

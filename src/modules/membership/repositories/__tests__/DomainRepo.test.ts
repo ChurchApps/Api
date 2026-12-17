@@ -6,7 +6,7 @@ const getDb = mock.fn();
 mock.module("../../db/index.js", { exports: { getDb } });
 mock.module("@churchapps/apihelper", { exports: { ...await import("@churchapps/apihelper"), UniqueIdHelper: { shortId: () => "dom_gen" } } });
 
-const { DomainRepo } = await import("../DomainRepo.js");
+const { DomainRepo, verifiedHostPairs } = await import("../DomainRepo.js");
 
 interface Call {
   method: string;
@@ -114,5 +114,21 @@ describe("DomainRepo.loadByName", () => {
     const { proxy } = recordingDb({ takeFirstQueue: [undefined, undefined] });
     getDb.mock.mockImplementation(() => proxy);
     assert.equal(await new DomainRepo().loadByName("www.gone.com"), null);
+  });
+});
+
+describe("verifiedHostPairs", () => {
+  it("only publishes the registered church and entity, even with duplicate or reassigned names", () => {
+    const host = "Grace.example.invalid";
+    const owner = { churchId: "owner", routeKey: host.toLowerCase(), entityId: "primary", subDomain: "grace" };
+    const row = { id: "primary", churchId: "owner", domainName: host, siteId: "events", site: "grace-events" };
+    assert.deepEqual(verifiedHostPairs([
+      { ...row, churchId: "other", site: "wrong" },
+      { ...row, id: "duplicate", site: "wrong" },
+      { ...row, domainName: "stale.example.invalid" },
+      row
+    ], [owner]), [{ host, dial: "grace-events.b1.church:443" }]);
+    assert.deepEqual(verifiedHostPairs([{ ...row, site: null }], [owner]), [{ host, dial: "grace.b1.church:443" }]);
+    assert.deepEqual(verifiedHostPairs([row], []), []);
   });
 });

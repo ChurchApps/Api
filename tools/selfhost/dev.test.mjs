@@ -50,6 +50,8 @@ test("B1 clients can use a new SQLite fixture and a new registration without ext
   assert(selected);
   const church = selected.church.id;
   for (const path of [
+    "/membership/people/recent", "/membership/people/list", "/membership/people/PER00000082",
+    "/membership/people/timeline?personIds=PER00000082", "/membership/people/basic?ids=PER00000082",
     "/giving/gateways", "/doing/tasks", "/doing/tasks/cards/my",
     "/doing/plans", "/doing/plans/presenter", "/doing/plans/types/NoSuchID815", "/doing/plans/NoSuchID815",
     "/content/eventBookings/pending", "/membership/groups/my", "/membership/groups/my/standard"
@@ -73,5 +75,43 @@ test("B1 clients can use a new SQLite fixture and a new registration without ext
   const missing = await fetch(absentGateway, { headers: { authorization: "Bearer " + selected.jwt } });
   assert.equal(missing.status, 404);
   assert.deepEqual(await missing.json(), {});
+  // One existing volunteer schedule plus a new, leader-first schedule.
+  // Delimiter-like scope IDs remain literal and can never address the other schedule.
+  const grace = userChurches.find(link => link.church.id === "CHU00000001");
+  assert(grace?.jwt);
+  const headers = { authorization: "Bearer " + grace.jwt, "content-type": "application/json" };
+  const reminders = origin + "/messaging/reminders/scope/";
+  const post = (recipientMode, message) => ({
+    method: "POST", headers, body: JSON.stringify({ recipientMode, message, channels: ["in_app"], offsets: [2880] })
+  });
+  for (const [scope, modes] of [
+    ["PLT00000001", ["assignments", "leaderGaps"]],
+    ["plan:leaderGaps:PLT00000001", ["leaderGaps", "assignments"]]
+  ]) {
+    const url = reminders + "plan/" + encodeURIComponent(scope);
+    const ids = new Set();
+    for (const mode of modes) {
+      const response = await fetch(url, post(mode, "initial"));
+      assert.equal(response.status, 200, mode);
+      const { id } = await response.json();
+      assert(id);
+      ids.add(id);
+      const edited = await fetch(url, post(mode, mode + scope));
+      assert.equal(edited.status, 200, mode);
+      assert.equal((await edited.json()).id, id);
+    }
+    assert.equal(ids.size, 2);
+    const list = await (await fetch(url, { headers })).json();
+    assert.equal(list.length, 2);
+    for (const row of list) {
+      assert.equal(row.entityType, "plan");
+      assert.equal(row.scopeId, scope);
+      assert.equal(row.message, row.recipientMode + scope);
+      assert(ids.has(row.id));
+    }
+  }
+  const privateType = reminders + "plan%3AleaderGaps/PLT00000001";
+  assert.equal((await fetch(privateType, { headers })).status, 400);
+  assert.equal((await fetch(privateType, post("leaderGaps", "rejected"))).status, 400);
   execFileSync(process.execPath, ["tools/church-store/apps.mjs", origin], { env, timeout: 45000, stdio: "inherit" });
 });

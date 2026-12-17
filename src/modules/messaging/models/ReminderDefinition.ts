@@ -1,3 +1,6 @@
+// Notify plan ministry leaders only when a plan has gaps.
+export const LEADER_GAPS_MODE = "leaderGaps";
+
 export class ReminderDefinition {
   public id?: string;
   public churchId?: string;
