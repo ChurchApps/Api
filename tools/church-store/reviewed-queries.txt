@@ -22,7 +22,7 @@ giving/GatewayRepo.loadByProvider unscoped gateways
 membership/AuditLogRepo.deleteOld unscoped auditlogs
 membership/ChurchRepo.loadForUser mixed churches,demochurchstorage,people,userchurches
 membership/DomainRepo.loadByName mixed churches,domains,sites
-membership/DomainRepo.loadPairs mixed churches,domains,sites
+membership/DomainRepo.loadPairs mixed churches,demoownedroutes,domains,sites
 membership/DomainRepo.loadUnchecked unscoped domains
 membership/DomainRepo.resolveSubDomain mixed churches,sites
 membership/GroupMemberRepo.loadForPeople unscoped groupmembers,groups
