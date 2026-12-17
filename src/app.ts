@@ -149,6 +149,7 @@ export const createApp = async () => {
         status: "healthy",
         timestamp: new Date().toISOString(),
         environment: Environment.currentEnvironment,
+        ...(process.env.DISPOSABLE_SQLITE_FIXTURE && process.env.DISPOSABLE_SQLITE_FIXTURE === process.env.API_SQLITE_HOME ? { disposableSQLite: true } : {}),
         node: process.version,
         modules: ["attendance", "content", "doing", "giving", "membership", "messaging"]
       });

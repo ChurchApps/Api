@@ -1360,15 +1360,15 @@ INSERT INTO content_events (id, churchId, groupId, title, description, start, en
 
     ('EVT00000015', 'CHU00000001', 'GRP00000030', 'Vacation Bible School', 'Annual summer program for children',
         datetime(date(date('now'), '+4 month'), '09:00:00'),
-        datetime(date(datetime(date('now'), '+4 month'), '12:00:00'), (4) || ' day'),
+        datetime(datetime(datetime(date('now'), '+4 month'), '12:00:00'), (4) || ' day'),
         0, NULL, 'public'),
     ('EVT00000016', 'CHU00000001', 'GRP00000022', 'Missions Conference', 'Annual missions conference',
         datetime(date(date('now'), '+1 month'), '18:00:00'),
-        datetime(date(datetime(date('now'), '+1 month'), '12:00:00'), (2) || ' day'),
+        datetime(datetime(datetime(date('now'), '+1 month'), '12:00:00'), (2) || ' day'),
         0, NULL, 'public'),
     ('EVT00000017', 'CHU00000001', 'GRP00000021', 'Food Pantry Distribution', 'Monthly food pantry distribution',
-        datetime(date(datetime(date('now','start of month','+1 month','-1 day'), '+1 day'), '09:00:00'), (((5 + 7 - (CAST(strftime('%w','now','start of month','+1 month') AS INTEGER)+1)) % 7 + 14)) || ' day'),
-        datetime(date(datetime(date('now','start of month','+1 month','-1 day'), '+1 day'), '12:00:00'), (((5 + 7 - (CAST(strftime('%w','now','start of month','+1 month') AS INTEGER)+1)) % 7 + 14)) || ' day'),
+        datetime(datetime(datetime(date('now','start of month','+1 month','-1 day'), '+1 day'), '09:00:00'), (((5 + 7 - (CAST(strftime('%w','now','start of month','+1 month') AS INTEGER)+1)) % 7 + 14)) || ' day'),
+        datetime(datetime(datetime(date('now','start of month','+1 month','-1 day'), '+1 day'), '12:00:00'), (((5 + 7 - (CAST(strftime('%w','now','start of month','+1 month') AS INTEGER)+1)) % 7 + 14)) || ' day'),
         0, 'FREQ=MONTHLY;BYDAY=3SA', 'public');
 
 INSERT INTO content_events (id, churchId, groupId, title, description, start, end, allDay, recurrenceRule, visibility) VALUES
@@ -1392,25 +1392,25 @@ UPDATE content_events SET registrationEnabled = 1,
 INSERT INTO content_eventExceptions (id, churchId, eventId, exceptionDate, recurrenceDate) VALUES
 
     ('EXC00000001', 'CHU00000001', 'EVT00000001',
-        datetime(date(datetime(date('now'), ((6 - (CAST(strftime('%w','now') AS INTEGER) + 6) % 7)) || ' day'), '10:00:00'), (14) || ' day'),
-        datetime(date(datetime(date('now'), ((6 - (CAST(strftime('%w','now') AS INTEGER) + 6) % 7)) || ' day'), '10:00:00'), (14) || ' day')),
+        datetime(datetime(datetime(date('now'), ((6 - (CAST(strftime('%w','now') AS INTEGER) + 6) % 7)) || ' day'), '10:00:00'), (14) || ' day'),
+        datetime(datetime(datetime(date('now'), ((6 - (CAST(strftime('%w','now') AS INTEGER) + 6) % 7)) || ' day'), '10:00:00'), (14) || ' day')),
     ('EXC00000002', 'CHU00000001', 'EVT00000002',
-        datetime(date(datetime(date('now'), ((6 - (CAST(strftime('%w','now') AS INTEGER) + 6) % 7)) || ' day'), '18:00:00'), (14) || ' day'),
-        datetime(date(datetime(date('now'), ((6 - (CAST(strftime('%w','now') AS INTEGER) + 6) % 7)) || ' day'), '18:00:00'), (14) || ' day')),
+        datetime(datetime(datetime(date('now'), ((6 - (CAST(strftime('%w','now') AS INTEGER) + 6) % 7)) || ' day'), '18:00:00'), (14) || ' day'),
+        datetime(datetime(datetime(date('now'), ((6 - (CAST(strftime('%w','now') AS INTEGER) + 6) % 7)) || ' day'), '18:00:00'), (14) || ' day')),
 
     ('EXC00000003', 'CHU00000001', 'EVT00000008',
-        datetime(date(datetime(date('now'), ((1 - (CAST(strftime('%w','now') AS INTEGER) + 6) % 7 + 7) % 7) || ' day'), '19:00:00'), (21) || ' day'),
-        datetime(date(datetime(date('now'), ((1 - (CAST(strftime('%w','now') AS INTEGER) + 6) % 7 + 7) % 7) || ' day'), '19:00:00'), (21) || ' day')),
+        datetime(datetime(datetime(date('now'), ((1 - (CAST(strftime('%w','now') AS INTEGER) + 6) % 7 + 7) % 7) || ' day'), '19:00:00'), (21) || ' day'),
+        datetime(datetime(datetime(date('now'), ((1 - (CAST(strftime('%w','now') AS INTEGER) + 6) % 7 + 7) % 7) || ' day'), '19:00:00'), (21) || ' day')),
     ('EXC00000004', 'CHU00000001', 'EVT00000009',
-        datetime(date(datetime(date('now'), ((3 - (CAST(strftime('%w','now') AS INTEGER) + 6) % 7 + 7) % 7) || ' day'), '19:00:00'), (21) || ' day'),
-        datetime(date(datetime(date('now'), ((3 - (CAST(strftime('%w','now') AS INTEGER) + 6) % 7 + 7) % 7) || ' day'), '19:00:00'), (21) || ' day')),
+        datetime(datetime(datetime(date('now'), ((3 - (CAST(strftime('%w','now') AS INTEGER) + 6) % 7 + 7) % 7) || ' day'), '19:00:00'), (21) || ' day'),
+        datetime(datetime(datetime(date('now'), ((3 - (CAST(strftime('%w','now') AS INTEGER) + 6) % 7 + 7) % 7) || ' day'), '19:00:00'), (21) || ' day')),
 
     ('EXC00000005', 'CHU00000001', 'EVT00000010',
-        datetime(date(datetime(date('now'), ((5 - (CAST(strftime('%w','now') AS INTEGER) + 6) % 7 + 7) % 7) || ' day'), '08:00:00'), (28) || ' day'),
-        datetime(date(datetime(date('now'), ((5 - (CAST(strftime('%w','now') AS INTEGER) + 6) % 7 + 7) % 7) || ' day'), '07:00:00'), (28) || ' day')),
+        datetime(datetime(datetime(date('now'), ((5 - (CAST(strftime('%w','now') AS INTEGER) + 6) % 7 + 7) % 7) || ' day'), '08:00:00'), (28) || ' day'),
+        datetime(datetime(datetime(date('now'), ((5 - (CAST(strftime('%w','now') AS INTEGER) + 6) % 7 + 7) % 7) || ' day'), '07:00:00'), (28) || ' day')),
     ('EXC00000006', 'CHU00000001', 'EVT00000011',
-        datetime(date(datetime(date('now'), ((1 - (CAST(strftime('%w','now') AS INTEGER) + 6) % 7 + 7) % 7) || ' day'), '09:30:00'), (28) || ' day'),
-        datetime(date(datetime(date('now'), ((1 - (CAST(strftime('%w','now') AS INTEGER) + 6) % 7 + 7) % 7) || ' day'), '10:00:00'), (28) || ' day')),
+        datetime(datetime(datetime(date('now'), ((1 - (CAST(strftime('%w','now') AS INTEGER) + 6) % 7 + 7) % 7) || ' day'), '09:30:00'), (28) || ' day'),
+        datetime(datetime(datetime(date('now'), ((1 - (CAST(strftime('%w','now') AS INTEGER) + 6) % 7 + 7) % 7) || ' day'), '10:00:00'), (28) || ' day')),
 
     ('EXC00000007', 'CHU00000001', 'EVT00000015',
         datetime(date(date('now'), '+4 month'), '08:30:00'),
@@ -1434,8 +1434,8 @@ INSERT INTO content_eventTemplates (id, churchId, name, title, description, dura
 
 INSERT INTO content_calendarBlockouts (id, churchId, roomId, resourceId, startTime, endTime, reason) VALUES
     ('BLK00000001', 'CHU00000001', 'RM000000001', NULL,
-        date(datetime(date('now'), '+7 day'), '08:00:00'),
-        date(datetime(date('now'), '+7 day'), '17:00:00'),
+        datetime(datetime(date('now'), '+7 day'), '08:00:00'),
+        datetime(datetime(date('now'), '+7 day'), '17:00:00'),
         'Floor refinishing');
 
 INSERT INTO content_eventBookings (id, churchId, eventId, roomId, resourceId, quantity, status, requestedBy, requestedDate) VALUES
