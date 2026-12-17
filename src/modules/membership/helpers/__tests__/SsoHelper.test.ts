@@ -72,6 +72,21 @@ describe("SsoHelper.validateReturnUrl", () => {
     assert.equal(await SsoHelper.validateReturnUrl("http://grace.b1.church/login"), false);
   });
 
+  it("accepts the FreePlay Admin and Lessons.church sites over https only", async () => {
+    for (const host of ["admin.freeplay.church", "lessons.church"]) {
+      assert.equal(await SsoHelper.validateReturnUrl(`https://${host}/login`), true);
+      assert.equal(await SsoHelper.validateReturnUrl(`http://${host}/login`), false);
+    }
+  });
+
+  it("rejects other subdomains, ports and lookalikes of the first-party sites", async () => {
+    assert.equal(await SsoHelper.validateReturnUrl("https://evil.freeplay.church/login"), false);
+    assert.equal(await SsoHelper.validateReturnUrl("https://evil.lessons.church/login"), false);
+    assert.equal(await SsoHelper.validateReturnUrl("https://admin.freeplay.church:8443/login"), false);
+    assert.equal(await SsoHelper.validateReturnUrl("https://admin.freeplay.church.evil.com/login"), false);
+    assert.equal(await SsoHelper.validateReturnUrl("https://admin.freeplay.church@evil.com/login"), false);
+  });
+
   it("accepts a configured SSO_ALLOWED_ORIGINS entry", async () => {
     assert.equal(await SsoHelper.validateReturnUrl("https://myapp.com/login?foo=1"), true);
   });

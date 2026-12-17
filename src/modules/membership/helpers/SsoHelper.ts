@@ -40,6 +40,8 @@ interface StatePayload {
 
 const CONSUMER_TENANT = "9188040d-6c67-4c5b-b112-36a304b66dad";
 const STATE_TTL = "10m";
+// Our own login sites outside b1.church. Exact origins only: the accepted site receives a login token.
+const FIRST_PARTY_ORIGINS = ["https://admin.freeplay.church", "https://lessons.church"];
 
 export class SsoHelper {
   public static getProviderConfig(provider: string): ProviderConfig | null {
@@ -91,6 +93,7 @@ export class SsoHelper {
     // ponytail: tenant subdomains run church-authored JS, so a hostile church site can still receive a token here;
     // select_account in buildAuthorizeUrl blocks the silent redirect. Real fix: church-scoped tokens (see .notes/vulnerabilities.md C2).
     if ((host === "b1.church" || host.endsWith(".b1.church")) && url.protocol === "https:") return true;
+    if (FIRST_PARTY_ORIGINS.includes(url.origin)) return true;
 
     const allowed = (Environment.ssoAllowedOrigins || "")
       .split(",")
