@@ -79,6 +79,7 @@ def report():
     handler_health()
     periodic_health(end)
     login_health(end)
+    login_health(end, hostmap=True)
 
 
 def registered_handlers():
@@ -337,8 +338,8 @@ def handler_health():
         print("Handler categories", suffix, dict(totals), "partial", bool(result.get("NextToken")))
 
 
-def login_health(end):
-    """Only emit aggregate durations for the fixed login route, never request contents."""
+def login_health(end, hostmap=False):
+    """Aggregate durations for two fixed routes. Never output request contents."""
     import re
     from collections import defaultdict
     from math import ceil
@@ -353,13 +354,14 @@ def login_health(end):
         "--end-time",
         str(int(end.timestamp() * 1000)),
         "--filter-pattern",
-        '"POST" "login"',
+        '"GET" "hostmap"' if hostmap else '"POST" "login"',
         "--max-items",
         "3000",
     )
     groups = defaultdict(list)
     for event in result.get("events", []):
         match = re.search(
+            r"\b(SLOW|TIMING) GET /membership/domains/hostmap/? (\d{3}) (\d{1,9})ms\b" if hostmap else
             r"\b(SLOW|TIMING) POST (?:/membership)?(?:/users)?/login/? (\d{3}) (\d{1,9})ms\b", event["message"]
         )
         if match:
@@ -367,11 +369,12 @@ def login_health(end):
             groups[(stamp.strftime("%H:%M"), match[1], "2xx" if match[2].startswith("2") else "other")].append(
                 int(match[3])
             )
-    print("Login metrics partial", bool(result.get("NextToken")))
+    label = "Host map" if hostmap else "Login"
+    print(label + " metrics partial", bool(result.get("NextToken")))
     for key, values in sorted(groups.items()):
         values.sort()
         print(
-            "Login ms",
+            label + " ms",
             *key,
             "count",
             len(values),

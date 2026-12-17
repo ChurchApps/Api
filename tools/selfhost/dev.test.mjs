@@ -35,6 +35,9 @@ test("B1 clients can use a new SQLite fixture and a new registration without ext
     assert.equal(missing.status, 404);
     assert.deepEqual(await missing.json(), {});
   }
+  const map = await fetch(origin + "/membership/domains/hostmap");
+  assert.equal(map.status, 200);
+  assert.equal(await map.text(), "events.example.invalid grace-events.b1.church\ngrace.example.invalid grace.b1.church");
   const response = await fetch(origin + "/membership/users/login", {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ email: "demo@b1.church", password: "password", appName: "B1Admin" })

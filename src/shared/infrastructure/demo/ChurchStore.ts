@@ -111,6 +111,15 @@ export async function missingPublicChurch(error: unknown, church: unknown) {
   return rows.length === 1 && rows[0].found === 0;
 }
 
+// loadPairs already requires the exact directory route before publishing a
+// host. Restrict candidate churches before opening any files, while retaining
+// the per-domain ownership check, inactive hints and canonical assignments.
+function domainCandidates(scan?: string) {
+  return scan === "domainPairs"
+    ? sql`and s.churchId in (select churchId from ${directoryTables.routes} where kind='domain')`
+    : sql``;
+}
+
 export class ChurchStore {
   private readonly scope = new AsyncLocalStorage<{ church: string; sqlite: boolean; owned: boolean; inactive?: boolean; cold?: boolean }>();
   constructor(
@@ -166,9 +175,9 @@ export class ChurchStore {
     return this.sqliteChurches(true, includeArchived);
   }
 
-  async sqliteChurches(ownedOnly = false, includeArchived = false, _scan?: string) {
+  async sqliteChurches(ownedOnly = false, includeArchived = false, scan?: string) {
     const { rows } = await sql<{churchId: string}>`select s.churchId from ${directoryTables.assignments} s join churches c on c.id=s.churchId
-      where s.engine in ('sqlite','sqlite2') ${ownedOnly || this.sqliteDirectory ? sql`and s.engine='sqlite2'` : sql``}
+      where s.engine in ('sqlite','sqlite2') ${domainCandidates(scan)} ${ownedOnly || this.sqliteDirectory ? sql`and s.engine='sqlite2'` : sql``}
       ${this.sqliteDirectory ? sql`and not exists(select 1 from ${directoryTables.routes} where kind='cold' and routeKey=s.churchId)` : sql``}
       ${includeArchived ? sql`` : sql`and c.archivedDate is null`} order by s.churchId`.execute(this.directory());
     return rows.map(row => row.churchId);
@@ -316,16 +325,16 @@ class ProductionChurchStore extends ChurchStore {
   }
 
   async sqliteChurches(_ownedOnly = false, includeArchived = false, scan?: string) {
-    if (!scan || !Object.hasOwn(scanTables, scan)) {
+    if (!scan || (scan !== "domainPairs" && !Object.hasOwn(scanTables, scan))) {
       return (await super.sqliteChurches(true, includeArchived)).filter((church) => !reservedPilot(church));
     }
     // Existing migration receipts use "owned" for the combined webhook/domain scan.
-    const hint = scan === "webhookDeliveries" ? "owned" : scan;
+    const hint = scan === "webhookDeliveries" || scan === "domainPairs" ? "owned" : scan;
     const scanKey = this.sqliteDirectory ? sql`(s.churchId || '/' || ${hint}) COLLATE BINARY`
       : sql`concat(convert(s.churchId using utf8mb4) collate utf8mb4_bin,'/',${hint})`;
     const { rows } = await sql<{ churchId: string }>`
       select s.churchId from ${directoryTables.assignments} s join churches c on c.id=s.churchId
-      where s.engine='sqlite2' ${includeArchived ? sql`` : sql`and c.archivedDate is null`}
+      where s.engine='sqlite2' ${domainCandidates(scan)} ${includeArchived ? sql`` : sql`and c.archivedDate is null`}
         and not exists(select 1 from ${directoryTables.routes} where kind='cold' and routeKey=s.churchId)
         and (not exists(select 1 from ${directoryTables.routes} i where i.kind='inactive' and i.routeKey=s.churchId)
           or exists(select 1 from ${directoryTables.routes} a where a.kind='scan' and a.routeKey=${scanKey}))
