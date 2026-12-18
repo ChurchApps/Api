@@ -546,3 +546,20 @@ describe("UserController.Delete (#1627)", () => {
     assertCalledWith(repos.roleMember.deleteUser, "u1");
   });
 });
+
+describe("hosted deployment boundary", () => {
+  it("keeps host authorization and local configuration unavailable without the SQLite launcher", async () => {
+    const { controller } = userController(null);
+    const forbidden = { obj: {}, status: 404 };
+    const original = process.env.SELF_HOSTED;
+    try {
+      // An environment flag alone cannot switch a hosted server to the local transport.
+      process.env.SELF_HOSTED = "1";
+      assert.deepEqual(await controller.hostAccess(req({ headers: { authorization: "Bearer a.b.c" } }), res), forbidden);
+      assert.deepEqual(await controller.selfHostFeatures(), forbidden);
+    } finally {
+      if (original === undefined) delete process.env.SELF_HOSTED;
+      else process.env.SELF_HOSTED = original;
+    }
+  });
+});

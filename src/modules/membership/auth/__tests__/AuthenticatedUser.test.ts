@@ -98,3 +98,11 @@ describe("AuthenticatedUser.login with a church's own membership status (#1745)"
     assert.equal((jwt.decode(result.userChurches[0].jwt) as jwt.JwtPayload).membershipStatus, "Deacon");
   });
 });
+
+describe("hosted session compatibility", () => {
+  it("issues the original claims without a local session revision", () => {
+    const claims = AuthenticatedUser.verifyRefreshableJwt(AuthenticatedUser.getUserJwt(user));
+    assert.equal(claims.id, user.id);
+    assert.equal(Object.hasOwn(claims, "localRevision"), false);
+  });
+});
