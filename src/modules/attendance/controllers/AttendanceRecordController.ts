@@ -1,3 +1,7 @@
+import { engagementDates, summarizeEngagement } from "../helpers/Engagement.js";
+import { participation } from "../repositories/EngagementRepo.js";
+import { getMembershipModuleGateway } from "../../../shared/modules/MembershipModuleGateway.js";
+import { getDoingModuleGateway } from "../../../shared/modules/DoingModuleGateway.js";
 import { controller, httpGet } from "inversify-express-utils";
 import express from "express";
 import { AttendanceBaseController } from "./AttendanceBaseController.js";
@@ -80,6 +84,21 @@ export class AttendanceRecordController extends AttendanceBaseController {
       if (!serviceTimeId || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return this.json({ error: "serviceTimeId and date (YYYY-MM-DD) are required" }, 400);
       const rows = await this.repos.attendance.loadSessionStatus(au.churchId, serviceTimeId, date);
       return rows.map((r) => ({ groupId: r.groupId, sessionId: r.sessionId || null, attendanceCount: Number(r.attendanceCount) }));
+    });
+  }
+
+  @httpGet("/engagement")
+  public async engagement(req: express.Request, res: express.Response): Promise<unknown> {
+    return this.actionWrapper(req, res, async (au) => {
+      if (!au.checkAccess(Permissions.attendance.view) || !au.checkAccess(Permissions.people.view)) return this.json({}, 403);
+      const dates = engagementDates(req.query.start, req.query.end);
+      if (!dates) return this.json({ error: "Choose a valid range of 1 to 366 days" }, 400);
+      const [directory, activity, volunteers] = await Promise.all([
+        getMembershipModuleGateway().engagementDirectory(au.churchId),
+        participation(au.churchId, dates.previous, dates.start, dates.until),
+        au.checkAccess(Permissions.plans.edit) ? getDoingModuleGateway().acceptedVolunteers(au.churchId, dates.previous, dates.start, dates.until) : null
+      ]);
+      return summarizeEngagement(dates, directory, activity, volunteers);
     });
   }
 

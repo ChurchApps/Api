@@ -15,6 +15,7 @@ const home = fixture ? mkdtempSync(join(tmpdir(), "browser-sqlite-")) : resolve(
 if (fixture) {
   assert(Number.isInteger(Number(port)) && Number(port) >= 1024 && Number(port) <= 65535);
   process.env.PORT = port;
+  process.env.DISPOSABLE_SQLITE_FIXTURE = home;
   process.on("exit", () => rmSync(home, { recursive: true, force: true }));
 }
 if (operation === "--reset-demo" && existsSync(home)) {
@@ -32,7 +33,12 @@ process.env.API_SQLITE_HOME = home;
 const storage = await import("./storage.mjs");
 if (fixture || operation === "--seed" || operation === "--reset-demo") {
   const { seed } = await import("./seed.mjs");
-  await seed(storage);
+  await seed(storage, { fixture });
+  // Only ephemeral loopback browser tests exercise server administration and MFA resets.
+  if (fixture) {
+    const { execFileSync } = await import("node:child_process");
+    execFileSync(process.execPath, ["tools/selfhost/grant-admin.mjs", "USR00000001", "demo@b1.church"]);
+  }
 }
 if (!fixture && operation) {
   console.log("Local SQLite storage ready", home);

@@ -75,11 +75,45 @@ test("B1 clients can use a new SQLite fixture and a new registration without ext
   const missing = await fetch(absentGateway, { headers: { authorization: "Bearer " + selected.jwt } });
   assert.equal(missing.status, 404);
   assert.deepEqual(await missing.json(), {});
-  // One existing volunteer schedule plus a new, leader-first schedule.
-  // Delimiter-like scope IDs remain literal and can never address the other schedule.
   const grace = userChurches.find(link => link.church.id === "CHU00000001");
   assert(grace?.jwt);
   const headers = { authorization: "Bearer " + grace.jwt, "content-type": "application/json" };
+  const engagement = origin + "/attendance/attendancerecords/engagement";
+  const range = "?start=2024-03-01&end=2024-05-01";
+  assert.equal((await fetch(engagement + range)).status, 403);
+  assert.equal((await fetch(engagement + "?start=invalid", { headers })).status, 400);
+  const metrics = await (await fetch(engagement + range, { headers })).json();
+  assert(metrics.people.some(p => p.id === "PER00000001" && p.days > 0));
+  assert(metrics.groups.length > 0 && metrics.weeks.length === 9);
+  assert(!JSON.stringify(metrics).includes("securityCode"));
+  const other = await fetch(engagement + range, { headers: { authorization: "Bearer " + userChurches[0].jwt } });
+  assert.deepEqual((await other.json()).people, []);
+  const restricted = async () => {
+    const response = await fetch(origin + "/membership/users/login", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email: "volunteer@b1.church", password: "password", appName: "B1Admin" })
+    });
+    const link = (await response.json()).userChurches.find(c => c.church.id === grace.church.id);
+    return fetch(engagement + range, { headers: { authorization: "Bearer " + link.jwt } });
+  };
+  assert.equal((await restricted()).status, 403);
+  const save = async (path, row) => {
+    const response = await fetch(origin + "/membership/" + path, {method:"POST", headers, body:JSON.stringify([row])});
+    assert(response.ok, path);
+    return (await response.json())[0];
+  };
+  const { id: roleId } = await save("roles", {name: "Engagement test"});
+  await save("rolepermissions", {roleId, apiName: "AttendanceApi", contentType:"Attendance", action:"View"});
+  await save("rolemembers", {roleId, userId:"USR00000010"});
+  assert.equal((await restricted()).status, 403);
+  await save("rolepermissions", {roleId, apiName: "MembershipApi", contentType:"People", action:"View"});
+  const limited = await (await restricted()).json();
+  assert.equal(limited.hasServing, false);
+  assert(limited.people.length && limited.people.every(p => p.volunteer === null));
+  assert.deepEqual(limited.ministries, []);
+  await fetch(origin + "/membership/roles/" + roleId, {method:"DELETE", headers});
+  // One existing volunteer schedule plus a new, leader-first schedule.
+  // Delimiter-like scope IDs remain literal and can never address the other schedule.
   const reminders = origin + "/messaging/reminders/scope/";
   const post = (recipientMode, message) => ({
     method: "POST", headers, body: JSON.stringify({ recipientMode, message, channels: ["in_app"], offsets: [2880] })

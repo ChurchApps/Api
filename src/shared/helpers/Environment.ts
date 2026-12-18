@@ -150,6 +150,8 @@ export class Environment extends EnvironmentBase {
     const data: EnvironmentConfigFile = JSON.parse(readFileSync("config/" + stage + ".json", "utf8"));
 
     this.port = process.env.PORT ? parseInt(process.env.PORT) : (process.env.SERVER_PORT ? parseInt(process.env.SERVER_PORT) : 8084);
+    // Cross-module HTTP requests (e.g. attendance CSV rosters) stay inside the local monolith.
+    if (local && !data.apiUrl) data.apiUrl = "http://127.0.0.1:" + this.port;
     this.socketUrl = process.env.SOCKET_URL;
 
     // Legacy environment variable support

@@ -1,3 +1,4 @@
+import { engagementDirectory } from "../../modules/membership/repositories/EngagementRepo.js";
 import { sql } from "kysely";
 import { PersonHelper } from "@churchapps/apihelper";
 import { RepoManager } from "../infrastructure/RepoManager.js";
@@ -28,6 +29,7 @@ interface GuestInfo {
 }
 
 export interface MembershipModuleGateway {
+  engagementDirectory: typeof engagementDirectory;
   loadIdsMatchingCondition(condition: ConditionInput): Promise<string[]>;
   loadPeople(churchId: string, personIds: string[]): Promise<{ id: string; displayName: string; photo?: string }[]>;
   loadGroupMembersForPerson(churchId: string, personId: string): Promise<{ groupId: string }[]>;
@@ -116,6 +118,7 @@ export interface HouseholdHead {
 }
 
 class MembershipModuleGatewayDb implements MembershipModuleGateway {
+  public engagementDirectory = engagementDirectory;
   private static readonly ALLOWED_FIELDS = new Set([
     "firstName",
     "lastName",

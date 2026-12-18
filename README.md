@@ -25,6 +25,8 @@ From a clean checkout, run `docker compose up --build -d --wait` and check [API 
 
 ## Local development
 
+For multiple sibling B1 clients, use the [local stack launcher](docs/local-stack.md) with isolated SQLite data and browser tests.
+
 Use Node 24 and the repository's Yarn version. From a clean shell run
 
 ```sh

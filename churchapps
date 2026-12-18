@@ -1,0 +1,332 @@
+#!/usr/bin/env node
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { watch, existsSync, mkdirSync, symlinkSync, cpSync, renameSync, rmSync, writeFileSync, readdirSync } from "node:fs";
+import { createServer } from "node:net";
+import { dirname, join } from "node:path";
+import { createInterface } from "node:readline";
+import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import assert from "node:assert/strict";
+
+process.umask(0o077);
+const root = dirname(fileURLToPath(import.meta.url));
+const work = join(root, ".storage", "stack");
+const active = join(work, "current");
+const versions = join(work, "snapshots");
+const [command = "help", ...args] = process.argv.slice(2);
+const apps = { admin: "B1Admin", app: "B1App", transfer: "B1Transfer", checkin: "B1Checkin" };
+const targets = ["dev", "doctor", "install"].includes(command) ? args : [];
+const selected = new Set(targets.length ? targets : ["admin", "transfer"]);
+if (selected.delete("all")) Object.keys(apps).forEach((a) => selected.add(a));
+const suffix = process.env.CHURCHAPPS_CLIENT_SUFFIX || "";
+assert(/^[a-zA-Z0-9_-]*$/.test(suffix), "Invalid sibling folder suffix");
+const repo = (a) => (a === "api" ? root : join(dirname(root), apps[a] + suffix));
+const bind = "127.0.0.1";
+const children = new Set();
+const watchers = [];
+const clean = Object.fromEntries(
+  ["PATH", "HOME", "USER", "LANG", "TMPDIR", "XDG_CACHE_HOME", "COREPACK_HOME"]
+    .filter((k) => process.env[k])
+    .map((k) => [k, process.env[k]])
+);
+let stopping = false;
+function stop(code) {
+  if (stopping) return;
+  stopping = true;
+  for (const watcher of watchers) watcher.close();
+  process.exitCode = code;
+  for (const p of children) {
+    try {
+      process.kill(-p.pid, "SIGTERM");
+    } catch {
+      /* already exited */
+    }
+  }
+  setTimeout(() => {
+    for (const p of children) {
+      try {
+        process.kill(-p.pid, "SIGKILL");
+      } catch {
+        /* already exited */
+      }
+    }
+  }, 12000).unref();
+}
+process.on("SIGINT", () => stop(0));
+process.on("SIGTERM", () => stop(0));
+function run(label, cwd, argv, env = {}, service = false) {
+  assert(!stopping, "Stack stopped");
+  const p = spawn(argv[0], argv.slice(1), { cwd, env: { ...clean, ...env }, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+  children.add(p);
+  for (const input of [p.stdout, p.stderr]) createInterface({ input }).on("line", (line) => console.log("[" + label + "]", line));
+  p.on("close", (code) => {
+    children.delete(p);
+    if (service && !stopping) {
+      console.error(label + " stopped (" + code + ")");
+      stop(1);
+    }
+  });
+  if (service)
+    p.on("error", (e) => {
+      console.error(e.message);
+      stop(1);
+    });
+  else return once(p, "close").then(([code]) => assert.equal(code, 0, label + " failed"));
+}
+async function port(preferred) {
+  const s = createServer();
+  try {
+    s.listen(preferred, bind);
+    await once(s, "listening");
+    const n = String(s.address().port);
+    await new Promise((resolve) => s.close(resolve));
+    return n;
+  } catch (e) {
+    if (preferred && e.code === "EADDRINUSE") return port(0);
+    throw e;
+  }
+}
+async function wait(url, timeout = 2000) {
+  const deadline = Date.now() + 90000;
+  while (!stopping && Date.now() < deadline) {
+    const r = await fetch(url, { signal: AbortSignal.timeout(timeout) }).catch(() => null);
+    if (r?.ok) return r;
+    await sleep(500);
+  }
+  throw new Error("Service unavailable at " + url);
+}
+function name(value) {
+  assert(/^[a-zA-Z0-9_-]{1,64}$/.test(value || ""), "Use a snapshot name with letters, digits, _ or -");
+  return join(versions, value);
+}
+async function main() {
+  if (!["dev", "test", "doctor", "install", "snapshot", "restore", "reset", "list"].includes(command)) {
+    console.log(
+      "churchapps dev|doctor|install [admin app transfer checkin | all | api]\nchurchapps test [file.spec.ts[:line] ...]\nchurchapps snapshot NAME | list | restore NAME | reset"
+    );
+    return;
+  }
+  assert(Number(process.versions.node.split(".")[0]) >= 24, "Use Node 24 or newer");
+  selected.delete("api");
+  for (const a of selected) assert(Object.hasOwn(apps, a), "Unknown app " + a);
+  if (command === "test") {
+    selected.clear();
+    selected.add("admin");
+    for (const arg of args) assert(/^[a-zA-Z0-9_/-]+\.spec\.ts(?::[1-9]\d*)?$/.test(arg), "Specify a test filename with optional line number");
+    if (args.some(arg => /(^|\/)website\.spec\.ts(:|$)/.test(arg))) selected.add("app");
+  }
+  if (["dev", "doctor", "install", "test"].includes(command)) {
+    for (const a of ["api", ...selected]) {
+      const cwd = repo(a);
+      assert(existsSync(join(cwd, "package.json")), "Missing checkout " + cwd);
+      if (command === "install") await run(a, cwd, ["yarn", "install", "--immutable"]);
+      const tool = { api: "tsx", admin: "vite", app: "next", transfer: "vite", checkin: "expo" }[a];
+      assert(existsSync(join(cwd, "node_modules/.bin", tool)), "Missing " + tool + " in " + cwd + ". Run ./churchapps install " + a);
+      console.log(a, cwd, "ready");
+    }
+    if (command === "doctor" || command === "install") return;
+  }
+  mkdirSync(versions, { recursive: true });
+  const lock = join(work, "running");
+  try {
+    mkdirSync(lock);
+  } catch (error) {
+    if (error.code === "EEXIST") throw new Error("Stack already running. Check " + join(lock, "pid") + " and stop it before continuing.");
+    throw error;
+  }
+  process.on("exit", () => rmSync(lock, { recursive: true, force: true }));
+  writeFileSync(join(lock, "pid"), String(process.pid));
+  if (command === "list") return console.log(readdirSync(versions).join("\n"));
+  if (command === "snapshot") {
+    const dest = name(args[0]);
+    assert(existsSync(join(active, ".storage/development/shared.sqlite")), "Start dev first");
+    assert(!existsSync(dest), "Snapshot already exists");
+    const staging = join(work, "save-" + process.pid);
+    cpSync(active, staging, { recursive: true, verbatimSymlinks: true });
+    renameSync(staging, dest);
+    return;
+  }
+  if (command === "reset" || command === "restore") {
+    const src = command === "restore" ? name(args[0]) : null;
+    if (src) assert(existsSync(join(src, ".storage/development/shared.sqlite")), "Unknown snapshot");
+    const staging = join(work, "load-" + process.pid);
+    if (src) cpSync(src, staging, { recursive: true, verbatimSymlinks: true });
+    if (existsSync(active)) {
+      const backup = "previous-" + Date.now();
+      renameSync(active, name(backup));
+      console.log("Previous stack saved as", backup);
+    }
+    if (src) renameSync(staging, active);
+    return;
+  }
+  const test = command === "test";
+  const cwd = test ? join(work, "test-" + process.pid) : active;
+  if (test) process.on("exit", () => rmSync(cwd, { recursive: true, force: true }));
+  mkdirSync(join(cwd, "content"), { recursive: true });
+  for (const d of ["tools", "config", "reports", "deploy", "node_modules", "src", "package.json", "tsconfig.json"]) {
+    if (!existsSync(join(cwd, d))) symlinkSync(join(root, d), join(cwd, d));
+  }
+  const apiPort = await port(18084);
+  const api = "http://" + bind + ":" + apiPort;
+  const adminPort = await port(13101);
+  const transferPort = await port(13102);
+  const checkinPort = await port(18096);
+  const admin = "http://" + bind + ":" + adminPort;
+  const appPort = await port(13301);
+  const app = "http://grace.localhost:" + appPort;
+  const common = {
+    TSX_TSCONFIG_PATH: join(root, "tsconfig.json"),
+    PORT: apiPort,
+    B1ADMIN_ROOT: admin,
+    B1APP_ROOT: app,
+    CONTENT_ROOT: api + "/content",
+    SOCKET_URL: api + "/",
+  };
+  const start = [process.execPath, "--import", "tsx", "tools/selfhost/dev.mjs"];
+  if (!test && !existsSync(join(cwd, ".storage/development/shared.sqlite"))) await run("seed", cwd, [...start, "--seed"], common);
+  run("api", cwd, test ? [...start, "--fixture", apiPort] : start, common, true);
+  const health = await (await wait(api + "/health")).json();
+  assert(health.environment === "selfhost" && !!health.disposableSQLite === test);
+  assert(
+    ["membership", "attendance", "giving", "content", "messaging", "doing"].every((m) => health.modules.includes(m)),
+    "Incomplete API module load"
+  );
+  console.log("API", api, "· demo@b1.church / password · synthetic data only");
+  const ws = "ws://" + bind + ":" + apiPort;
+  if (selected.has("app")) {
+    const a = "app";
+    const dir = repo(a);
+    // Isolate Next's generated config, lock, .env and cache while keeping the live source tree.
+    const site = test ? join(cwd, "site") : join(work, "site" + suffix);
+    mkdirSync(site, { recursive: true });
+    // Next's filesystem router needs real directories to discover pages.
+    const source = join(dir, "src");
+    const mirror = join(site, "src");
+    rmSync(mirror, { recursive: true, force: true });
+    cpSync(source, mirror, { recursive: true });
+    if (!test) watchers.push(watch(source, { recursive: true }, (_, file) => {
+      if (!file || file.split("/").includes("..")) return;
+      const src = join(source, file);
+      const dest = join(mirror, file);
+      try {
+        if (existsSync(src)) cpSync(src, dest, { recursive: true });
+        else rmSync(dest, { recursive: true, force: true });
+      } catch (e) { console.warn("Could not mirror", file, e.message); }
+    }));
+    for (const d of ["node_modules", "public"]) {
+      if (!existsSync(join(site, d))) symlinkSync(join(dir, d), join(site, d));
+    }
+    for (const f of [
+      "next.config.mjs",
+      "package.json",
+      "tsconfig.json",
+      "webpackSplitChunks.mjs",
+      "sentry.edge.config.ts",
+      "sentry.server.config.ts",
+    ]) {
+      if (existsSync(join(dir, f))) cpSync(join(dir, f), join(site, f));
+    }
+    run(
+      a,
+      site,
+      ["node_modules/.bin/next", "dev", "--webpack", "-H", bind, "-p", appPort],
+      {
+        NEXT_STAGE: "dev",
+        NEXT_PUBLIC_STAGE: "dev",
+        NEXT_PUBLIC_API_BASE: api,
+        NEXT_PUBLIC_MESSAGING_API_SOCKET: ws,
+        NEXT_TELEMETRY_DISABLED: "1",
+      },
+      true
+    );
+    console.log(a, app);
+    if (test) {
+      const homepage = await wait(app, 60000);
+      assert((await homepage.text()).includes("/_next/"), "Expected the local B1App homepage");
+    }
+    selected.delete("app");
+  }
+  if (test) {
+    // Keep Playwright storage state, build output, environment and browser artifacts
+    // separate from the developer's checkout and any other running suite.
+    assert(existsSync(join(repo("admin"), "public/apphelper/css/styles.css")), "Missing Admin assets. Run yarn postinstall in B1Admin.");
+    const client = join(cwd, "B1Admin");
+    mkdirSync(client);
+    for (const f of [
+      "src",
+      "tests",
+      "public",
+      "types",
+      "package.json",
+      "index.html",
+      "vite.config.ts",
+      "playwright.config.ts",
+      "tsconfig.json",
+      "tsconfig.app.json",
+      "tsconfig.node.json",
+    ]) {
+      cpSync(join(repo("admin"), f), join(client, f), { recursive: true, filter: (path) => !path.endsWith(".auth-state.json") });
+    }
+    symlinkSync(join(repo("admin"), "node_modules"), join(client, "node_modules"));
+    // Exercise the full Chromium browser in headless mode. Keep the original client config intact.
+    writeFileSync(join(client, "stack.config.ts"), [
+      'import config from "./playwright.config";',
+      'export default { ...config, projects: config.projects?.map(project => ({ ...project, use: { ...project.use, channel: "chromium" } })) };'
+    ].join("\n"));
+    const results = join(work, "results-" + Date.now());
+    console.log("Browser artifacts", results);
+    await run("test", client, ["node_modules/.bin/playwright", "test", "--config", "stack.config.ts", "--workers=1", "--output", results, ...(args.length ? args : ["engagement.spec.ts"])], {
+      BASE_URL: admin,
+      B1APP_URL: app,
+      API_BASE: api,
+      REACT_APP_MESSAGING_API_SOCKET: ws,
+    });
+    return stop(0);
+  }
+  for (const a of selected) {
+    const dir = repo(a);
+    if (a === "checkin") {
+      const dist = join(work, "kiosk");
+      const p = checkinPort;
+      await run(a, dir, ["sh", "scripts/selfhost.sh", "--output-dir", dist], {
+        EXPO_PUBLIC_API_ROOT: api,
+        EXPO_PUBLIC_CONTENT_ROOT: api + "/content",
+        EXPO_PUBLIC_APP_ROOT: "http://localhost:" + appPort + "/grace",
+      });
+      run(a, dir, [process.execPath, "scripts/serve-selfhost.mjs"], { PORT: p, DIST_DIR: dist }, true);
+      console.log(a, "http://" + bind + ":" + p);
+    } else {
+      const p = a === "admin" ? adminPort : transferPort;
+      run(
+        a,
+        dir,
+        ["node_modules/.bin/vite", "--host", bind, "--port", p, "--strictPort"],
+        {
+          PORT: p,
+          REACT_APP_STAGE: "dev",
+          REACT_APP_API_BASE: api,
+          REACT_APP_CONTENT_ROOT: api + "/content",
+          REACT_APP_MESSAGING_API_SOCKET: ws,
+          REACT_APP_B1_ROOT: app,
+          REACT_APP_B1ADMIN_ROOT: admin,
+          VITE_LOCAL_STACK: "1",
+          VITE_SELFHOST_TRANSFER: selected.has("transfer") ? "http://" + bind + ":" + transferPort : "",
+          VITE_SELFHOST_CHECKIN: selected.has("checkin") ? "http://" + bind + ":" + checkinPort : "",
+          VITE_STAGE: "dev",
+          VITE_API_BASE_URL: api,
+          VITE_CONTENT_ROOT: api + "/content",
+          VITE_B1_ROOT: admin,
+        },
+        true
+      );
+      console.log(a, "http://" + bind + ":" + p);
+    }
+  }
+}
+main().catch((error) => {
+  if (!stopping) {
+    console.error(error.message);
+    stop(1);
+  }
+});
