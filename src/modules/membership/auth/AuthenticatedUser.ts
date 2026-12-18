@@ -1,3 +1,4 @@
+import { currentSession, sessionClaims } from "../../../shared/infrastructure/localSQLite.js";
 import { Principal, AuthenticatedUser as BaseAuthenticatedUser } from "@churchapps/apihelper";
 import { Api, LoginResponse, LoginUserChurch, User } from "../models/index.js";
 import jwt, { SignOptions, JwtPayload } from "jsonwebtoken";
@@ -38,6 +39,7 @@ export class AuthenticatedUser extends BaseAuthenticatedUser {
     const options: SignOptions = { expiresIn: Environment.jwtExpiration as SignOptions["expiresIn"] };
     return jwt.sign(
       {
+        ...sessionClaims(user.id),
         id: user.id,
         email: user.email,
         firstName: user.firstName,
@@ -65,6 +67,7 @@ export class AuthenticatedUser extends BaseAuthenticatedUser {
     const options: SignOptions = { expiresIn: Environment.jwtExpiration as SignOptions["expiresIn"] };
     return jwt.sign(
       {
+        ...sessionClaims(user.id),
         id: user.id,
         email: user.email,
         firstName: user.firstName,
@@ -99,6 +102,7 @@ export class AuthenticatedUser extends BaseAuthenticatedUser {
     const options: SignOptions = { expiresIn: (expiresIn || Environment.jwtExpiration) as SignOptions["expiresIn"] };
     return jwt.sign(
       {
+        ...sessionClaims(user.id),
         id: user.id,
         email: user.email,
         firstName: user.firstName,
@@ -116,7 +120,7 @@ export class AuthenticatedUser extends BaseAuthenticatedUser {
   }
 
   public static getUserJwt(user: User, expiresIn: string = Environment.jwtExpiration) {
-    return jwt.sign({ id: user.id, email: user.email, firstName: user.firstName, lastName: user.lastName }, Environment.jwtSecret, { expiresIn: expiresIn as SignOptions["expiresIn"] });
+    return jwt.sign({ ...sessionClaims(user.id), id: user.id, email: user.email, firstName: user.firstName, lastName: user.lastName }, Environment.jwtSecret, { expiresIn: expiresIn as SignOptions["expiresIn"] });
   }
 
   public static setJwt(allUserChurches: LoginUserChurch[], user: User) {
@@ -139,7 +143,7 @@ export class AuthenticatedUser extends BaseAuthenticatedUser {
 
   public static verifyRefreshableJwt(token: string): JwtPayload {
     const decoded = jwt.verify(token, Environment.jwtSecret, { algorithms: ["HS256"], ignoreExpiration: true });
-    if (typeof decoded === "string") throw new Error("Invalid token format");
+    if (typeof decoded === "string" || !currentSession({ id: decoded.id, localRevision: decoded.localRevision })) throw new Error("Invalid token format");
     const now = Math.floor(Date.now() / 1000);
     if (typeof decoded.exp !== "number" || decoded.exp > now) return decoded;
 

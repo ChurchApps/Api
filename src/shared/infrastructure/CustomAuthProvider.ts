@@ -1,3 +1,4 @@
+import { currentSession } from "./localSQLite.js";
 import { withDemoChurch } from "./demo/ChurchStore.js";
 import { CustomAuthProvider as BaseAuthProvider, Principal } from "@churchapps/apihelper";
 import { Environment } from "../helpers/Environment.js";
@@ -59,7 +60,8 @@ export class CustomAuthProvider extends BaseAuthProvider {
       if (token && token.startsWith("cak_")) {
         return await this.getUserFromApiKey(token);
       }
-      return await super.getUser(req, res, next);
+      const principal = await super.getUser(req, res, next);
+      return principal && !currentSession(principal.details) ? null : principal;
     } catch {
       // jwt.verify throws on an invalid/expired token — treat as unauthenticated.
       return null;

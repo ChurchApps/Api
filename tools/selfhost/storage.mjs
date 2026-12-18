@@ -57,6 +57,18 @@ const db = new DatabaseSync(initial);
 let layout;
 try {
   layout = upgrade(db);
+  // Rotate only the affected user's sessions, in the same transaction as the
+  // password change. Existing accounts keep their old tokens until changed.
+  db.exec(`CREATE TABLE IF NOT EXISTS localSessions(userId TEXT PRIMARY KEY COLLATE NOCASE, revision TEXT NOT NULL);
+    CREATE TRIGGER IF NOT EXISTS localPasswordChange AFTER UPDATE OF password ON users
+    WHEN OLD.password COLLATE BINARY IS NOT NEW.password
+    BEGIN
+      INSERT INTO localSessions VALUES (NEW.id, hex(randomblob(16)))
+        ON CONFLICT(userId) DO UPDATE SET revision=excluded.revision;
+      DELETE FROM oAuthTokens WHERE userChurchId IN (SELECT id FROM userChurches WHERE userId=NEW.id);
+      DELETE FROM oAuthCodes WHERE userChurchId IN (SELECT id FROM userChurches WHERE userId=NEW.id);
+      DELETE FROM oAuthDeviceCodes WHERE approvedByUserId=NEW.id;
+    END;`);
   if (fresh) {
     db.exec("BEGIN; INSERT INTO roles(id, churchId, name) VALUES ('r1', '0', 'Server Admins')");
     const add = db.prepare("INSERT INTO rolePermissions(id,churchId,roleId,apiName,contentType,action) VALUES(?, '0', 'r1', 'MembershipApi', ?, ?)");
@@ -75,7 +87,10 @@ if (fresh) renameSync(initial, file);
 export { file, churches, layout, execute };
 export function attach(installLocalDirectory, registerLocalWorker) {
   const shared = directory(file);
-  installLocalDirectory(input => shared.execute(input), (id, key) => claim(file, id, key));
+  const sessions = new DatabaseSync(file, { readOnly: true });
+  sessions.exec("PRAGMA busy_timeout=5000");
+  const revision = sessions.prepare("SELECT revision FROM localSessions WHERE userId=?");
+  installLocalDirectory(input => shared.execute(input), (id, key) => claim(file, id, key), id => revision.get(id)?.revision);
   registerLocalWorker(async input => {
     try {
       return await execute(input);

@@ -1,3 +1,4 @@
+import bcrypt from "bcryptjs";
 import { createHash, randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { registerLanguage } from "../shared-trial/language.mjs";
@@ -51,5 +52,19 @@ export function claim(file, id, key) {
     if (!role || db.prepare("SELECT 1 FROM roleMembers WHERE roleId=? AND churchId='0'").get(role.id)) return false;
     grant(db, id, role.id);
     return true;
+  });
+}
+
+// Local Docker operator only. Never accept a password via argv or environment.
+export function resetPassword(file, email, password) {
+  if (!email?.includes("@") || password.length < 12 || Buffer.byteLength(password) > 72 || /[\r\n\0]/.test(password))
+    throw Error("Provide the registered email and a 12–72 byte password on stdin");
+  const hash = bcrypt.hashSync(password, 12);
+  transaction(file, db => {
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='localPasswordChange'").get())
+      throw Error("Start the updated API before resetting passwords");
+    const changed = db.prepare(`UPDATE users SET password=?, authGuid=NULL, verificationCode=NULL,
+      verificationExpires=NULL, verificationAttempts=0 WHERE email=? COLLATE NOCASE`).run(hash, email);
+    if (changed.changes !== 1) throw Error("Expected one matching account");
   });
 }

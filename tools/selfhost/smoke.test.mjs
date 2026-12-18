@@ -138,11 +138,19 @@ test("fresh SQLite sign-up, login, church provisioning, disk content and restart
   assert.equal(allowed.status, 200);
   assert.equal(allowed.headers.get("X-B1-Operator"), user.id);
   await stop();
+  const replacement = randomBytes(20).toString("hex");
+  execFileSync(process.execPath, [resolve("tools/selfhost/grant-admin.mjs"), "--reset", email], { ...opts, input: replacement });
+  await start();
+  assert.notEqual((await access(admin.jwt)).status, 200);
+  const recovered = await post("/membership/users/login", { email, password: replacement, appName: "B1" });
+  const active = recovered.userChurches[0].jwt;
+  assert.equal((await access(active)).status, 200);
+  await stop();
   const revoked = new DatabaseSync(join(home, "shared.sqlite"));
   revoked.prepare("DELETE FROM roleMembers WHERE userId=?").run(user.id);
   revoked.close();
   await start();
-  assert.equal((await access(admin.jwt)).status, 403);
+  assert.equal((await access(active)).status, 403);
   assert(key.equals(readFileSync(join(home, "keys/jwt"))));
 });
 
