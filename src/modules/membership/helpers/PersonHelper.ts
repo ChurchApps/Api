@@ -1,3 +1,4 @@
+import { localDirectory } from "../../../shared/infrastructure/localSQLite.js";
 import { inPilot, reservedPilot } from "../../../shared/infrastructure/demo/productionPilot.js";
 import { Repos } from "../repositories/index.js";
 import { RepoManager } from "../../../shared/infrastructure/index.js";
@@ -19,12 +20,12 @@ export class PersonHelper extends BasePersonHelper {
   private static async repos(): Promise<Repos> {
     return await RepoManager.getRepos<Repos>("membership");
   }
-  public static async getPerson(churchId: string, email: string, firstName: string, lastName: string, canEdit: boolean, allowRestore = true) {
+  public static async getPerson(churchId: string, email: string, firstName: string, lastName: string, canEdit: boolean, allowRestore = true, matchByEmail = true) {
     const repos = await this.repos();
     // searchEmail hides removed people, so a caller without allowRestore never even loads a deleted
     // person - it creates a fresh one instead. Only the restoring path looks at removed rows.
     const normalized = (email || "").trim().toLowerCase();
-    const data: PeopleRow[] = (allowRestore
+    const data: PeopleRow[] = !matchByEmail ? [] : (allowRestore
       ? await repos.person.searchEmailIncludingRemoved(churchId, email)
       : await repos.person.searchEmail(churchId, email)).filter((p) => normalized && (p.email || "").trim().toLowerCase() === normalized);
     if (data.length === 0) {
@@ -213,7 +214,15 @@ export class PersonHelper extends BasePersonHelper {
     if (reservedPilot(churchId) !== inPilot()) throw Error("Internal pilot membership only");
     if (au?.email) {
       let person: Person = null;
-      if (au.personId && au.churchId === churchId) {
+      if (localDirectory() && !process.env.MAIL_SYSTEM) {
+        // No proof of mailbox ownership. Reuse only an explicit account link.
+        const repos = await this.repos();
+        const linked = await repos.userChurch.loadByUserId(au.id, churchId);
+        const row = linked?.personId && await repos.person.load(churchId, linked.personId);
+        person = row
+          ? repos.person.convertToModelWithPermissions(churchId, row, au.checkAccess(Permissions.people.edit))
+          : await this.getPerson(churchId, au.email, au.firstName, au.lastName, au.checkAccess(Permissions.people.edit), false, false);
+      } else if (au.personId && au.churchId === churchId) {
         const repos = await this.repos();
         const d = await repos.person.load(au.churchId, au.personId);
         if (d === null) person = await this.getPerson(churchId, au.email, au.firstName, au.lastName, au.checkAccess(Permissions.people.edit));

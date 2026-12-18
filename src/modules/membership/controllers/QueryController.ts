@@ -17,7 +17,8 @@ export class QueryController extends MembershipBaseController {
       const { text } = req.body;
 
       if (text && text !== "") {
-        OpenAiHelper.initialize();
+        if (process.env.ENVIRONMENT === "selfhost" && !process.env.OPENAI_API_KEY && !process.env.OPENROUTER_API_KEY) return { error: "AI is disabled" };
+        await OpenAiHelper.initialize();
         const apiRequestPrompt = await OpenAiHelper.buildPrompt(text);
         const aiResponse = await OpenAiHelper.getCompletion(apiRequestPrompt);
         if (aiResponse && aiResponse.length > 0) {

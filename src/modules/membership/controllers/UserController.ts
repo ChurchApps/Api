@@ -556,7 +556,10 @@ export class UserController extends MembershipBaseController {
 
         // Link only a unique matching person in the validated registration church.
         stepStart = Date.now();
-        incompleteChurchLinking = await UserChurchHelper.createForNewUser(user.id, user.email, register.churchId) === false;
+        // A local signup without mail proves no ownership of an existing person record.
+        if (!localDirectory() || mailConfigured) {
+          incompleteChurchLinking = await UserChurchHelper.createForNewUser(user.id, user.email, register.churchId) === false;
+        }
         console.log("Register: createForNewUser", Date.now() - stepStart, "ms");
 
         // Marketing: upsert Mautic contact for leader-facing apps (fire and forget)
@@ -792,6 +795,35 @@ export class UserController extends MembershipBaseController {
       user.password = null;
       return this.json(user, 200);
     });
+  }
+
+  // Only the standalone SQLite launcher installs localDirectory. Caddy's
+  // forward_auth checks the signed session AND the current global grant.
+  @httpGet("/hostAccess")
+  public async hostAccess(req: express.Request, res: express.Response): Promise<unknown> {
+    if (!localDirectory()) return this.json({}, 404);
+    res.setHeader("Cache-Control", "no-store");
+    if (!/^Bearer [\w-]+\.[\w-]+\.[\w-]+$/.test(req.headers.authorization || "")) return this.json({}, 403);
+    return this.actionWrapper(req, res, async (au) => {
+      if (!au.id || !au.checkAccess(Permissions.server.admin)) return this.json({}, 403);
+      const grants = await this.repos.rolePermission.loadUserPermissionInChurch(au.id, "0");
+      if (!grants?.apis.some(api => api.keyName === "MembershipApi" &&
+        api.permissions.some(p => p.contentType === "Server" && p.action === "Admin"))) return this.json({}, 403);
+      res.setHeader("X-B1-Operator", au.id);
+      return this.json({}, 200);
+    });
+  }
+
+  @httpGet("/selfHostFeatures")
+  public async selfHostFeatures(): Promise<unknown> {
+    if (!localDirectory()) return this.json({}, 404);
+    return this.json({
+      mail: Environment.isMailConfigured,
+      youtube: !!Environment.youTubeApiKey,
+      vimeo: !!Environment.vimeoToken,
+      photos: !!Environment.pexelsKey,
+      ai: !!(Environment.aiProvider === "openai" ? Environment.openAiApiKey : Environment.openRouterApiKey)
+    }, 200);
   }
 
   @httpGet("/search")

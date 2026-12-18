@@ -9,6 +9,11 @@ export class OpenAiHelper {
   private static OPENROUTER_API_KEY = Environment.openRouterApiKey || "";
 
   public static async initialize() {
+    if (process.env.ENVIRONMENT === "selfhost") {
+      this.provider = Environment.aiProvider;
+      this.OPENAI_API_KEY = Environment.openAiApiKey;
+      this.OPENROUTER_API_KEY = Environment.openRouterApiKey;
+    }
     if (this.provider === "openai") {
       if (!this.OPENAI_API_KEY) {
         throw new Error("Missing ApiKey for OpenAi provider.");

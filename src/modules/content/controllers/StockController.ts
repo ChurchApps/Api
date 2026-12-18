@@ -14,6 +14,7 @@ export class StockController extends ContentBaseController {
     return this.actionWrapper(req, res, async (au) => {
       if (!au.id) return this.json({}, 401);
       const key = Environment.pexelsKey;
+      if (!key && process.env.ENVIRONMENT === "selfhost") return [];
       const client = Pexels.createClient(key);
       const response: Pexels.PhotosWithTotalResults = (await client.photos.search({
         query: req.body.term,

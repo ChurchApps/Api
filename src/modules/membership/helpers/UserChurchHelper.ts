@@ -1,3 +1,4 @@
+import { localDirectory } from "../../../shared/infrastructure/localSQLite.js";
 import { demoStore } from "../../../shared/infrastructure/demo/ChurchStore.js";
 import { sql } from "kysely";
 import { Repos } from "../repositories/index.js";
@@ -12,6 +13,7 @@ export class UserChurchHelper {
 
   // Scenario 1: When a person is added to a group, create userChurch if matching user exists
   public static async createForGroupMember(churchId: string, personId: string): Promise<void> {
+    if (localDirectory() && !process.env.MAIL_SYSTEM) return;
     const repos = await this.repos();
     const person: Person = await repos.person.load(churchId, personId);
     if (!person?.email) return;
@@ -53,6 +55,7 @@ export class UserChurchHelper {
 
   // Scenario 3: When person email is updated, create userChurch if matching user exists and person is in groups
   public static async createForPersonEmailUpdate(churchId: string, personId: string, email: string): Promise<void> {
+    if (localDirectory() && !process.env.MAIL_SYSTEM) return;
     if (!email) return;
     const repos = await this.repos();
     const groups = await repos.groupMember.loadForPerson(churchId, personId);

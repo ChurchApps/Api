@@ -1,3 +1,4 @@
+import { localDirectory } from "../../../shared/infrastructure/localSQLite.js";
 import { reactivateChurch } from "../../../shared/infrastructure/demo/churchArchive.js";
 import { inPilot, reservedPilot } from "../../../shared/infrastructure/demo/productionPilot.js";
 import { withDemoChurch, demoStore, registrationStore } from "../../../shared/infrastructure/demo/ChurchStore.js";
@@ -441,6 +442,15 @@ export class ChurchController extends MembershipBaseController {
       return withDemoChurch(churchId, async () => {
         const userChurch = (await this.fetchChurchPermissions(au, churchId)) ?? (await this.joinAsMember(au, churchId));
         if (!userChurch) return this.json({ message: "Church not found" }, 404);
+        if (localDirectory() && churchId !== "0") {
+          // Selection rebuilds the JWT. Preserve the same global permissions as login.
+          const global = await this.repos.rolePermission.loadUserPermissionInChurch(au.id, "0");
+          for (const api of global?.apis || []) {
+            const target = userChurch.apis.find(a => a.keyName === api.keyName);
+            if (target) target.permissions.push(...api.permissions);
+            else userChurch.apis.push(api);
+          }
+        }
         if (demoStore()?.current()?.sqlite) await UserHelper.replaceDomainAdminPermissions([userChurch]);
         // The membership claim is complete. Resolve the account and Everyone
         // grants independently, then sign only once both have succeeded.

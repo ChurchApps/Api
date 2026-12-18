@@ -92,6 +92,10 @@ test("fresh SQLite sign-up, login, church provisioning, disk content and restart
   const password = randomBytes(20).toString("hex");
   const user = await post("/membership/users/register", { email, firstName: "École", lastName: "こんにちは", appName: "B1" });
   assert(user.authGuid);
+  assert.equal(user.mailConfigured, false);
+  const access = jwt => fetch(root + "/membership/users/hostAccess", { headers: { Authorization: "Bearer " + jwt } });
+  const features = await (await fetch(root + "/membership/users/selfHostFeatures")).json();
+  assert.deepEqual(features, { mail: false, youtube: false, vimeo: false, photos: false, ai: false });
   assert((await post("/membership/users/setPasswordGuid", { authGuid: user.authGuid, newPassword: password })).success);
   const login = () => post("/membership/users/login", { email, password, appName: "B1" });
   const initial = await login();
@@ -102,6 +106,8 @@ test("fresh SQLite sign-up, login, church provisioning, disk content and restart
   }, initial.user.jwt);
   const selection = await post("/membership/churches/select", { churchId: church.id }, initial.user.jwt);
   assert(selection.jwt && selection.person.id);
+  assert.equal((await access(selection.jwt)).status, 403);
+  assert.equal((await access("cak_invalid")).status, 403);
   const [file] = await post("/content/files", [{
     contentType: "website", contentId: "test", fileName: "sample.txt",
     fileType: "text/plain", fileContents: "data:text/plain;base64,dGVzdA=="
@@ -125,6 +131,18 @@ test("fresh SQLite sign-up, login, church provisioning, disk content and restart
   const again = await login();
   assert(again.userChurches.some(c => c.church.id === church.id));
   assert(again.userChurches[0].apis.some(api => api.permissions.some(p => p.contentType === "Server" && p.action === "Admin")));
+  assert.equal((await access(again.userChurches[0].jwt)).status, 200);
+  const admin = await post("/membership/churches/select", { churchId: church.id }, again.user.jwt);
+  assert.equal(admin.person.id, selection.person.id);
+  const allowed = await access(admin.jwt);
+  assert.equal(allowed.status, 200);
+  assert.equal(allowed.headers.get("X-B1-Operator"), user.id);
+  await stop();
+  const revoked = new DatabaseSync(join(home, "shared.sqlite"));
+  revoked.prepare("DELETE FROM roleMembers WHERE userId=?").run(user.id);
+  revoked.close();
+  await start();
+  assert.equal((await access(admin.jwt)).status, 403);
   assert(key.equals(readFileSync(join(home, "keys/jwt"))));
 });
 
