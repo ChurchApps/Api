@@ -11,6 +11,7 @@
 !tools/selfhost/start.mjs
 !tools/selfhost/storage.mjs
 !tools/selfhost/grant-admin.mjs
+!tools/selfhost/owner.mjs
 !tools/shared-trial/directory-v1.json
 !tools/shared-trial/tenants-v1.json
 !tools/shared-trial/schema.mjs

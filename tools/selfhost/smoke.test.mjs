@@ -212,3 +212,32 @@ test("self-host startup upgrades the directory and waits for direct access to up
   await stop();
   assert.deepEqual(history(), first);
 });
+
+test("installer grant is private and single-use across registrations", { timeout: 60000 }, async t => {
+  const { start, root, opts, home } = await server(t);
+  await start();
+  const setup = () => execFileSync(process.execPath, [resolve("tools/selfhost/grant-admin.mjs"), "--setup"],
+    { ...opts, stdio: "pipe", encoding: "utf8" }).trim();
+  const key = setup();
+  assert.match(key, /^[a-f0-9]{64}$/);
+  const register = async (name, token) => {
+    const response = await fetch(root + "/membership/users/register", {
+      method: "POST", headers: { "Content-Type": "application/json", "Sec-Fetch-Site": "same-origin", Cookie: "b1setup=" + token },
+      body: JSON.stringify({ email: name + "@example.org", firstName: name, lastName: "Test", appName: "B1" })
+    });
+    const user = await response.json();
+    assert(user.authGuid, JSON.stringify(user.errors));
+    return user.id;
+  };
+  await register("stranger", "0".repeat(64));
+  const owner = await register("owner", key);
+  await register("replay", key);
+  assert.throws(setup);
+  const db = new DatabaseSync(join(home, "shared.sqlite"), { readOnly: true });
+  try {
+    const members = db.prepare("SELECT userId FROM roleMembers WHERE churchId='0' AND roleId='r1'").all();
+    assert.deepEqual(members.map(m => m.userId), [owner]);
+  } finally {
+    db.close();
+  }
+});

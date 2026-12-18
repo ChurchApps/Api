@@ -1,3 +1,4 @@
+import { claim } from "./owner.mjs";
 // Run the HTTP API and both SQLite workers in one process. No public worker port.
 import "reflect-metadata";
 import assert from "node:assert/strict";
@@ -74,7 +75,7 @@ if (fresh) renameSync(initial, file);
 export { file, churches, layout, execute };
 export function attach(installLocalDirectory, registerLocalWorker) {
   const shared = directory(file);
-  installLocalDirectory(input => shared.execute(input));
+  installLocalDirectory(input => shared.execute(input), (id, key) => claim(file, id, key));
   registerLocalWorker(async input => {
     try {
       return await execute(input);

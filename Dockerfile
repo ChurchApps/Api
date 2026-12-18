@@ -16,7 +16,7 @@ COPY --from=build /app/dist ./dist
 COPY package.json ./
 COPY config/selfhost.json ./config/
 COPY reports/ ./reports/
-COPY tools/selfhost/start.mjs tools/selfhost/storage.mjs tools/selfhost/grant-admin.mjs ./tools/selfhost/
+COPY tools/selfhost/start.mjs tools/selfhost/storage.mjs tools/selfhost/owner.mjs tools/selfhost/grant-admin.mjs ./tools/selfhost/
 COPY tools/shared-trial/directory-v1.json tools/shared-trial/tenants-v1.json tools/shared-trial/schema.mjs tools/shared-trial/language.mjs tools/shared-trial/reader.mjs ./tools/shared-trial/
 COPY deploy/demo-directory/service.mjs deploy/demo-directory/gateway.mjs ./deploy/demo-directory/
 COPY src/shared/infrastructure/demo/sqliteSql.ts ./src/shared/infrastructure/demo/
