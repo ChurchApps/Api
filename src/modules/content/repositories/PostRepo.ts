@@ -9,6 +9,8 @@ import { Post } from "../models/index.js";
 export class PostRepo {
   public async save(model: Post) {
     if (model.publishDate && !(model.publishDate instanceof Date)) model.publishDate = new Date(model.publishDate);
+    // A stray space typed in the category box must not split one category into two.
+    if (typeof model.category === "string") model.category = model.category.trim();
     return model.id ? this.update(model) : this.create(model);
   }
 
@@ -81,7 +83,9 @@ export class PostRepo {
       .where("churchId", "=", churchId)
       .where("publishDate", "is not", null)
       .where("publishDate", "<=", new Date());
-    if (options.category) query = query.where("category", "=", options.category);
+    // TRIM also matches posts saved with a stray space before categories were trimmed on save.
+    const category = options.category?.trim();
+    if (category) query = query.where(sql<string>`TRIM(category)`, "=", category);
     if (options.tag) {
       query = await demoStore()?.assigned(churchId)
         ? query.where(sql<boolean>`has_tag(tags, ${options.tag})`)
@@ -102,7 +106,8 @@ export class PostRepo {
       .where("category", "!=", "")
       .orderBy("category")
       .execute();
-    return rows.map((r) => r.category);
+    const names = new Set(rows.map((r) => (r.category || "").trim()).filter(Boolean));
+    return [...names].sort((a, b) => a.localeCompare(b));
   }
 
   public convertToModel(_churchId: string, data: Post) { return data; }
