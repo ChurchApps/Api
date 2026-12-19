@@ -45,6 +45,15 @@ export class CommonsSongController extends CommonsBaseController {
     });
   }
 
+  @httpGet("/lyric-index")
+  public async lyricIndex(req: express.Request, res: express.Response): Promise<unknown> {
+    return this.actionWrapperAnon(req, res, async () => {
+      const rows = await this.repos.song.lyricIndex();
+      res.set("Cache-Control", "public, max-age=300");
+      return rows;
+    });
+  }
+
   // public: a writer about to submit deserves to know the song is already here, before signing in
   @httpGet("/similar")
   public async similar(req: express.Request, res: express.Response): Promise<unknown> {

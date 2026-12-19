@@ -376,7 +376,7 @@ export class SongPackageHelper {
       hasScore: !!(fileUrls.score || fileUrls.abc),
       hasSlides: !!fileUrls.slides,
       hasTiming: !!fileUrls.timing,
-      hasAccompaniment: !!(fileUrls.instrumental || fileUrls.stemsZip),
+      hasAccompaniment: !!(fileUrls.accompaniment || fileUrls.instrumental || fileUrls.stemsZip),
       recommendedKey: row.recommendedKey || null,
       singTimeSeconds: row.singTimeSeconds ?? null,
       fileUrls
@@ -411,7 +411,14 @@ export class SongPackageHelper {
       out.hasMidi = true;
       if (!owns(midiDir)) out.midiOnParent = true;
     }
-    if (demoDir) out.hasDemo = true;
+    // Uploads retain their original filenames. Only include URLs the client cannot derive.
+    const upload: Record<string, string> = {};
+    const art = files.cover || files.art;
+    if (art && (!coverDir || !art.endsWith("/sources/cover.webp"))) upload.art = art;
+    if (demoUrl && (!owns(demoDir) || !demoUrl.endsWith("/sources/master/song.mp3"))) upload.demoAudio = demoUrl;
+    if (files.midi && (!midiDir || !files.midi.endsWith("/sources/tune.mid"))) upload.midi = files.midi;
+    if (Object.keys(upload).length) out.fileUrls = upload;
+    if (demoUrl) out.hasDemo = true;
     if (Object.entries(files).some(([key, url]) => key === "stemsZip" || LIST_STEMS_ZIP.test(url || ""))) out.hasStems = true;
     const portrait = files.portrait || "";
     const writersAt = portrait.indexOf("writers/");

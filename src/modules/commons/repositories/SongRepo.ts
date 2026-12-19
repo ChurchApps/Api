@@ -1,3 +1,4 @@
+import { sectionLabel } from "../helpers/DuplicateHelper.js";
 import { injectable } from "inversify";
 import { sql } from "kysely";
 import { getDb } from "../db/index.js";
@@ -111,6 +112,16 @@ export interface SongFilters {
 
 @injectable()
 export class SongRepo {
+  public async lyricIndex() {
+    const rows = await this.joined().select(["assets.id as id", "songs.chordPro"])
+      .where("assets.status", "=", "published").execute();
+    return rows.map(({ id, chordPro }) => ({
+      id,
+      lyrics: (chordPro || "").split(/\r?\n/).filter(line => !sectionLabel(line))
+        .join(" ").replace(/\[[^\]]*\]|\{[^}]*\}/g, "").replace(/\s+/g, " ").trim()
+    }));
+  }
+
   public async loadPublishedSummaries(filters: SongFilters = {}): Promise<SongView[]> {
     let q = this.joined().select(SUMMARY_COLS).where("assets.status", "=", "published");
     if (filters.sundayReady) q = q.where("songs.confidence", "=", "sunday-ready");
