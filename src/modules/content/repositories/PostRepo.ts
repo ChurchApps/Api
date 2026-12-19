@@ -78,14 +78,15 @@ export class PostRepo {
     return "(^|,)[[:space:]]*" + escaped + "[[:space:]]*(,|$)";
   }
 
-  public async loadPublished(churchId: string, options: { category?: string; tag?: string; limit?: number; offset?: number } = {}): Promise<Post[]> {
+  public async loadPublished(churchId: string, options: { categories?: string[]; tag?: string; limit?: number; offset?: number } = {}): Promise<Post[]> {
     let query = getDb().selectFrom("posts").selectAll()
       .where("churchId", "=", churchId)
       .where("publishDate", "is not", null)
       .where("publishDate", "<=", new Date());
     // TRIM also matches posts saved with a stray space before categories were trimmed on save.
-    const category = options.category?.trim();
-    if (category) query = query.where(sql<string>`TRIM(category)`, "=", category);
+    const categories = [...new Set((options.categories || []).map((c) => (c || "").trim()).filter(Boolean))];
+    if (categories.length === 1) query = query.where(sql<string>`TRIM(category)`, "=", categories[0]);
+    else if (categories.length > 1) query = query.where(sql<string>`TRIM(category)`, "in", categories);
     if (options.tag) {
       query = await demoStore()?.assigned(churchId)
         ? query.where(sql<boolean>`has_tag(tags, ${options.tag})`)

@@ -10,11 +10,14 @@ export class PostController extends ContentBaseController {
   @httpGet("/public/:churchId")
   public async loadPublic(@requestParam("churchId") churchId: string, req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapperAnon(req, res, async () => {
-      const category = req.query.category ? req.query.category.toString() : undefined;
+      // ?category=A&category=B shows posts from any of the listed categories.
+      const rawCategory = req.query.category;
+      const categoryList = Array.isArray(rawCategory) ? rawCategory : rawCategory !== undefined ? [rawCategory] : [];
+      const categories = categoryList.map((c) => (c ?? "").toString().trim()).filter(Boolean).slice(0, 50);
       const tag = req.query.tag ? req.query.tag.toString() : undefined;
       const page = Math.max(1, parseInt((req.query.page as string) || "1", 10) || 1);
       const pageSize = Math.min(50, Math.max(1, parseInt((req.query.pageSize as string) || "10", 10) || 10));
-      const posts = await this.repos.post.loadPublished(churchId, { category, tag, limit: pageSize, offset: (page - 1) * pageSize });
+      const posts = await this.repos.post.loadPublished(churchId, { categories, tag, limit: pageSize, offset: (page - 1) * pageSize });
       return await this.attachAuthorNames(churchId, posts);
     });
   }
