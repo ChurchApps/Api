@@ -1,3 +1,4 @@
+import { DateHelper } from "../../../shared/helpers/DateHelper.js";
 import { controller, httpPost, httpGet, requestParam, httpDelete } from "inversify-express-utils";
 import express from "express";
 import { AttendanceBaseController } from "./AttendanceBaseController.js";
@@ -185,6 +186,96 @@ export class VisitController extends AttendanceBaseController {
     });
   }
 
+  private async serviceRooms(church: string, service: string) {
+    const times = (await this.repos.serviceTime.loadAll(church)).filter(t => t.serviceId === service);
+    const links = await this.repos.groupServiceTime.loadByServiceTimeIds(church, times.map(t => t.id));
+    const ids = [...new Set(links.map(l => l.groupId))];
+    const [counts, groups] = await Promise.all([
+      this.repos.visit.countActiveByGroupToday(church, ids),
+      ids.length ? getMembershipModuleGateway().loadGroupsForCheckin(church, ids) : []
+    ]);
+    const rooms = groups.map(g => {
+      const row = counts.find(c => c.groupId === g.id);
+      return {
+        id: g.id,
+        name: g.name,
+        capacity: g.capacity,
+        closed: g.checkinClosed,
+        volunteers: row?.volunteers ?? 0,
+        total: row?.total ?? 0,
+        minVolunteers: g.minVolunteers,
+        volunteerRatio: g.volunteerRatio,
+        times: links.filter(l => l.groupId === g.id).map(l => l.serviceTimeId)
+      };
+    });
+    return { rooms, times: times.map(t => ({ id: t.id, name: t.name })) };
+  }
+
+  @httpGet("/availability")
+  public async availability(req: express.Request, res: express.Response): Promise<unknown> {
+    return this.actionWrapper(req, res, async (au) => {
+      if (!au.checkAccess(Permissions.attendance.checkin) && !au.checkAccess(Permissions.attendance.edit)) return this.json({}, 403);
+      const service = String(req.query.serviceId || "");
+      if (!service) return this.json({}, 400);
+      const { rooms } = await this.serviceRooms(au.churchId, service);
+      return rooms.map(r => ({ id: r.id, closed: !!r.closed, full: r.capacity != null && r.total >= r.capacity }));
+    });
+  }
+
+  @httpGet("/station")
+  public async station(req: express.Request, res: express.Response): Promise<unknown> {
+    return this.actionWrapper(req, res, async (au) => {
+      if (!au.checkAccess(Permissions.attendance.edit) && !au.checkAccess(Permissions.attendance.view)) return this.json({}, 403);
+      const service = String(req.query.serviceId || "");
+      const today = DateHelper.toMysqlDateOnly(new Date());
+      const date = String(req.query.date || today);
+      if (!service || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return this.json({}, 400);
+      const data = await this.serviceRooms(au.churchId, service);
+      const visits = await this.repos.visit.stationVisits(au.churchId, service, date);
+      // Stay below SQLite's bind limit on large services.
+      for (let i = 0; i < visits.length; i += 250) await this.populateSessions(au.churchId, visits.slice(i, i + 250));
+      return { ...data, visits, date, today };
+    });
+  }
+
+  @httpPost("/correct")
+  public async correct(req: express.Request, res: express.Response): Promise<unknown> {
+    return this.actionWrapper(req, res, async (au) => {
+      if (!au.checkAccess(Permissions.attendance.edit)) return this.json({}, 403);
+      const { visitId, personId, from, to } = req.body || {};
+      const types = ["member", "guest", "volunteer"];
+      if (!visitId || !personId || !types.includes(from) || !types.includes(to) || from === to) return this.json({}, 400);
+      const rows = await this.repos.visit.loadActiveTodayByPeople(au.churchId, [personId]);
+      if (!rows.some(v => v.id === visitId) || !await this.repos.visit.correctType(au.churchId, visitId, from, to)) return this.json({}, 409);
+      return { corrected: true };
+    });
+  }
+
+  @httpPost("/move")
+  public async move(req: express.Request, res: express.Response): Promise<unknown> {
+    return this.actionWrapper(req, res, async (au) => {
+      if (!au.checkAccess(Permissions.attendance.edit)) return this.json({}, 403);
+      const { personId, visitId, linkId, sessionId, groupId } = req.body || {};
+      if (![personId, visitId, linkId, sessionId, groupId].every(id => typeof id === "string" && id)) return this.json({}, 400);
+      const church = au.churchId;
+      const visits = this.repos.visit.convertAllToModel(church, await this.repos.visit.loadActiveTodayByPeople(church, [personId]));
+      await this.populateSessions(church, visits);
+      const visit = visits.find(v => v.id === visitId);
+      const link = visit?.visitSessions?.find(v => v.id === linkId && v.sessionId === sessionId);
+      const time = link?.session?.serviceTimeId;
+      if (!time || link.session.groupId === groupId || visit.visitSessions.some(v => v.session?.serviceTimeId === time && v.session.groupId === groupId)) return this.json({}, 409);
+      const choices = await this.repos.groupServiceTime.loadByServiceTimeIds(church, [time]);
+      if (!choices.some(c => c.groupId === groupId)) return this.json({}, 400);
+      // Only the destination adds a seat. Count all existing occupants, including siblings.
+      const incoming = { ...visit, visitSessions: [{ session: { groupId, serviceTimeId: time } }] };
+      const gate = await this.evaluateGates(church, [incoming], [], false, new Set());
+      if (gate) return this.json(gate.body, gate.status);
+      const to = await this.getSessionId(church, time, groupId, new Date());
+      if (!await this.repos.visit.moveRoom(church, visitId, linkId, sessionId, to)) return this.json({}, 409);
+      return { moved: true };
+    });
+  }
+
   @httpGet("/active")
   public async getActive(req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
@@ -218,7 +309,9 @@ export class VisitController extends AttendanceBaseController {
       else {
         const { visitIds, checkedOutBy, checkedOutById } = req.body;
         if (!visitIds || visitIds.length === 0) return [];
-        await this.repos.visit.checkout(au.churchId, visitIds, checkedOutBy, checkedOutById);
+        const source = au.apiName === "B1Station" ? "station" : "staff";
+        const actor = checkedOutBy?.startsWith("OVERRIDE: ") ? checkedOutBy.slice(0, 210) + " [" + source + " " + au.id + "]" : checkedOutBy;
+        await this.repos.visit.checkout(au.churchId, visitIds, actor, checkedOutById);
         const visits: Visit[] = this.repos.visit.convertAllToModel(au.churchId, await this.repos.visit.loadByIds(au.churchId, visitIds));
         for (const visit of visits) await WebhookDispatcher.emit(au.churchId, "attendance.checkout", visit);
         return visits;

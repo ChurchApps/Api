@@ -1,3 +1,4 @@
+import { stationMode } from "../../../shared/auth/station.js";
 import { controller, httpGet, httpPost, httpDelete, requestParam } from "inversify-express-utils";
 import express from "express";
 import crypto from "crypto";
@@ -8,6 +9,54 @@ import { listAllScopes, parseScopes, unknownScopes } from "../../../shared/auth/
 
 @controller("/membership/apiKeys")
 export class ApiKeyController extends MembershipBaseController {
+  @httpGet("/station")
+  public async station(req: express.Request, res: express.Response) {
+    return this.actionWrapper(req, res, async au => {
+      if (au.apiName !== "B1Station") return this.json({}, 403);
+      const key = await this.repos.apiKey.load(au.churchId, au.id);
+      if (!stationMode(key?.scopes)) return this.json({}, 403);
+      return { id: key.id, name: key.name, mode: stationMode(key.scopes), churchId: au.churchId };
+    });
+  }
+
+  @httpGet("/stations")
+  public async stations(req: express.Request, res: express.Response) {
+    return this.actionWrapper(req, res, async au => {
+      if (!au.checkAccess(Permissions.settings.edit)) return this.json({}, 403);
+      const keys = await this.repos.apiKey.loadAll(au.churchId);
+      return keys.filter(k => stationMode(k.scopes)).map(k => ({ id: k.id, name: k.name, mode: stationMode(k.scopes), lastUsedAt: k.lastUsedAt }));
+    });
+  }
+
+  @httpPost("/stations")
+  public async saveStation(req: express.Request, res: express.Response) {
+    return this.actionWrapper(req, res, async au => {
+      if (!au.checkAccess(Permissions.settings.edit)) return this.json({}, 403);
+      const { id, name, mode } = req.body || {};
+      const scopes = "station:" + mode;
+      if (!stationMode(scopes) || typeof name !== "string" || !name.trim() || name.length > 60) return this.json({}, 400);
+      if (id) {
+        const existing = await this.repos.apiKey.load(au.churchId, id);
+        if (!stationMode(existing?.scopes)) return this.json({}, 404);
+        await this.repos.apiKey.save({ ...existing, name: name.trim(), scopes });
+        return { id, mode };
+      }
+      const prefix = crypto.randomBytes(4).toString("hex");
+      const secret = crypto.randomBytes(24).toString("hex");
+      const saved = await this.repos.apiKey.save({
+        name: name.trim(),
+        scopes,
+        prefix,
+        churchId: au.churchId,
+        userId: au.id,
+        personId: au.personId,
+        hashedKey: crypto.createHash("sha256").update(secret).digest("hex")
+      });
+      res.setHeader("Cache-Control", "no-store");
+      return { id: saved.id, name: saved.name, mode, key: "b1s_" + prefix + "." + secret };
+    });
+  }
+
   @httpGet("/scopes")
   public async getScopes(req: express.Request, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
@@ -21,7 +70,7 @@ export class ApiKeyController extends MembershipBaseController {
     return this.actionWrapper(req, res, async (au) => {
       if (!au.checkAccess(Permissions.settings.edit)) return this.json({}, 401);
       const keys = await this.repos.apiKey.loadAll(au.churchId);
-      return keys.map((k) => this.maskKey(k));
+      return keys.filter(k => !stationMode(k.scopes)).map((k) => this.maskKey(k));
     });
   }
 

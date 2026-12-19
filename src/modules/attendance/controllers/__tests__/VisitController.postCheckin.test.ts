@@ -386,3 +386,33 @@ describe("check-in with a visit session whose session row is gone", () => {
     assert.equal(repos.session.save.mock.callCount(), 0);
   });
 });
+
+describe("staffed station", () => {
+  it("denies the dashboard and room moves without staff rights", async () => {
+    const { controller } = makeController({ au: { churchId: "c1", id: "u1", checkAccess: () => false } });
+    assert.deepEqual(await controller.station(asReq({}), res), { obj: {}, status: 403 });
+    assert.deepEqual(await controller.move(asReq({}), res), { obj: {}, status: 403 });
+  });
+
+  it("rejects a move when the active visit no longer exists", async () => {
+    const { controller, repos } = makeController();
+    Object.assign(repos.visit, { loadActiveTodayByPeople: async () => [] });
+    const body = { personId: "p1", visitId: "v1", linkId: "l1", sessionId: "s1", groupId: "g2" };
+    assert.deepEqual(await controller.move(asReq({ body }), res), { obj: {}, status: 409 });
+  });
+
+  it("rejects a full destination before saving a new session", async () => {
+    const { controller, repos } = makeController({
+      visitSessions: [{ id: "l1", visitId: "v1", sessionId: "s1" }],
+      sessions: [{ id: "s1", groupId: "g1", serviceTimeId: "t1" }],
+      groups: [{ id: "g2", name: "Full", capacity: 1, checkinClosed: false }],
+      counts: [{ groupId: "g2", total: 1, volunteers: 0, guests: 0 }]
+    });
+    Object.assign(repos.visit, { loadActiveTodayByPeople: async () => [{ id: "v1", personId: "p1" }] });
+    Object.assign(repos, { groupServiceTime: { loadByServiceTimeIds: async () => [{ groupId: "g2" }] } });
+    const body = { personId: "p1", visitId: "v1", linkId: "l1", sessionId: "s1", groupId: "g2" };
+    const result = await controller.move(asReq({ body }), res) as { status: number };
+    assert.equal(result.status, 409);
+    assert.equal(repos.session.save.mock.callCount(), 0);
+  });
+});
