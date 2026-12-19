@@ -104,6 +104,32 @@ export class VisitRepo {
     return rows.rows;
   }
 
+  public async stationVisits(churchId: string, serviceId: string, date: string) {
+    // Include completed pickups in history, but never send pickup codes to the dashboard.
+    const result = await sql<VisitRow>`SELECT id, personId, checkinTime, checkoutTime, checkedOutBy, checkinType
+      FROM visits WHERE churchId=${churchId} AND serviceId=${serviceId} AND visitDate=${date}
+      ORDER BY checkinTime DESC, id`.execute(getDb());
+    return result.rows;
+  }
+
+  public async correctType(churchId: string, visitId: string, from: string, to: string) {
+    const result = await getDb().updateTable("visits").set({ checkinType: to })
+      .where("churchId", "=", churchId).where("id", "=", visitId)
+      .where("checkoutTime", "is", null)
+      .where(eb => from === "member" ? eb.or([eb("checkinType", "is", null), eb("checkinType", "=", from)]) : eb("checkinType", "=", from))
+      .executeTakeFirst();
+    return Number(result.numUpdatedRows) === 1;
+  }
+
+  public async moveRoom(churchId: string, visitId: string, linkId: string, from: string, to: string) {
+    const result = await getDb().updateTable("visitSessions").set({ sessionId: to })
+      .where("churchId", "=", churchId).where("id", "=", linkId).where("sessionId", "=", from)
+      .where("visitId", "in", getDb().selectFrom("visits").select("id").where("id", "=", visitId)
+        .where("churchId", "=", churchId).where("checkoutTime", "is", null))
+      .executeTakeFirst();
+    return Number(result.numUpdatedRows) === 1;
+  }
+
   public async loadActiveTodayByPeople(churchId: string, personIds: string[]) {
     if (personIds.length === 0) return [];
     const today = DateHelper.toMysqlDateOnly(new Date());

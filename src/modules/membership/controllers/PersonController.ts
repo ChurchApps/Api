@@ -533,6 +533,20 @@ export class PersonController extends MembershipBaseController {
     });
   }
 
+  // Device credentials can add a guest, never edit an existing person or assign roles.
+  @httpPost("/stationGuest")
+  public async stationGuest(req: express.Request, res: express.Response) {
+    return this.actionWrapper(req, res, async au => {
+      if (!au.checkAccess(Permissions.attendance.checkin) || au.apiName !== "B1Station" || !au.id) return this.json({}, 403);
+      const { first, last, email, householdId } = req.body || {};
+      if (![first, last, householdId].every(v => typeof v === "string" && v.trim() && v.length <= 100)
+        || typeof email !== "string" || email.length > 254 || !await this.repos.household.load(au.churchId, householdId)) return this.json({}, 400);
+      const guest = await this.repos.person.save({ churchId: au.churchId, householdId, name: { first, last, display: first + " " + last }, contactInfo: { email } });
+      await WebhookDispatcher.emit(au.churchId, "person.created", guest);
+      return { id: guest.id };
+    });
+  }
+
   // A member's Add Family Member, for churches with no Directory Approval Group (where edits apply without review).
   // The new person always lands in the caller's own household; churches that review changes get a task instead.
   @httpPost("/familyMember")

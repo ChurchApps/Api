@@ -1,3 +1,4 @@
+import { stationAccess, stationMode } from "../auth/station.js";
 import { withDemoChurch } from "./demo/ChurchStore.js";
 import { CustomAuthProvider as BaseAuthProvider, Principal } from "@churchapps/apihelper";
 import { Environment } from "../helpers/Environment.js";
@@ -56,8 +57,8 @@ export class CustomAuthProvider extends BaseAuthProvider {
     try {
       const authHeader = req.headers?.authorization;
       const token = authHeader ? authHeader.split(" ")[1] : null;
-      if (token && token.startsWith("cak_")) {
-        return await this.getUserFromApiKey(token);
+      if (token && (token.startsWith("cak_") || token.startsWith("b1s_"))) {
+        return await this.getUserFromApiKey(token, req);
       }
       return await super.getUser(req, res, next);
     } catch {
@@ -67,7 +68,7 @@ export class CustomAuthProvider extends BaseAuthProvider {
   }
 
   // Resolves cak_<prefix>.<secret> to Principal; fresh RBAC intersection per request keeps key revocable.
-  private async getUserFromApiKey(token: string): Promise<Principal> {
+  private async getUserFromApiKey(token: string, req: express.Request): Promise<Principal> {
     try {
       const body = token.substring(4);
       const dotIdx = body.indexOf(".");
@@ -85,6 +86,27 @@ export class CustomAuthProvider extends BaseAuthProvider {
       const expected = Buffer.from(key.hashedKey, "utf8");
       if (actual.length !== expected.length || !crypto.timingSafeEqual(actual, expected)) return null;
 
+      if (key.scopes?.startsWith("station:") || token.startsWith("b1s_")) {
+        const mode = stationMode(key.scopes);
+        if (!mode || !token.startsWith("b1s_") || !stationAccess(mode, req.method, req.path)) return null;
+        return await withDemoChurch(key.churchId, async () => {
+          await repos.apiKey.touchLastUsed(key.id, key.churchId).catch(() => {});
+          return new Principal({
+            jwt: "",
+            id: key.id,
+            churchId: key.churchId,
+            personId: "",
+            apiName: "B1Station",
+            permissions: ["Attendance__Checkin"],
+            email: "",
+            firstName: "",
+            lastName: "",
+            membershipStatus: "",
+            groupIds: [],
+            leaderGroupIds: []
+          });
+        });
+      }
       return await withDemoChurch(key.churchId, async () => {
         const [apis, groupMembers, people] = await Promise.all([
           UserHelper.loadExpandedPermissions(key.userId, key.churchId, repos),
