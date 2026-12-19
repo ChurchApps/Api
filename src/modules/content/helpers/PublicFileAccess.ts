@@ -1,6 +1,7 @@
-// Arrangement audio is served straight into an <audio> element, which never sends the JWT.
-// It is already stored public-read on the default tier and shared "anyone: reader" by the BYOS providers.
-const PUBLIC_CONTENT_TYPES = ["website", "arrangement"];
+// Arrangement and sermon audio are served straight into an <audio> element (and sermon audio into the
+// podcast feed), which never sends the JWT. They are already stored public-read on the default tier and
+// shared "anyone: reader" by the BYOS providers.
+const PUBLIC_CONTENT_TYPES = ["website", "arrangement", "sermon"];
 // Image folders the Api writes under a church id (person photos, logos and user images,
 // sermon and playlist thumbnails, gallery uploads). They are public-read on S3 as well.
 const PUBLIC_CHURCH_FOLDERS = ["membership", "settings", "streamingLive", "gallery"];
