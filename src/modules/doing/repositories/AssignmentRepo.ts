@@ -12,6 +12,28 @@ export class AssignmentRepo {
     return model.id ? this.update(model) : this.create(model);
   }
 
+  // Serialize reacceptances for a position. Acquire a write lock before reading
+  // capacity on both MySQL and SQLite, where SELECT FOR UPDATE is unavailable.
+  public async reacceptIfOpen(churchId: string, assignment: Assignment): Promise<boolean> {
+    const { id, positionId, personId } = assignment;
+    if (!id || !positionId || !personId) return false;
+    return getDb().transaction().execute(async db => {
+      await db.updateTable("positions").set(eb => ({ count: eb.ref("count") }))
+        .where("churchId", "=", churchId).where("id", "=", positionId).execute();
+      const position = await db.selectFrom("positions").select("count")
+        .where("churchId", "=", churchId).where("id", "=", positionId).executeTakeFirst();
+      if (!position?.count) return false;
+      const active = await db.selectFrom("assignments").select("personId")
+        .where("churchId", "=", churchId).where("positionId", "=", positionId)
+        .where("status", "in", ["Accepted", "Unconfirmed"]).execute();
+      if (active.length >= position.count || active.some(a => a.personId === personId)) return false;
+      const result = await db.updateTable("assignments").set({ status: "Accepted", declineReason: null })
+        .where("churchId", "=", churchId).where("positionId", "=", positionId)
+        .where("id", "=", id).where("personId", "=", personId).where("status", "=", "Declined").executeTakeFirst();
+      return Number(result.numUpdatedRows) === 1;
+    });
+  }
+
   // A reason only belongs to a decline; undefined leaves the stored value alone (Kysely skips it).
   private static declineReasonFor(model: Assignment): string | null | undefined {
     if (model.status !== "Declined") return null;
