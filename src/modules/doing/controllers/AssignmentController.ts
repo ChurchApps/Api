@@ -122,8 +122,13 @@ export class AssignmentController extends DoingBaseController {
       if (!assignment) return this.json({}, 404);
       if (assignment.personId !== au.personId) throw new Error("Invalid Assignment");
       else {
+        const reaccept = assignment.status === "Declined";
+        if (reaccept && !await this.repos.assignment.reacceptIfOpen(au.churchId, assignment)) {
+          return this.json({ errors: ["This position is no longer available. Please contact the team leader."] }, 409);
+        }
         assignment.status = "Accepted";
-        const result = await this.repos.assignment.save(assignment);
+        assignment.declineReason = null;
+        const result = reaccept ? assignment : await this.repos.assignment.save(assignment);
         await InternalEventBus.publish(au.churchId, "assignment.updated", result);
         await PlanHelper.notifyLeadersOfResponse(au.churchId, assignment, this.repos);
         return result;
@@ -202,9 +207,15 @@ export class AssignmentController extends DoingBaseController {
         return;
       }
       if (assignment.status !== target) {
+        const reaccept = target === "Accepted" && assignment.status === "Declined";
+        if (reaccept && !await repos.assignment.reacceptIfOpen(payload.churchId, assignment)) {
+          res.status(409).send(page("Position unavailable", "This position is no longer available. Please contact the team leader."));
+          return;
+        }
         assignment.status = target;
         if (target === "Declined") assignment.declineReason = cleanDeclineReason(formReason(req.body));
-        await repos.assignment.save(assignment);
+        else assignment.declineReason = null;
+        if (!reaccept) await repos.assignment.save(assignment);
         await InternalEventBus.publish(payload.churchId, "assignment.updated", assignment);
         if (target === "Declined") {
           try {

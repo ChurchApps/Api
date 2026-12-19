@@ -1,3 +1,4 @@
+import { matchOrderReferences } from "../helpers/OrderCopy.js";
 import express from "express";
 import { controller, httpDelete, httpGet, httpPost, requestParam } from "inversify-express-utils";
 import { UniqueIdHelper } from "@churchapps/apihelper";
@@ -385,6 +386,16 @@ export class PlanController extends DoingBaseController {
         ({ timeIdMap, positionIdMap } = await this.copyTimesAndPositions(au.churchId, id, plan, oldPlan, copyMode === "all"));
       }
 
+      if (copyServiceOrder && targetPlanId && copyMode === "none") {
+        const [sourcePositions, targetPositions, sourceTimes, targetTimes] = await Promise.all([
+          this.repos.position.loadByPlanId(au.churchId, id),
+          this.repos.position.loadByPlanId(au.churchId, targetPlanId),
+          this.repos.time.loadByPlanId(au.churchId, id),
+          this.repos.time.loadByPlanId(au.churchId, targetPlanId)
+        ]);
+        positionIdMap = matchOrderReferences(sourcePositions, targetPositions, p => p.name?.trim() ? JSON.stringify([p.categoryName?.trim() || "", p.name.trim()]) : "");
+        timeIdMap = matchOrderReferences(sourceTimes, targetTimes, t => t.displayName?.trim() ? JSON.stringify([t.serviceTimeType || "service", t.displayName.trim()]) : "");
+      }
       if (copyServiceOrder) {
         planItemIdMap = await this.copyServiceOrderItems(au.churchId, id, plan.id!, positionIdMap);
       }

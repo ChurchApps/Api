@@ -28,7 +28,7 @@ const calledWithEventContaining = (event: string, expected: object) => publish.m
 function fixture() {
   const assignment = { id: "a1", churchId: "c1", personId: "p1", positionId: "pos1", status: "Unconfirmed" };
   const plan = { id: "plan1", churchId: "c1", serviceDate: new Date(2030, 3, 7), prepared: false };
-  const repos = { assignment: { load: mock.fn(async () => assignment), save: mock.fn(async (a: Assignment) => a), delete: mock.fn() }, position: { load: async () => ({ id: "pos1", planId: "plan1" }) }, plan: { load: async () => plan } };
+  const repos = { assignment: { reacceptIfOpen: mock.fn(async () => false), load: mock.fn(async () => assignment), save: mock.fn(async (a: Assignment) => a), delete: mock.fn() }, position: { load: async () => ({ id: "pos1", planId: "plan1" }) }, plan: { load: async () => plan } };
   // respond() loads repos itself via the protected getRepos.
   class TestController extends AssignmentController {
     protected async getRepos<T>(): Promise<T> { return repos as T; }
@@ -129,4 +129,26 @@ describe("decline reason visibility", () => {
     const result = await f.controller.getForPlan("plan1", req({}), res) as Assignment[];
     assert.equal(result.find((a) => a.id === "a2")?.declineReason, "Private to p2");
   });
+});
+
+it("declines reacceptance after replacement from either the app or signed email", async () => {
+  const f = fixture();
+  f.assignment.status = "Declined";
+  const result = await f.controller.accept("a1", req({}), res) as { status: number };
+  assert.equal(result.status, 409);
+  await f.controller.respondSubmit(req({ query: { token: "synthetic" } }), f.response);
+  assertCalledWith(f.response.status, 409);
+  assert.equal(f.repos.assignment.reacceptIfOpen.mock.callCount(), 2);
+  assert.equal(f.repos.assignment.save.mock.callCount(), 0);
+  assert.equal(publish.mock.callCount(), 0);
+  assert.equal(f.assignment.status, "Declined");
+});
+
+it("publishes a successful reacceptance without a second write", async () => {
+  const f = fixture();
+  f.assignment.status = "Declined";
+  f.repos.assignment.reacceptIfOpen.mock.mockImplementation(async () => true);
+  await f.controller.accept("a1", req({}), res);
+  assert.equal(f.repos.assignment.save.mock.callCount(), 0);
+  assert.ok(calledWithEventContaining("assignment.updated", { id: "a1", status: "Accepted" }));
 });
