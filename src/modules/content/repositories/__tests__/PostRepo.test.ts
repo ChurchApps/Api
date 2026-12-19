@@ -86,7 +86,7 @@ describe("PostRepo published queries", () => {
   it("loadPublished applies category, tag, pagination when provided", async () => {
     const { proxy, calls } = recordingDb({ execute: [] });
     getDb.mock.mockImplementation(() => proxy);
-    await new PostRepo().loadPublished("c1", { category: "News", tag: "worship", limit: 10, offset: 20 });
+    await new PostRepo().loadPublished("c1", { categories: ["News"], tag: "worship", limit: 10, offset: 20 });
     const wheres = whereCalls(calls);
     assert.equal(wheres.some((c) => typeof c.args[0] !== "string" && c.args[1] === "=" && c.args[2] === "News"), true);
     const predicate = wheres.find(c => c.args.length === 1)?.args[0] as { toOperationNode(): { sqlFragments: string[]; parameters: { value: string }[] } };

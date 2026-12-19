@@ -49,9 +49,18 @@ describe("post categories ignore stray spaces", () => {
 
   it("matches posts already saved with spaces when filtering by category", async () => {
     const queries = capturingDb();
-    await new PostRepo().loadPublished("C1", { category: " Christmas " });
+    await new PostRepo().loadPublished("C1", { categories: [" Christmas "] });
     assert.match(queries[0].sql, /trim\(`?category`?\) = \?/i);
     assert.ok(queries[0].parameters.includes("Christmas"));
+  });
+
+  it("filters on several categories at once, trimmed, ignoring blanks", async () => {
+    const queries = capturingDb();
+    await new PostRepo().loadPublished("C1", { categories: [" Christmas ", "Easter", ""] });
+    assert.match(queries[0].sql, /trim\(`?category`?\) in \(\?, \?\)/i);
+    assert.ok(queries[0].parameters.includes("Christmas"));
+    assert.ok(queries[0].parameters.includes("Easter"));
+    assert.ok(!queries[0].parameters.includes(""));
   });
 
   it("lists each category once, trimmed", async () => {
