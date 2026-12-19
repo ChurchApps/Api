@@ -11,6 +11,10 @@ describe("isPublicFile", () => {
     assert.equal(isPublicFile({ contentType: "arrangement" }), true);
   });
 
+  it("treats uploaded sermon audio as public", () => {
+    assert.equal(isPublicFile({ contentType: "sermon" }), true);
+  });
+
   it("treats group and other files as private", () => {
     assert.equal(isPublicFile({ contentType: "group" }), false);
     assert.equal(isPublicFile({ contentType: "groupLeader" }), false);
@@ -31,12 +35,18 @@ describe("isPublicDiskFilePath", () => {
     assert.equal(isPublicDiskFilePath("/content/c1/files/arrangement/a1/track.mp3"), true);
   });
 
+  it("allows sermon audio disk paths", () => {
+    assert.equal(isPublicDiskFilePath("/c1/files/sermon/s1/message.mp3"), true);
+    assert.equal(isPublicDiskFilePath("/content/c1/files/sermon/s1/message.mp3?dt=123"), true);
+  });
+
   it("rejects private disk paths", () => {
     assert.equal(isPublicDiskFilePath("/c1/files/group/g1/secret.pdf"), false);
     assert.equal(isPublicDiskFilePath("/c1/files/groupLeader/g1/notes.pdf"), false);
     assert.equal(isPublicDiskFilePath("/c1/files/group/g1/../website/x.png"), false);
     assert.equal(isPublicDiskFilePath("/files/download/abc"), false);
     assert.equal(isPublicDiskFilePath("/c1/files/group/g1/../arrangement/a1/track.mp3"), false);
+    assert.equal(isPublicDiskFilePath("/c1/files/sermon/s1/../../group/g1/secret.pdf"), false);
   });
 
   it("allows the image folders the Api writes to disk", () => {
