@@ -306,6 +306,7 @@ describe("SongPackageHelper.summary", () => {
     assert.ok(!("ratingCount" in s));
     assert.ok(!("ratingSum" in s));
     assertObjectContains(SongPackageHelper.summary({ ...row(), confidence: "sunday-ready" }, {}), { sundayReady: true, hasScore: false, hasSlides: false, hasTiming: false });
+    assert.equal(SongPackageHelper.summary(row(), { ...URLS, accompaniment: "u/accompaniment.mp3" }).hasAccompaniment, true);
     assert.equal(SongPackageHelper.summary(row(), { ...URLS, instrumental: "u/instrumental.m4a" }).hasAccompaniment, true);
     assert.equal(SongPackageHelper.summary(row(), { ...URLS, stemsZip: "u/pack.zip" }).hasAccompaniment, true);
     assert.equal(SongPackageHelper.summary(row(), { ...URLS, demoAudio: "u/demo.mp3" }).hasAccompaniment, false);
@@ -385,4 +386,11 @@ describe("Nashville charts and short labels", () => {
   it("reads a bare PRE as the pre-chorus, never a word that starts with pre", () => {
     assert.deepEqual(["PRE", "Pre 2:", "Precious Lord", "Pre-ordained love"].map(sectionLabel), ["PRE", "Pre 2", null, null]);
   });
+});
+
+it("keeps upload URLs for recordings and cover art without exposing unrelated files", () => {
+  const files = { art: "https://example.org/art.jpg", demoAudio: "https://example.org/demo.m4a", chart: "https://example.org/chart" };
+  const list = SongPackageHelper.listRow(SongPackageHelper.summary(row(), files));
+  assert.deepEqual(list.fileUrls, { art: files.art, demoAudio: files.demoAudio });
+  assert.equal(list.hasDemo, true);
 });
