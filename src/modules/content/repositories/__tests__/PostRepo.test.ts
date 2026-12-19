@@ -88,7 +88,7 @@ describe("PostRepo published queries", () => {
     getDb.mock.mockImplementation(() => proxy);
     await new PostRepo().loadPublished("c1", { category: "News", tag: "worship", limit: 10, offset: 20 });
     const wheres = whereCalls(calls);
-    assert.equal(wheres.some((c) => c.args[0] === "category" && c.args[2] === "News"), true);
+    assert.equal(wheres.some((c) => typeof c.args[0] !== "string" && c.args[1] === "=" && c.args[2] === "News"), true);
     const predicate = wheres.find(c => c.args.length === 1)?.args[0] as { toOperationNode(): { sqlFragments: string[]; parameters: { value: string }[] } };
     const expression = predicate.toOperationNode();
     assert.equal(expression.sqlFragments[0], "tags REGEXP ");
