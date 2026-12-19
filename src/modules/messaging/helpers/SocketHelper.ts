@@ -14,15 +14,50 @@ export class SocketHelper {
   private static heartbeatInterval: NodeJS.Timeout = null;
   private static readonly HEARTBEAT_MS = 30000;
 
+  // Browsers use SOCKET_URL. A self-host whose URL names a port other than the HTTP
+  // listener (and other than 80/443) has to accept sockets there. Railway, and a
+  // self-host that publishes one port, still attach to the HTTP server.
+  private static dedicatedSocketPort = (): number | null => {
+    if (process.env.RAILWAY_ENVIRONMENT || !process.env.SELF_HOSTED) return null;
+    const url = (process.env.SOCKET_URL || Environment.websocketUrl || "").trim();
+    let port: number | null = null;
+    if (url) {
+      try {
+        const parsed = new URL(url);
+        if (parsed.port) port = parseInt(parsed.port, 10);
+        else if (parsed.protocol === "wss:") port = 443;
+        else if (parsed.protocol === "ws:") port = 80;
+      } catch {
+        port = null;
+      }
+    }
+    if (port == null) port = Environment.websocketPort;
+    if (!port || port === Environment.port || port === 80 || port === 443) return null;
+    return port;
+  };
+
   static init = (repos: Repos) => {
     SocketHelper.repos = repos;
     const port = Environment.websocketPort;
     console.debug(`SocketHelper: Initializing with port ${port}, deliveryProvider: ${Environment.deliveryProvider}`);
 
-    // When running on Railway or Docker (any host that exposes a single port), the WebSocket server
-    // is attached to the HTTP server in index.ts via attachToServer(). Skip the port-based path.
+    if (SocketHelper.wss) return;
+
     if (process.env.RAILWAY_ENVIRONMENT || process.env.SELF_HOSTED) {
-      console.log("WebSocket server will attach to HTTP server (single-port mode)");
+      const dedicated = SocketHelper.dedicatedSocketPort();
+      if (!dedicated || Environment.deliveryProvider !== "local") {
+        console.log("WebSocket server will attach to HTTP server (single-port mode)");
+        return;
+      }
+      try {
+        console.log(`Starting WebSocket server on port ${dedicated}...`);
+        SocketHelper.wss = new WebSocketServer({ port: dedicated });
+        SocketHelper.bindConnectionHandlers();
+        console.log(`✓ WebSocket server started on port ${dedicated}`);
+      } catch (error) {
+        console.warn(`⚠️ Failed to start WebSocket server on port ${dedicated}:`, (error as Error).message);
+        console.log("Continuing without WebSocket server...");
+      }
       return;
     }
 
