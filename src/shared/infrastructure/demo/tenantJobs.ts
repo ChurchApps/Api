@@ -1,5 +1,6 @@
 import { withoutChurchAccess } from "./churchAccess.js";
 import { randomUUID } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { sql } from "kysely";
 import { productionDirectorySqliteEnabled } from "./productionChurchStorage.js";
 import { demoStore, withDemoChurch } from "./ChurchStore.js";
@@ -29,6 +30,37 @@ async function reconciliationBatch(scan?: string): Promise<string[] | undefined>
   const cursor = churches.length < scanReconcileBatchSize ? "" : churches.at(-1)!;
   await sql`update assignmentLocks set owner=${cursor} where lockKey=${key}`.execute(directory);
   return churches;
+}
+
+// A tenant scan visits every active church through the relay, so a full pass
+// can outlast the Lambda. Under a deadline a scan stops starting churches, saves
+// where it stopped and the next run resumes there instead of timing out.
+const scanDeadline = new AsyncLocalStorage<number>();
+export const withScanDeadline = <T>(deadline: number, action: () => Promise<T>) => scanDeadline.run(deadline, action);
+
+async function scanCursor(scan: string): Promise<string> {
+  const { rows } = await sql<{ owner: string }>`select owner from assignmentLocks where lockKey=${"timer:scan-cursor:" + scan}`
+    .execute(demoStore().directory("doing"));
+  return rows[0]?.owner || "";
+}
+
+async function saveScanCursor(scan: string, cursor: string) {
+  const directory = demoStore().directory("doing");
+  const key = "timer:scan-cursor:" + scan;
+  if (!cursor) {
+    await sql`delete from assignmentLocks where lockKey=${key}`.execute(directory);
+    return;
+  }
+  // Expire after a day so a dropped or renamed job leaves nothing behind.
+  await sql`insert into assignmentLocks (lockKey, owner, expiresAt) values (${key}, ${cursor}, unixepoch() + 86400)
+    on conflict(lockKey) do update set owner=excluded.owner, expiresAt=excluded.expiresAt`.execute(directory);
+}
+
+/** Start after the saved cursor and wrap around, so every church is reached across runs. */
+export function resumeOrder(churches: string[], cursor: string): string[] {
+  if (!cursor) return churches;
+  const start = churches.findIndex((church) => church > cursor);
+  return start <= 0 ? churches : [...churches.slice(start), ...churches.slice(0, start)];
 }
 
 // A timer tick carries no deliveries. Each sweep reads all outstanding work.
@@ -86,10 +118,23 @@ async function scanChurches<T>(action: () => Promise<T>, ownedOnly: boolean, sca
     errors.push(new Error("Tenant job could not list active demo churches", { cause }));
   }
 
+  const deadline = scanDeadline.getStore();
+  const resumable = !!deadline && !!scan && productionDirectorySqliteEnabled();
+  if (resumable) {
+    try {
+      churches = resumeOrder(churches, await scanCursor(scan));
+    } catch (cause) {
+      errors.push(new Error("Tenant job could not read its scan cursor", { cause }));
+    }
+  }
+
   let next = 0;
+  let last = "";
   const runChurches = async () => {
     while (next < churches.length) {
+      if (deadline && Date.now() >= deadline) return;
       const churchId = churches[next++];
+      last = churchId;
       try {
         if (scan === "webhookDeliveries" && reconcileChurches.has(churchId)) {
           try {
@@ -117,6 +162,18 @@ async function scanChurches<T>(action: () => Promise<T>, ownedOnly: boolean, sca
     }
   };
   await Promise.all(Array.from({ length: Math.min(sqliteConcurrency, churches.length) }, runChurches));
+
+  if (deadline && next < churches.length) {
+    console.warn(`[tenantJobs] ${scan || "scan"} reached its time limit; ${churches.length - next} of ${churches.length} churches wait for the next run`);
+  }
+  // Keep the saved place when the deadline passed before any church started.
+  if (resumable && (next > 0 || !churches.length)) {
+    try {
+      await saveScanCursor(scan, next < churches.length ? last : "");
+    } catch (cause) {
+      errors.push(new Error("Tenant job could not save its scan cursor", { cause }));
+    }
+  }
 
   if (errors.length) throw new AggregateError(errors, errors.map((error) => error.message).join("; "));
   return result!;

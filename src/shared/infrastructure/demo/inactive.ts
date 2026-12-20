@@ -32,11 +32,17 @@ export const scanTables = {
 export const emptyScanTables: Record<string, string[]> = {
   webhookDeliveries: ["membership.webhookDeliveries"],
   workflowSnoozed: ["doing.tasks", "doing.assignments"],
-  scanReminders: ["messaging.reminderDefinitions", "messaging.reminderOccurrences"]
+  scanReminders: ["messaging.reminderDefinitions", "messaging.reminderOccurrences"],
+  scheduledNotifications: ["messaging.scheduledNotifications"],
+  escalateDelivery: ["messaging.notifications"],
+  individualEmails: ["messaging.notifications"]
 };
 
 export const emptyScanCacheSeconds: Record<string, number> = {
   webhookDeliveries: 30 * 60,
   workflowSnoozed: 6 * 60 * 60,
-  scanReminders: 6 * 60 * 60
+  scanReminders: 6 * 60 * 60,
+  scheduledNotifications: 6 * 60 * 60,
+  escalateDelivery: 6 * 60 * 60,
+  individualEmails: 6 * 60 * 60
 };

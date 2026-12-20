@@ -1,6 +1,6 @@
 import { ScheduledEvent, Context } from "aws-lambda";
 
-import { runTenantJob, runWebhookSweep } from "../shared/infrastructure/demo/tenantJobs.js";
+import { runTenantJob, runWebhookSweep, withScanDeadline } from "../shared/infrastructure/demo/tenantJobs.js";
 import { Environment } from "../shared/helpers/Environment.js";
 import { JobRunHelper } from "../shared/helpers/JobRunHelper.js";
 
@@ -17,6 +17,20 @@ import type { Repos as MembershipRepos } from "../modules/membership/repositorie
 // Keep global maintenance, shared directories and cross-church joins single-run.
 const runChurchJob = (name: string, action: () => Promise<unknown>) =>
   JobRunHelper.run(name, () => runTenantJob(action, false, name));
+
+// Splits what is left of the Lambda among the church scans still to run, after
+// keeping a reserve for the global jobs that follow. A scan that reaches its
+// share stops and resumes on the next run, so the function never times out
+// (a timeout also makes Lambda retry the whole run twice).
+export const jobClock = (context: Context | undefined, scans: number, reserveMs: number) => {
+  let left = scans;
+  return <T>(action: () => Promise<T>): Promise<T> => {
+    const remaining = context?.getRemainingTimeInMillis?.();
+    const share = left > 0 ? left-- : 1;
+    if (typeof remaining !== "number") return action();
+    return withScanDeadline(Date.now() + Math.max(5000, (remaining - reserveMs) / share), action);
+  };
+};
 
 const initEnv = async () => {
   console.debug("[initEnv] Starting environment initialization...");
@@ -51,39 +65,41 @@ export const handle30MinTimer = async (_event: ScheduledEvent, _context: Context
     return MaintenanceHelper.syncRecentOutput(commonsRepos);
   });
 
-  await runChurchJob("escalateDelivery", () => NotificationHelper.escalateDelivery());
-  await runChurchJob("individualEmails", () => NotificationHelper.sendEmailNotifications("individual"));
+  // Seven church scans below; keep two minutes for the global jobs after them.
+  const timed = jobClock(_context, 7, 120000);
+  await timed(() => runChurchJob("escalateDelivery", () => NotificationHelper.escalateDelivery()));
+  await timed(() => runChurchJob("individualEmails", () => NotificationHelper.sendEmailNotifications("individual")));
 
-  await runChurchJob("approvalDigests", async () => {
+  await timed(() => runChurchJob("approvalDigests", async () => {
     const { ApprovalHelper } = await import("../modules/content/helpers/ApprovalHelper.js");
     return ApprovalHelper.sendApprovalDigests();
-  });
+  }));
 
-  await runChurchJob("automationRetries", async () => {
+  await timed(() => runChurchJob("automationRetries", async () => {
     const { ExecutionHelper } = await import("../modules/doing/helpers/ExecutionHelper.js");
     const doingRepos = await RepoManager.getRepos<DoingRepos>("doing");
     return ExecutionHelper.processDue(doingRepos);
-  });
+  }));
 
   // Resume workflow cards whose wait has ended, so a "1 day" wait means about a day.
-  await runChurchJob("workflowSnoozed", async () => {
+  await timed(() => runChurchJob("workflowSnoozed", async () => {
     const { WorkflowHelper } = await import("../modules/doing/helpers/WorkflowHelper.js");
     const doingRepos = await RepoManager.getRepos<DoingRepos>("doing");
     return WorkflowHelper.processSnoozed(doingRepos);
-  });
+  }));
 
   // Scheduled rules (birthdays, anniversaries...) run just after each church's local midnight.
-  await runChurchJob("scheduledRules", async () => {
+  await timed(() => runChurchJob("scheduledRules", async () => {
     const { RuleEngine } = await import("../modules/doing/helpers/RuleEngine.js");
     const doingRepos = await RepoManager.getRepos<DoingRepos>("doing");
     return RuleEngine.runScheduled(doingRepos, { nearChurchMidnight: true });
-  });
+  }));
 
-  await runChurchJob("scanReminders", async () => {
+  await timed(() => runChurchJob("scanReminders", async () => {
     const { scanReminders } = await import("../modules/messaging/helpers/ReminderBootstrap.js");
     const messagingRepos = await RepoManager.getRepos<MessagingRepos>("messaging");
     return scanReminders(messagingRepos);
-  });
+  }));
 
   await JobRunHelper.run("reapStaleConnections", async () => {
     const { SocketHelper } = await import("../modules/messaging/helpers/SocketHelper.js");
@@ -187,17 +203,19 @@ export const handleMidnightTimer = async (_event: ScheduledEvent, _context: Cont
 export const handleWebhookTimer = async (_event: ScheduledEvent, _context: Context): Promise<void> => {
   await initEnv();
   await runWebhookSweep(_context?.getRemainingTimeInMillis?.() ?? 300000, async () => {
-    await JobRunHelper.run("webhookDeliveries", async () => {
+    // Two church scans share the minute timer; keep a few seconds to release the sweep lock.
+    const timed = jobClock(_context, 2, 15000);
+    await timed(() => JobRunHelper.run("webhookDeliveries", async () => {
       const { WebhookDeliveryWorker } = await import("../shared/webhooks/index.js");
       const repos = await RepoManager.getRepos<MembershipRepos>("membership");
       return WebhookDeliveryWorker.process(repos);
-    });
+    }));
     // Scheduled push notifications go out on this one-minute clock (ChurchAppsSupport#1411).
-    await runChurchJob("scheduledNotifications", async () => {
+    await timed(() => runChurchJob("scheduledNotifications", async () => {
       const { ScheduledNotificationHelper } = await import("../modules/messaging/helpers/ScheduledNotificationHelper.js");
       const messagingRepos = await RepoManager.getRepos<MessagingRepos>("messaging");
       return ScheduledNotificationHelper.dispatchDue(messagingRepos);
-    });
+    }));
   });
 };
 
