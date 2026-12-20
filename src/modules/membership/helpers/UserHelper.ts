@@ -62,7 +62,7 @@ export class UserHelper {
 
   // Resolves a user's permissions in one church with domain-admin, Everyone, and reporting
   // permissions expanded — the shape both JWT minting and API-key auth consume.
-  static async loadExpandedPermissions(userId: string, churchId: string, repos: Repos): Promise<Api[]> {
+  static async loadExpandedPermissions(userId: string, churchId: string, repos: Repos, universal: Api[] = []): Promise<Api[]> {
     const luc = (await repos.rolePermission.loadUserPermissionInChurch(userId, churchId)) ?? ({ church: { id: churchId, name: "" }, person: { id: "" }, apis: [] } as LoginUserChurch);
     luc.church ??= { id: churchId, name: "" };
     if (!luc.person?.id && repos.userChurch?.loadByUserId && repos.person?.load) {
@@ -72,6 +72,7 @@ export class UserHelper {
         if (p) luc.person = { id: p.id, membershipStatus: p.membershipStatus };
       }
     }
+    if (universal.length) EveryonePermissionHelper.mergeApis(luc.apis, universal);
     await UserHelper.replaceDomainAdminPermissions([luc]);
     await EveryonePermissionHelper.apply([luc], repos);
     UserHelper.addAllReportingPermissions([luc]);

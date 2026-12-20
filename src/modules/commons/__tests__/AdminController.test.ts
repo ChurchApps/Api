@@ -82,7 +82,7 @@ interface QueueOut extends QueueRow {
 }
 type MockFn = (...args: never[]) => unknown;
 type RepoOverrides = Partial<Record<"submission" | "asset" | "assetFile" | "report" | "song", Record<string, MockFn>>>;
-type ReviewerUser = Pick<AuthenticatedUser, "id" | "email" | "checkAccess">;
+type ReviewerUser = Pick<AuthenticatedUser, "id" | "email" | "checkAccess"> & { churchId?: string };
 
 const res = {} as express.Response;
 
@@ -147,6 +147,12 @@ describe("admin submissions", () => {
     const { controller } = adminController({}, false);
     assert.deepEqual(await controller.status(req(), res), { admin: true, musicEditor: false, pendingCount: 4 });
     assertCalledWith(isServerAdmin, "admin000001");
+  });
+
+  it("does not infer admin rights for a scoped church token from the underlying account", async () => {
+    const { controller } = adminController({}, false, { id: "admin000001", email: "admin@example.com", churchId: "c1", checkAccess: () => false });
+    assert.deepEqual(await controller.status(req(), res), { admin: false, musicEditor: false });
+    assert.equal(isServerAdmin.mock.callCount(), 0);
   });
 
   it("gates everything on Server/Admin", async () => {

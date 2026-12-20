@@ -179,11 +179,11 @@ export class PublishHelper {
     const add = listed.filter((n) => !registered.some((f) => f.name === n));
     // generate.mjs always writes output/, so an empty listing means the package is not in the bucket (a takedown,
     // a key the listing cannot see) — never that every generated file was retired. Leave the rows alone.
-    const gone = listed.length ? registered.filter((f) => !listed.includes(f.name || "")) : [];
+    const isOutput = (n?: string) => (n || "").startsWith(`${dir}/output/`);
+    const gone = listed.some(isOutput) ? registered.filter((f) => !listed.includes(f.name || "")) : [];
     for (const name of add) await repos.assetFile.create({ assetId: id, name, action: "add" });
     for (const f of gone) await repos.assetFile.delete(f.id || "");
     // the song's first build: approve held the writer's email for this moment
-    const isOutput = (n?: string) => (n || "").startsWith(`${dir}/output/`);
     if (!registered.some((f) => isOutput(f.name)) && add.some(isOutput)) await this.notifyBuilt(repos, id);
 
     const song = await repos.song.loadSatellite(id);

@@ -1,3 +1,5 @@
+import { randomBytes } from "node:crypto";
+import { buildPermStrings } from "../../../shared/auth/buildPermStrings.js";
 import { controller, httpPost, httpGet, requestParam, httpDelete } from "inversify-express-utils";
 import express from "express";
 import { MembershipBaseController } from "./MembershipBaseController.js";
@@ -14,13 +16,29 @@ import { withDemoChurch } from "../../../shared/infrastructure/demo/ChurchStore.
 // How long a rotated refresh token keeps working, so a client that missed the rotation reply can retry (#1024).
 const REFRESH_GRACE_MS = 7 * 24 * 60 * 60 * 1000;
 
-function accessTokenTtl(): { jwtExpiresIn: number; expiresInSeconds: number } {
-  const seconds = Environment.oauthAccessTokenSeconds > 0 ? Environment.oauthAccessTokenSeconds : 7 * 24 * 3600;
+// Keep delegated admin consent separate from caller-provided scopes (including legacy rows).
+// The server alone issues these opaque codes and refresh tokens, within the existing 64-character columns.
+const adminScope = "admin:full";
+const newSecret = (admin: boolean) => admin ? "adm_" + randomBytes(30).toString("hex") : UniqueIdHelper.secret();
+const isAdminGrant = (scopes: string, secret: string) => scopes === adminScope && /^adm_[a-f0-9]{60}$/.test(secret);
+
+function accessTokenTtl(admin = false): { jwtExpiresIn: number; expiresInSeconds: number } {
+  const configured = Environment.oauthAccessTokenSeconds > 0 ? Environment.oauthAccessTokenSeconds : 7 * 24 * 3600;
+  const seconds = admin ? Math.min(configured, 900) : configured;
   return { jwtExpiresIn: seconds, expiresInSeconds: seconds };
 }
 
 @controller("/membership/oauth")
 export class OAuthController extends MembershipBaseController {
+
+  // Membership in church 0 is the directory's global role assignment. Re-read it for
+  // each exchange and rotation so a demoted admin cannot renew delegated access.
+  private async grantPermissions(userId: string, churchId: string, admin: boolean) {
+    if (!admin) return UserHelper.loadExpandedPermissions(userId, churchId, this.repos);
+    const global = await this.repos.rolePermission.loadUserPermissionInChurch(userId, "0");
+    if (!buildPermStrings(global?.apis).includes("Server__Admin")) return null;
+    return UserHelper.loadExpandedPermissions(userId, churchId, this.repos, global.apis);
+  }
 
   private async loadPersonAndGroups(churchId: string, personId: string): Promise<{ membershipStatus: string; groups: Array<{ id: string; tags: string; name: string; leader: boolean }> }> {
     return withDemoChurch(churchId, async () => {
@@ -42,7 +60,7 @@ export class OAuthController extends MembershipBaseController {
   // authz-exempt: self-service — issues an auth code for the caller's own userChurch (loadByUserId(au.id, au.churchId)); user consents on their own behalf
   @httpPost("/authorize")
   public async authorize(
-    req: express.Request<{}, {}, { client_id: string; redirect_uri: string; response_type: string; scope: string; state?: string; code_challenge?: string; code_challenge_method?: string }>,
+    req: express.Request<{}, {}, { client_id: string; redirect_uri: string; response_type: string; scope: string; delegate_admin?: boolean; state?: string; code_challenge?: string; code_challenge_method?: string }>,
     res: express.Response
   ): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
@@ -57,15 +75,23 @@ export class OAuthController extends MembershipBaseController {
         if (code_challenge_method !== "S256" || !isS256Challenge(code_challenge)) return this.json({ error: "invalid_request", error_description: "code_challenge must be S256" }, 400);
       } else if (!client.clientSecret) return this.json({ error: "invalid_request", error_description: "code_challenge required" }, 400);
 
+      // The B1 consent page posts this checkbox separately. Neither a scope in the
+      // authorization URL nor requesting every advertised permission can opt in.
+      if (scope != null && typeof scope !== "string") return this.json({ error: "invalid_scope" }, 400);
+      if (parseScopes(scope).includes(adminScope)) return this.json({ error: "invalid_scope" }, 400);
+      const admin = req.body.delegate_admin === true;
+      if (admin && (!client.selfRegistered || !code_challenge || au.apiName !== "MembershipApi" || !au.checkAccess(Permissions.server.admin))) {
+        return this.json({ error: "access_denied" }, 403);
+      }
       const userChurch = await this.repos.userChurch.loadByUserId(au.id, au.churchId);
       if (!userChurch) return this.json({ error: "access_denied" }, 400);
 
       const authCode: OAuthCode = {
         userChurchId: userChurch.id,
         clientId: client.clientId,
-        code: UniqueIdHelper.secret(),
+        code: newSecret(admin),
         redirectUri: redirect_uri,
-        scopes: scope,
+        scopes: admin ? adminScope : scope,
         codeChallenge: code_challenge || undefined,
         codeChallengeMethod: code_challenge ? "S256" : undefined,
         expiresAt: new Date(Date.now() + 10 * 60 * 1000) // 10 minutes
@@ -146,15 +172,17 @@ export class OAuthController extends MembershipBaseController {
           apis: []
         };
 
-        loginUserChurch.apis = await UserHelper.loadExpandedPermissions(user.id, church.id, this.repos);
+        const admin = isAdminGrant(authCode.scopes, authCode.code);
+        loginUserChurch.apis = await this.grantPermissions(user.id, church.id, admin);
+        if (!loginUserChurch.apis) return this.json({ error: "invalid_grant" }, 400);
         await MembershipStatusHelper.applyBases([loginUserChurch], this.repos);
 
-        const ttl = accessTokenTtl();
+        const ttl = accessTokenTtl(admin);
         const token: OAuthToken = {
           clientId: client.clientId,
           userChurchId: authCode.userChurchId,
-          accessToken: AuthenticatedUser.getCombinedApiJwt(user, loginUserChurch, ttl.jwtExpiresIn, parseScopes(authCode.scopes)),
-          refreshToken: UniqueIdHelper.secret(),
+          accessToken: AuthenticatedUser.getCombinedApiJwt(user, loginUserChurch, ttl.jwtExpiresIn, admin ? [] : parseScopes(authCode.scopes)),
+          refreshToken: newSecret(admin),
           scopes: authCode.scopes,
           expiresAt: new Date(Date.now() + 90 * 24 * 60 * 60 * 1000)
         };
@@ -202,15 +230,17 @@ export class OAuthController extends MembershipBaseController {
           apis: []
         };
 
-        loginUserChurch.apis = await UserHelper.loadExpandedPermissions(user.id, church.id, this.repos);
+        const admin = isAdminGrant(oldToken.scopes, oldToken.refreshToken);
+        loginUserChurch.apis = await this.grantPermissions(user.id, church.id, admin);
+        if (!loginUserChurch.apis) return this.json({ error: "invalid_grant" }, 400);
         await MembershipStatusHelper.applyBases([loginUserChurch], this.repos);
 
-        const ttl = accessTokenTtl();
+        const ttl = accessTokenTtl(admin);
         const token: OAuthToken = {
           clientId: client.clientId,
           userChurchId: oldToken.userChurchId,
-          accessToken: AuthenticatedUser.getCombinedApiJwt(user, loginUserChurch, ttl.jwtExpiresIn, parseScopes(oldToken.scopes)),
-          refreshToken: UniqueIdHelper.secret(),
+          accessToken: AuthenticatedUser.getCombinedApiJwt(user, loginUserChurch, ttl.jwtExpiresIn, admin ? [] : parseScopes(oldToken.scopes)),
+          refreshToken: newSecret(admin),
           scopes: oldToken.scopes,
           planTypeId: oldToken.planTypeId,
           expiresAt: new Date(Date.now() + 90 * 24 * 60 * 60 * 1000)
@@ -583,7 +613,7 @@ h1{font-size:24px;margin-bottom:16px}p{color:rgba(255,255,255,0.7);line-height:1
   @httpGet("/connections")
   public async getConnections(req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
-      if (!au.checkAccess(Permissions.settings.edit)) return this.json({}, 401);
+      if (!au.checkAccess(Permissions.settings.edit) && !au.checkAccess(Permissions.server.admin)) return this.json({}, 401);
       const userChurch = await this.repos.userChurch.loadByUserId(au.id, au.churchId);
       if (!userChurch) return [];
       return toConnections(await this.repos.oAuthToken.loadForUser(userChurch.id));
@@ -594,7 +624,7 @@ h1{font-size:24px;margin-bottom:16px}p{color:rgba(255,255,255,0.7);line-height:1
   @httpDelete("/connections/:id")
   public async deleteConnection(@requestParam("id") id: string, req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
-      if (!au.checkAccess(Permissions.settings.edit)) return this.json({}, 401);
+      if (!au.checkAccess(Permissions.settings.edit) && !au.checkAccess(Permissions.server.admin)) return this.json({}, 401);
       const token = await this.repos.oAuthToken.load(id);
       if (!token) return this.json({}, 404);
       const userChurch = await this.repos.userChurch.loadByUserId(au.id, au.churchId);

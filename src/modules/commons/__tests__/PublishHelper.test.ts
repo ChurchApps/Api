@@ -642,6 +642,17 @@ describe("PublishHelper.syncOutput", () => {
     assert.equal(r.assetFile.delete.mock.callCount(), 0);
   });
 
+  it("keeps registered output if the only file listed is source timing", async () => {
+    asMock(ContentLibraryHelper.listLiveKeys).mock.mockImplementationOnce(async () => []);
+    asMock(ContentLibraryHelper.listLiveKeys).mock.mockImplementationOnce(async () => [`commons/${DIR}/sources/timing.json`]);
+    const r = syncRepos({
+      assetFile: { loadLive: mock.fn(async () => [{ name: `${DIR}/song.json` }, { id: "pdf", name: `${DIR}/output/composition/chart.pdf` }]), create: mock.fn(), delete: mock.fn() },
+      song: { loadSatellite: mock.fn(async (): Promise<Song | undefined> => undefined) }
+    });
+    assert.deepEqual(await PublishHelper.syncOutput(r, "asset000001"), { added: 1, removed: 0 });
+    assert.equal(r.assetFile.delete.mock.callCount(), 0);
+  });
+
   it("skips a song with no package of its own or a pre-2026-09 one", async () => {
     const r = syncRepos({ assetFile: { loadLive: mock.fn(async () => [{ name: "songs/en/parent-parent00001/song.json" }]) } });
     assert.equal(await PublishHelper.syncOutput(r, "asset000001"), null);

@@ -142,7 +142,7 @@ export class CommonsSubmissionController extends CommonsBaseController {
       const { sub, asset, error } = await this.own(au, String(req.params.id), "draft");
       if (error) return error;
       // the reviewer bypass is for a reviewer's own edit, not a contributor's draft a reviewer happens to submit
-      const result = await SubmissionHelper.submit(this.repos, sub, asset, { byReviewer: sub.submittedBy === au.id && (ReviewerHelper.canReview(au) || await isServerAdmin(au.id)) });
+      const result = await SubmissionHelper.submit(this.repos, sub, asset, { byReviewer: sub.submittedBy === au.id && (ReviewerHelper.canReview(au) || (!au.churchId && await isServerAdmin(au.id))) });
       if (result.ok === false) {
         const errors = result.errors || [result.error];
         return this.json({ errors }, result.status);
