@@ -1,4 +1,4 @@
-import { readAcrossChurches } from "../../../shared/infrastructure/demo/ChurchStore.js";
+import { anyAcrossChurches } from "../../../shared/infrastructure/demo/ChurchStore.js";
 import { injectable } from "inversify";
 import { sql } from "kysely";
 import { UniqueIdHelper } from "@churchapps/apihelper";
@@ -87,8 +87,9 @@ export class SongDetailRepo {
   public async isExclusiveTo(churchId: string, id: string): Promise<boolean> {
     const sd = await this.loadGlobal(id);
     if (!sd) return false;
-    const others = await readAcrossChurches(() => getDb().selectFrom("songs").select("id").where("songDetailId", "=", id).where("churchId", "<>", churchId).executeTakeFirst(), true, "songs");
-    return !others.some(Boolean);
+    // One other church using it is enough; do not open every church file.
+    const usedElsewhere = await anyAcrossChurches(() => getDb().selectFrom("songs").select("id").where("songDetailId", "=", id).where("churchId", "<>", churchId).executeTakeFirst(), true, "songs");
+    return !usedElsewhere;
   }
 
   public async loadByPraiseChartsId(praiseChartsId: string): Promise<SongDetail | null> {
