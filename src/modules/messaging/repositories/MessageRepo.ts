@@ -5,6 +5,8 @@ import { getDb } from "../db/index.js";
 import { Message } from "../models/index.js";
 import { retryOnDeadlock } from "../../../shared/helpers/retryOnDeadlock.js";
 
+const MAX_UNION_TERMS = 500;
+
 @injectable()
 export class MessageRepo {
   public async save(model: Message) {
@@ -87,8 +89,12 @@ export class MessageRepo {
     const result = new Map<string, Message[]>();
     if (conversationIds.length === 0) return result;
     const offset = (page - 1) * limit;
-    const parts = conversationIds.map((conversationId) => sql`SELECT * FROM (SELECT * FROM messages WHERE churchId=${churchId} AND conversationId=${conversationId} ORDER BY timeSent DESC LIMIT ${limit} OFFSET ${offset}) AS pageRows`);
-    const rows = (await sql<Message>`${sql.join(parts, sql` UNION ALL `)}`.execute(getDb())).rows;
+    // SQLite rejects a compound SELECT of more than 500 terms, so content with many conversations is read in batches.
+    const rows: Message[] = [];
+    for (let i = 0; i < conversationIds.length; i += MAX_UNION_TERMS) {
+      const parts = conversationIds.slice(i, i + MAX_UNION_TERMS).map((conversationId) => sql`SELECT * FROM (SELECT * FROM messages WHERE churchId=${churchId} AND conversationId=${conversationId} ORDER BY timeSent DESC LIMIT ${limit} OFFSET ${offset}) AS pageRows`);
+      rows.push(...(await sql<Message>`${sql.join(parts, sql` UNION ALL `)}`.execute(getDb())).rows);
+    }
     for (const row of rows) {
       const list = result.get(row.conversationId);
       if (list) list.push(row);
