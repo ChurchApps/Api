@@ -53,7 +53,6 @@ export class ServiceTimeController extends AttendanceBaseController {
   @httpGet("/")
   public async getAll(req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
-      // return await this.repos.serviceTime.loadAll(au.churchId);
       let data: ServiceTime[] = null;
       if (req.query.serviceId !== undefined) data = await this.repos.serviceTime.loadNamesByServiceId(au.churchId, req.query.serviceId.toString());
       else data = await this.repos.serviceTime.loadNamesWithCampusService(au.churchId);

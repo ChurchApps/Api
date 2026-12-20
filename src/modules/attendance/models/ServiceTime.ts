@@ -1,5 +1,3 @@
-// import { Group } from "./index.js";
-
 export class ServiceTime {
   public id?: string;
   public churchId?: string;
@@ -14,5 +12,4 @@ export class ServiceTime {
 
   public longName?: string;
   public checkinOpen?: boolean;
-  // public groups?: Group[];
 }
