@@ -145,6 +145,8 @@ export class TaskController extends DoingBaseController {
           householdEdits.add(task);
         }
       }
+      // One email to the reviewers per save, and none while the member already has a request waiting for them.
+      let notifyDirectoryReviewers = type === "directoryUpdate" && !(memberDirectoryUpdate && (await this.repos.task.loadForDirectoryUpdate(au.churchId, au.personId)).length > 0);
       for (const task of req.body) {
         if (memberDirectoryUpdate && !householdEdits.has(task)) {
           task.status = "Open";
@@ -196,7 +198,10 @@ export class TaskController extends DoingBaseController {
         if (existing && task.status) task.dateClosed = TaskController.closedDate(task.status, existing, task.dateClosed);
         const isNew = !task.id;
         const saved = await this.repos.task.save(task);
-        if (type === "directoryUpdate" && isNew && saved.status === "Open") await DirectoryUpdateHelper.notifyReviewers(saved);
+        if (notifyDirectoryReviewers && isNew && saved.status === "Open") {
+          notifyDirectoryReviewers = false;
+          await DirectoryUpdateHelper.notifyReviewers(saved);
+        }
         await InternalEventBus.publish(au.churchId, "task.updated", saved);
         result.push(saved);
       }

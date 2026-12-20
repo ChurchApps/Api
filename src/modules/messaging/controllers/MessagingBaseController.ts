@@ -23,7 +23,7 @@ const PUBLIC_ANON_CONTENT_TYPES = new Set(["streamingLive", "freeshow"]);
 // Types with their own read/post gate. The gates compare exact strings, but conversations.contentType
 // compares case- and accent-insensitively, so another spelling would load these rows past their gate.
 const GATED_CONTENT_TYPES = [
-  "person", "personConfidential", "groupNote", "eventNote", "eventRequest", "group", "groupAnnouncement", "streamingLiveHost", "privateMessage", "workflowCard"
+  "person", "personConfidential", "groupNote", "eventNote", "eventRequest", "group", "groupAnnouncement", "streamingLiveHost", "privateMessage", "workflowCard", "task"
 ];
 const foldType = (contentType: string) => contentType.normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toLowerCase();
 const GATED_FOLDED = new Map(GATED_CONTENT_TYPES.map((t) => [foldType(t), t]));
@@ -170,7 +170,7 @@ export class MessagingBaseController extends BaseController {
       return !!contentId && (!!au?.groupIds?.includes(contentId) || !!au?.leaderGroupIds?.includes(contentId));
     }
     if (contentType === "streamingLiveHost") return !!au?.checkAccess(Permissions.chat.host);
-    if (contentType === "workflowCard") return this.canUseWorkflowCard(au, contentId);
+    if (contentType === "workflowCard" || contentType === "task") return this.canUseWorkflowCard(au, contentId);
     return true;
   }
 
@@ -188,7 +188,7 @@ export class MessagingBaseController extends BaseController {
     }
     if (conv.contentType === "streamingLiveHost") return !!au.checkAccess(Permissions.chat.host);
     if (conv.contentType === "privateMessage") return this.isPrivateMessageParticipant(au, conv);
-    if (conv.contentType === "workflowCard") return this.canUseWorkflowCard(au, conv.contentId);
+    if (conv.contentType === "workflowCard" || conv.contentType === "task") return this.canUseWorkflowCard(au, conv.contentId);
     return true;
   }
 

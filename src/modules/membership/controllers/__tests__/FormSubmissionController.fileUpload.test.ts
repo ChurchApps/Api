@@ -106,6 +106,21 @@ describe("FormSubmissionController.uploadUrl", () => {
     assert.equal(result.status, 429);
   });
 
+  it("rate-limits signed-in callers from another church", async () => {
+    gateway.consumeFormUploadRate.mock.mockImplementationOnce(async () => false);
+    const au: TestUser = { id: "u9", churchId: "c9", personId: "p9", checkAccess: () => false };
+    const result = (await makeController({ au }).controller.uploadUrl(uploadReq({}), res)) as JsonResult;
+    assert.equal(result.status, 429);
+    assert.equal(gateway.getFormUploadUrl.mock.callCount(), 0);
+  });
+
+  it("does not count uploads by signed-in members of the form's church", async () => {
+    const au: TestUser = { id: "u1", churchId: "c1", personId: "p1", checkAccess: () => false };
+    const result = (await makeController({ au }).controller.uploadUrl(uploadReq({}), res)) as { uploadToken: string };
+    assert.match(result.uploadToken, /^[a-f0-9]{32}$/);
+    assert.equal(gateway.consumeFormUploadRate.mock.callCount(), 0);
+  });
+
   it("hands out an upload link into the per-question key", async () => {
     const result = (await makeController().controller.uploadUrl(uploadReq({}), res)) as { upload: unknown; uploadToken: string; fileName: string };
     assert.match(result.uploadToken, /^[a-f0-9]{32}$/);

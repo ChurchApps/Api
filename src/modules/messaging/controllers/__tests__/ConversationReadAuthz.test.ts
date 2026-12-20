@@ -8,7 +8,7 @@ import { assertCalledWith, assertCalledWithMatching } from "../../../../__tests_
 
 // The raw event and task rows the content and doing gateways hand back, as far as the notes gates read them.
 interface EventRow { id: string; groupId?: string; notesViewRole?: string; notesPostRole?: string }
-interface TaskRow { id: string; assignedToType?: string; assignedToId?: string }
+interface TaskRow { id: string; assignedToType?: string; assignedToId?: string; createdByType?: string; createdById?: string; associatedWithType?: string; associatedWithId?: string }
 
 // Same scaffolding as PublicChatAccess.test.ts - the real canReadConversation runs.
 mock.module("../../../../shared/infrastructure/index.js", { exports: { BaseController: class { constructor(_module?: string) {} async writeAuditLog() {} } } });
@@ -400,6 +400,36 @@ describe("workflowCard notes are readable only by people who can open the card",
   for (const [name, read] of readers) {
     it(`${name} still serves the assignee and tasks.view staff`, async () => {
       for (const principal of [ASSIGNEE, TASK_VIEWER]) {
+        const result = await read(principal);
+        assert.notEqual((result as JsonStub | undefined)?.status, 401);
+      }
+    });
+  }
+});
+
+describe("plain task notes are readable only by people who can open the task", () => {
+  const taskConv = { id: "task1", churchId: "c1", contentType: "task", contentId: "t2", allowAnonymousPosts: false, visibility: "hidden" };
+  const SUBMITTER = au({ personId: "p8" });
+  const TASK_VIEWER = au({ access: ["tasksView"] });
+  beforeEach(() => mockLoadTask.mock.mockImplementation(async () => ({ id: "t2", createdByType: "person", createdById: "p8", associatedWithType: "person", associatedWithId: "p8" })));
+
+  const readers: [string, (principal: AuthenticatedUser) => Promise<unknown>][] = [
+    ["messages/conversation/:id", (p) => attach(new MessageController(), repos({ byId: taskConv }), p).loadByConversation("task1", req(), res)],
+    ["messages/catchup/:churchId/:id", (p) => attach(new MessageController(), repos({ byId: taskConv }), p).catchup("c1", "task1", req(), res)],
+    ["conversations/messages/task/:taskId", (p) => attach(new ConversationController(), repos({ forContent: [taskConv] }), p).forContent("task", "t2", req({ query: {} }), res)],
+    ["conversations/:churchId/task/:taskId", (p) => attach(new ConversationController(), repos({ forContent: [taskConv] }), p).loadByContent("c1", "task", "t2", req(), res)],
+    ["conversations/current/:churchId/task/:taskId", (p) => attach(new ConversationController(), repos({ current: taskConv }), p).current("c1", "task", "t2", req(), res)]
+  ];
+
+  for (const [name, read] of readers) {
+    it(`${name} refuses a church member with no tie to the task`, async () => {
+      assert.equal(status(await read(MEMBER)), 401);
+    });
+  }
+
+  for (const [name, read] of readers) {
+    it(`${name} still serves the submitter and tasks.view staff`, async () => {
+      for (const principal of [SUBMITTER, TASK_VIEWER]) {
         const result = await read(principal);
         assert.notEqual((result as JsonStub | undefined)?.status, 401);
       }

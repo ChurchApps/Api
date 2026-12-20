@@ -127,7 +127,7 @@ export class FormSubmissionController extends MembershipBaseController {
     });
   }
 
-  // authz-exempt: open form upload — same gates as save (captcha for signed-out callers, restricted forms, access window), churchId derived from the loaded form not the request
+  // authz-exempt: open form upload — same gates as save (captcha for signed-out callers, restricted forms, access window, upload rate for anyone outside the church), churchId derived from the loaded form not the request
   @httpPost("/uploadUrl")
   public async uploadUrl(req: express.Request<{}, {}, UploadUrlBody>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
@@ -148,7 +148,8 @@ export class FormSubmissionController extends MembershipBaseController {
         const fileName = FormFileRules.safeFileName(body.fileName);
         const typeError = FormFileRules.checkType(fileName, body.mimeType, Number(body.size));
         if (typeError) return this.json({ error: typeError }, 400);
-        if (!signedIn && !(await getContentModuleGateway().consumeFormUploadRate(req, form.id))) return this.json({ error: "Too many uploads. Please try again later." }, 429);
+        // Members of the form's church are not counted; everyone else is, signed in or not.
+        if (au?.churchId !== churchId && !(await getContentModuleGateway().consumeFormUploadRate(req, form.id))) return this.json({ error: "Too many uploads. Please try again later." }, 429);
         const uploadToken = FormFileRules.newToken();
         const key = FormFileRules.buildKey(churchId, form.id, question.id, uploadToken, fileName);
         if (!key) return this.json({ error: "invalid_file" }, 400);
