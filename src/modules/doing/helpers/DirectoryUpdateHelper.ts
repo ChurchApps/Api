@@ -5,6 +5,9 @@ import { Task } from "../models/index.js";
 import { Repos } from "../repositories/index.js";
 import { Environment } from "./Environment.js";
 import { MAX_PHOTO_BYTES, PhotoDataUrl } from "../../../shared/helpers/PhotoDataUrl.js";
+import { NotificationService } from "../../../shared/helpers/NotificationService.js";
+import { Environment as SharedEnvironment } from "../../../shared/helpers/Environment.js";
+import { getMembershipModuleGateway } from "../../../shared/modules/index.js";
 
 // One requested change in a directoryUpdate task's data array.
 interface DirectoryUpdateField {
@@ -69,6 +72,24 @@ export class DirectoryUpdateHelper {
       }
       task.data = JSON.stringify(kept);
       task.taskType = "directoryUpdate";
+    }
+  }
+
+  // Tells the church's Directory Approval Group (except the submitter) that a profile-change request is waiting.
+  // The group comes from the church setting, not the task, since a member's own request carries a client-supplied assignee.
+  public static async notifyReviewers(task: Task): Promise<void> {
+    try {
+      if (!task.churchId || !task.id) return;
+      const gateway = getMembershipModuleGateway();
+      const groupId = await gateway.loadSetting(task.churchId, "directoryApprovalGroupId");
+      if (!groupId) return;
+      const ids = (await gateway.loadGroupMemberPersonIds(task.churchId, groupId)).filter((id) => id && id !== task.createdById);
+      if (ids.length === 0) return;
+      const root = (SharedEnvironment.b1AdminRoot || "https://admin.b1.church").replace(/\/$/, "");
+      const message = `${task.title || "Profile changes"}. Please review.`;
+      await NotificationService.createNotifications(ids, task.churchId, "task", task.id, message, `${root}/serving/tasks/${task.id}`, undefined, { emailImmediate: true });
+    } catch (e) {
+      console.error("[DirectoryUpdateHelper] notify reviewers failed", e);
     }
   }
 
