@@ -28,6 +28,7 @@ export class PlanTemplateController extends DoingBaseController {
   @httpPost("/")
   public async save(req: express.Request<{}, {}, PlanTemplate[]>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
+      if (!Array.isArray(req.body)) return this.json({ error: "Expected an array of plan templates" }, 400);
       for (const item of req.body) {
         if (!await PlanAuth.canEditMinistry(au, item.ministryId)) return this.json({}, 401);
         const existing: PlanTemplate | null = item.id ? await this.repos.planTemplate.load(au.churchId, item.id) : null;
