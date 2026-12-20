@@ -23,6 +23,10 @@ export interface PraiseChartsItem {
   };
 }
 
+// A PraiseCharts catalog read answers in about a second. One that hangs held a
+// Lambda for its full 30 s. Fail it well before that.
+export const PRAISECHARTS_TIMEOUT_MS = 10000;
+
 export class PraiseChartsHelper {
   static async loadUserTokens(au: { id?: string; churchId?: string }): Promise<{ token?: string; secret?: string }> {
     if (!au?.id) return {};
@@ -90,7 +94,7 @@ export class PraiseChartsHelper {
     const token = { key: accessToken, secret: accessTokenSecret };
     const requestData = { url, method: "GET" };
     const headers = oauth.toHeader(oauth.authorize(requestData, token));
-    const response = await fetch(url, { headers: headers as unknown as HeadersInit });
+    const response = await fetch(url, { headers: headers as unknown as HeadersInit, signal: AbortSignal.timeout(PRAISECHARTS_TIMEOUT_MS) });
     if (!response.ok) throw new Error(`OAuth GET failed: ${response.statusText}`);
     return response.json();
   }
@@ -104,7 +108,7 @@ export class PraiseChartsHelper {
     const includes =
       "&arr_includes[]=id" + "&arr_includes[]=details.title" + "&arr_includes[]=details.artists.names" + "&arr_includes[]=details.album.title" + "&arr_includes[]=details.album.images.md.url";
     const url = `https://api.praisecharts.com/v1.0/catalog/search?q=${encodeURIComponent(query)}${includes}`;
-    const response = await fetch(url);
+    const response = await fetch(url, { signal: AbortSignal.timeout(PRAISECHARTS_TIMEOUT_MS) });
     if (response.ok) {
       const data = await response.json();
       return this.convertItemsToSongDetails(data.arrangements.items);
@@ -141,7 +145,7 @@ export class PraiseChartsHelper {
   static async loadSongFromCatalog(id: string, keys: string[]) {
     let url = `https://api.praisecharts.com/v1.0/catalog/search?q=${encodeURIComponent(id)}`;
     if (keys.length > 0) url += "&keys[]=" + keys.join(",");
-    const response = await fetch(url);
+    const response = await fetch(url, { signal: AbortSignal.timeout(PRAISECHARTS_TIMEOUT_MS) });
     if (response.ok) {
       const data = await response.json();
       return data.arrangements.items[0];
@@ -152,7 +156,7 @@ export class PraiseChartsHelper {
 
   static async loadRaw(id: string) {
     const url = `https://api.praisecharts.com/v1.0/catalog/search?q=${encodeURIComponent(id)}`;
-    const response = await fetch(url);
+    const response = await fetch(url, { signal: AbortSignal.timeout(PRAISECHARTS_TIMEOUT_MS) });
     if (response.ok) {
       const data = await response.json();
       return data.arrangements.items[0];
@@ -163,7 +167,7 @@ export class PraiseChartsHelper {
 
   static async load(id: string) {
     const url = `https://api.praisecharts.com/v1.0/catalog/search?q=${encodeURIComponent(id)}`;
-    const response = await fetch(url);
+    const response = await fetch(url, { signal: AbortSignal.timeout(PRAISECHARTS_TIMEOUT_MS) });
     if (response.ok) {
       const data = await response.json();
       if (!data.arrangements?.items?.length) throw new Error("No results from PraiseCharts");
@@ -233,7 +237,7 @@ export class PraiseChartsHelper {
   static async searchByCCLI(ccliNumber: string): Promise<SongDetail | null> {
     try {
       const url = `https://api.praisecharts.com/v1.0/catalog/search?ccli_number=${encodeURIComponent(ccliNumber)}`;
-      const response = await fetch(url);
+      const response = await fetch(url, { signal: AbortSignal.timeout(PRAISECHARTS_TIMEOUT_MS) });
       if (response.ok) {
         const data = await response.json();
         if (data.arrangements.items.length > 0) {
@@ -300,7 +304,7 @@ export class PraiseChartsHelper {
           "&arr_includes[]=details.lyrics";
 
         const url = `https://api.praisecharts.com/v1.0/catalog/search?q=${encodeURIComponent(searchQuery.trim())}${includes}`;
-        const response = await fetch(url);
+        const response = await fetch(url, { signal: AbortSignal.timeout(PRAISECHARTS_TIMEOUT_MS) });
         if (response.ok) {
           const data = await response.json();
           if (data.arrangements.items.length > 0) {
@@ -360,7 +364,7 @@ export class PraiseChartsHelper {
   static async searchByGeniusId(geniusId: string): Promise<SongDetail | null> {
     try {
       const url = `https://api.praisecharts.com/v1.0/catalog/search?genius_id=${encodeURIComponent(geniusId)}`;
-      const response = await fetch(url);
+      const response = await fetch(url, { signal: AbortSignal.timeout(PRAISECHARTS_TIMEOUT_MS) });
       if (response.ok) {
         const data = await response.json();
         if (data.arrangements.items.length > 0) {
