@@ -10,6 +10,7 @@ import { inPilot, pilotChurch, pilotEnvelope, reservedPilot } from "./production
 import { sqliteSql } from "./sqliteSql.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { relayClient } from "./relayClient.js";
+import { anyInBatches } from "./anyInBatches.js";
 import { sql, type Kysely, type CompiledQuery, type QueryResult } from "kysely";
 
 export const modules = ["membership", "attendance", "doing", "giving", "content", "messaging"];
@@ -518,6 +519,20 @@ export function withDemoChurch<T>(church: string, action: () => Promise<T>) {
   const store = demoStore();
   if (reservedPilot(church) && !inPilot()) throw Error("Internal church");
   return store && church ? store.run(church, action) : action();
+}
+
+// Like readAcrossChurches for a yes/no question: stops opening church files
+// once one church answers yes.
+export async function anyAcrossChurches(read: () => Promise<unknown>, includeArchived = false, scan?: string): Promise<boolean> {
+  if (ironwoodRuntime() && !inIronwoodScope() && !productionChurchStorageEnabled()) return discoverIronwood(() => anyAcrossChurches(read, includeArchived, scan));
+  const store = demoStore();
+  if (!store) return Boolean(await read());
+  if (!store.sqliteDirectory && await store.run("0", read)) return true;
+  const churches = await store.sqliteChurches(false, includeArchived, scan);
+  return anyInBatches(churches, 3, id => store.run(id, async () => {
+    if (!store.current()?.sqlite) throw new Error("Assignment changed during church lookup");
+    return withoutChurchAccess(read);
+  }));
 }
 
 // For read-only queries that have no church ID (global reference checks,

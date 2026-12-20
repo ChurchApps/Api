@@ -37,20 +37,26 @@ export class PageController2 extends ContentBaseController {
         }
         result = page;
         // Public requests serve the published snapshot when one exists; editors always see the working tree.
-        const snapshot = !editorRequest && page.publishedAt ? await this.loadPublishedSnapshot(churchId, page.id) : null;
+        // The footer blocks depend only on the site, so they load alongside the page content.
+        const [snapshot, footerBlocks] = await Promise.all([
+          !editorRequest && page.publishedAt ? this.loadPublishedSnapshot(churchId, page.id) : null,
+          TreeHelper.loadFooterBlocks(churchId, effectiveSiteId)
+        ]);
         if (snapshot) {
           result.sections = snapshot.sections || [];
           const allElements = this.flattenTreeElements(result.sections);
           TreeHelper.populateAnswers(allElements);
           TreeHelper.populateAnswers(result.sections);
-          await TreeHelper.insertBlocks(result.sections, allElements, churchId, effectiveSiteId);
+          await TreeHelper.insertBlocks(result.sections, allElements, churchId, effectiveSiteId, footerBlocks);
         } else {
-          const sections = await this.repos.section.loadForPage(churchId, page.id);
-          const allElements: Element[] = await this.repos.element.loadForPage(churchId, page.id);
+          const [sections, allElements] = await Promise.all([
+            this.repos.section.loadForPage(churchId, page.id),
+            this.repos.element.loadForPage(churchId, page.id) as Promise<Element[]>
+          ]);
           TreeHelper.populateAnswers(allElements);
           TreeHelper.populateAnswers(sections);
           result.sections = TreeHelper.buildTree(sections, allElements);
-          await TreeHelper.insertBlocks(result.sections, allElements, churchId, effectiveSiteId);
+          await TreeHelper.insertBlocks(result.sections, allElements, churchId, effectiveSiteId, footerBlocks);
         }
         if (!editorRequest) this.removeTreeFields(result);
       }

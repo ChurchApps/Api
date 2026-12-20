@@ -25,10 +25,16 @@ export class TreeHelper {
     return result;
   }
 
-  static async insertBlocks(sections: Section[], allElements: Element[], churchId: string, siteId = "") {
+  static async loadFooterBlocks(churchId: string, siteId = ""): Promise<Block[]> {
+    const repos = await RepoManager.getRepos<Repos>("content");
+    return repos.block.loadByBlockType(churchId, "footerBlock", siteId);
+  }
+
+  // Pass footerBlocks when the caller already loaded them alongside its own reads.
+  static async insertBlocks(sections: Section[], allElements: Element[], churchId: string, siteId = "", preloadedFooterBlocks?: Block[]) {
     const blockIds: string[] = [];
     const repos = await RepoManager.getRepos<Repos>("content");
-    const footerBlocks: Block[] = await repos.block.loadByBlockType(churchId, "footerBlock", siteId);
+    const footerBlocks: Block[] = preloadedFooterBlocks ?? await repos.block.loadByBlockType(churchId, "footerBlock", siteId);
     footerBlocks.forEach((b) => {
       blockIds.push(b.id);
     });
@@ -39,8 +45,11 @@ export class TreeHelper {
       if (e.answers.targetBlockId) blockIds.push(e.answers.targetBlockId as string);
     });
     if (blockIds.length > 0) {
-      const allBlockSections = await repos.section.loadForBlocks(churchId, blockIds);
-      const allBlockElements = await repos.element.loadForBlocks(churchId, blockIds);
+      // Independent reads; each is a storage round trip.
+      const [allBlockSections, allBlockElements] = await Promise.all([
+        repos.section.loadForBlocks(churchId, blockIds),
+        repos.element.loadForBlocks(churchId, blockIds)
+      ]);
       this.populateAnswers(allBlockElements);
       this.populateAnswers(allBlockSections);
 
