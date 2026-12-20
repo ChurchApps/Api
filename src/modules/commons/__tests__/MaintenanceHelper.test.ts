@@ -70,6 +70,13 @@ describe("MaintenanceHelper.nightly", () => {
 describe("MaintenanceHelper.syncRecentOutput", () => {
   beforeEach(() => clearAllMocks());
 
+  it("continues after a failed package and reports it to the job log", async () => {
+    const r: RepoMocks = { submission: { loadRecentlyApprovedSongIds: mock.fn(async () => ["broken", "next"]) } };
+    PublishHelper.syncOutput.mock.mockImplementationOnce(async () => { throw new Error("storage unavailable"); });
+    await assert.rejects(MaintenanceHelper.syncRecentOutput(r as Repos), /broken/);
+    assertCalledWith(PublishHelper.syncOutput, r, "next");
+  });
+
   it("syncs output/ for songs approved in the last week and totals what changed, skipping songs with no pipeline package", async () => {
     const r: RepoMocks = { submission: { loadRecentlyApprovedSongIds: mock.fn(async () => ["song0000001", "song0000002"]) } };
     onceEach(PublishHelper.syncOutput, async () => ({ added: 3, removed: 1 }), async () => null);

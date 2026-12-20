@@ -23,7 +23,7 @@ mock.module("../../repositories/index.js", {
   }
 });
 mock.module("../../../../shared/helpers/Environment.js", { exports: { Environment: { membershipApi: "https://api.example", b1AdminRoot: "https://admin.example", oauthAccessTokenSeconds: 10 } } });
-mock.module("../../../../shared/auth/Scopes.js", { exports: { parseScopes: () => [], listAllScopes: () => ["people:read"] } });
+
 mock.module("../../helpers/OAuthConnectionHelper.js", { exports: { toConnections: (rows: unknown) => rows } });
 
 import type express from "express";
@@ -217,8 +217,10 @@ describe("OAuthController MCP connector sign-in (DCR + PKCE)", () => {
   const claudeCallback = "https://claude.ai/api/mcp/auth_callback";
   const publicClient: ClientRow = { id: "cl1", clientId: "pub1", name: "Claude", clientSecret: null as string, redirectUris: claudeCallback, selfRegistered: 1 };
 
-  function mcpController(opts: { client?: ClientRow; code?: OAuthCode } = {}) {
+  const globalApis = [{ keyName: "MembershipApi", permissions: [{ contentType: "Server", contentId: "", action: "Admin" }] }];
+  function mcpController(opts: { client?: ClientRow; code?: OAuthCode; admin?: boolean } = {}) {
     const repos = {
+      rolePermission: { loadUserPermissionInChurch: mock.fn(async () => ({ apis: globalApis })) },
       oAuthClient: {
         loadByClientId: mock.fn(async () => opts.client ?? publicClient),
         loadByClientIdAndSecret: mock.fn(async () => null),
@@ -243,7 +245,7 @@ describe("OAuthController MCP connector sign-in (DCR + PKCE)", () => {
     const controller = new OAuthController();
     Object.assign(controller, {
       repos,
-      actionWrapper: authed({ id: "u1", churchId: "ch1" }),
+      actionWrapper: authed({ id: "u1", churchId: "ch1", apiName: "MembershipApi", checkAccess: () => !!opts.admin }),
       actionWrapperAnon: anon,
       json: (obj: unknown, status: number = 200) => ({ obj, status })
     });
@@ -270,6 +272,50 @@ describe("OAuthController MCP connector sign-in (DCR + PKCE)", () => {
       assert.equal(repos.oAuthClient.save.mock.callCount(), 0);
     });
   }
+
+  const authorizeBody = { client_id: "pub1", redirect_uri: claudeCallback, response_type: "code", scope: "people:read", code_challenge: challenge, code_challenge_method: "S256" };
+  it("requires an admin session and separate consent, never a caller-supplied admin scope", async () => {
+    const { controller, repos } = mcpController();
+    const denied = await controller.authorize(req({ body: { ...authorizeBody, delegate_admin: true } }), res) as JsonOut;
+    assert.equal(denied.status, 403);
+    Object.assign(controller, { actionWrapper: authed({ id: "u1", churchId: "ch1", checkAccess: () => true }) });
+    const redelegation = await controller.authorize(req({ body: { ...authorizeBody, delegate_admin: true } }), res) as JsonOut;
+    assert.equal(redelegation.status, 403);
+    const forged = await controller.authorize(req({ body: { ...authorizeBody, scope: "people:read admin:full" } }), res) as JsonOut;
+    assert.equal(forged.obj.error, "invalid_scope");
+    assert.equal(repos.oAuthCode.save.mock.callCount(), 0);
+    const admin = mcpController({ admin: true });
+    await admin.controller.authorize(req({ body: authorizeBody }), res);
+    assertCalledWithMatching(admin.repos.oAuthCode.save, { scopes: "people:read" });
+  });
+
+  it("binds full delegation to the approved PKCE grant and rechecks the global role on refresh", async () => {
+    const opts: { code?: OAuthCode; admin: boolean } = { admin: true };
+    const { controller, repos } = mcpController(opts);
+    await controller.authorize(req({ body: { ...authorizeBody, delegate_admin: true } }), res);
+    opts.code = repos.oAuthCode.save.mock.calls[0].arguments[0];
+    assert.equal(opts.code.scopes, "admin:full");
+    const body = { grant_type: "authorization_code", code: opts.code.code, client_id: "pub1", redirect_uri: claudeCallback, code_verifier: verifier };
+    const result = await controller.token(req({ body }), res) as JsonOut;
+    assert.equal(result.obj.scope, "admin:full");
+    assertCalledWith(repos.rolePermission.loadUserPermissionInChurch, "u1", "0");
+    assertCalledWith(helpersMock.UserHelper.loadExpandedPermissions, "u1", "ch1", repos, globalApis);
+    assert.deepEqual(authMock.AuthenticatedUser.getCombinedApiJwt.mock.calls.at(-1).arguments[3], []);
+    const saved = repos.oAuthToken.save.mock.calls[0].arguments[0];
+    Object.assign(repos.oAuthToken, { loadByRefreshToken: async () => saved });
+    repos.rolePermission.loadUserPermissionInChurch.mock.mockImplementationOnce(async () => ({ apis: [] }));
+    const refresh = await controller.token(req({ body: { grant_type: "refresh_token", client_id: "pub1", refresh_token: result.obj.refresh_token } }), res) as JsonOut;
+    assert.equal(refresh.obj.error, "invalid_grant");
+    assert.equal(repos.oAuthToken.save.mock.callCount(), 1);
+  });
+
+  it("never upgrades a legacy scope string to a delegated grant", async () => {
+    const code: OAuthCode = { id: "code1", code: "legacy", clientId: "pub1", userChurchId: "uc1", redirectUri: claudeCallback, scopes: "admin:full", codeChallenge: challenge };
+    const { controller, repos } = mcpController({ code });
+    await controller.token(req({ body: { grant_type: "authorization_code", code: code.code, client_id: "pub1", redirect_uri: claudeCallback, code_verifier: verifier } }), res);
+    assert.equal(repos.rolePermission.loadUserPermissionInChurch.mock.callCount(), 0);
+    assert.deepEqual(authMock.AuthenticatedUser.getCombinedApiJwt.mock.calls.at(-1).arguments[3], ["admin:full"]);
+  });
 
   it("stores the S256 code challenge with the authorization code", async () => {
     const { controller, repos } = mcpController();

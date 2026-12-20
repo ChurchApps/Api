@@ -288,6 +288,8 @@ export class ContentLibraryHelper {
 
   /** Keys under a live prefix (`commons/songs/…/output/audio`). */
   static listLiveKeys(prefix: string): Promise<string[]> {
+    // A failed listing must not look like a successful empty one during reconciliation.
+    if (Environment.fileStore === "S3") return FileStorageHelper.list(prefix.replace(/\/$/, ""));
     return this.listKeys(prefix);
   }
 

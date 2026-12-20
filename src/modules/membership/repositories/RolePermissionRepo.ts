@@ -235,7 +235,7 @@ export class RolePermissionRepo {
   }
 
   public async loadUserPermissionInChurch(userId: string, churchId: string) {
-    const loadDirectory = () => sql<PermissionRow>`SELECT c.name AS churchName, r.churchId, c.subDomain, rp.apiName, rp.contentType, rp.contentId, rp.action, c.archivedDate, c.address1, c.address2, c.city, c.state, c.zip, c.country FROM roleMembers rm INNER JOIN roles r ON r.id=rm.roleId INNER JOIN rolePermissions rp ON rp.roleId=r.id LEFT JOIN churches c ON c.id=r.churchId WHERE rm.userId=${userId} AND r.churchId=${churchId} AND c.archivedDate IS NULL AND (COALESCE(rp.contentType,'') <> 'Server' OR r.churchId='0') GROUP BY c.name, r.churchId, rp.apiName, rp.contentType, rp.contentId, rp.action ORDER BY c.name, r.churchId, rp.apiName, rp.contentType, rp.contentId, rp.action`.execute(getDb());
+    const loadDirectory = () => sql<PermissionRow>`SELECT c.name AS churchName, r.churchId, c.subDomain, rp.apiName, rp.contentType, rp.contentId, rp.action, c.archivedDate, c.address1, c.address2, c.city, c.state, c.zip, c.country FROM roleMembers rm INNER JOIN roles r ON r.id=rm.roleId AND r.churchId=rm.churchId INNER JOIN rolePermissions rp ON rp.roleId=r.id AND rp.churchId=r.churchId LEFT JOIN churches c ON c.id=r.churchId WHERE rm.userId=${userId} AND r.churchId=${churchId} AND c.archivedDate IS NULL AND (COALESCE(rp.contentType,'') <> 'Server' OR r.churchId='0') GROUP BY c.name, r.churchId, rp.apiName, rp.contentType, rp.contentId, rp.action ORDER BY c.name, r.churchId, rp.apiName, rp.contentType, rp.contentId, rp.action`.execute(getDb());
     const store = demoStore();
     const data = await store?.owns(churchId)
       ? await this.loadOwnedPermissions(churchId, userId)

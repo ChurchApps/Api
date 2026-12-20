@@ -37,7 +37,7 @@ async function invoke(input: DirectoryRequest): Promise<DirectoryReply> {
   if (!relay) throw new Error("SQLite directory is disabled");
   const payload = JSON.stringify(production ? storageEnvelope("directory", input) : input);
   const reply = await send(relay, Buffer.from(payload));
-  if (reply.FunctionError || !reply.Payload) throw new Error("Demo SQLite directory relay unavailable");
+  if (reply.FunctionError || !reply.Payload) throw new Error(`SQLite directory relay unavailable (${relay}, ${input.module}, ${input.op}, ${reply.FunctionError || "empty response"})`);
   return JSON.parse(Buffer.from(reply.Payload).toString("utf8")) as DirectoryReply;
 }
 

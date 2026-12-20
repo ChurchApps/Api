@@ -15,13 +15,19 @@ export class MaintenanceHelper {
    */
   static async syncRecentOutput(repos: Repos): Promise<{ songs: number; added: number; removed: number }> {
     const out = { songs: 0, added: 0, removed: 0 };
+    const failures: Error[] = [];
     for (const id of await repos.submission.loadRecentlyApprovedSongIds(OUTPUT_SYNC_DAYS)) {
-      const r = await PublishHelper.syncOutput(repos, id);
-      if (!r) continue;
-      out.songs++;
-      out.added += r.added;
-      out.removed += r.removed;
+      try {
+        const r = await PublishHelper.syncOutput(repos, id);
+        if (!r) continue;
+        out.songs++;
+        out.added += r.added;
+        out.removed += r.removed;
+      } catch (cause) {
+        failures.push(new Error("Failed to register output for " + id, { cause }));
+      }
     }
+    if (failures.length) throw new AggregateError(failures, failures.map(e => e.message).join(", "));
     return out;
   }
 

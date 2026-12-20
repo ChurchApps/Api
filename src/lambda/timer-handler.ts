@@ -44,6 +44,13 @@ export const handle30MinTimer = async (_event: ScheduledEvent, _context: Context
   console.log("[handle30MinTimer] Timestamp:", new Date().toISOString());
   await initEnv();
 
+  // Global work must run before tenant fan-out can exhaust the Lambda deadline.
+  await JobRunHelper.run("commonsSyncOutput", async () => {
+    const { MaintenanceHelper } = await import("../modules/commons/helpers/MaintenanceHelper.js");
+    const commonsRepos = await RepoManager.getRepos<CommonsRepos>("commons");
+    return MaintenanceHelper.syncRecentOutput(commonsRepos);
+  });
+
   await runChurchJob("escalateDelivery", () => NotificationHelper.escalateDelivery());
   await runChurchJob("individualEmails", () => NotificationHelper.sendEmailNotifications("individual"));
 
@@ -76,12 +83,6 @@ export const handle30MinTimer = async (_event: ScheduledEvent, _context: Context
     const { scanReminders } = await import("../modules/messaging/helpers/ReminderBootstrap.js");
     const messagingRepos = await RepoManager.getRepos<MessagingRepos>("messaging");
     return scanReminders(messagingRepos);
-  });
-
-  await JobRunHelper.run("commonsSyncOutput", async () => {
-    const { MaintenanceHelper } = await import("../modules/commons/helpers/MaintenanceHelper.js");
-    const commonsRepos = await RepoManager.getRepos<CommonsRepos>("commons");
-    return MaintenanceHelper.syncRecentOutput(commonsRepos);
   });
 
   await JobRunHelper.run("reapStaleConnections", async () => {

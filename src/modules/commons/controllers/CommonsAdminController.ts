@@ -52,7 +52,7 @@ export class CommonsAdminController extends CommonsBaseController {
   public async status(req: express.Request, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
       // the WorshipCommons site's user-level token has no church permissions, so a server admin is looked up there
-      const admin = !!au.id && (au.checkAccess(Permissions.server.admin) || await isServerAdmin(au.id));
+      const admin = !!au.id && (au.checkAccess(Permissions.server.admin) || (!au.churchId && await isServerAdmin(au.id)));
       const musicEditor = ReviewerHelper.isMusicEditor(au);
       if (!admin && !musicEditor) return { admin: false, musicEditor: false };
       return { admin, musicEditor, pendingCount: await this.repos.submission.countByStatus("pending") };

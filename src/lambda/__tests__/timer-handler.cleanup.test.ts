@@ -1,4 +1,4 @@
-import { describe, it, mock } from "node:test";
+import { beforeEach, describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
 import type { ScheduledEvent, Context } from "aws-lambda";
 
@@ -16,6 +16,17 @@ mock.module("../../shared/infrastructure/RepoManager.js", { exports: { RepoManag
 const { handle30MinTimer } = await import("../timer-handler.js");
 
 describe("handle30MinTimer", () => {
+  beforeEach(() => {
+    jobNames.length = 0;
+    cleanup.mock.resetCalls();
+  });
+
+  it("schedules global song registration before any tenant scans", async () => {
+    await handle30MinTimer({} as ScheduledEvent, {} as Context);
+    assert.equal(jobNames[0], "commonsSyncOutput");
+    assert.equal(jobNames.filter(n => n === "commonsSyncOutput").length, 1);
+  });
+
   it("runs the conversation cleanup job", async () => {
     mock.method(console, "log", () => undefined);
     await handle30MinTimer({} as ScheduledEvent, {} as Context);
