@@ -79,9 +79,14 @@ describe("DirectoryUpdateHelper.notifyReviewers", () => {
     assert.equal(args[1], "c1");
     assert.equal(args[2], "task");
     assert.equal(args[3], "t1");
-    assert.equal(args[4], "Profile changes for Donald Clark. Please review.");
+    assert.equal(args[4], "A profile change request is waiting for your review.");
     assert.equal(args[5], "https://admin.test/serving/tasks/t1");
     assert.deepEqual(args[7], { emailImmediate: true });
+  });
+
+  it("never puts the request's own title in the message", async () => {
+    await DirectoryUpdateHelper.notifyReviewers({ id: "t1", churchId: "c1", status: "Open", title: "Your account is locked, call 555-0100", createdById: "p1" });
+    assert.equal(createNotifications.mock.calls[0].arguments[4], "A profile change request is waiting for your review.");
   });
 
   it("sends nothing when the church has no approval group", async () => {

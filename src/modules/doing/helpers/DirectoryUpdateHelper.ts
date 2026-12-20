@@ -86,7 +86,8 @@ export class DirectoryUpdateHelper {
       const ids = (await gateway.loadGroupMemberPersonIds(task.churchId, groupId)).filter((id) => id && id !== task.createdById);
       if (ids.length === 0) return;
       const root = (SharedEnvironment.b1AdminRoot || "https://admin.b1.church").replace(/\/$/, "");
-      const message = `${task.title || "Profile changes"}. Please review.`;
+      // Fixed text: the title comes from the member's request and would otherwise become the email subject.
+      const message = "A profile change request is waiting for your review.";
       await NotificationService.createNotifications(ids, task.churchId, "task", task.id, message, `${root}/serving/tasks/${task.id}`, undefined, { emailImmediate: true });
     } catch (e) {
       console.error("[DirectoryUpdateHelper] notify reviewers failed", e);

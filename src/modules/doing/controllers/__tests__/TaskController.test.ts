@@ -147,7 +147,7 @@ describe("TaskController.accountDeletionDecision", () => {
 describe("TaskController member directory updates and reads", () => {
   let repos: MockRepos;
   beforeEach(() => {
-    repos = { task: { save: newMock(async (t: Task) => ({ ...t, id: t.id || "new" })), load: newMock() } };
+    repos = { task: { save: newMock(async (t: Task) => ({ ...t, id: t.id || "new" })), load: newMock(), loadForDirectoryUpdate: newMock(async (): Promise<Task[]> => []) } };
   });
 
   it("pins a member's directory update to their own person", async () => {
@@ -194,7 +194,7 @@ describe("TaskController.save directoryUpdate notifies the approval group", () =
   let repos: MockRepos;
   beforeEach(() => {
     notifyDirectoryReviewers = newMock(async () => undefined);
-    repos = { task: { save: newMock(async (t: Task) => ({ ...t, id: t.id || "new" })), load: newMock() } };
+    repos = { task: { save: newMock(async (t: Task) => ({ ...t, id: t.id || "new" })), load: newMock(), loadForDirectoryUpdate: newMock(async (): Promise<Task[]> => []) } };
   });
 
   it("notifies once for a member's own new request", async () => {
@@ -212,6 +212,20 @@ describe("TaskController.save directoryUpdate notifies the approval group", () =
   it("does not notify when staff approve or close an existing request", async () => {
     repos.task.load.mock.mockImplementation(async () => ({ id: "t1", taskType: "directoryUpdate", status: "Open" }));
     await makeController(["tasksEdit"], repos).save(req({ query: { type: "directoryUpdate" }, body: [{ id: "t1", status: "Closed", data: "[]" }] }), res);
+    assert.equal(repos.task.save.mock.callCount(), 1);
+    assert.equal(notifyDirectoryReviewers.mock.callCount(), 0);
+  });
+
+  it("notifies once when a member files several requests in one save", async () => {
+    await makeController([], repos).save(req({ query: { type: "directoryUpdate" }, body: [1, 2, 3].map(() => ({ associatedWithType: "person", data: "[]" })) }), res);
+    assert.equal(repos.task.save.mock.callCount(), 3);
+    assert.equal(notifyDirectoryReviewers.mock.callCount(), 1);
+  });
+
+  it("does not notify again while the member already has a request waiting", async () => {
+    repos.task.loadForDirectoryUpdate.mock.mockImplementation(async () => [{ id: "open1", taskType: "directoryUpdate", status: "Open" }]);
+    await makeController([], repos).save(req({ query: { type: "directoryUpdate" }, body: [{ associatedWithType: "person", data: "[]" }] }), res);
+    assertCalledWith(repos.task.loadForDirectoryUpdate, "c1", "p1");
     assert.equal(repos.task.save.mock.callCount(), 1);
     assert.equal(notifyDirectoryReviewers.mock.callCount(), 0);
   });
