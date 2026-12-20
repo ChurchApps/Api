@@ -1,6 +1,7 @@
 import "reflect-metadata";
 import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
+import { DatabaseSync } from "node:sqlite";
 import { CompiledQuery, DatabaseConnection, DummyDriver, Kysely, MysqlAdapter, MysqlIntrospector, MysqlQueryCompiler, QueryResult } from "kysely";
 import type { MessagingDatabase } from "../../db/DatabaseTypes.js";
 
@@ -10,6 +11,7 @@ mock.module("../../db/index.js", { exports: { getDb } });
 mock.module("@churchapps/apihelper", { exports: { UniqueIdHelper: { shortId: () => "msg_generated" } } });
 
 const { MessageRepo } = await import("../MessageRepo.js");
+const { sqliteSql } = await import("../../../../shared/infrastructure/demo/sqliteSql.js");
 
 describe("MessageRepo.loadForConversationsPaginated", () => {
   it("loads the page for every conversation in a single query", async () => {
@@ -51,16 +53,36 @@ describe("MessageRepo.loadForConversationsPaginated", () => {
     assert.deepEqual(result.get("CV2")!.map((r) => r.id), ["b1", "b2"]);
     assert.equal(result.has("CV3"), false);
   });
+
+  it("loads content with more conversations than SQLite allows in one compound SELECT", async () => {
+    const sqlite = new DatabaseSync(":memory:");
+    try {
+      sqlite.exec("CREATE TABLE messages (id TEXT, churchId TEXT, conversationId TEXT, timeSent TEXT)");
+      const ids = Array.from({ length: 1201 }, (_, i) => "CV" + i);
+      const insert = sqlite.prepare("INSERT INTO messages VALUES (?, ?, ?, ?)");
+      for (const [i, id] of ids.entries()) insert.run("m" + i, "C1", id, "2026-10-01 12:00:00");
+      insert.run("other", "C2", "CV0", "2026-10-01 12:00:00");
+      const { db, queries } = capturingDb([], (q) => sqlite.prepare(sqliteSql(q.sql)).all(...(q.parameters as (string | number)[])));
+      getDb.mock.mockImplementation(() => db);
+      const result = await new MessageRepo().loadForConversationsPaginated("C1", ids);
+      assert.ok(queries.length > 1);
+      assert.equal(result.size, ids.length);
+      assert.deepEqual(result.get("CV0")!.map((r) => r.id), ["m0"]);
+      assert.deepEqual(result.get("CV1200")!.map((r) => r.id), ["m1200"]);
+    } finally {
+      sqlite.close();
+    }
+  });
 });
 
 // A Kysely that compiles real MySQL but never connects; every statement it runs is recorded.
-function capturingDb(rows: Record<string, unknown>[] = []) {
+function capturingDb(rows: Record<string, unknown>[] = [], run?: (q: CompiledQuery) => unknown[]) {
   const queries: { sql: string; parameters: readonly unknown[] }[] = [];
   const driver = new DummyDriver();
   driver.acquireConnection = async (): Promise<DatabaseConnection> => ({
     executeQuery: async <R>(q: CompiledQuery): Promise<QueryResult<R>> => {
       queries.push({ sql: q.sql, parameters: q.parameters });
-      return { rows: rows as R[] };
+      return { rows: (run ? run(q) : rows) as R[] };
     },
     streamQuery: async function* () {}
   });
