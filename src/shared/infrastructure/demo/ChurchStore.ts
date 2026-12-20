@@ -268,12 +268,26 @@ export class ChurchStore {
       if (scan === "scanReminders") {
         return !(await sql`SELECT 1 FROM reminderDefinitions UNION ALL SELECT 1 FROM reminderOccurrences LIMIT 1`.execute(this.database("messaging"))).rows.length;
       }
+      if (scan === "scheduledNotifications") {
+        return !(await sql`SELECT 1 FROM scheduledNotifications WHERE status IN ('pending','processing') LIMIT 1`.execute(this.database("messaging"))).rows.length;
+      }
+      // Mirrors NotificationRepo.loadPendingEscalation and loadUndelivered.
+      if (scan === "escalateDelivery") {
+        return !(await sql`SELECT 1 FROM notifications WHERE isNew=1 AND deliveryMethod IN ('socket','push') LIMIT 1`.execute(this.database("messaging"))).rows.length;
+      }
+      if (scan === "individualEmails") {
+        return !(await sql`SELECT 1 FROM notifications WHERE isNew=1
+          AND (deliveryMethod IS NULL OR deliveryMethod IN ('','push','socket','email')) LIMIT 1`.execute(this.database("messaging"))).rows.length;
+      }
       return false;
     };
     try {
       if (!await probe()) return false;
       // Publish after a negative result and verify again to cover a racing write.
-      const expires = Math.floor(Date.now() / 1000) + emptyScanCacheSeconds[scan];
+      // Spread expiries over the last quarter of the window so churches cached
+      // in one pass are not all probed again in the same timer run.
+      const ttl = emptyScanCacheSeconds[scan];
+      const expires = Math.floor(Date.now() / 1000) + ttl - Math.floor(Math.random() * ttl / 4);
       await sql`INSERT INTO ${directoryTables.routes}(kind,routeKey,churchId,entityId) VALUES('emptyScan',${key},${scope.church},${String(expires)})
         ON CONFLICT(kind,routeKey) DO UPDATE SET churchId=excluded.churchId,entityId=excluded.entityId`.execute(directory);
       if (await probe()) return true;

@@ -11,9 +11,38 @@ mock.module("../../shared/helpers/JobRunHelper.js", { exports: { JobRunHelper: {
 mock.module("../../modules/messaging/helpers/NotificationHelper.js", { exports: { NotificationHelper: { init: mock.fn() } } });
 mock.module("../../modules/messaging/index.js", { exports: { initializeNotificationDelivery: mock.fn() } });
 mock.module("../../modules/bridge/helpers/AutomationHelper.js", { exports: { AutomationHelper: {} } });
+const deadlines: number[] = [];
+mock.module("../../shared/infrastructure/demo/tenantJobs.js", {
+  exports: {
+    runTenantJob: async (fn: () => Promise<unknown>) => fn(),
+    runWebhookSweep: async (_ms: number, fn: () => Promise<void>) => fn(),
+    withScanDeadline: async (deadline: number, fn: () => Promise<unknown>) => { deadlines.push(deadline); return fn(); }
+  }
+});
 mock.module("../../shared/infrastructure/RepoManager.js", { exports: { RepoManager: { getRepos: mock.fn(async () => ({ conversation: { cleanup } })) } } });
 
-const { handle30MinTimer } = await import("../timer-handler.js");
+const { handle30MinTimer, jobClock } = await import("../timer-handler.js");
+
+describe("jobClock", () => {
+  it("shares the time left, after the reserve, among the scans still to run", async () => {
+    let remaining = 100000;
+    const clock = jobClock({ getRemainingTimeInMillis: () => remaining } as Context, 2, 20000);
+    const now = mock.method(Date, "now", () => 1000);
+    await clock(async () => undefined);
+    remaining = 70000;
+    await clock(async () => undefined);
+    now.mock.restore();
+    // (100000 - 20000) / 2 for the first scan, then all of (70000 - 20000) for the last.
+    assert.deepEqual(deadlines, [41000, 51000]);
+  });
+
+  it("runs without a deadline when the context has no clock", async () => {
+    deadlines.length = 0;
+    const clock = jobClock({} as Context, 1, 0);
+    assert.equal(await clock(async () => "ran"), "ran");
+    assert.deepEqual(deadlines, []);
+  });
+});
 
 describe("handle30MinTimer", () => {
   beforeEach(() => {
