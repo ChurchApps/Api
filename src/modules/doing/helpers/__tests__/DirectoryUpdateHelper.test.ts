@@ -7,6 +7,13 @@ mock.module("@churchapps/apihelper", { exports: { FileStorageHelper: { store: (.
 mock.module("../../../../shared/infrastructure/index.js", { exports: { RepoManager: { getRepos: mock.fn() } } });
 mock.module("../../../../shared/events/InternalEventBus.js", { exports: { InternalEventBus: { publish: mock.fn() } } });
 mock.module("../Environment.js", { exports: { Environment: { contentRoot: "https://cdn.test" } } });
+mock.module("../../../../shared/helpers/Environment.js", { exports: { Environment: { b1AdminRoot: "https://admin.test/" } } });
+const createNotifications = mock.fn(async (..._a: unknown[]): Promise<void> => undefined);
+mock.module("../../../../shared/helpers/NotificationService.js", { exports: { NotificationService: { createNotifications: (...a: unknown[]) => createNotifications(...a) } } });
+let approvalGroupId: string | null = "gApprovers";
+const loadSetting = mock.fn(async (..._a: unknown[]) => approvalGroupId);
+const loadGroupMemberPersonIds = mock.fn(async (..._a: unknown[]) => ["p1", "pStaff1", "", "pStaff2"]);
+mock.module("../../../../shared/modules/index.js", { exports: { getMembershipModuleGateway: () => ({ loadSetting, loadGroupMemberPersonIds }) } });
 
 const { DirectoryUpdateHelper } = await import("../DirectoryUpdateHelper.js");
 
@@ -49,5 +56,44 @@ describe("DirectoryUpdateHelper family member photos", () => {
     await DirectoryUpdateHelper.handleDirectoryUpdate("c1", task);
     assert.equal(store.mock.callCount(), 0);
     assert.deepEqual(JSON.parse(JSON.parse(task.data)[0].value), { first: "Ann" });
+  });
+});
+
+// ChurchAppsSupport#1844: the Directory Approval Group hears about a new profile-change request.
+describe("DirectoryUpdateHelper.notifyReviewers", () => {
+  beforeEach(() => {
+    createNotifications.mock.resetCalls();
+    loadSetting.mock.resetCalls();
+    loadGroupMemberPersonIds.mock.resetCalls();
+    approvalGroupId = "gApprovers";
+  });
+
+  it("notifies the approval group from the church setting, leaving out the submitter", async () => {
+    const task: Task = { id: "t1", churchId: "c1", taskType: "directoryUpdate", status: "Open", title: "Profile changes for Donald Clark", createdById: "p1" };
+    await DirectoryUpdateHelper.notifyReviewers(task);
+    assert.deepEqual(loadSetting.mock.calls[0].arguments, ["c1", "directoryApprovalGroupId"]);
+    assert.deepEqual(loadGroupMemberPersonIds.mock.calls[0].arguments, ["c1", "gApprovers"]);
+    assert.equal(createNotifications.mock.callCount(), 1);
+    const args = createNotifications.mock.calls[0].arguments;
+    assert.deepEqual(args[0], ["pStaff1", "pStaff2"]);
+    assert.equal(args[1], "c1");
+    assert.equal(args[2], "task");
+    assert.equal(args[3], "t1");
+    assert.equal(args[4], "Profile changes for Donald Clark. Please review.");
+    assert.equal(args[5], "https://admin.test/serving/tasks/t1");
+    assert.deepEqual(args[7], { emailImmediate: true });
+  });
+
+  it("sends nothing when the church has no approval group", async () => {
+    approvalGroupId = null;
+    await DirectoryUpdateHelper.notifyReviewers({ id: "t1", churchId: "c1", status: "Open", createdById: "p1" });
+    assert.equal(loadGroupMemberPersonIds.mock.callCount(), 0);
+    assert.equal(createNotifications.mock.callCount(), 0);
+  });
+
+  it("never fails the save when the notification throws", async () => {
+    createNotifications.mock.mockImplementationOnce(async () => { throw new Error("down"); });
+    await DirectoryUpdateHelper.notifyReviewers({ id: "t1", churchId: "c1", status: "Open", title: "Photo", createdById: "p1" });
+    assert.equal(createNotifications.mock.callCount(), 1);
   });
 });

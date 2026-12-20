@@ -194,7 +194,9 @@ export class TaskController extends DoingBaseController {
           StepActionHelper.appendHistory(task, `Reassigned from ${existing.assignedToLabel || "unassigned"} to ${task.assignedToLabel || "unassigned"}`);
         }
         if (existing && task.status) task.dateClosed = TaskController.closedDate(task.status, existing, task.dateClosed);
+        const isNew = !task.id;
         const saved = await this.repos.task.save(task);
+        if (type === "directoryUpdate" && isNew && saved.status === "Open") await DirectoryUpdateHelper.notifyReviewers(saved);
         await InternalEventBus.publish(au.churchId, "task.updated", saved);
         result.push(saved);
       }

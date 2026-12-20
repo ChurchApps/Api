@@ -34,12 +34,13 @@ let prepareRequest = newMock();
 let completeDecision = newMock();
 let notifyReviewers = newMock();
 let prepareHouseholdEdit = newMock();
+let notifyDirectoryReviewers = newMock();
 const snooze = mock.fn(async (task: Task, ..._rest: unknown[]) => task);
 const reassign = mock.fn(async (task: Task, ..._rest: unknown[]) => task);
 mock.module("../../helpers/index.js", {
   exports: {
     WorkflowHelper: { snooze: (...args: Parameters<typeof snooze>) => snooze.apply(null, args), reassign: (...args: Parameters<typeof reassign>) => reassign.apply(null, args) },
-    DirectoryUpdateHelper: { handleDirectoryUpdate: mock.fn() },
+    DirectoryUpdateHelper: { handleDirectoryUpdate: mock.fn(), notifyReviewers: (...args: unknown[]) => notifyDirectoryReviewers.apply(null, args) },
     HouseholdEditHelper: { prepareRequest: (...args: unknown[]) => prepareHouseholdEdit.apply(null, args) },
     AccountDeletionHelper: {
       taskType: "accountDeletion",
@@ -185,6 +186,39 @@ describe("TaskController member directory updates and reads", () => {
     repos.task.load.mock.mockImplementation(async () => ({ id: "t1", associatedWithType: "person", associatedWithId: "p2", assignedToType: "group", assignedToId: "g9" }));
     assert.deepEqual(await makeController([], repos).get("t1", req({}), res), { obj: {}, status: 401 });
     assertObjectContains(await makeController(["tasksView"], repos).get("t1", req({}), res), { id: "t1" });
+  });
+});
+
+// ChurchAppsSupport#1844: a new profile-change request tells the Directory Approval Group, like account deletion does.
+describe("TaskController.save directoryUpdate notifies the approval group", () => {
+  let repos: MockRepos;
+  beforeEach(() => {
+    notifyDirectoryReviewers = newMock(async () => undefined);
+    repos = { task: { save: newMock(async (t: Task) => ({ ...t, id: t.id || "new" })), load: newMock() } };
+  });
+
+  it("notifies once for a member's own new request", async () => {
+    await makeController([], repos).save(req({ query: { type: "directoryUpdate" }, body: [{ associatedWithType: "person", data: "[]" }] }), res);
+    assert.equal(notifyDirectoryReviewers.mock.callCount(), 1);
+    assertObjectContains(notifyDirectoryReviewers.mock.calls[0].arguments[0], { id: "new", createdById: "p1", status: "Open" });
+  });
+
+  it("notifies once for a household edit", async () => {
+    prepareHouseholdEdit = newMock(async (_au: unknown, task: Task) => { Object.assign(task, { status: "Open", createdById: "p1", assignedToType: "group", assignedToId: "gApprovers" }); return {}; });
+    await makeController([], repos).save(req({ query: { type: "directoryUpdate" }, body: [{ associatedWithType: "person", associatedWithId: "pChild", data: "[]" }] }), res);
+    assert.equal(notifyDirectoryReviewers.mock.callCount(), 1);
+  });
+
+  it("does not notify when staff approve or close an existing request", async () => {
+    repos.task.load.mock.mockImplementation(async () => ({ id: "t1", taskType: "directoryUpdate", status: "Open" }));
+    await makeController(["tasksEdit"], repos).save(req({ query: { type: "directoryUpdate" }, body: [{ id: "t1", status: "Closed", data: "[]" }] }), res);
+    assert.equal(repos.task.save.mock.callCount(), 1);
+    assert.equal(notifyDirectoryReviewers.mock.callCount(), 0);
+  });
+
+  it("does not notify for a new request saved closed", async () => {
+    await makeController(["tasksEdit"], repos).save(req({ query: { type: "directoryUpdate" }, body: [{ associatedWithType: "person", associatedWithId: "p2", status: "Closed", data: "[]" }] }), res);
+    assert.equal(notifyDirectoryReviewers.mock.callCount(), 0);
   });
 });
 
