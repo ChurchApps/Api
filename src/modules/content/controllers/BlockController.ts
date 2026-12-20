@@ -45,8 +45,10 @@ export class BlockController extends ContentBaseController {
       const chosen = (siteId && footerBlocks.find((b) => b.siteId === siteId)) || footerBlocks.find((b) => !b.siteId || b.siteId === "");
       if (chosen) {
         const blockIds: string[] = ArrayHelper.getIds(footerBlocks, "id");
-        const allBlockSections = await this.repos.section.loadForBlocks(churchId, blockIds);
-        const allBlockElements = await this.repos.element.loadForBlocks(churchId, blockIds);
+        const [allBlockSections, allBlockElements] = await Promise.all([
+          this.repos.section.loadForBlocks(churchId, blockIds),
+          this.repos.element.loadForBlocks(churchId, blockIds)
+        ]);
         TreeHelper.populateAnswers(allBlockElements);
         TreeHelper.populateAnswers(allBlockSections);
 

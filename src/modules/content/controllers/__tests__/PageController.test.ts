@@ -11,6 +11,7 @@ const TreeHelper = {
   populateAnswers: () => {},
   buildTree: (sections: Section[]) => sections,
   insertBlocks: async () => {},
+  loadFooterBlocks: async () => [],
   duplicateSection: mock.fn(async (s: Section) => s)
 };
 mock.module("../../helpers/TreeHelper.js", { exports: { TreeHelper } });
