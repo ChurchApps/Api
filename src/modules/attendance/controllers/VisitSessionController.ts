@@ -61,7 +61,10 @@ export class VisitSessionController extends AttendanceBaseController {
       if (!au.checkAccess(Permissions.attendance.edit) && !isGroupLeader) return this.json({}, 401);
       else if (!session) return this.json({ error: "Session not found" }, 404);
       else {
-        let newVisit = false;
+        // Already recorded for this session on any of the person's visits that day: add nothing.
+        const existing = await this.repos.visitSession.loadForSessionPersonAll(au.churchId, sessionId, personId);
+        if (existing.length > 0) return {};
+
         let visit: Visit = await this.repos.visit.loadForSessionPerson(au.churchId, sessionId, personId);
         if (visit == null) {
           visit = {
@@ -78,15 +81,10 @@ export class VisitSessionController extends AttendanceBaseController {
             visit.serviceId = st?.serviceId;
           }
           visit = await this.repos.visit.save(visit);
-          newVisit = true;
         }
-        let existingSession: VisitSession = null;
-        if (!newVisit) existingSession = await this.repos.visitSession.loadByVisitIdSessionId(au.churchId, visit.id, sessionId);
-        if (existingSession == null) {
-          const vs: VisitSession = { churchId: au.churchId, sessionId, visitId: visit.id };
-          await this.repos.visitSession.save(vs);
-          await WebhookDispatcher.emit(au.churchId, "attendance.recorded", { ...visit, visitSessions: [vs] });
-        }
+        const vs: VisitSession = { churchId: au.churchId, sessionId, visitId: visit.id };
+        await this.repos.visitSession.save(vs);
+        await WebhookDispatcher.emit(au.churchId, "attendance.recorded", { ...visit, visitSessions: [vs] });
         return {};
       }
     });
@@ -194,13 +192,14 @@ export class VisitSessionController extends AttendanceBaseController {
 
       if (!au.checkAccess(Permissions.attendance.edit) && !isGroupLeader) return this.json({}, 401);
       else {
-        const visit: Visit = await this.repos.visit.loadForSessionPerson(au.churchId, sessionId, personId);
-        if (visit !== null) {
-          const existingSession = await this.repos.visitSession.loadByVisitIdSessionId(au.churchId, visit.id, sessionId);
-          if (existingSession !== null) await this.repos.visitSession.delete(au.churchId, existingSession.id);
-          const visitSessions: VisitSession[] = ((await this.repos.visitSession.loadByVisitId(au.churchId, visit.id)) as VisitSession[]) || [];
-          if (visitSessions.length === 0) await this.repos.visit.delete(au.churchId, visit.id);
-        }
+        // Clear every record the person has for the session (duplicates included), then any visit left empty.
+        const records = await this.repos.visitSession.loadForSessionPersonAll(au.churchId, sessionId, personId);
+        await Promise.all(records.map((r) => this.repos.visitSession.delete(au.churchId, r.id)));
+        const visitIds = [...new Set(records.map((r) => r.visitId))];
+        await Promise.all(visitIds.map(async (visitId) => {
+          const visitSessions = (await this.repos.visitSession.loadByVisitId(au.churchId, visitId)) || [];
+          if (visitSessions.length === 0) await this.repos.visit.delete(au.churchId, visitId);
+        }));
         return this.json({});
       }
     });

@@ -79,9 +79,17 @@ export class VisitSessionRepo {
     return rows.rows.length > 0 ? rows.rows[0] : null;
   }
 
+  // Every record a person has for a session, across all of that person's visits.
+  public async loadForSessionPersonAll(churchId: string, sessionId: string, personId: string) {
+    const rows = await sql<VisitSessionRow>`SELECT vs.* FROM visitSessions vs INNER JOIN visits v on v.id = vs.visitId AND v.churchId = vs.churchId WHERE vs.churchId=${churchId} AND vs.sessionId = ${sessionId} AND v.personId = ${personId}`.execute(getDb());
+    return rows.rows;
+  }
+
+  // One record per person present in the session (a person can hold duplicate records); records with no person are left out.
   public async loadForSession(churchId: string, sessionId: string) {
-    const rows = await sql<VisitSessionRow>`SELECT vs.*, v.personId, v.checkinType, v.checkinTime, v.checkoutTime, v.checkedOutBy, v.checkedInById FROM visitSessions vs INNER JOIN visits v on v.id = vs.visitId WHERE vs.churchId=${churchId} AND vs.sessionId = ${sessionId}`.execute(getDb());
-    return rows.rows.map((row) => this.rowToModel(row));
+    const rows = await sql<VisitSessionRow>`SELECT vs.*, v.personId, v.checkinType, v.checkinTime, v.checkoutTime, v.checkedOutBy, v.checkedInById FROM visitSessions vs INNER JOIN visits v on v.id = vs.visitId WHERE vs.churchId=${churchId} AND vs.sessionId = ${sessionId} AND v.personId IS NOT NULL ORDER BY v.checkinTime, vs.id`.execute(getDb());
+    const seen = new Set<string>();
+    return rows.rows.filter((row) => !seen.has(row.personId) && !!seen.add(row.personId)).map((row) => this.rowToModel(row));
   }
 
   public convertToModel(_churchId: string, data: VisitSessionRow): VisitSession {

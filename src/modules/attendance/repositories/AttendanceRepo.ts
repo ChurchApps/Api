@@ -70,10 +70,11 @@ export class AttendanceRepo {
     return result.rows;
   }
 
+  // One row per person per group and service time in the week, so duplicate records do not inflate room counts.
   public async loadGroups(churchId: string, serviceId: string, week: Date) {
     const start = sql`datetime(s.sessionDate)`;
     const end = sql`datetime(${week}, '+7 days')`;
-    const rows = await sql<AttendanceGroupRow>`SELECT ser.name as serviceName, st.name as serviceTimeName, s.groupId, v.personId FROM visits v INNER JOIN visitSessions vs on vs.churchId=v.churchId AND vs.visitId=v.id INNER JOIN sessions s on s.id=vs.sessionId INNER JOIN serviceTimes st on st.id=s.serviceTimeId INNER JOIN services ser on ser.id=st.serviceId WHERE v.churchId=${churchId} AND (${serviceId} IN ('', '0') OR ser.id = ${serviceId}) AND ${start} >= ${week} AND ${start} < ${end} ORDER by ser.name, st.name`.execute(getDb());
+    const rows = await sql<AttendanceGroupRow>`SELECT DISTINCT ser.name as serviceName, st.name as serviceTimeName, s.groupId, v.personId FROM visits v INNER JOIN visitSessions vs on vs.churchId=v.churchId AND vs.visitId=v.id INNER JOIN sessions s on s.id=vs.sessionId INNER JOIN serviceTimes st on st.id=s.serviceTimeId INNER JOIN services ser on ser.id=st.serviceId WHERE v.churchId=${churchId} AND v.personId IS NOT NULL AND (${serviceId} IN ('', '0') OR ser.id = ${serviceId}) AND ${start} >= ${week} AND ${start} < ${end} ORDER by ser.name, st.name`.execute(getDb());
     return rows.rows;
   }
 
