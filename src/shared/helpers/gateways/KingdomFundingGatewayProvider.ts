@@ -1072,9 +1072,10 @@ export class KingdomFundingGatewayProvider extends AbstractExperimentalGatewayPr
 
   /**
    * Calculate transaction fees using KF-specific settings (flatRateKF / transFeeKF).
-   * Fee logic is our own, not gateway-dependent.
+   * Bank (ACH) gifts use flatRateKFACH / transFeeKFACH where set; an unset or empty value
+   * keeps the card value, and 0 is a real value. Fee logic is our own, not gateway-dependent.
    */
-  async calculateFees(amount: number, churchId: string, _currency?: string): Promise<number> {
+  async calculateFees(amount: number, churchId: string, _currency?: string, paymentType?: "card" | "bank"): Promise<number> {
     let customFixedFee: number | null = null;
     let customPercentFee: number | null = null;
 
@@ -1084,6 +1085,10 @@ export class KingdomFundingGatewayProvider extends AbstractExperimentalGatewayPr
         const data = response.data;
         if (data?.flatRateKF !== null && data?.flatRateKF !== undefined && data?.flatRateKF !== "") customFixedFee = +data.flatRateKF;
         if (data?.transFeeKF !== null && data?.transFeeKF !== undefined && data?.transFeeKF !== "") customPercentFee = +data.transFeeKF / 100;
+        if (paymentType === "bank") {
+          if (data?.flatRateKFACH !== null && data?.flatRateKFACH !== undefined && data?.flatRateKFACH !== "") customFixedFee = +data.flatRateKFACH;
+          if (data?.transFeeKFACH !== null && data?.transFeeKFACH !== undefined && data?.transFeeKFACH !== "") customPercentFee = +data.transFeeKFACH / 100;
+        }
       } catch (err) {
         console.warn("KingdomFunding(NMI): Failed to load fee settings, using defaults", err);
       }
