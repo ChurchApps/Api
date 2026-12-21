@@ -642,7 +642,7 @@ export class DonateController extends GivingBaseController {
             return this.json({ error: "Gateway not found" }, 404);
           }
 
-          calculatedFee = await GatewayService.calculateFees(gateway, amount, churchId, currencyToUse);
+          calculatedFee = await GatewayService.calculateFees(gateway, amount, churchId, currencyToUse, type === "ach" ? "bank" : "card");
           gatewayProvider = gateway.provider;
         } else {
           // Legacy type-based calculation for backward compatibility.
@@ -758,7 +758,7 @@ export class DonateController extends GivingBaseController {
   private getACHFees = async (amount: number, churchId: string) => {
     const gateway = await GatewayService.getGatewayForChurch(churchId, { requiredCapability: "supportsACH" }, this.repos.gateway).catch((): null => null);
     if (gateway) {
-      return await GatewayService.calculateFees(gateway, amount, churchId);
+      return await GatewayService.calculateFees(gateway, amount, churchId, undefined, "bank");
     }
 
     let customPercentFee: number | null = null;
