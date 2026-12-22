@@ -36,6 +36,11 @@ describe("ContentModuleGateway form files", () => {
     assert.equal(await gateway.getFormUploadUrl("c1", "/k/a.pdf", "application/pdf", 10), null);
   });
 
+  it("passes the browser's origin to the storage provider", async () => {
+    await gateway.getFormUploadUrl("c1", "/k/a.pdf", "application/pdf", 10, "https://grace.b1.church");
+    assert.deepEqual(provider.getPrivateUploadUrl.mock.calls[0].arguments as unknown[], ["/k/a.pdf", "application/pdf", 10, { origin: "https://grace.b1.church" }]);
+  });
+
   it("refuses to verify when nothing was uploaded under the key", async () => {
     provider.getPrivateFileInfo.mock.mockImplementationOnce(async () => null);
     assert.deepEqual(await gateway.verifyFormUpload("c1", "/k/a.pdf", "a.pdf"), { error: "file_not_found" });

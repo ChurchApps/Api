@@ -60,7 +60,7 @@ function makeController(opts: { au?: TestUser; formAccessOk?: boolean; existingA
   return { controller, repos };
 }
 
-const uploadReq = (body: Record<string, unknown>) => ({ body: { formId: "f1", questionId: "q2", fileName: "Blue Card.pdf", mimeType: "application/pdf", size: 2048, ...body }, headers: {} }) as unknown as express.Request<{}, {}, never>;
+const uploadReq = (body: Record<string, unknown>) => ({ body: { formId: "f1", questionId: "q2", fileName: "Blue Card.pdf", mimeType: "application/pdf", size: 2048, ...body }, headers: { origin: "https://grace.b1.church" } }) as unknown as express.Request<{}, {}, never>;
 const saveReq = (body: unknown[]) => ({ body }) as express.Request<{}, {}, FormSubmission[]>;
 
 beforeEach(() => {
@@ -125,8 +125,8 @@ describe("FormSubmissionController.uploadUrl", () => {
     const result = (await makeController().controller.uploadUrl(uploadReq({}), res)) as { upload: unknown; uploadToken: string; fileName: string };
     assert.match(result.uploadToken, /^[a-f0-9]{32}$/);
     assert.equal(result.fileName, "Blue Card.pdf");
-    const [churchId, key, mimeType, size] = gateway.getFormUploadUrl.mock.calls[0].arguments as unknown as [string, string, string, number];
-    assert.deepEqual([churchId, key, mimeType, size], ["c1", "/c1/files/formSubmission/f1/q2/" + result.uploadToken + "/Blue Card.pdf", "application/pdf", 2048]);
+    const [churchId, key, mimeType, size, origin] = gateway.getFormUploadUrl.mock.calls[0].arguments as unknown as [string, string, string, number, string];
+    assert.deepEqual([churchId, key, mimeType, size, origin], ["c1", "/c1/files/formSubmission/f1/q2/" + result.uploadToken + "/Blue Card.pdf", "application/pdf", 2048, "https://grace.b1.church"]);
   });
 });
 

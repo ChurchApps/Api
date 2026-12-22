@@ -33,7 +33,7 @@ export interface ContentModuleGateway {
   deleteSiteContent(churchId: string, siteId: string): Promise<void>;
   // "File Upload" form answers, kept privately in the church's connected Google Drive, Dropbox or OneDrive (FormFileStorage).
   // null when the church has no eligible storage connected.
-  getFormUploadUrl(churchId: string, key: string, mimeType: string, size: number): Promise<PresignedPostData | null>;
+  getFormUploadUrl(churchId: string, key: string, mimeType: string, size: number, origin?: string): Promise<PresignedPostData | null>;
   // Finds the uploaded object by key and checks its size and first bytes; a bad file is removed.
   verifyFormUpload(churchId: string, key: string, fileName: string): Promise<FormUploadCheck>;
   saveFormFile(churchId: string, submissionId: string, key: string, fileName: string, verified: VerifiedFormUpload): Promise<void>;
@@ -170,11 +170,11 @@ class ContentModuleGatewayDb implements ContentModuleGateway {
     return { FormFileStorage, StorageResolver, repos: await this.repos() };
   }
 
-  public async getFormUploadUrl(churchId: string, key: string, mimeType: string, size: number) {
+  public async getFormUploadUrl(churchId: string, key: string, mimeType: string, size: number, origin?: string) {
     const { FormFileStorage, repos } = await this.formFiles();
     const storage = await FormFileStorage.resolve(repos.storageProvider, churchId);
     if (!storage) return null;
-    return storage.provider.getPrivateUploadUrl(key, mimeType, size);
+    return storage.provider.getPrivateUploadUrl(key, mimeType, size, { origin });
   }
 
   public async verifyFormUpload(churchId: string, key: string, fileName: string): Promise<FormUploadCheck> {

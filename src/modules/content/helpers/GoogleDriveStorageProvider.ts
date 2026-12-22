@@ -4,6 +4,7 @@ import type { IStorageProvider, PresignedPostData } from "@churchapps/apihelper"
 import { StorageProvider } from "../models/index.js";
 import type { StorageProviderRepo } from "../repositories/StorageProviderRepo.js";
 import { ByosAuth } from "./ByosAuth.js";
+import type { UploadUrlOptions } from "./FormFileStorage.js";
 
 const API = "https://www.googleapis.com/drive/v3";
 const UPLOAD_API = "https://www.googleapis.com/upload/drive/v3";
@@ -25,6 +26,14 @@ export class GoogleDriveStorageProvider implements IStorageProvider {
 
   private headers(token: string) {
     return { Authorization: "Bearer " + token };
+  }
+
+  // The browser PUTs the file straight to the session url. Google ties a session's CORS headers to the Origin that opened
+  // it, so the browser's origin is passed along; without it the browser may be refused.
+  private uploadSessionHeaders(token: string, contentType: string, size: number, origin?: string): Record<string, string> {
+    const headers: Record<string, string> = { ...this.headers(token), "X-Upload-Content-Type": contentType, "X-Upload-Content-Length": String(size) };
+    if (origin && /^https?:\/\//i.test(origin)) headers.Origin = origin;
+    return headers;
   }
 
   private async ensureFolder(token: string): Promise<string> {
@@ -57,10 +66,10 @@ export class GoogleDriveStorageProvider implements IStorageProvider {
     return resp.data.id;
   }
 
-  public async getUploadUrl(key: string, contentType: string, size: number): Promise<PresignedPostData | null> {
+  public async getUploadUrl(key: string, contentType: string, size: number, options?: UploadUrlOptions): Promise<PresignedPostData | null> {
     const token = await this.token();
     const folderId = await this.ensureFolder(token);
-    const headers = { ...this.headers(token), "X-Upload-Content-Type": contentType, "X-Upload-Content-Length": String(size) };
+    const headers = this.uploadSessionHeaders(token, contentType, size, options?.origin);
     const resp = await axios.post(UPLOAD_API + "/files?uploadType=resumable", { name: path.basename(key), parents: [folderId] }, { headers });
     const url = resp.headers.location || resp.headers.Location;
     if (!url) return null;
@@ -69,9 +78,9 @@ export class GoogleDriveStorageProvider implements IStorageProvider {
 
   // Drive ids files, not paths, so a plain create duplicates on every upload. For files that must keep a
   // stable identity (FreeShow sync zips), tag them with the full key and PATCH the existing file instead.
-  public async getReplaceUploadUrl(key: string, contentType: string, size: number): Promise<PresignedPostData | null> {
+  public async getReplaceUploadUrl(key: string, contentType: string, size: number, options?: UploadUrlOptions): Promise<PresignedPostData | null> {
     const token = await this.token();
-    const headers = { ...this.headers(token), "X-Upload-Content-Type": contentType, "X-Upload-Content-Length": String(size) };
+    const headers = this.uploadSessionHeaders(token, contentType, size, options?.origin);
     const existing = await this.findByKey(token, key);
     const resp = existing
       ? await axios.patch(UPLOAD_API + "/files/" + existing.id + "?uploadType=resumable", {}, { headers })
@@ -98,9 +107,9 @@ export class GoogleDriveStorageProvider implements IStorageProvider {
 
   // Form answer files: always a new file in the B1 Files folder, tagged with its key so the Api can find it after the
   // browser uploads it. Never shared: only the Google account that connected storage can open it.
-  public async getPrivateUploadUrl(key: string, contentType: string, size: number): Promise<PresignedPostData | null> {
+  public async getPrivateUploadUrl(key: string, contentType: string, size: number, options?: UploadUrlOptions): Promise<PresignedPostData | null> {
     const token = await this.token();
-    const headers = { ...this.headers(token), "X-Upload-Content-Type": contentType, "X-Upload-Content-Length": String(size) };
+    const headers = this.uploadSessionHeaders(token, contentType, size, options?.origin);
     const resp = await axios.post(UPLOAD_API + "/files?uploadType=resumable", { name: path.basename(key), parents: [await this.ensureFolder(token)], appProperties: { [KEY_PROPERTY]: key } }, { headers });
     const url = resp.headers.location || resp.headers.Location;
     if (!url) return null;
