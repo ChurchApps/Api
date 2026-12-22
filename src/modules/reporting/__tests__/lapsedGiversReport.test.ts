@@ -18,8 +18,8 @@ describe("lapsedGivers report", () => {
   });
 
   it("selects gifts in the previous window that have no gift in the current window", () => {
-    assert.match(sql, /donationDate between :prevstart and :prevend/i);
-    assert.match(sql, /donationDate between :currstart and :currend/i);
+    assert.match(sql, /d\.donationDate >= :prevStart AND d\.donationDate < DATE_ADD\(:prevEnd, INTERVAL 1 DAY\)/);
+    assert.match(sql, /d2\.donationDate >= :currStart AND d2\.donationDate < DATE_ADD\(:currEnd, INTERVAL 1 DAY\)/);
     assert.match(sql, /not in/i);
   });
 

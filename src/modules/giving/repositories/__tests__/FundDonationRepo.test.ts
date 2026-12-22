@@ -1,6 +1,7 @@
 import "reflect-metadata";
 import assert from "node:assert/strict";
 import { afterEach, describe, it, mock } from "node:test";
+import { Kysely, MysqlDialect, type RawBuilder } from "kysely";
 
 const mockedGetDb = mock.fn<() => unknown>();
 mock.module("../../db/index.js", { exports: { getDb: mockedGetDb } });
@@ -43,13 +44,17 @@ describe("FundDonationRepo.getTotalByFundId", () => {
     const { proxy, calls } = recordingDb({ totalAmount: 10, donationCount: 1 });
     mockedGetDb.mock.mockImplementation(() => proxy);
 
-    const start = new Date("2026-01-01");
-    const end = new Date("2026-12-31");
+    const start = new Date(2026, 0, 1);
+    const end = new Date(2026, 11, 31);
     await new FundDonationRepo().getTotalByFundId("C1", "F1", start, end);
 
-    const wheres = calls.filter((c) => c.method === "where");
-    assert.equal(wheres.some((c) => c.args[0] === "d.donationDate" && c.args[1] === ">=" && c.args[2] === start), true);
-    assert.equal(wheres.some((c) => c.args[0] === "d.donationDate" && c.args[1] === "<=" && c.args[2] === end), true);
+    const compiler = new Kysely({ dialect: new MysqlDialect({ pool: {} as never }) });
+    const predicates = calls.filter((c) => c.method === "where" && c.args.length === 1 && typeof c.args[0] === "object")
+      .map((c) => (c.args[0] as RawBuilder<unknown>).compile(compiler));
+    assert.deepEqual(predicates.map((p) => [p.sql, p.parameters]), [
+      ["`d`.`donationDate` >= ?", ["2026-01-01"]],
+      ["`d`.`donationDate` < date(?, '+1 day')", ["2026-12-31"]]
+    ]);
   });
 
   it("returns zeros when no rows match", async () => {

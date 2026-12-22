@@ -15,7 +15,7 @@
         "AND (:groupId = '' OR gm.groupId=:groupId)",
         "AND p.birthDate IS NOT NULL",
         "AND month(p.birthDate) = :month",
-        "GROUP BY p.birthDate, p.displayName",
+        "GROUP BY DATE(p.birthDate), p.displayName",
         "ORDER BY dayofmonth(p.birthDate)"
       ]
     }

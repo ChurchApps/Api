@@ -2,6 +2,7 @@ import { injectable } from "inversify";
 import { sql } from "kysely";
 import { UniqueIdHelper } from "@churchapps/apihelper";
 import { DateHelper } from "../../../shared/helpers/DateHelper.js";
+import { CalendarDateSql } from "../../../shared/helpers/CalendarDateSql.js";
 import { getDb } from "../db/index.js";
 import { Session } from "../models/index.js";
 
@@ -56,8 +57,7 @@ export class SessionRepo {
   }
 
   public async loadByGroupServiceTimeDate(churchId: string, groupId: string, serviceTimeId: string, sessionDate: Date) {
-    const sessDate = DateHelper.toMysqlDateOnly(sessionDate);
-    const row = await sql<Session>`SELECT * FROM sessions WHERE churchId=${churchId} AND groupId = ${groupId} AND serviceTimeId = ${serviceTimeId} AND sessionDate = ${sessDate}`.execute(getDb());
+    const row = await sql<Session>`SELECT * FROM sessions WHERE churchId=${churchId} AND groupId = ${groupId} AND serviceTimeId = ${serviceTimeId} AND ${CalendarDateSql.on("sessionDate", sessionDate)}`.execute(getDb());
     return row.rows.length > 0 ? this.rowToModel(row.rows[0]) : null;
   }
 

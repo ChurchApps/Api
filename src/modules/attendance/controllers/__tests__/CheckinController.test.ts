@@ -11,6 +11,8 @@ let loadSetting = mock.fn(async (_churchId: string, _keyName: string): Promise<s
 mock.module("../../../../shared/modules/index.js", {
   exports: {
     getMembershipModuleGateway: () => ({
+      loadChurch: async () => ({ id: "c1", timeZone: "America/Chicago" }),
+      loadCampusTimeZones: async () => ({}),
       loadHouseholdAdults: mock.fn(async () => [{ personId: "a1", mobilePhone: "555", smsOptedOut: false }]),
       loadSetting: (churchId: string, keyName: string) => loadSetting(churchId, keyName)
     }),
@@ -29,7 +31,7 @@ const res = {} as express.Response;
 
 function makeController(perm = "checkin") {
   return Object.assign(new CheckinController(), {
-    repos: { visit: { loadActiveByServiceToday: mock.fn(async () => [{ personId: "k1" }]) } },
+    repos: { visit: { loadActiveByServiceToday: mock.fn(async () => [{ personId: "k1" }]) }, service: { loadAll: async (): Promise<{ id: string }[]> => [] } },
     actionWrapper: (_req: unknown, _res: unknown, action: (au: TestAu) => Promise<unknown>) => action({ churchId: "c1", checkAccess: (p: string) => p === perm }),
     json: (obj: unknown, status: number) => ({ obj, status })
   });

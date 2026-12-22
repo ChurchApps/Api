@@ -8,6 +8,7 @@ import { assertCalledWith } from "../../../../__tests__/assertHelpers.js";
 
 mock.module("../AttendanceBaseController.js", { exports: { AttendanceBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } } });
 mock.module("../../../../shared/helpers/index.js", { exports: { Permissions: { attendance: { edit: "e", checkin: "c", view: "v" } } } });
+mock.module("../../db/transaction.js", { exports: { withAttendanceTransaction: (action: () => Promise<unknown>) => action() } });
 mock.module("../../../../shared/webhooks/index.js", { exports: { WebhookDispatcher: { emit: mock.fn() } } });
 
 const gateway = { loadPeople: mock.fn(async (_c: string, ids: string[]) => ids.filter((id) => id !== "outsider").map((id) => ({ id, displayName: id }))), loadGroupsForCheckin: mock.fn(), loadSetting: mock.fn(), loadHouseholdPeople: mock.fn(), loadChurch: mock.fn(), loadCampusTimeZones: mock.fn(async () => ({})), loadCampusTimeZone: mock.fn(async (): Promise<string | null> => null) };

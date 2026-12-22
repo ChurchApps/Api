@@ -78,8 +78,7 @@ class AttendanceModuleGatewayDb implements AttendanceModuleGateway {
     let recorded = 0;
     for (const st of open) {
       // The church-local calendar date, held as local midnight like check-in's currentDate.
-      const [y, m, d] = DateHelper.toChurchTime(at, zoneFor(st)).substring(0, 10).split("-").map(Number);
-      const date = new Date(y, m - 1, d);
+      const date = DateHelper.fromDateOnly(DateHelper.toChurchTime(at, zoneFor(st)).substring(0, 10));
 
       let session = await repos.session.loadByGroupServiceTimeDate(churchId, groupId, st.id, date);
       if (!session) {

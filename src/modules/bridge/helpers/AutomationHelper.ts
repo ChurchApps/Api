@@ -6,6 +6,7 @@ import { CalendarHelper } from "../../content/helpers/CalendarHelper.js";
 import { RecurrenceHelper } from "../../content/helpers/RecurrenceHelper.js";
 import { HolidayHelper } from "../../content/helpers/HolidayHelper.js";
 import { AppUrlHelper } from "../../../shared/helpers/AppUrlHelper.js";
+import { CalendarDateSql } from "../../../shared/helpers/CalendarDateSql.js";
 import type { Repos as MembershipRepos } from "../../membership/repositories/index.js";
 import type { Repos as ContentRepos } from "../../content/repositories/index.js";
 import type { AttendanceDatabase } from "../../attendance/db/DatabaseTypes.js";
@@ -57,8 +58,7 @@ export class AutomationHelper {
         const sessions = await attendanceDb.selectFrom("sessions").select("id")
           .where("churchId", "=", group.churchId)
           .where("groupId", "=", group.id)
-          .where("sessionDate", ">=", dayStart)
-          .where("sessionDate", "<", dayEnd)
+          .where(CalendarDateSql.on("sessionDate", dayStart))
           .execute();
         if (sessions.length > 0) continue;
 

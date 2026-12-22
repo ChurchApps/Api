@@ -24,6 +24,11 @@ export class DateHelper {
     return dayjs(date).tz(tz).format("YYYY-MM-DD HH:mm:ss");
   }
 
+  /** The instant a church-local calendar date ("YYYY-MM-DD") begins. */
+  static churchDayStart(day: string, timezone?: string): Date {
+    return dayjs.tz(day + " 00:00:00", timezone || "America/New_York").toDate();
+  }
+
   static addDays(date: Date | string, days: number): string {
     return dayjs(date).add(days, "day").format("YYYY-MM-DD HH:mm:ss");
   }
@@ -76,5 +81,11 @@ export class DateHelper {
     const month = String(date.getMonth() + 1).padStart(2, "0");
     const day = String(date.getDate()).padStart(2, "0");
     return `${year}-${month}-${day}`;
+  }
+
+  /** Inverse of toMysqlDateOnly: "YYYY-MM-DD" as local midnight, so the calendar date survives the round trip */
+  static fromDateOnly(day: string): Date {
+    const [y, m, d] = day.split("-").map(Number);
+    return new Date(y, m - 1, d);
   }
 }
