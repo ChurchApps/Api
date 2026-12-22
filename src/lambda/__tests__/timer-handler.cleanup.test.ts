@@ -14,6 +14,7 @@ mock.module("../../modules/bridge/helpers/AutomationHelper.js", { exports: { Aut
 const deadlines: number[] = [];
 mock.module("../../shared/infrastructure/demo/tenantJobs.js", {
   exports: {
+    claimForRun: async () => true,
     runTenantJob: async (fn: () => Promise<unknown>) => fn(),
     runWebhookSweep: async (_ms: number, fn: () => Promise<void>) => fn(),
     withScanDeadline: async (deadline: number, fn: () => Promise<unknown>) => { deadlines.push(deadline); return fn(); }

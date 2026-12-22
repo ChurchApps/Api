@@ -14,7 +14,7 @@ mock.module("../ChurchStore.js", { exports: { demoStore: () => store, withDemoCh
 mock.module("../productionChurchStorage.js", { exports: { productionDirectorySqliteEnabled: () => false } });
 mock.module("../ownedRoutes.js", { exports: { withActiveOwnedChurch: async () => undefined } });
 
-const { resumeOrder, runTenantJob, withScanDeadline } = await import("../tenantJobs.js");
+const { continuePass, resumeOrder, runTenantJob, withScanDeadline } = await import("../tenantJobs.js");
 
 describe("resumeOrder", () => {
   it("starts after the saved church and wraps around", () => {
@@ -28,6 +28,23 @@ describe("resumeOrder", () => {
 
   it("resumes at the next church when the saved one has gone", () => {
     assert.deepEqual(resumeOrder(["a", "c", "e"], "b"), ["c", "e", "a"]);
+  });
+});
+
+describe("continuePass", () => {
+  it("starts a new event where an unfinished earlier pass stopped", () => {
+    const saved = { id: "mon", start: "", last: "c", done: false };
+    assert.deepEqual(continuePass(churches, saved, "tue")?.churches, ["d", "e", "f", "a", "b", "c"]);
+    assert.deepEqual(continuePass(churches, { ...saved, done: true }, "tue")?.churches, churches);
+  });
+
+  it("gives a retry only the churches its event has not visited", () => {
+    assert.deepEqual(continuePass(churches, { id: "mon", start: "c", last: "e", done: false }, "mon")?.churches, ["f", "a", "b", "c"]);
+    assert.equal(continuePass(churches, { id: "mon", start: "c", last: "c", done: true }, "mon"), undefined);
+  });
+
+  it("repeats the pass when the last visited church has gone", () => {
+    assert.deepEqual(continuePass(churches, { id: "mon", start: "", last: "bb", done: false }, "mon")?.churches, churches);
   });
 });
 
