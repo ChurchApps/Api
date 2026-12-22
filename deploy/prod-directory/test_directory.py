@@ -1,8 +1,11 @@
 """Offline failure injection. No AWS account or application secrets required."""
 
+import contextlib
+import io
 import re
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 import run
 
 
@@ -54,10 +57,32 @@ class DirectoryTests(unittest.TestCase):
         writes = worker.split("Action: s3:PutObject", 1)[1].split("Condition:", 1)[0]
         keys = re.findall(r"\$\{Bucket.Arn\}/([^']+)", writes)
         expected = [
-            f"production/{slot}{name}.sqlite" for slot in ["", "weekly/"] for name in ["shared", "verses"]
+            f"production/{slot}{name}.sqlite" for slot in ["", "weekly/", "biweekly/"] for name in ["shared", "verses"]
         ]
         self.assertCountEqual(keys, expected + ["bootstrap/${Token}/test/*"])
+        reads = worker.split("Condition:", 1)[1]
+        self.assertEqual(re.findall(r"Action: (.+)", reads), ["s3:GetObject"])
+        self.assertCountEqual(re.findall(r"\$\{Bucket.Arn\}/([^']+)", reads),
+                              ["production/weekly/shared.sqlite", "production/weekly/verses.sqlite"])
         self.assertIn("'s3:x-amz-server-side-encryption': AES256", worker)
+
+    def test_restore_covers_the_two_week_copy_only_when_both_files_have_one(self):
+        import storage
+
+        for names, expected in (([], 2), (["shared"], 2), (["shared", "verses"], 3)):
+            restored = []
+
+            def aws(*args):
+                self.assertEqual(args[1], "list-objects-v2")
+                return {"Contents": [{"Key": f"production/biweekly/{n}.sqlite"} for n in names]} if names else {}
+
+            with patch.object(storage, "aws", aws), patch.object(storage, "verify"), \
+                    patch.object(storage, "sign", lambda key: "url"), \
+                    patch.object(storage, "objects", lambda work, key: {"ContentLength": 1, "ChecksumSHA256": key}), \
+                    patch.object(storage, "invoke_restore", lambda work, web, sources: restored.append(sources)), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                storage.drill(None, None)
+            self.assertEqual(len(restored), expected)
 
     def test_unsupported_restore_input_rejected_before_aws(self):
         for args in ({}, {"shared": 1, "verses": 1, "urls": {}}):

@@ -117,6 +117,11 @@ The worker checks for committed changes at startup and every 15 minutes. Each
 church gets a verified current copy at `demo/churches/<id>.sqlite` and a weekly
 copy at `demo/weekly/<id>.sqlite`. The first sweep seeds both copies, then the
 current copy tracks changes and the weekly copy advances on its own schedule.
+Before replacing the weekly copy, the worker moves it to
+`demo/biweekly/<id>.sqlite` with a copy inside S3. That two-week copy is absent
+until a church's first weekly rotation and is then 7 to 14 days old. If the move
+fails, the weekly copy stays in place and the next sweep tries again. All three
+objects restore the same way.
 Unchanged files can keep their existing S3 timestamps. Monitor for missing
 off-host copies and disk pressure. Back up the directory, shared routes, and
 uploads separately.

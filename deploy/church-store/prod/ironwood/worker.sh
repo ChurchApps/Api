@@ -121,6 +121,8 @@ if [[ ${CHECK_BACKUP_SCOPE:-false} == true ]];then
   aws iam list-role-policies --role-name "$role" --query PolicyNames |jq -e '.==["AppendOneChurch"]' >/dev/null
   aws iam get-role-policy --role-name "$role" --policy-name AppendOneChurch --query PolicyDocument |
     jq -e --arg rolling "arn:aws:s3:::api-prod-church-rolling-428019619026-us-east-2/production" --arg resource "arn:aws:s3:::$bucket/production/churches/Hchi650pfrH/*/Hchi650pfrH.sqlite" '
-      .Statement | length==1 and all(.Effect=="Allow" and ([.Action]|flatten)==["s3:PutObject"] and ([.Resource]|flatten|sort)==([$resource,($rolling+"/churches/Hchi650pfrH.sqlite"),($rolling+"/weekly/Hchi650pfrH.sqlite")]|sort))' >/dev/null
-  echo "Verified relay-only ingress and write-only production backups for Hchi650pfrH"
+      .Statement | map({Effect,Action:([.Action]|flatten),Resource:([.Resource]|flatten|sort),extra:(keys-["Action","Effect","Resource"])}) | sort_by(.Action) | .==[
+        {Effect:"Allow",Action:["s3:GetObject"],Resource:[$rolling+"/weekly/Hchi650pfrH.sqlite"],extra:[]},
+        {Effect:"Allow",Action:["s3:PutObject"],Resource:([$resource]+(["churches","weekly","biweekly"]|map($rolling+"/"+.+"/Hchi650pfrH.sqlite"))|sort),extra:[]}]' >/dev/null
+  echo "Verified relay-only ingress and scoped production backups for Hchi650pfrH"
 fi

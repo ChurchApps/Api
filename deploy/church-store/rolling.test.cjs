@@ -7,13 +7,14 @@ const { DatabaseSync } = require("node:sqlite");
 const { test } = require("node:test");
 const { setTimeout: wait } = require("node:timers/promises");
 const { createTables, scheduleBackups, snapshot, revision } = require("./lifecycle.cjs");
-const { unpackRolling, upload } = require("./s3-backup.cjs");
+const { unpackRolling, upload, uploadRolling } = require("./s3-backup.cjs");
 
 const a = "LAB00000001";
 const b = "LAB00000002";
 const week = 7 * 24 * 60 * 60 * 1000;
 const periodic = (church) => "demo/churches/" + church + ".sqlite";
 const weekly = (church) => "demo/weekly/" + church + ".sqlite";
+const biweekly = (church) => "demo/biweekly/" + church + ".sqlite";
 const layout = [
   {
     module: "attendance",
@@ -66,6 +67,38 @@ function fixture(t, pilot, second = b) {
   const inProgress = new Set();
   let timer;
   let respond;
+  // The rolling bucket's contents, including writes whose response was lost.
+  const objects = new Map();
+  const moves = [];
+  let moveError;
+  const move = (args, done) => {
+    const option = (name) => args[args.indexOf(name) + 1];
+    const operation = args[1];
+    assert.equal(option("--bucket"), "rolling-backup-test");
+    moves.push(operation);
+    const failure = moveError?.(operation);
+    if (failure instanceof Error) return done(failure);
+    const describe = (bytes) => ({
+      etag: '"' + createHash("md5").update(bytes).digest("hex") + '"',
+      checksum: createHash("sha256").update(bytes).digest("base64"),
+    });
+    if (operation === "head-object") {
+      assert(args.includes("--checksum-mode=ENABLED"));
+      const { etag, checksum } = describe(objects.get(option("--key")));
+      return done(null, JSON.stringify({ ETag: etag, ChecksumSHA256: checksum }));
+    }
+    assert.equal(operation, "copy-object");
+    for (const flag of ["--metadata-directive=COPY", "--checksum-algorithm=SHA256", "--server-side-encryption=AES256"])
+      assert(args.includes(flag));
+    const source = option("--copy-source");
+    assert(source.startsWith("rolling-backup-test/demo/weekly/"));
+    assert.equal(path.basename(source), path.basename(option("--key")));
+    const bytes = objects.get(source.slice("rolling-backup-test/".length));
+    const { etag, checksum } = describe(bytes);
+    assert.equal(option("--copy-source-if-match"), etag);
+    objects.set(option("--key"), bytes);
+    done(null, JSON.stringify({ CopyObjectResult: { ChecksumSHA256: failure ?? checksum } }));
+  };
   const start = (keep = 2) => {
     timer = scheduleBackups(root, backups, 40, keep, { inProgress });
   };
@@ -85,7 +118,8 @@ function fixture(t, pilot, second = b) {
 
   t.mock.method(childProcess, "execFile", (command, args, _options, done) => {
     assert.equal(command, "/usr/bin/aws");
-    assert.deepEqual(args.slice(0, 2), ["s3api", "put-object"]);
+    assert.equal(args[0], "s3api");
+    if (args[1] !== "put-object") return move(args, done);
     const option = (name) => args[args.indexOf(name) + 1];
     const key = option("--key");
     const bucket = option("--bucket");
@@ -112,6 +146,7 @@ function fixture(t, pilot, second = b) {
     assert.equal(option("--checksum-sha256"), checksum);
     const call = { key, bucket, rows, sha256, bytes, raw };
     calls.push(call);
+    if (rolling) objects.set(key, bytes);
     done(null, JSON.stringify({ ChecksumSHA256: respond?.(call) ?? checksum }));
   });
 
@@ -133,6 +168,9 @@ function fixture(t, pilot, second = b) {
     receipt,
     list,
     calls,
+    objects,
+    moves,
+    failMoves: (callback) => (moveError = callback),
     start,
     stop,
     advance: (ms) => (date += ms),
@@ -319,5 +357,121 @@ test("keep one removes confirmed, superseded local copies only after both upload
   await store.stop();
   assert(store.list(a).includes(third));
   assert.equal(store.list(a).length, 2);
+  assert(store.receipt(a).weekly);
+});
+
+async function seeded(t) {
+  const store = fixture(t, a);
+  t.mock.method(console, "error", () => {});
+  store.start();
+  await until(() => store.receipt(a)?.weekly);
+  await store.stop();
+  return store;
+}
+const written = (store, uploads) => store.calls.slice(uploads).map((call) => call.key);
+
+test("each weekly refresh first moves the exact old weekly object to the two-week slot", async (t) => {
+  const store = await seeded(t);
+  // Nothing exists to move on the first sweep, and the receipt has no new slot.
+  assert.deepEqual(store.moves, []);
+  assert.equal(store.objects.has(biweekly(a)), false);
+  for (const row of ["one", "two"]) {
+    const old = store.receipt(a).weekly;
+    const bytes = store.objects.get(weekly(a));
+    const moves = store.moves.length;
+    store.insert(row);
+    store.advance(week + 1);
+    store.start();
+    await until(() => store.receipt(a)?.weekly && store.receipt(a).weekly.uploadedAt !== old.uploadedAt);
+    await store.stop();
+    assert.deepEqual(store.moves.slice(moves), ["head-object", "copy-object"]);
+    assert.equal(store.objects.get(biweekly(a)), bytes);
+    assert.deepEqual(store.receipt(a).biweekly, old);
+    assert.notDeepEqual(store.objects.get(weekly(a)), bytes);
+    assert.deepEqual(store.calls.at(-1).rows.at(-1), row);
+  }
+});
+
+for (const [name, failure] of [
+  ["the old object cannot be read", () => Error("An error occurred (403) when calling the HeadObject operation: Forbidden")],
+  ["S3 refuses the copy", (op) => op === "copy-object" && Error("An error occurred (AccessDenied) when calling the CopyObject operation")],
+  ["S3 returns a different checksum", (op) => op === "copy-object" ? "wrong" : undefined],
+]) {
+  test("the weekly copy is not replaced when " + name + ", and a later sweep recovers", async (t) => {
+    const store = await seeded(t);
+    const old = store.receipt(a).weekly;
+    const bytes = store.objects.get(weekly(a));
+    const uploads = store.calls.length;
+    store.failMoves((op) => failure(op) || undefined);
+    store.insert("changed");
+    store.advance(week + 1);
+    store.start(1);
+    await until(() => store.moves.filter((op) => op === "head-object").length >= 2);
+    await store.stop();
+    // The current copy still advances. Local cleanup waits for a fresh weekly copy.
+    assert.deepEqual(written(store, uploads), [periodic(a)]);
+    assert.equal(store.objects.get(weekly(a)), bytes);
+    assert.deepEqual(store.receipt(a).weekly, old);
+    assert.equal(store.receipt(a).biweekly, undefined);
+    assert(store.list(a).length > 1);
+    assert(console.error.mock.calls.some(({ arguments: [format, slot, church] }) =>
+      format.startsWith("Church S3") && slot === "weekly" && church === a));
+
+    store.failMoves(undefined);
+    store.start();
+    await until(() => store.receipt(a)?.biweekly && store.receipt(a).weekly?.uploadedAt !== old.uploadedAt);
+    await store.stop();
+    assert.equal(store.objects.get(biweekly(a)), bytes);
+    assert.notDeepEqual(store.objects.get(weekly(a)), bytes);
+  });
+}
+
+// Each case interrupts one step after the move began. S3 keeps whatever was written.
+for (const [name, interrupt] of [
+  ["the move is confirmed but its receipt cannot be saved", (data) => data.biweekly],
+  ["the new weekly upload never starts", (data) => data.biweekly && !data.weekly],
+  ["the new weekly upload succeeds but its receipt cannot be saved", (data, fresh) => data.weekly?.uploadedAt === fresh],
+  ["the new weekly upload is stored but its response is lost", null],
+]) {
+  test("retries keep the old copy in the two-week slot when " + name, async (t) => {
+    const store = await seeded(t);
+    const old = store.receipt(a).weekly;
+    const bytes = store.objects.get(weekly(a));
+    store.insert("replacement");
+    store.advance(week + 1);
+    const fresh = new Date(Date.now()).toISOString();
+    let failures = 0;
+    const originalWrite = fs.writeFileSync;
+    const write = t.mock.method(fs, "writeFileSync", (file, data, options) => {
+      if (interrupt && String(file).includes(".rolling.json.") && interrupt(JSON.parse(data), fresh)) {
+        failures++;
+        throw Object.assign(Error("No space left on device"), { code: "ENOSPC" });
+      }
+      return originalWrite(file, data, options);
+    });
+    if (!interrupt) store.respond(({ key }) => key === weekly(a) ? (failures++, "lost") : undefined);
+    store.start();
+    await until(() => failures >= 2);
+    await store.stop();
+    assert.equal(store.objects.get(biweekly(a)), bytes);
+
+    write.mock.restore();
+    store.respond(undefined);
+    store.start();
+    await until(() => store.receipt(a)?.weekly && store.receipt(a).weekly.uploadedAt !== old.uploadedAt);
+    await store.stop();
+    assert.equal(store.objects.get(biweekly(a)), bytes);
+    assert.deepEqual(store.receipt(a).biweekly, old);
+    assert.notDeepEqual(store.objects.get(weekly(a)), bytes);
+  });
+}
+
+test("the uploader itself refuses to replace a weekly copy that has not been moved", async (t) => {
+  const store = await seeded(t);
+  const uploads = store.calls.length;
+  const file = path.join(store.backups, a, store.list(a)[0]);
+  const destination = { bucket: "rolling-backup-test", stage: "demo" };
+  await assert.rejects(uploadRolling(file, a, destination, "weekly", store.receipt(a).current.sha256), /has not been moved/);
+  assert.equal(store.calls.length, uploads);
   assert(store.receipt(a).weekly);
 });

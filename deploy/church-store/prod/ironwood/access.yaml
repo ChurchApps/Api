@@ -34,6 +34,10 @@ Resources:
                   - !Sub 'arn:aws:s3:::${Bucket}/production/churches/Hchi650pfrH/*/Hchi650pfrH.sqlite'
                   - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/churches/Hchi650pfrH.sqlite'
                   - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/weekly/Hchi650pfrH.sqlite'
+                  - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/biweekly/Hchi650pfrH.sqlite'
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/weekly/Hchi650pfrH.sqlite'
   Profile:
     Type: AWS::IAM::InstanceProfile
     Properties:

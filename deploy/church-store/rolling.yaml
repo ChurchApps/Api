@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Description: Two replaceable SQLite recovery points per church. No version history or idle expiry.
+Description: Three replaceable SQLite recovery points per church. No version history or idle expiry.
 Parameters:
   Stage: {Type: String, AllowedValues: [prod, demo]}
 Resources:

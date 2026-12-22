@@ -1,4 +1,4 @@
-"""Verify live directory operations and recovery from both retained generations."""
+"""Verify live directory operations and recovery from every retained generation."""
 
 import re, hmac, json, pathlib, subprocess, time
 from run import aws, check, invoke_restore, account
@@ -48,6 +48,14 @@ def objects(work, key):
     return aws("s3api", "head-object", "--bucket", bucket, "--key", key, "--checksum-mode", "ENABLED")
 
 
+def two_week_copies():
+    # Each file gets its first two-week copy at its next weekly rotation.
+    root = "production/biweekly/"
+    rows = aws("s3api", "list-objects-v2", "--bucket", bucket, "--prefix", root).get("Contents", [])
+    keys = {row["Key"].removeprefix(root) for row in rows}
+    return [name for name in ["shared", "verses"] if name + ".sqlite" in keys]
+
+
 def prefix():
     details = aws("cloudformation", "describe-stacks", "--stack-name", stack)["Stacks"][0]
     check(
@@ -75,7 +83,11 @@ def health(work, web, live=None, seed=None):
 def verify(work, web):
     h = health(work, web, True)
     root = "production"
-    for key in ["shared.sqlite", "weekly/shared.sqlite", "verses.sqlite", "weekly/verses.sqlite"]:
+    older = two_week_copies()
+    print("Two-week copies available", older)
+    for key in ["shared.sqlite", "weekly/shared.sqlite", "verses.sqlite", "weekly/verses.sqlite"] + [
+        f"biweekly/{name}.sqlite" for name in older
+    ]:
         obj = objects(work, root + "/" + key)
         check(
             obj.get("ServerSideEncryption") == "AES256"
@@ -107,7 +119,7 @@ def verify(work, web):
     )["rows"][0]["n"]
 
     print(
-        "Verified both backups and directory",
+        "Verified backups and directory",
         counts,
         {
             k: h[k]
@@ -243,7 +255,12 @@ def drill(work, web):
     verify(work, web)
     root = "production"
     generations = set()
-    for slot in ["", "weekly/"]:
+    slots = ["", "weekly/"]
+    if len(two_week_copies()) == 2:
+        slots.append("biweekly/")
+    else:
+        print("Skipping the two-week restore until both files have been rotated")
+    for slot in slots:
         sources = {}
         for name in ["shared", "verses"]:
             key = root + "/" + slot + name + ".sqlite"
@@ -258,4 +275,4 @@ def drill(work, web):
             invoke_restore(work, web, sources)
             generations.add(digests)
         else:
-            print("Both backup generations have identical SHA-256 checksums")
+            print("Backup generation matches one already restored", slot or "current")

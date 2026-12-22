@@ -187,7 +187,8 @@ function rollingReceipt(dir, destination) {
   }
   if (saved?.bucket !== destination.bucket || saved.stage !== destination.stage) return { ...destination };
 
-  for (const slot of ["current", "weekly"]) {
+  // Receipts written before the two-week slot existed have no biweekly record.
+  for (const slot of ["current", "weekly", "biweekly"]) {
     const record = saved[slot];
     if (
       typeof record?.sha256 !== "string" ||
@@ -198,6 +199,55 @@ function rollingReceipt(dir, destination) {
       delete saved[slot];
   }
   return saved;
+}
+
+function rollingKey(destination, slot, church) {
+  return destination.stage + "/" + (slot === "current" ? "churches" : slot) + "/" + church + ".sqlite";
+}
+
+const sameUpload = (a, b) => a?.sha256 === b?.sha256 && a?.uploadedAt === b?.uploadedAt;
+
+async function rotationRequest(operation, bucket, key, extra) {
+  const args = ["s3api", operation, "--region=us-east-2", "--bucket", bucket, "--key", key, ...extra,
+    "--cli-connect-timeout=10", "--cli-read-timeout=60", "--no-cli-pager", "--output=json"];
+  const stdout = await new Promise((resolve, reject) => {
+    childProcess.execFile("/usr/bin/aws", args, { timeout: 120000, env: awsEnvironment }, (err, output) => {
+      if (!err) return resolve(output);
+      const code = /An error occurred \(([A-Za-z0-9]+)\)/.exec(err.message)?.[1];
+      reject(Error("Two-week copy failed at " + operation + (code ? " (" + code + ")" : "")));
+    });
+  });
+  try {
+    return JSON.parse(stdout);
+  } catch {
+    throw Error("S3 returned an invalid two-week copy receipt");
+  }
+}
+
+// Keep the weekly object that is about to be replaced as the two-week copy.
+// uploadRolling durably drops the weekly receipt before it overwrites that key,
+// so a weekly receipt proves S3 still holds the old bytes. Without one there is
+// nothing to move: either no weekly copy exists yet or an earlier attempt
+// already moved it and was interrupted while uploading the replacement.
+async function rotateWeekly(church, destination, receiptDir) {
+  const saved = rollingReceipt(receiptDir, destination);
+  if (!saved.weekly || sameUpload(saved.weekly, saved.biweekly)) return;
+  const source = rollingKey(destination, "weekly", church);
+  const { bucket } = destination;
+  const original = await rotationRequest("head-object", bucket, source, ["--checksum-mode=ENABLED"]);
+  if (!original?.ETag || !original.ChecksumSHA256) throw Error("Weekly backup has no checksum to confirm");
+  // The ETag pins the generation. A late or retried copy can never pick up the
+  // replacement. Default directives keep the content type and disposition.
+  const copy = await rotationRequest("copy-object", bucket, rollingKey(destination, "biweekly", church), [
+    "--copy-source", bucket + "/" + source,
+    "--copy-source-if-match", original.ETag,
+    "--metadata-directive=COPY",
+    "--checksum-algorithm=SHA256",
+    "--server-side-encryption=AES256",
+  ]);
+  if (copy?.CopyObjectResult?.ChecksumSHA256 !== original.ChecksumSHA256)
+    throw Error("S3 did not confirm the two-week copy checksum");
+  writeReceipt(rollingReceiptPath(receiptDir), { ...saved, biweekly: saved.weekly });
 }
 
 async function uploadRolling(file, church, destination, slot, sha256, receiptDir = path.dirname(file)) {
@@ -224,14 +274,15 @@ async function uploadRolling(file, church, destination, slot, sha256, receiptDir
     throw Error("Invalid rolling receipt directory");
   const receiptFile = rollingReceiptPath(receiptDir);
   const saved = rollingReceipt(receiptDir, destination);
+  if (slot === "weekly" && saved.weekly && !sameUpload(saved.weekly, saved.biweekly))
+    throw Error("Weekly backup has not been moved to the two-week slot");
   // A lost response or failed receipt write can leave the stable key replaced.
   // Invalidate its previous checksum durably before attempting the overwrite.
   if (saved[slot]) {
     delete saved[slot];
     writeReceipt(receiptFile, saved);
   }
-  const prefix = slot === "current" ? "churches" : "weekly";
-  const key = destination.stage + "/" + prefix + "/" + church + ".sqlite";
+  const key = rollingKey(destination, slot, church);
   // Deduplicate by SQLite contents. S3 checks the exact compressed bytes.
   const compressed = path.join(dir, "." + randomUUID() + ".gz");
   try {
@@ -261,7 +312,7 @@ async function unpackRolling(file, bytes, checksum) {
   }
 }
 
-module.exports = { upload, uploaded, receiptPath, rollingDestination, rollingReceipt, snapshotDigest, uploadRolling, unpackRolling };
+module.exports = { upload, uploaded, receiptPath, rollingDestination, rollingReceipt, snapshotDigest, rotateWeekly, uploadRolling, unpackRolling };
 
 // Cold copies have their own prefix. Worker IAM can read this prefix only,
 // never the normal rolling or operational recovery points.

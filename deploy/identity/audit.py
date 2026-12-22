@@ -29,11 +29,15 @@ def coverage(now):
             age = now - datetime.fromisoformat(item["LastModified"])
             print(prefix + db, "hours since upload", int(age.total_seconds() / 3600))
             assert age < timedelta(days=8), "Inspect overdue weekly rotation"
+        # Absent until the first weekly rotation after the slot was introduced.
+        item = directory.get("biweekly/" + db + ".sqlite")
+        print("biweekly/" + db, "last moved " + item["LastModified"] if item else "not created yet")
     data = bucket("church-rolling")
     def files(slot):
         return {k.split("/", 1)[1] for k in data if k.startswith(slot + "/") and k.endswith(".sqlite")}
     current, weekly, archive = files("churches"), files("weekly"), files("archive")
     print("Current, weekly, archive", len(current), len(weekly), len(archive))
+    print("Two-week copies", len(files("biweekly")), "(created at each church's next weekly rotation)")
     # A concurrent new registration can be between its two uploads.
     missing = [k for k in current - weekly - archive
                if now - datetime.fromisoformat(data["churches/" + k]["LastModified"]) > timedelta(hours=1)]

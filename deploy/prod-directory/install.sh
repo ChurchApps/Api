@@ -74,7 +74,7 @@ for mode in trial final;do
   if [[ $mode == final ]];then
     systemctl stop prod-directory
     grep -Fxq "DIRECTORY_PREFIX=$prefix/test" /etc/prod-directory
-    rm -f "$data"/{shared,verses}.sqlite{,-wal,-shm} "$data"/{weekly,verses.weekly}.time
+    rm -f "$data"/{shared,verses}.sqlite{,-wal,-shm} "$data"/{weekly,verses.weekly,biweekly,verses.biweekly}.time
   fi
   test ! -e "$data/shared.sqlite"
   test ! -e "$data/verses.sqlite"
