@@ -9,10 +9,12 @@ import type { Gateway } from "../../models/index.js";
 // outside localhost POST /giving/gateways replaced the typed key with the provisioned webhook's secret, and the
 // Kingdom Funding provider provisions nothing ({ id: "", secret: "" }), so every save stored an empty key.
 const createWebhook = mock.fn(async (..._args: unknown[]): Promise<{ id: string; secret?: string }> => ({ id: "", secret: "" }));
+const createProduct = mock.fn(async (..._args: unknown[]): Promise<string | null> => null);
+const deleteWebhooks = mock.fn(async (..._args: unknown[]): Promise<void> => undefined);
 mock.module("../../../../shared/infrastructure/index.js", { exports: { BaseController: class {} } });
 mock.module("../../../../shared/infrastructure/RepoManager.js", { exports: { RepoManager: { getRepos: mock.fn(async () => ({ setting: { loadMulipleChurches: async (): Promise<unknown[]> => [] } })) } } });
 mock.module("../../../../shared/helpers/ExchangeRateHelper.js", { exports: { ExchangeRateHelper: { getRateTable: mock.fn() } } });
-mock.module("../../../../shared/helpers/GatewayService.js", { exports: { GatewayService: { createProduct: mock.fn(async (): Promise<null> => null), deleteWebhooks: mock.fn(async () => undefined), createWebhook: (...args: unknown[]) => createWebhook(...args) } } });
+mock.module("../../../../shared/helpers/GatewayService.js", { exports: { GatewayService: { createProduct: (...args: unknown[]) => createProduct(...args), deleteWebhooks: (...args: unknown[]) => deleteWebhooks(...args), createWebhook: (...args: unknown[]) => createWebhook(...args) } } });
 mock.module("@churchapps/apihelper", { exports: { EncryptionHelper: { encrypt: (v: string) => "enc:" + v } } });
 mock.module("../../../../shared/helpers/Permissions.js", { exports: { Permissions: { settings: { edit: "settingsEdit" } } } });
 mock.module("../../repositories/index.js", { exports: {} });
@@ -56,5 +58,45 @@ describe("GatewayController.save webhook signing key", () => {
     createWebhook.mock.mockImplementation(async () => ({ id: "we_1", secret: "whsec_1" }));
     const saved = await saveGateway({ provider: "stripe", publicKey: "pk", privateKey: "sk" });
     assert.equal(saved.webhookKey, "enc:whsec_1");
+  });
+});
+
+// ChurchAppsSupport#1866: B1Admin never gets the secret key back, so changing any other giving setting sends it blank.
+describe("GatewayController.save blank secret key", () => {
+  beforeEach(() => {
+    createWebhook.mock.resetCalls();
+    createProduct.mock.resetCalls();
+    deleteWebhooks.mock.resetCalls();
+    createWebhook.mock.mockImplementation(async () => ({ id: "", secret: "" }));
+    createProduct.mock.mockImplementation(async () => "prod_new");
+  });
+
+  it("rebuilds the Stripe webhook with the stored key and keeps the stored product", async () => {
+    createWebhook.mock.mockImplementation(async () => ({ id: "we_2", secret: "whsec_2" }));
+    const saved = await saveGateway({ id: "g1", provider: "stripe", publicKey: "pk", payFees: true }, { id: "g1", provider: "Stripe", privateKey: "enc:stored-sk", webhookKey: "enc:whsec_1", productId: "prod_1" });
+    assert.equal((deleteWebhooks.mock.calls[0].arguments[0] as Gateway).privateKey, "enc:stored-sk");
+    assert.equal((createWebhook.mock.calls[0].arguments[0] as Gateway).privateKey, "enc:stored-sk");
+    assert.equal(saved.privateKey, "enc:stored-sk");
+    assert.equal(saved.webhookKey, "enc:whsec_2");
+    assert.equal(saved.productId, "prod_1");
+    assert.equal(createProduct.mock.callCount(), 0);
+  });
+
+  it("keeps the stored key for a provider that provisions nothing (Kingdom Funding)", async () => {
+    const saved = await saveGateway({ id: "g1", provider: "kingdomfunding", publicKey: "pub", payFees: true }, { id: "g1", provider: "kingdomfunding", privateKey: "enc:stored-priv", webhookKey: "enc:stored-key" });
+    assert.equal(saved.privateKey, "enc:stored-priv");
+    assert.equal(saved.webhookKey, "enc:stored-key");
+  });
+
+  it("does not carry the old provider's key over to a new provider", async () => {
+    const saved = await saveGateway({ id: "g1", provider: "kingdomfunding", publicKey: "pub" }, { id: "g1", provider: "stripe", privateKey: "enc:stored-sk", webhookKey: "enc:whsec_1", productId: "prod_1" });
+    assert.equal(saved.privateKey, "");
+    assert.equal(saved.webhookKey, "");
+  });
+
+  it("uses a newly typed key and makes a product for it", async () => {
+    const saved = await saveGateway({ id: "g1", provider: "stripe", publicKey: "pk", privateKey: "new-sk" }, { id: "g1", provider: "stripe", privateKey: "enc:stored-sk", productId: "prod_1" });
+    assert.equal(saved.privateKey, "enc:new-sk");
+    assert.equal(saved.productId, "prod_new");
   });
 });
