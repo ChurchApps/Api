@@ -67,14 +67,14 @@ export class GatewayController extends GivingBaseController {
               const environment = this.normalizeEnvironment(gateway.environment);
               const privateKey = typeof gateway.privateKey === "string" ? gateway.privateKey : "";
               const webhookKey = typeof gateway.webhookKey === "string" ? gateway.webhookKey : "";
-              // B1Admin never gets the stored key back, so a resave of the same provider sends none: keep it.
-              const storedWebhookKey = !webhookKey && gateway.id ? await this.loadStoredWebhookKey(au.churchId, gateway.id, gateway.provider) : "";
+              // B1Admin never gets the stored keys back, so a resave of the same provider sends them blank: keep them.
+              const stored = gateway.id && (!privateKey || !webhookKey) ? await this.loadSameProviderGateway(au.churchId, gateway.id, gateway.provider) : null;
 
               // Encrypt secrets immediately so downstream helpers receive encrypted values
               const encryptedGateway: Gateway = {
                 ...gateway,
-                privateKey: privateKey ? EncryptionHelper.encrypt(privateKey) : "",
-                webhookKey: webhookKey ? EncryptionHelper.encrypt(webhookKey) : storedWebhookKey,
+                privateKey: privateKey ? EncryptionHelper.encrypt(privateKey) : (stored?.privateKey || ""),
+                webhookKey: webhookKey ? EncryptionHelper.encrypt(webhookKey) : (stored?.webhookKey || ""),
                 settings: validatedSettings,
                 environment,
                 churchId: au.churchId,
@@ -103,8 +103,9 @@ export class GatewayController extends GivingBaseController {
                 if (resolvedWebhookSecret) encryptedGateway.webhookKey = EncryptionHelper.encrypt(resolvedWebhookSecret);
               }
 
-              // Create provider product if supported
-              const productId = await GatewayService.createProduct(encryptedGateway, au.churchId);
+              // Create provider product if supported; a resave on the stored key already has one
+              const storedProductId = privateKey ? "" : stored?.productId;
+              const productId = storedProductId || (await GatewayService.createProduct(encryptedGateway, au.churchId));
               if (productId) {
                 encryptedGateway.productId = productId;
               }
@@ -121,10 +122,9 @@ export class GatewayController extends GivingBaseController {
     });
   }
 
-  private async loadStoredWebhookKey(churchId: string, id: string, provider?: string): Promise<string> {
+  private async loadSameProviderGateway(churchId: string, id: string, provider?: string) {
     const existing = await this.repos.gateway.load(churchId, id);
-    if (!existing || (existing.provider || "").toLowerCase() !== (provider || "").toLowerCase()) return "";
-    return existing.webhookKey || "";
+    return (existing?.provider || "").toLowerCase() === (provider || "").toLowerCase() ? existing : null;
   }
 
   @httpPatch("/:id")
