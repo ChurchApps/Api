@@ -7,6 +7,7 @@ import type { LoadedTextingConfig } from "../../modules/messaging/helpers/Textin
 import type { Repos as MessagingRepos } from "../../modules/messaging/repositories/index.js";
 import type { MessagingDatabase } from "../../modules/messaging/db/DatabaseTypes.js";
 import type { Connection, Conversation, DeliveryLog, Device, Message, Notification, NotificationPreference, PrivateMessage } from "../../modules/messaging/models/index.js";
+import type { PersonMerge, PersonMergeCounts } from "../infrastructure/PersonReferenceMover.js";
 
 export type PersonNote = Conversation & { messages: Message[] };
 
@@ -45,6 +46,8 @@ export interface MessagingModuleGateway {
   sendBulkText(churchId: string, recipients: BulkTextRecipient[], message: string, context?: string): Promise<BulkTextResult>;
   // Automated SMS to one person with merge fields resolved (caller checks opt-out); returns { ok: false, reason } on no_provider, insufficient_credits or provider error.
   sendPersonText(churchId: string, personId: string, recipient: TextRecipient, message: string, churchName: string, extras?: Record<string, string>): Promise<{ ok: boolean; reason?: string }>;
+  // Person merge: repoints every messaging row from the removed person to the kept one. Runs in the merge's transaction.
+  mergePerson(merge: PersonMerge, conversationIds: { winner?: string | null; loser?: string | null }): Promise<PersonMergeCounts & { conversationId: string | null }>;
 }
 
 interface TextRecipient {
@@ -263,6 +266,11 @@ class MessagingModuleGatewayDb implements MessagingModuleGateway {
   private async getTextingConfig(repos: MessagingRepos, churchId: string): Promise<LoadedTextingConfig | null> {
     const { TextingConfigHelper } = await import("../../modules/messaging/helpers/TextingConfigHelper.js");
     return TextingConfigHelper.load(repos.textingProvider, churchId);
+  }
+
+  public async mergePerson(merge: PersonMerge, conversationIds: { winner?: string | null; loser?: string | null }) {
+    const { mergeMessagingPerson } = await import("../../modules/messaging/helpers/PersonMerge.js");
+    return mergeMessagingPerson(merge, conversationIds);
   }
 }
 
