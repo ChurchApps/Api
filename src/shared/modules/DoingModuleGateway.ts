@@ -3,6 +3,7 @@ import { RepoManager } from "../infrastructure/RepoManager.js";
 import type { Repos as DoingRepos } from "../../modules/doing/repositories/index.js";
 import type { DoingDatabase } from "../../modules/doing/db/DatabaseTypes.js";
 import type { Assignment, BlockoutDate, Position, Task } from "../../modules/doing/models/index.js";
+import type { PersonMerge, PersonMergeCounts } from "../infrastructure/PersonReferenceMover.js";
 
 // Gateway: the only seam through which other modules read doing data.
 export interface DoingModuleGateway {
@@ -28,6 +29,8 @@ export interface DoingModuleGateway {
   buildPlanGapEmails(churchId: string, planId: string, personIds: string[]): Promise<Record<string, { subject: string; html: string }>>;
   // Command palette catalog: names only.
   loadPalette(churchId: string): Promise<{ id: string; name: string }[]>;
+  // Person merge: repoints every doing row from the removed person to the kept one. Runs in the merge's transaction.
+  mergePerson(merge: PersonMerge): Promise<PersonMergeCounts>;
 }
 
 class DoingModuleGatewayDb implements DoingModuleGateway {
@@ -105,6 +108,11 @@ class DoingModuleGatewayDb implements DoingModuleGateway {
       .where("churchId", "=", churchId)
       .orderBy("serviceDate", "desc")
       .execute();
+  }
+
+  public async mergePerson(merge: PersonMerge) {
+    const { mergeDoingPerson } = await import("../../modules/doing/helpers/PersonMerge.js");
+    return mergeDoingPerson(merge);
   }
 }
 

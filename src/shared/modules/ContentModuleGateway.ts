@@ -7,6 +7,7 @@ import type { RegistrationCharge, RegistrationCreditResult } from "../../modules
 import type express from "express";
 import type { PresignedPostData } from "@churchapps/apihelper";
 import type { Event, EventBooking, EventRsvp, File, Link, Registration, RegistrationMember } from "../../modules/content/models/index.js";
+import type { PersonMerge, PersonMergeCounts } from "../infrastructure/PersonReferenceMover.js";
 
 // The fields the recurrence engine reads from an event.
 interface RecurringEventSource {
@@ -45,6 +46,8 @@ export interface ContentModuleGateway {
   // Credits an online payment to its registration, once however often it is reported, and finishes the sign-up it paid for.
   creditRegistrationPayment(churchId: string, charge: RegistrationCharge): Promise<RegistrationCreditResult>;
   hasRegistrationPayment(churchId: string, transactionIds: string[]): Promise<boolean>;
+  // Person merge: repoints every content row from the removed person to the kept one. Runs in the merge's transaction.
+  mergePerson(merge: PersonMerge, households?: { winner: string; loser: string }): Promise<PersonMergeCounts>;
 }
 
 export interface VerifiedFormUpload { provider: string; externalId: string; size: number }
@@ -256,6 +259,11 @@ class ContentModuleGatewayDb implements ContentModuleGateway {
   public async consumeFormUploadRate(req: express.Request, formId: string) {
     const { AnonymousRateLimiter } = await import("../../modules/content/helpers/AnonymousRateLimiter.js");
     return AnonymousRateLimiter.consume([AnonymousRateLimiter.ipBucket(req, "formUpload", 20), AnonymousRateLimiter.keyBucket("formUpload", formId, 200)]);
+  }
+
+  public async mergePerson(merge: PersonMerge, households?: { winner: string; loser: string }) {
+    const { mergeContentPerson } = await import("../../modules/content/helpers/PersonMerge.js");
+    return mergeContentPerson(merge, households);
   }
 }
 

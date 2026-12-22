@@ -16,6 +16,9 @@ export class CustomerRepo {
       const newId = model.id || existing.id;
 
       if (newId !== oldId) {
+        // Already on file beside the primary one (a guest's, or a merged person's): replacing the primary would lose it.
+        const onFile = await this.load(model.churchId!, newId!);
+        if (onFile?.personId === model.personId) return onFile;
         await this.delete(model.churchId!, oldId!);
         return await this.create(model);
       } else {
