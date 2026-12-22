@@ -5,7 +5,8 @@ import crypto from "crypto";
 import { MembershipBaseController } from "./MembershipBaseController.js";
 import { Permissions } from "../helpers/index.js";
 import { ApiKey } from "../models/index.js";
-import { listAllScopes, parseScopes, unknownScopes } from "../../../shared/auth/Scopes.js";
+import { credentialScopes } from "../../../shared/auth/credential.js";
+import { listAllScopes, parseScopes, scopesWithin, unknownScopes } from "../../../shared/auth/Scopes.js";
 
 @controller("/membership/apiKeys")
 export class ApiKeyController extends MembershipBaseController {
@@ -32,6 +33,8 @@ export class ApiKeyController extends MembershipBaseController {
   public async saveStation(req: express.Request, res: express.Response) {
     return this.actionWrapper(req, res, async au => {
       if (!au.checkAccess(Permissions.settings.edit)) return this.json({}, 403);
+      // No catalog scope covers what a station can do, so only an unlimited caller may enroll one.
+      if (!scopesWithin([], credentialScopes(this.httpContext))) return this.json({ error: "This credential cannot manage stations" }, 403);
       const { id, name, mode } = req.body || {};
       const scopes = "station:" + mode;
       if (!stationMode(scopes) || typeof name !== "string" || !name.trim() || name.length > 60) return this.json({}, 400);
@@ -87,6 +90,7 @@ export class ApiKeyController extends MembershipBaseController {
       const scopes = parseScopes(rawScopes);
       const invalid = unknownScopes(scopes);
       if (invalid.length > 0) return this.json({ error: "Unknown scope(s): " + invalid.join(", ") }, 400);
+      if (!scopesWithin(scopes, credentialScopes(this.httpContext))) return this.json({ error: "An API key cannot have more access than the credential creating it" }, 403);
 
       const prefix = crypto.randomBytes(4).toString("hex");
       const secret = crypto.randomBytes(24).toString("hex");

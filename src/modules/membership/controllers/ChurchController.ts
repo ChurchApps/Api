@@ -7,6 +7,7 @@ import express from "express";
 import { body, validationResult } from "express-validator";
 import { AuthenticatedUser } from "../auth/index.js";
 import { MembershipBaseController } from "./MembershipBaseController.js";
+import { isDelegated, SESSION_REQUIRED } from "../../../shared/auth/credential.js";
 import { Utils, Permissions, ChurchHelper, RoleHelper, Environment, HubspotHelper, MauticHelper, GeoHelper, PersonHelper, UserHelper } from "../helpers/index.js";
 import { EveryonePermissionHelper } from "../helpers/EveryonePermissionHelper.js";
 import { Repos } from "../repositories/index.js";
@@ -186,6 +187,7 @@ export class ChurchController extends MembershipBaseController {
   @httpGet("/:id/impersonate")
   public async impersonate(@requestParam("id") id: string, req: express.Request<{}, {}, {}>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
+      if (isDelegated(this.httpContext)) return this.json(SESSION_REQUIRED, 403);
       if (!au.checkAccess(Permissions.server.admin)) return this.json({}, 401);
 
       const churchId = id.toString();
@@ -423,6 +425,7 @@ export class ChurchController extends MembershipBaseController {
   @httpPost("/select")
   public async select(req: express.Request<{}, {}, { churchId: string; subDomain: string }>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
+      if (isDelegated(this.httpContext)) return this.json(SESSION_REQUIRED, 403);
       if (!au?.id) return this.json({ message: "Unauthorized" }, 401);
       // PersonHelper.claim needs an email to find or create the person; API keys authenticate without one.
       if (!au.email) return this.json({ message: "Selecting a church requires a signed-in user" }, 401);

@@ -9,6 +9,7 @@ import { AuthenticatedUser } from "../auth/index.js";
 import { OAuthDeviceCodeRepo, OAuthRelaySessionRepo } from "../repositories/index.js";
 import { Environment } from "../../../shared/helpers/Environment.js";
 import { parseScopes } from "../../../shared/auth/Scopes.js";
+import { isDelegated, SESSION_REQUIRED } from "../../../shared/auth/credential.js";
 import { toConnections } from "../helpers/OAuthConnectionHelper.js";
 import { isAllowedSelfRegisteredRedirect, isRegisteredRedirectUri, isS256Challenge, oauthBody, verifyS256 } from "../helpers/OAuthClientHelper.js";
 import { withDemoChurch } from "../../../shared/infrastructure/demo/ChurchStore.js";
@@ -64,6 +65,7 @@ export class OAuthController extends MembershipBaseController {
     res: express.Response
   ): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
+      if (isDelegated(this.httpContext)) return this.json(SESSION_REQUIRED, 403);
       const { client_id, redirect_uri, response_type, scope, state, code_challenge, code_challenge_method } = req.body;
 
       const client = await this.repos.oAuthClient.loadByClientId(client_id);
@@ -458,6 +460,7 @@ export class OAuthController extends MembershipBaseController {
   @httpPost("/device/approve")
   public async approveDevice(req: express.Request<{}, {}, { user_code: string; church_id: string; plan_type_id?: string }>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
+      if (isDelegated(this.httpContext)) return this.json(SESSION_REQUIRED, 403);
       const { user_code, church_id, plan_type_id } = req.body;
 
       const dc = await this.repos.oAuthDeviceCode.loadByUserCode(user_code);

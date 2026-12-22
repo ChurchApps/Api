@@ -59,7 +59,7 @@ mock.module("../../shared/infrastructure/RepoManager.js", {
       getRepos: async () => ({
         streamingService: {},
         automationExecution: { purgeOld: visit("purgeAutomationExecutions") },
-        auditLog: { deleteOld: visit("purgeAuditLogs") },
+        auditLog: { deleteOld: visit("purgeAuditLogs"), scrubCredentials: async () => 0 },
         jobRun: { deleteOld: once("purgeJobRuns") },
         loginAttempt: { deleteOld: once("purgeLoginAttempts") }
       })

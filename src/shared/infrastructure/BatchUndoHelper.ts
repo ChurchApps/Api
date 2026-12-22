@@ -1,6 +1,7 @@
 import { Kysely } from "kysely";
 import { DynamicDatabase, KyselyPool } from "./KyselyPool.js";
 import { BaseController, EntitySnapshot } from "./BaseController.js";
+import { REDACTED } from "../../modules/membership/helpers/AuditRedaction.js";
 import type { Repos as MembershipRepos } from "../../modules/membership/repositories/index.js";
 import type { AuditLog, Batch } from "../../modules/membership/models/index.js";
 
@@ -38,7 +39,8 @@ function reviveValue(v: unknown): unknown {
 
 function nullify(obj: EntitySnapshot): EntitySnapshot {
   const out: EntitySnapshot = {};
-  for (const [k, v] of Object.entries(obj)) out[k] = reviveValue(v);
+  // A redacted value was never stored: leave the column alone instead of writing the placeholder over it.
+  for (const [k, v] of Object.entries(obj)) if (v !== REDACTED) out[k] = reviveValue(v);
   return out;
 }
 

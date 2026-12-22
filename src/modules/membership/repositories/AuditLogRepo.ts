@@ -2,6 +2,7 @@ import { sql } from "kysely";
 import { getDb } from "../db/index.js";
 import { UniqueIdHelper } from "@churchapps/apihelper";
 import { AuditLog } from "../models/index.js";
+import { REDACTED, sanitizeAuditValue } from "../helpers/AuditRedaction.js";
 import { DateHelper } from "../../../shared/helpers/DateHelper.js";
 
 export interface AuditLogFilter {
@@ -15,6 +16,16 @@ export interface AuditLogFilter {
   limit?: number;
   offset?: number;
 }
+
+// Rows written before 2026-12 can hold credentials that the audit log did not recognise. These account routes
+// logged nothing else, so their details are dropped; the other routes only have the credential fields replaced.
+const CREDENTIAL_ACTIONS = ["user_post:/updatePassword", "user_post:/mfa/enable", "user_post:/mfa/disable"];
+const CREDENTIAL_ENTITIES = ["user", "texting", "storage", "gateway", "webhook", "contentproviderauth"];
+const CREDENTIAL_FIELDS = [
+  "currentPassword", "newPassword", "authGuid", "mfaToken", "mfaCode", "apiKey", "apiSecret", "webhookKey", "connectorConfig", "codeVerifier"
+];
+const SCRUB_BATCH = 200;
+const SCRUB_MAX_BATCHES = 5;
 
 export class AuditLogRepo {
   public async save(model: AuditLog) {
@@ -137,6 +148,43 @@ export class AuditLogRepo {
 
   public async deleteOld(days: number = 365): Promise<void> {
     await getDb().deleteFrom("auditLogs").where("created", "<", sql<Date>`DATE_SUB(NOW(), INTERVAL ${days} DAY)`).execute();
+  }
+
+  // Removes credentials from old rows and keeps who did what and when. A cleaned row no longer matches, so this can
+  // run every night; what is over the limit waits for the next one. Drop it once those rows pass the 365-day retention.
+  public async scrubCredentials(): Promise<number> {
+    let scrubbed = 0;
+    for (let batch = 0; batch < SCRUB_MAX_BATCHES; batch++) {
+      const rows = await getDb().selectFrom("auditLogs").select(["id", "churchId", "action", "details"])
+        .where("details", "is not", null)
+        .where((eb) => eb.or([
+          eb("action", "in", CREDENTIAL_ACTIONS),
+          eb.and([
+            eb("entityType", "in", CREDENTIAL_ENTITIES),
+            eb.or(CREDENTIAL_FIELDS.map((field) => eb.and([
+              eb("details", "like", `%"${field}":"%`),
+              eb("details", "not like", `%"${field}":"${REDACTED}"%`)
+            ])))
+          ])
+        ]))
+        .limit(SCRUB_BATCH).execute();
+      for (const row of rows) {
+        await getDb().updateTable("auditLogs").set({ details: AuditLogRepo.withoutCredentials(row.action, row.details) })
+          .where("id", "=", row.id).where("churchId", "=", row.churchId).execute();
+      }
+      scrubbed += rows.length;
+      if (rows.length < SCRUB_BATCH) break;
+    }
+    return scrubbed;
+  }
+
+  private static withoutCredentials(action: string, details: string): string | null {
+    if (CREDENTIAL_ACTIONS.includes(action)) return null;
+    try {
+      return JSON.stringify(sanitizeAuditValue(JSON.parse(details)));
+    } catch {
+      return null;
+    }
   }
 
   public convertToModel<T>(_churchId: string, data: T) { return data; }

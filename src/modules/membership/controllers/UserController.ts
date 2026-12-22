@@ -16,6 +16,7 @@ import { MembershipStatusHelper } from "../helpers/MembershipStatusHelper.js";
 import { ArrayHelper } from "@churchapps/apihelper";
 import { TransactionalEmailHelper } from "../../../shared/helpers/TransactionalEmailHelper.js";
 import { MfaHelper } from "../helpers/MfaHelper.js";
+import { isDelegated, SESSION_REQUIRED } from "../../../shared/auth/credential.js";
 
 const emailPasswordValidation = [
   body("email").isEmail().trim().normalizeEmail({ gmail_remove_dots: false }).withMessage("enter a valid email address"),
@@ -121,7 +122,7 @@ export class UserController extends MembershipBaseController {
 
         if (user === null) {
           if (!isJwtRefresh) await LoginRateLimiter.recordFailure(this.repos, rateLimitIp, account);
-          const failEmail = req.body.email || req.body.authGuid || (isMfaStep ? "(2fa)" : "(jwt)");
+          const failEmail = req.body.email || (req.body.authGuid && "(link)") || (isMfaStep ? "(2fa)" : "(jwt)");
           AuditLogHelper.logLogin(this.repos, "", mfaUserId || "", false, ip, { email: failEmail, reason: isMfaStep ? "Invalid two-factor code" : "Invalid Credentials" });
           return this.denyAccess([isMfaStep ? "Invalid code" : "Login failed"]);
         } else if (!isJwtRefresh && !isMfaStep && (await this.repos.userMfa.isEnabled(user.id))) {
@@ -713,6 +714,7 @@ export class UserController extends MembershipBaseController {
   @httpPost("/setDisplayName", ...setDisplayNameValidation)
   public async setDisplayName(req: express.Request<{}, {}, { firstName: string; lastName: string; userId?: string }>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
+      if (isDelegated(this.httpContext)) return this.json(SESSION_REQUIRED, 403);
       const errors = validationResult(req);
       if (!errors.isEmpty()) {
         return res.status(400).json({ errors: errors.array() });
@@ -735,6 +737,7 @@ export class UserController extends MembershipBaseController {
   @httpPost("/updateEmail", ...updateEmailValidation)
   public async updateEmail(req: express.Request<{}, {}, { email: string; userId?: string }>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
+      if (isDelegated(this.httpContext)) return this.json(SESSION_REQUIRED, 403);
       const workingUserId = req.body.userId || au.id;
       if (workingUserId !== au.id && !au.checkAccess(Permissions.server.admin)) return this.json({}, 401);
       const errors = validationResult(req);
@@ -750,7 +753,7 @@ export class UserController extends MembershipBaseController {
           user.email = req.body.email;
           user = await this.repos.user.save(user);
           const ip = AuditLogHelper.getClientIp(req);
-          AuditLogHelper.log(this.repos, au.churchId, au.id, "security", "email_changed", "user", workingUserId, { oldEmail, newEmail: req.body.email }, ip);
+          await AuditLogHelper.log(this.repos, au.churchId, au.id, "security", "email_changed", "user", workingUserId, { oldEmail, newEmail: req.body.email }, ip);
         } else return this.denyAccess(["Access denied"]);
       }
 
@@ -773,6 +776,7 @@ export class UserController extends MembershipBaseController {
   @httpPost("/updatePassword", body("newPassword").isLength({ min: 6 }).withMessage("must be at least 6 chars long"), body("currentPassword").isString().notEmpty().withMessage("current password is required"))
   public async updatePassword(req: express.Request<{}, {}, { newPassword: string; currentPassword: string }>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
+      if (isDelegated(this.httpContext)) return this.json(SESSION_REQUIRED, 403);
       const errors = validationResult(req);
       if (!errors.isEmpty()) {
         return res.status(400).json({ errors: errors.array() });
@@ -787,7 +791,7 @@ export class UserController extends MembershipBaseController {
         user.authGuid = "";
         user = await this.repos.user.save(user);
         const ip = AuditLogHelper.getClientIp(req);
-        AuditLogHelper.log(this.repos, au.churchId, au.id, "security", "password_changed", "user", au.id, { email: user.email, method: "updatePassword" }, ip);
+        await AuditLogHelper.log(this.repos, au.churchId, au.id, "security", "password_changed", "user", au.id, { email: user.email, method: "updatePassword" }, ip);
       }
       user.password = null;
       return this.json(user, 200);
@@ -852,6 +856,7 @@ export class UserController extends MembershipBaseController {
   @httpGet("/:id/impersonate")
   public async impersonate(req: express.Request<{ id: string }, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
+      if (isDelegated(this.httpContext)) return this.json(SESSION_REQUIRED, 403);
       if (!au.checkAccess(Permissions.server.admin)) return this.json({}, 401);
 
       const targetUser = await this.repos.user.load(req.params.id);
@@ -903,6 +908,7 @@ export class UserController extends MembershipBaseController {
   @httpDelete("/")
   public async Delete(req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
+      if (isDelegated(this.httpContext)) return this.json(SESSION_REQUIRED, 403);
       const soleAdminChurchIds = await this.repos.roleMember.loadSoleDomainAdminChurchIds(au.id);
       if (soleAdminChurchIds.length > 0) {
         const churches = await this.repos.church.loadByIds(soleAdminChurchIds);

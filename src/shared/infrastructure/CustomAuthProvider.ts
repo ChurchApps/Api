@@ -97,6 +97,8 @@ export class CustomAuthProvider extends BaseAuthProvider {
             churchId: key.churchId,
             personId: "",
             apiName: "B1Station",
+            tokenType: "apiKey",
+            scopes: [key.scopes],
             permissions: ["Attendance__Checkin"],
             email: "",
             firstName: "",
@@ -113,7 +115,8 @@ export class CustomAuthProvider extends BaseAuthProvider {
           repos.groupMember.loadForPeople([key.personId]),
           repos.person.loadByIdsOnly([key.personId])
         ]);
-        const permissions = filterPermissionsByScopes(buildPermStrings(apis), parseScopes(key.scopes));
+        const scopes = parseScopes(key.scopes);
+        const permissions = filterPermissionsByScopes(buildPermStrings(apis), scopes);
 
         const groupIds: string[] = [];
         const leaderGroupIds: string[] = [];
@@ -136,6 +139,8 @@ export class CustomAuthProvider extends BaseAuthProvider {
           churchId: key.churchId,
           personId: key.personId,
           permissions,
+          tokenType: "apiKey",
+          scopes,
           apiName: "",
           email: "",
           firstName: "",

@@ -6,6 +6,7 @@ import { Environment } from "../helpers/index.js";
 import { MembershipStatusHelper } from "../helpers/MembershipStatusHelper.js";
 import { buildPermStrings } from "../../../shared/auth/buildPermStrings.js";
 import { filterPermissionsByScopes } from "../../../shared/auth/Scopes.js";
+import { credentialType } from "../../../shared/auth/credential.js";
 
 export class AuthenticatedUser extends BaseAuthenticatedUser {
   public static async login(allUserChurches: LoginUserChurch[], user: User, reuseResolvedStatuses = false) {
@@ -45,6 +46,7 @@ export class AuthenticatedUser extends BaseAuthenticatedUser {
         churchId: userChurch.church.id,
         personId: userChurch.person.id,
         apiName: api.keyName,
+        tokenType: "session",
         permissions: permList,
         groupIds,
         leaderGroupIds,
@@ -71,6 +73,7 @@ export class AuthenticatedUser extends BaseAuthenticatedUser {
         lastName: user.lastName,
         churchId: userChurch.church.id,
         personId: userChurch.person.id,
+        tokenType: "session",
         permissions: permList,
         groupIds,
         leaderGroupIds,
@@ -87,6 +90,7 @@ export class AuthenticatedUser extends BaseAuthenticatedUser {
    * scopes allow *before signing* — the token then carries an already-reduced
    * permission set, so no request-time scope check is ever needed. Absent or
    * empty scopes leave the full permission set (backward compatible).
+   * The tokenType claim keeps it from being used as a sign-in.
    */
   public static getCombinedApiJwt(user: User, userChurch: LoginUserChurch, expiresIn?: string | number, scopes?: string[]) {
     const permList = filterPermissionsByScopes(buildPermStrings(userChurch.apis), scopes ?? []);
@@ -105,6 +109,8 @@ export class AuthenticatedUser extends BaseAuthenticatedUser {
         lastName: user.lastName,
         churchId: userChurch.church.id,
         personId: userChurch.person.id,
+        tokenType: "oauth",
+        scopes: scopes ?? [],
         permissions: permList,
         groupIds,
         leaderGroupIds,
@@ -140,6 +146,8 @@ export class AuthenticatedUser extends BaseAuthenticatedUser {
   public static verifyRefreshableJwt(token: string): JwtPayload {
     const decoded = jwt.verify(token, Environment.jwtSecret, { algorithms: ["HS256"], ignoreExpiration: true });
     if (typeof decoded === "string") throw new Error("Invalid token format");
+    // Our own apps hand church tokens to each other to sign in, so those stay valid here; an OAuth token never is.
+    if (credentialType(decoded) !== "session") throw new Error("Not a sign-in token");
     const now = Math.floor(Date.now() / 1000);
     if (typeof decoded.exp !== "number" || decoded.exp > now) return decoded;
 
