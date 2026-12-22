@@ -158,6 +158,9 @@ export class DonationController extends GivingBaseController {
         if (!(await BatchAccessHelper.canChangeDonation(this.repos, au, donation))) return this.json({ error: "This batch is closed." }, 403);
       }
       const promises: Promise<Donation>[] = [];
+      // Gifts from one donor in the same request (a CSV import with a row per fund) are saved one after another,
+      // so a trigger's "Only once per person" and First-Time Donor checks see the earlier gift. Other donors still run side by side.
+      const byDonor = new Map<string, Promise<Donation>>();
       req.body.forEach((donation) => {
         donation.churchId = au.churchId;
         // Stamped here, never from the client, and left alone on edits (including people merges).
@@ -166,7 +169,11 @@ export class DonationController extends GivingBaseController {
         // New gifts may carry their fund rows so they exist before donation.created fires; only new rows, never ids.
         const fundDonations = donation.id ? undefined : (donation.fundDonations || []).map((fd) => ({ fundId: fd.fundId, amount: fd.amount }));
         delete donation.fundDonations;
-        promises.push(this.repos.donation.save(donation, fundDonations));
+        const save = () => this.repos.donation.save(donation, fundDonations);
+        const earlier = donation.personId ? byDonor.get(donation.personId) : undefined;
+        const saved = earlier ? earlier.then(save) : save();
+        if (donation.personId) byDonor.set(donation.personId, saved);
+        promises.push(saved);
       });
       const result = await Promise.all(promises);
       return this.repos.donation.convertAllToModel(au.churchId, result);

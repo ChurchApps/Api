@@ -16,7 +16,11 @@ export class FilterMatcher {
     }
     const actual = facts[node.field];
     const test = (a: unknown) => FilterMatcher.compare(a, node.operator, node.value);
-    return Array.isArray(actual) ? actual.some(test) : test(actual);
+    if (!Array.isArray(actual)) return test(actual);
+    // A list fact (the funds of a split gift, the groups of a check-in): "is" needs one entry to match,
+    // "is not" needs none to. A gift to General and Building is not "Fund is not Building".
+    const negative = node.operator === "!=" || node.operator === "notIn";
+    return negative ? actual.every(test) : actual.some(test);
   }
 
   private static compare(actual: unknown, operator: string, value: string): boolean {

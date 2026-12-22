@@ -9,15 +9,23 @@ import type { DonationStatus } from "../models/Donation.js";
 import { FundDonationRepo } from "./FundDonationRepo.js";
 import type { DonationPersonFundRow, DonationRow, DonationWeekRow, WeeklyDonationSummary } from "./types.js";
 import { WebhookDispatcher } from "../../../shared/webhooks/index.js";
+import { DONATION_READY, InternalEventBus } from "../../../shared/events/InternalEventBus.js";
 
 @injectable()
 export class DonationRepo {
+
+  // A Donation trigger acts on a paid gift from a known donor.
+  private static canTrigger(donation: { personId?: string | null; status?: string | null }): boolean {
+    return !!donation.personId && (!donation.status || donation.status === "complete");
+  }
 
   public async save(donation: Donation, fundDonations?: FundDonation[]) {
     if (donation.personId === "") donation.personId = null;
     // Emit here rather than in the controller — online giving is logged through
     // GatewayService, so the repo is the only chokepoint that catches every path.
     const isNew = !donation.id;
+    // The gift as it was before an edit, to tell when it first gets a donor.
+    const before = isNew ? null : await this.load(donation.churchId, donation.id);
     const saved = await (isNew ? this.create(donation) : this.update(donation));
     // Fund rows are written before the emit so trigger conditions and gift merge fields see them.
     if (fundDonations?.length) {
@@ -29,6 +37,11 @@ export class DonationRepo {
       }
     }
     await WebhookDispatcher.emit(saved.churchId, isNew ? "donation.created" : "donation.updated", saved);
+    // A gift entered as Anonymous started no Donation trigger; giving it a donor is the first chance to.
+    if (before && !DonationRepo.canTrigger(before)) {
+      const after = await this.load(saved.churchId, saved.id);
+      if (after && DonationRepo.canTrigger(after)) await InternalEventBus.publish(saved.churchId, DONATION_READY, after);
+    }
     return saved;
   }
 
@@ -309,7 +322,19 @@ export class DonationRepo {
   }
 
   public async updateStatus(churchId: string, transactionId: string, status: string): Promise<void> {
+    // Only the call that moves an unpaid gift to complete announces it, so a webhook and a retry landing together announce it once.
+    let paid = false;
+    if (status === "complete") {
+      const result = await getDb().updateTable("donations").set({ status: "complete" }).where("churchId", "=", churchId).where("transactionId", "=", transactionId).where("status", "in", ["pending", "failed"]).executeTakeFirst();
+      paid = Number(result?.numUpdatedRows ?? 0) > 0;
+    }
     await getDb().updateTable("donations").set({ status: status as DonationStatus }).where("churchId", "=", churchId).where("transactionId", "=", transactionId).execute();
+    if (paid) await this.announceReady(await this.loadByTransactionId(churchId, transactionId));
+  }
+
+  // A settled bank payment or a retried card is a gift from now on: Donation triggers that skipped it while unpaid run.
+  private async announceReady(donation: Donation | null): Promise<void> {
+    if (donation && DonationRepo.canTrigger(donation)) await InternalEventBus.publish(donation.churchId, DONATION_READY, donation);
   }
 
   // Claims a failed gift for one retry: failed -> pending. Only one of two overlapping retries changes the row.
@@ -326,7 +351,9 @@ export class DonationRepo {
   // A retried failed gift was paid by a new gateway transaction: the row moves to that id and turns complete.
   public async completeRetry(churchId: string, id: string, transactionId: string): Promise<boolean> {
     const result = await getDb().updateTable("donations").set({ status: "complete", transactionId }).where("churchId", "=", churchId).where("id", "=", id).where("status", "in", ["failed", "pending"]).executeTakeFirst();
-    return Number(result?.numUpdatedRows ?? 0) > 0;
+    const completed = Number(result?.numUpdatedRows ?? 0) > 0;
+    if (completed) await this.announceReady(await this.loadByTransactionId(churchId, transactionId));
+    return completed;
   }
 
   public convertToModel(_churchId: string, data: DonationRow) {

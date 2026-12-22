@@ -5,6 +5,7 @@ import { ExecutionHelper } from "./ExecutionHelper.js";
 import { FilterMatcher } from "./FilterMatcher.js";
 import { EventContext } from "./EventContext.js";
 import { getMembershipModuleGateway, getGivingModuleGateway, getAttendanceModuleGateway } from "../../../shared/modules/index.js";
+import { DONATION_READY } from "../../../shared/events/InternalEventBus.js";
 
 interface Subject {
   type: string;
@@ -25,6 +26,7 @@ interface TriggerEventPayload {
   currency?: string;
   donationDate?: string | Date;
   method?: string;
+  status?: string;
   groupId?: string;
   name?: string;
   categoryName?: string;
@@ -204,9 +206,11 @@ export class EventTriggerHelper {
 
   // Subscribed to InternalEventBus. Wrapped in try/catch — the doing module may
   // not be booted in this process, and a trigger failure must never break the write.
-  public static async onEvent(churchId: string, event: string, payload: unknown): Promise<void> {
+  public static async onEvent(churchId: string, busEvent: string, payload: unknown): Promise<void> {
     try {
       if (!churchId || !payload) return;
+      // A gift that got its donor, or was paid, after it was saved starts Donation · Created triggers then.
+      const event = busEvent === DONATION_READY ? "donation.created" : busEvent;
       const repos = await RepoManager.getRepos<Repos>("doing");
       const types = await EventTriggerHelper.eventTypesForChurch(churchId, repos);
       if (!types.has(event)) return; // cheap cached gate
@@ -264,6 +268,8 @@ export class EventTriggerHelper {
 
       case "donation.created": {
         if (!payload.personId) return []; // anonymous donation has no subject
+        // A pending bank payment or a declined card is not a gift yet; the trigger starts once it completes.
+        if (payload.status && payload.status !== "complete") return [];
         const person = await getMembershipModuleGateway().loadPerson(churchId, payload.personId);
         const funds = await getGivingModuleGateway().loadFundDonations(churchId, payload.id);
         const donationCount = await getGivingModuleGateway().loadDonationCountForPerson(churchId, payload.personId);
