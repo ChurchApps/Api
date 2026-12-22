@@ -123,11 +123,18 @@ Resources:
                 Resource:
                   - !Sub '${Bucket.Arn}/production/shared.sqlite'
                   - !Sub '${Bucket.Arn}/production/weekly/shared.sqlite'
+                  - !Sub '${Bucket.Arn}/production/biweekly/shared.sqlite'
                   - !Sub '${Bucket.Arn}/production/verses.sqlite'
                   - !Sub '${Bucket.Arn}/production/weekly/verses.sqlite'
+                  - !Sub '${Bucket.Arn}/production/biweekly/verses.sqlite'
                   - !Sub '${Bucket.Arn}/bootstrap/${Token}/test/*'
                 Condition:
                   StringEquals: {'s3:x-amz-server-side-encryption': AES256}
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource:
+                  - !Sub '${Bucket.Arn}/production/weekly/shared.sqlite'
+                  - !Sub '${Bucket.Arn}/production/weekly/verses.sqlite'
   Profile:
     Type: AWS::IAM::InstanceProfile
     Properties:

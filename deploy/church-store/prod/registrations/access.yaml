@@ -62,6 +62,20 @@ Resources:
                   - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/weekly/??.sqlite'
                   - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/weekly/?.sqlite'
                   - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/weekly/???.sqlite'
+                  - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/biweekly/???????????.sqlite'
+                  - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/biweekly/????????.sqlite'
+                  - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/biweekly/??.sqlite'
+                  - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/biweekly/?.sqlite'
+                  - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/biweekly/???.sqlite'
+              - Sid: ReadWeeklyForRotation
+                Effect: Allow
+                Action: s3:GetObject
+                Resource:
+                  - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/weekly/???????????.sqlite'
+                  - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/weekly/????????.sqlite'
+                  - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/weekly/??.sqlite'
+                  - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/weekly/?.sqlite'
+                  - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/weekly/???.sqlite'
               - Sid: ExcludeDedicatedChurches
                 Effect: Deny
                 Action: s3:PutObject
@@ -71,6 +85,14 @@ Resources:
                   - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/churches/Hchi650pfrH.sqlite'
                   - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/weekly/Hchi650pfrH.sqlite'
                   - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/churches/2ZSd14aDYE4.sqlite'
+                  - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/weekly/2ZSd14aDYE4.sqlite'
+                  - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/biweekly/Hchi650pfrH.sqlite'
+                  - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/biweekly/2ZSd14aDYE4.sqlite'
+              - Sid: ExcludeDedicatedWeeklyReads
+                Effect: Deny
+                Action: s3:GetObject
+                Resource:
+                  - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/weekly/Hchi650pfrH.sqlite'
                   - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/weekly/2ZSd14aDYE4.sqlite'
   Profile:
     Type: AWS::IAM::InstanceProfile

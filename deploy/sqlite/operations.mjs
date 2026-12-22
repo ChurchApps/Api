@@ -86,7 +86,7 @@ try {
     }
     assert(churches.length >= stats.churches, "Incomplete church roster");
     const listings = {};
-    for (const slot of ["churches", "weekly", "archive"]) {
+    for (const slot of ["churches", "weekly", "biweekly", "archive"]) {
       listings[slot] = aws("s3api", "list-objects-v2", "--bucket", bucket,
         "--expected-bucket-owner", "428019619026", "--prefix", prefix + "/" + slot + "/");
     }

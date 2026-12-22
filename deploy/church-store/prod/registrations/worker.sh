@@ -74,15 +74,20 @@ aws iam get-role-policy --role-name "$role" --policy-name RegistrationBackups --
     ]) and (map(select(.Sid!="ArchiveChurchFiles" and .Sid!="ExcludeDedicatedArchives")) | sort_by(.Sid) | map(.Resource |= sort) | .==[
       {Sid:"ExcludeDedicatedChurches",Effect:"Deny",Action:"s3:PutObject",Resource:(
         ["Hchi650pfrH","2ZSd14aDYE4"] |
-        map(. as $id | [$operational+"/"+$id+"/*",$rolling+"/churches/"+$id+".sqlite",$rolling+"/weekly/"+$id+".sqlite"]) |
+        map(. as $id | [$operational+"/"+$id+"/*",$rolling+"/churches/"+$id+".sqlite",$rolling+"/weekly/"+$id+".sqlite",$rolling+"/biweekly/"+$id+".sqlite"]) |
         flatten | sort)},
+      {Sid:"ExcludeDedicatedWeeklyReads",Effect:"Deny",Action:"s3:GetObject",Resource:(
+        ["Hchi650pfrH","2ZSd14aDYE4"] | map($rolling+"/weekly/"+.+".sqlite") | sort)},
+      {Sid:"ReadWeeklyForRotation",Effect:"Allow",Action:"s3:GetObject",Resource:(
+        ["?","??","???","????????","???????????"] | map($rolling+"/weekly/"+.+".sqlite") | sort)},
       {Sid:"WriteRegistrationBackups",Effect:"Allow",Action:"s3:PutObject",Resource:(
         [$operational+"/???????????/*/???????????.sqlite",$rolling+"/churches/???????????.sqlite",
          $rolling+"/weekly/???????????.sqlite",$operational+"/????????/*/????????.sqlite",
          $rolling+"/churches/????????.sqlite",$rolling+"/weekly/????????.sqlite",
          $operational+"/??/*/??.sqlite",$rolling+"/churches/??.sqlite",$rolling+"/weekly/??.sqlite",
          $operational+"/?/*/?.sqlite",$rolling+"/churches/?.sqlite",$rolling+"/weekly/?.sqlite",
-         $operational+"/???/*/???.sqlite",$rolling+"/churches/???.sqlite",$rolling+"/weekly/???.sqlite"] | sort)}
+         $operational+"/???/*/???.sqlite",$rolling+"/churches/???.sqlite",$rolling+"/weekly/???.sqlite"] +
+        (["?","??","???","????????","???????????"] | map($rolling+"/biweekly/"+.+".sqlite")) | sort)}
     ])' >/dev/null
 
 step="checking the dedicated private worker"
@@ -143,7 +148,7 @@ token=$(jq -er .ClientToken <<<"$host")
 ip=$(jq -er .PrivateIpAddress <<<"$host")
 release=$(jq -er '.Tags[] | select(.Key=="Release") | .Value' <<<"$host")
 [[ $token =~ ^[a-f0-9]{32}$ && $ip =~ ^10\.95\.0\.[0-9]+$ && $release =~ ^[a-f0-9]{40}$ ]]
-echo "Verified the private registrations worker, write-only backup role and retained encrypted gp3 disk"
+echo "Verified the private registrations worker, scoped backup role and retained encrypted gp3 disk"
 
 step="checking the pinned registrations relay"
 node deploy/sqlite/worker-auth.mjs "$dir" "$fn" "$ACTION"

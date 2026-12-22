@@ -364,8 +364,18 @@ test("only live preparations refresh changed rolling keys and retries retain a s
   let stillCurrent = true;
   const current = "production/churches/" + id + ".sqlite";
   const weekly = "production/weekly/" + id + ".sqlite";
+  const biweekly = "production/biweekly/" + id + ".sqlite";
+  let denied = false;
+  t.mock.method(console, "error", () => {});
   t.mock.method(child, "execFile", (_exe, args, _opts, done) => {
     assert.equal(args[args.indexOf("--bucket") + 1], "rolling");
+    if (args[1] === "head-object") return done(null, JSON.stringify({ ETag: "etag", ChecksumSHA256: "old" }));
+    if (args[1] === "copy-object") {
+      if (denied) return done(Error("An error occurred (AccessDenied) when calling the CopyObject operation"));
+      assert.equal(args[args.indexOf("--copy-source") + 1], "rolling/" + weekly);
+      keys.push(args[args.indexOf("--key") + 1]);
+      return done(null, JSON.stringify({ CopyObjectResult: { ChecksumSHA256: "old" } }));
+    }
     keys.push(args[args.indexOf("--key") + 1]);
     done(null, JSON.stringify({ ChecksumSHA256: valid ? args[args.indexOf("--checksum-sha256") + 1] : "invalid" }));
   });
@@ -404,8 +414,19 @@ test("only live preparations refresh changed rolling keys and retries retain a s
   const saved = JSON.parse(fs.readFileSync(receipt));
   saved.weekly.uploadedAt = new Date(0).toISOString();
   fs.writeFileSync(receipt, JSON.stringify(saved));
+  // A failed move must not strand the church. Its current key already protects
+  // the upgrade, and the old weekly copy stays for the next sweep to move.
+  denied = true;
+  assert.equal((await prepare({ indexes: true })).changed, true);
+  assert.deepEqual(keys, [current, current, weekly, current]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(receipt)), saved);
+  fs.unlinkSync(temp);
+  denied = false;
   await prepare({ indexes: true });
-  assert.deepEqual(keys, [current, current, weekly, current, weekly]);
+  assert.deepEqual(keys, [current, current, weekly, current, biweekly, weekly]);
+  const rotated = JSON.parse(fs.readFileSync(receipt));
+  assert.deepEqual(rotated.biweekly, saved.weekly);
+  assert.notEqual(rotated.weekly.uploadedAt, saved.weekly.uploadedAt);
   assert.equal(copies().length, 2);
   assert.ok(fs.existsSync(oldBackup));
 });

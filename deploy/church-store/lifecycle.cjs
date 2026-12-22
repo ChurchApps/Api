@@ -9,6 +9,7 @@ const {
   receiptPath,
   rollingDestination,
   rollingReceipt,
+  rotateWeekly,
   snapshotDigest,
   uploadRolling,
 } = require("./s3-backup.cjs");
@@ -629,9 +630,20 @@ async function protectPrepared(copy, target, church, backups, current, prior, de
   if (destination) {
     if (!desired) throw Error("Missing approved layout");
     const saved = rollingReceipt(dir, destination);
-    const weeklyDue = !saved.weekly || Date.now() - Date.parse(saved.weekly.uploadedAt) >= offHostRefreshMs;
+    let weeklyDue = !saved.weekly || Date.now() - Date.parse(saved.weekly.uploadedAt) >= offHostRefreshMs;
     for (const slot of ["current", "weekly"]) {
       if (!current()) return false;
+      if (slot === "weekly" && weeklyDue) {
+        try {
+          await rotateWeekly(church, destination, dir);
+        } catch (err) {
+          // The confirmed current key already protects this upgrade. Leave the
+          // old weekly copy alone and let the next sweep retry the rotation.
+          console.error("Church S3 biweekly backup failed for %s: %s", church, err.message);
+          weeklyDue = false;
+        }
+        if (!current()) return false;
+      }
       if (slot === "current" ? saved.current?.sha256 !== sha : weeklyDue)
         await uploadRolling(copy, church, destination, slot, sha, dir);
     }
@@ -784,7 +796,7 @@ function revision(target, { guardedUpgrade = false } = {}) {
     .join(" ");
 }
 
-// Retain the most recent local copy and both S3 backups. Only discard an
+// Retain the most recent local copy and all S3 backups. Only discard an
 // older, byte-verified periodic snapshot. No other backup type is eligible.
 // An immediately superseded receipt is available to the running scheduler;
 // an out-of-band cleanup may only use the two currently verified hashes.
@@ -803,6 +815,7 @@ async function retainRolling(dir, destination, { apply, previous, copy } = {}) {
       [receipt.current, receipt.weekly].some(slot => Date.parse(slot.uploadedAt) > Date.now() + 60_000)) return result;
   if (copy && (copy.file !== latest || copy.sha256 !== receipt.current.sha256)) return result;
   const protectedRevision = revision(latest);
+  // The two-week copy never makes more local files eligible for removal.
   const confirmed = new Set([receipt.current.sha256, receipt.weekly.sha256]);
   if (previous?.current && previous?.weekly) confirmed.add(previous.current.sha256);
   assertStandalone(latest);
@@ -857,6 +870,8 @@ async function rollBackups(target, church, backups, before, destination, saved) 
     const due = slot === "current" ? copy.sha256 !== receipt.current?.sha256 : weeklyDue;
     if (!due) continue;
     try {
+      // A failed move skips the weekly upload, so the old copy is never lost.
+      if (slot === "weekly") await rotateWeekly(church, destination, dir);
       await uploadRolling(copy.file, church, destination, slot, copy.sha256);
     } catch (err) {
       console.error("Church S3 %s backup failed for %s: %s", slot, church, err.message);

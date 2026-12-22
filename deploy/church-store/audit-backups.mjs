@@ -86,8 +86,8 @@ async function inventory(assignments) {
   const ids = new Set();
   for await (const page of paginateListObjectsV2({ client: s3 }, { Bucket: rollingBucket, Prefix: "demo/" })) {
     for (const item of page.Contents ?? []) {
-      if (process.env.DEMO_DIRECTORY_ACTIVE === "1" && ["demo/shared.sqlite", "demo/weekly/shared.sqlite"].includes(item.Key)) continue;
-      const match = /^demo\/(?:churches|weekly)\/([a-zA-Z0-9_-]{11})\.sqlite$/.exec(item.Key);
+      if (process.env.DEMO_DIRECTORY_ACTIVE === "1" && ["demo/shared.sqlite", "demo/weekly/shared.sqlite", "demo/biweekly/shared.sqlite"].includes(item.Key)) continue;
+      const match = /^demo\/(?:churches|(?:bi)?weekly)\/([a-zA-Z0-9_-]{11})\.sqlite$/.exec(item.Key);
       assert(match && item.Size > 0, "Unexpected demo backup key or size");
       ids.add(match[1]);
     }
@@ -108,8 +108,15 @@ function problem(err) {
 async function run() {
   let directory;
   assert.equal(process.env.DEMO_DIRECTORY_ACTIVE, "1");
-  for (const Key of ["demo/shared.sqlite", "demo/weekly/shared.sqlite"]) {
-    const result = await s3.send(new GetObjectCommand({Bucket: rollingBucket, Key, ChecksumMode: "ENABLED"}));
+  for (const Key of ["demo/shared.sqlite", "demo/weekly/shared.sqlite", "demo/biweekly/shared.sqlite"]) {
+    let result;
+    try {
+      result = await s3.send(new GetObjectCommand({Bucket: rollingBucket, Key, ChecksumMode: "ENABLED"}));
+    } catch (err) {
+      if (err.name !== "NoSuchKey" || !Key.includes("/biweekly/")) throw err;
+      console.log("No two-week directory copy yet");
+      continue;
+    }
     const copy = await restoreDirectory(result, temp);
     console.log("Restored %s from %s with %d assignments and %d active identity links", Key, result.LastModified.toISOString(), copy.assignments.length, copy.links);
     if (Key === "demo/shared.sqlite") directory = copy;
@@ -122,18 +129,21 @@ async function run() {
   const additional = desired ? await inventory(directory.assignments) : [];
   const graceStart = Date.now() - 90 * 60 * 1000;
   let failed = 0;
-  for (const [label, prefix] of [["current", "churches"], ["weekly", "weekly"]]) {
+  for (const [label, prefix] of [["current", "churches"], ["weekly", "weekly"], ["two-week", "biweekly"]]) {
     let verified = 0;
     let activeVerified = 0;
     let waiting = 0;
     let missing = 0;
+    let notRotated = 0;
     const failures = new Map();
     let archived = 0;
     // S3 timestamps can stay old when a church's database has not changed.
     for (const { churchId, since, active: isActive } of [...active, ...additional]) {
       const result = await getRecoveryCopy(churchId, prefix);
       if (!result) {
-        if (Number(since) > graceStart) waiting++;
+        // Created by a church's first weekly rotation, never by its first sweep.
+        if (prefix === "biweekly") notRotated++;
+        else if (Number(since) > graceStart) waiting++;
         else missing++;
         continue;
       }
@@ -158,6 +168,7 @@ async function run() {
       waiting,
       missing,
     );
+    if (notRotated) console.log("Churches without a two-week copy yet", notRotated);
     if (desired)
       console.log("Verified isolated %s restores for %d files, %d on the archived baseline", label, verified, archived);
   }

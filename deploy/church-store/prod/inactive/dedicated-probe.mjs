@@ -33,13 +33,20 @@ async function inspect() {
   });
   assert(result.ok && Number.isSafeInteger(result.rows[0].n));
   const s3 = new S3Client();
-  for (const slot of ["churches", "weekly"]) {
-    const obj = await s3.send(
-      new HeadObjectCommand({ Bucket, Key: "production/" + slot + "/" + church + ".sqlite", ChecksumMode: "ENABLED" }),
-    );
+  for (const slot of ["churches", "weekly", "biweekly"]) {
+    const obj = await s3
+      .send(new HeadObjectCommand({ Bucket, Key: "production/" + slot + "/" + church + ".sqlite", ChecksumMode: "ENABLED" }))
+      .catch((error) => {
+        // The two-week copy first appears at the next weekly rotation.
+        if (slot !== "biweekly" || error.name !== "NotFound") throw error;
+      });
+    if (!obj) {
+      console.log("No two-week copy yet");
+      continue;
+    }
     assert(obj.ServerSideEncryption === "AES256" && obj.ContentLength > 0 && obj.ChecksumSHA256 && !obj.VersionId);
   }
-  console.log("Verified signed relay, mTLS, tenant isolation, membership read and both rolling keys");
+  console.log("Verified signed relay, mTLS, tenant isolation, membership read and rolling keys");
 }
 inspect().catch(() => {
   console.error("Dedicated relay or backup check failed");

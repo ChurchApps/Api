@@ -42,8 +42,12 @@ Resources:
                 Resource:
                   - !Sub 'arn:aws:s3:::api-demo-church-rolling-${AWS::AccountId}-${AWS::Region}/demo/shared.sqlite'
                   - !Sub 'arn:aws:s3:::api-demo-church-rolling-${AWS::AccountId}-${AWS::Region}/demo/weekly/shared.sqlite'
+                  - !Sub 'arn:aws:s3:::api-demo-church-rolling-${AWS::AccountId}-${AWS::Region}/demo/biweekly/shared.sqlite'
                 Condition:
                   StringEquals: {'s3:x-amz-server-side-encryption': AES256}
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub 'arn:aws:s3:::api-demo-church-rolling-${AWS::AccountId}-${AWS::Region}/demo/weekly/shared.sqlite'
   Profile:
     Type: AWS::IAM::InstanceProfile
     Properties:

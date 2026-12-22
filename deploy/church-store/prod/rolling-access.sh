@@ -63,4 +63,8 @@ access=api-prod-single-church-access
 writer "$base/pilot/access.yaml"
 access=api-prod-ironwood-access
 writer "$base/ironwood/access.yaml"
-echo "Verified the gateway and both dedicated production worker role updates"
+if [[ ${UPDATE_REGISTRATION_WRITER:-false} == true ]];then
+  access=api-prod-registrations-access
+  writer "$base/registrations/access.yaml"
+fi
+echo "Verified the gateway and production worker role updates"

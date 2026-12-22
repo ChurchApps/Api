@@ -34,6 +34,10 @@ Resources:
                   - !Sub 'arn:aws:s3:::${Bucket}/staging/pilot/churches/2ZSd14aDYE4/*.sqlite'
                   - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/churches/2ZSd14aDYE4.sqlite'
                   - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/weekly/2ZSd14aDYE4.sqlite'
+                  - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/biweekly/2ZSd14aDYE4.sqlite'
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/weekly/2ZSd14aDYE4.sqlite'
   Profile:
     Type: AWS::IAM::InstanceProfile
     Properties:

@@ -107,6 +107,20 @@ Resources:
               - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/weekly/Hchi650pfrH.sqlite'
               - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/churches/2ZSd14aDYE4.sqlite'
               - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/weekly/2ZSd14aDYE4.sqlite'
+              - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/biweekly/Hchi650pfrH.sqlite'
+              - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/biweekly/2ZSd14aDYE4.sqlite'
+          - Sid: DedicatedWeeklyRotation
+            Effect: Allow
+            Principal: '*'
+            Action: 's3:GetObject'
+            Condition:
+              ArnLike:
+                'aws:PrincipalArn':
+                  - !Sub 'arn:aws:iam::${AWS::AccountId}:role/api-prod-ironwood-access-Writer-*'
+                  - !Sub 'arn:aws:iam::${AWS::AccountId}:role/api-prod-single-church-access-Writer-*'
+            Resource:
+              - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/weekly/Hchi650pfrH.sqlite'
+              - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/weekly/2ZSd14aDYE4.sqlite'
           - Sid: ArchiveChurchFiles
             Effect: Allow
             Principal: '*'
@@ -133,6 +147,24 @@ Resources:
               - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/churches/??.sqlite'
               - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/churches/?.sqlite'
               - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/churches/???.sqlite'
+              - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/weekly/???????????.sqlite'
+              - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/weekly/????????.sqlite'
+              - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/weekly/??.sqlite'
+              - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/weekly/?.sqlite'
+              - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/weekly/???.sqlite'
+              - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/biweekly/???????????.sqlite'
+              - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/biweekly/????????.sqlite'
+              - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/biweekly/??.sqlite'
+              - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/biweekly/?.sqlite'
+              - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/biweekly/???.sqlite'
+          - Sid: RegistrationWeeklyRotation
+            Effect: Allow
+            Principal: '*'
+            Action: 's3:GetObject'
+            Condition:
+              ArnLike:
+                'aws:PrincipalArn': !Sub 'arn:aws:iam::${AWS::AccountId}:role/api-prod-registrations-access-Writer-*'
+            Resource:
               - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/weekly/???????????.sqlite'
               - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/weekly/????????.sqlite'
               - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/weekly/??.sqlite'

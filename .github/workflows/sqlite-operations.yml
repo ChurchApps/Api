@@ -8,7 +8,7 @@ on:
         default: demo
       operation:
         type: choice
-        options: [inventory, role, worker, canary, enable, pause, index-canary, index-enable, index-pause, index-recover, index-enable-recover, retention-audit, retention-prune, signing-check, signing-stage, signing-retire, signing-restrict, certificate-check, rds-consumers]
+        options: [inventory, role, backup-access, worker, canary, enable, pause, index-canary, index-enable, index-pause, index-recover, index-enable-recover, retention-audit, retention-prune, signing-check, signing-stage, signing-retire, signing-restrict, certificate-check, rds-consumers]
         default: inventory
 permissions:
   contents: read
@@ -49,6 +49,7 @@ jobs:
       - name: Test archive safety
         run: |
           python3 -B -m unittest discover -s deploy/church-store/prod/inactive -p test_idle.py
+          python3 -B -m unittest discover -s deploy/directory-upgrade
           yarn install --immutable
           node --test deploy/church-store/*test.cjs deploy/sqlite/signing.test.mjs deploy/sqlite/relay-close.test.mjs deploy/sqlite/certificates.test.mjs deploy/sqlite/rds-consumers.test.mjs deploy/sqlite/coverage.test.mjs
           node tools/church-store/index-audit.mjs
@@ -98,6 +99,15 @@ jobs:
             role)
               aws cloudformation deploy --stack-name "api-$STAGE-runtime-access" --template-file deploy/sqlite/runtime.yml \
                 --parameter-overrides Stage="$STAGE" --capabilities CAPABILITY_NAMED_IAM --no-fail-on-empty-changeset ;;
+            backup-access)
+              if [[ "$STAGE" == Prod ]]; then
+                bash deploy/directory-upgrade/access.sh prod
+                UPDATE_REGISTRATION_WRITER=true bash deploy/church-store/prod/rolling-access.sh
+                ACTION=audit bash deploy/church-store/prod/registrations/worker.sh
+              else
+                # The demo church worker rollout updates its own role first.
+                bash deploy/directory-upgrade/access.sh demo
+              fi ;;
             worker)
               [[ "$STAGE" == Prod ]] || { echo 'Use rollout-demo-worker for demo'; exit 1; }
               REGISTRATIONS_ONLY=true UPDATE_REGISTRATION_WRITER=true bash deploy/church-store/prod/rolling-access.sh

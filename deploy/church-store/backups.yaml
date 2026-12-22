@@ -90,9 +90,13 @@ Resources:
                 Resource:
                   - !Sub 'arn:${AWS::Partition}:s3:::api-demo-church-rolling-${AWS::AccountId}-${AWS::Region}/demo/churches/???????????.sqlite'
                   - !Sub 'arn:${AWS::Partition}:s3:::api-demo-church-rolling-${AWS::AccountId}-${AWS::Region}/demo/weekly/???????????.sqlite'
+                  - !Sub 'arn:${AWS::Partition}:s3:::api-demo-church-rolling-${AWS::AccountId}-${AWS::Region}/demo/biweekly/???????????.sqlite'
                 Condition:
                   StringEquals:
                     s3:x-amz-server-side-encryption: AES256
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::api-demo-church-rolling-${AWS::AccountId}-${AWS::Region}/demo/weekly/???????????.sqlite'
   Profile:
     Type: AWS::IAM::InstanceProfile
     Properties:

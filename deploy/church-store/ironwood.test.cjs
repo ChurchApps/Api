@@ -279,10 +279,14 @@ test("the worker role and private S3 endpoint permit the same ID-based productio
   const network = fs.readFileSync(path.join(__dirname, "prod/storage.yaml"), "utf8");
   assert.ok(role.includes("arn:aws:s3:::${Bucket}" + destination + "'"));
   assert.ok(network.includes("${Bucket.Arn}" + destination + "'"));
-  for (const folder of ["churches", "weekly"]) {
+  for (const folder of ["churches", "weekly", "biweekly"]) {
     const key = "api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/" + folder + "/" + church + ".sqlite";
     assert.ok(role.includes(key) && network.includes(key));
   }
-  assert.doesNotMatch(role, /staging\/|s3:(?:Get|List|Delete)/);
-  assert.deepEqual(role.match(/s3:[A-Za-z]+/g), ["s3:PutObject"]);
+  assert.doesNotMatch(role, /staging\/|s3:(?:List|Delete)/);
+  assert.deepEqual(role.match(/s3:[A-Za-z]+/g), ["s3:PutObject", "s3:GetObject"]);
+  // The only readable key is the weekly copy that moves to the two-week slot.
+  const reads = role.split("Action: s3:GetObject")[1].split("  Profile:")[0];
+  assert.deepEqual(reads.match(/\S+\.sqlite/g), [
+    "'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/weekly/" + church + ".sqlite"]);
 });

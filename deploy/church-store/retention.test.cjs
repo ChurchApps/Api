@@ -98,6 +98,17 @@ test("audit matches prune, preserves special, divergent, protected and unknown f
   await assert.rejects(inspect(root, [id], "erase", retainRolling), /Invalid scan/);
 });
 
+test("a two-week receipt never makes another local file eligible", async (t) => {
+  const { dir, snapshot, save } = fixture(t);
+  const older = snapshot("biweekly");
+  const superseded = snapshot("weekly");
+  snapshot("current");
+  save({ biweekly: { ...receiptFor("biweekly"), uploadedAt: "2026-01-01T00:00:00Z" } });
+  const result = await retainRolling(dir, destination, { apply: true });
+  assert.deepEqual([result.removed, result.divergent], [1, 1]);
+  assert(fs.existsSync(older) && !fs.existsSync(superseded));
+});
+
 test("missing, invalid, stale, mismatched or unconfirmed receipts prevent cleanup", async (t) => {
   const { dir, snapshot, save, receipt } = fixture(t);
   const first = snapshot("weekly");

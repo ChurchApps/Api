@@ -1,5 +1,5 @@
 import { createServer } from "node:https";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, fsyncSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { DatabaseSync, backup } from "node:sqlite";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -11,11 +11,15 @@ export function source(name, file, configure = () => {}) {
   configure(read);
   const version = () => read.prepare("PRAGMA data_version").get().data_version;
   const stamp = name === "shared" ? "weekly.time" : name + ".weekly.time";
-  let weekly = 0;
-  try {
-    weekly = Number(readFileSync(stamp, "utf8")) || 0;
-  } catch {}
-  return { name, file, read, version, stamp, weekly, saved: -1, latest: 0 };
+  const movedStamp = name === "shared" ? "biweekly.time" : name + ".biweekly.time";
+  const time = (path) => {
+    try {
+      return Number(readFileSync(path, "utf8")) || 0;
+    } catch {
+      return 0;
+    }
+  };
+  return { name, file, read, version, stamp, weekly: time(stamp), movedStamp, moved: time(movedStamp), saved: -1, latest: 0 };
 }
 
 export async function putObject(bucket, key, tmp) {
@@ -42,9 +46,54 @@ export async function putObject(bucket, key, tmp) {
   );
 }
 
-export function checkpoints({ sources, service, bucket, prefix, verify, upload = putObject }) {
+// Copy inside S3 so the old bytes move unchanged. The ETag stops a late or
+// retried request from picking up a newer object under the same key.
+export async function copyObject(bucket, from, to, run = promisify(execFile)) {
+  const s3api = async (operation, ...args) => {
+    const { stdout } = await run(
+      "/usr/bin/aws",
+      ["s3api", operation, "--region", "us-east-2", "--bucket", bucket, ...args,
+        "--cli-read-timeout", "230", "--output", "json", "--no-cli-pager"],
+      { timeout: 240000 }
+    );
+    return JSON.parse(stdout);
+  };
+  const original = await s3api("head-object", "--key", from, "--checksum-mode", "ENABLED");
+  assert(original.ETag && original.ChecksumSHA256, "Weekly backup has no checksum to confirm");
+  const copy = await s3api(
+    "copy-object", "--key", to, "--copy-source", bucket + "/" + from,
+    "--copy-source-if-match", original.ETag, "--metadata-directive", "COPY",
+    "--checksum-algorithm", "SHA256", "--server-side-encryption", "AES256"
+  );
+  assert.equal(copy.CopyObjectResult?.ChecksumSHA256, original.ChecksumSHA256);
+}
+
+export function checkpoints({ sources, service, bucket, prefix, verify, upload = putObject, copy = copyObject }) {
   let saved = -1,
     running;
+  // Move the old weekly object to the two-week slot before it is replaced. The
+  // stamp records which weekly upload was moved, so a retry after a failed
+  // weekly upload or stamp write can't copy the replacement over it.
+  async function moveWeekly(src, key) {
+    if (!src.weekly || src.moved >= src.weekly) return true;
+    try {
+      await copy(bucket, key("weekly/"), key("biweekly/"));
+      writeFileSync(src.movedStamp, String(src.weekly), { flush: true });
+      const dir = openSync(".", "r");
+      try {
+        fsyncSync(dir);
+      } finally {
+        closeSync(dir);
+      }
+      src.moved = src.weekly;
+      return true;
+    } catch (error) {
+      // Never fatal: startup waits for a checkpoint. Keep the old weekly copy.
+      const code = /An error occurred \(([A-Za-z0-9]+)\)/.exec(error.message)?.[1] ?? error.code ?? "unconfirmed";
+      console.error("Two-week copy failed for " + src.name + " (" + code + "). Weekly copy left in place.");
+      return false;
+    }
+  }
   async function snapshot(src) {
     const seq = src.version();
     const rotate = Date.now() - src.weekly >= 7 * 86400000;
@@ -54,12 +103,13 @@ export function checkpoints({ sources, service, bucket, prefix, verify, upload =
     try {
       await backup(src.read, tmp, { rate: 1024 });
       await verify(tmp);
-      for (const slot of ["", ...(rotate ? ["weekly/"] : [])]) {
-        await upload(bucket, prefix + "/" + slot + src.name + ".sqlite", tmp);
-      }
+      const key = (slot) => prefix + "/" + slot + src.name + ".sqlite";
+      await upload(bucket, key(""), tmp);
+      const replace = rotate && (await moveWeekly(src, key));
+      if (replace) await upload(bucket, key("weekly/"), tmp);
       src.latest = Date.now();
       src.saved = seq;
-      if (rotate) {
+      if (replace) {
         src.weekly = src.latest;
         writeFileSync(src.stamp, String(src.weekly), { flush: true });
       }

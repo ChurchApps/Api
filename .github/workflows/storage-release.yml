@@ -85,12 +85,17 @@ jobs:
         run: |
           corepack enable
           yarn install --immutable
-          node --import tsx --test tools/shared-trial/{schema,language,reader}.test.mjs deploy/directory-upgrade/upgrade.test.mjs
+          node --import tsx --test tools/shared-trial/{schema,language,reader}.test.mjs deploy/directory-upgrade/upgrade.test.mjs deploy/demo-directory/gateway-host.test.mjs
+          python3 -B -m unittest discover -s deploy/directory-upgrade
       - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
           aws-access-key-id: ${{ secrets.maintenance_id }}
           aws-secret-access-key: ${{ secrets.maintenance_secret }}
           aws-region: us-east-2
+      # Demo releases on every push. Production runs backup-access separately.
+      - name: Grant demo directory backup permissions before the worker needs them
+        if: inputs.stage == 'demo'
+        run: bash deploy/directory-upgrade/access.sh demo
       - run: bash deploy/directory-upgrade/update.sh "${STAGE,,}" apply
 
   demo:
