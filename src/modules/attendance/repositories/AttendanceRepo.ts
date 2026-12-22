@@ -1,7 +1,7 @@
 import { injectable } from "inversify";
 import { sql } from "kysely";
-import { DateHelper } from "@churchapps/apihelper";
 import { getDb } from "../db/index.js";
+import { CalendarDateSql } from "../../../shared/helpers/CalendarDateSql.js";
 import { AttendanceRecord } from "../models/index.js";
 import type { VisitRow } from "./VisitRepo.js";
 
@@ -80,7 +80,7 @@ export class AttendanceRepo {
 
   public async loadGroupSummary(churchId: string, weeks: number) {
     const since = sql`date('now', ${String(-7 * weeks) + " days"})`;
-    const rows = await sql<AttendanceGroupSummaryRow>`SELECT s.groupId, COUNT(DISTINCT s.id) AS sessionCount, COUNT(vs.id) AS totalVisits, MAX(s.sessionDate) AS lastSessionDate FROM sessions s LEFT JOIN visitSessions vs ON vs.sessionId = s.id WHERE s.churchId=${churchId} AND s.sessionDate >= ${since} GROUP BY s.groupId`.execute(getDb());
+    const rows = await sql<AttendanceGroupSummaryRow>`SELECT s.groupId, COUNT(DISTINCT s.id) AS sessionCount, COUNT(vs.id) AS totalVisits, date(MAX(s.sessionDate)) AS lastSessionDate FROM sessions s LEFT JOIN visitSessions vs ON vs.sessionId = s.id WHERE s.churchId=${churchId} AND s.sessionDate >= ${since} GROUP BY s.groupId`.execute(getDb());
     return rows.rows;
   }
 
@@ -91,37 +91,28 @@ export class AttendanceRepo {
   }
 
   public async loadForPerson(churchId: string, personId: string, since?: Date) {
-    const sinceFilter = since ? sql`AND v.visitDate >= ${DateHelper.toMysqlDate(since)}` : sql``;
-    const rows = await sql<AttendanceRecordRow>`SELECT v.visitDate, v.checkinTime, v.checkoutTime, v.checkedOutBy, v.checkedInById, c.id as campusId, c.name as campusName, ser.id as serviceId, ser.name as serviceName, st.id as serviceTimeId, st.name as serviceTimeName, s.groupId FROM visits v INNER JOIN visitSessions vs on vs.visitId = v.id INNER JOIN sessions s on s.id = vs.sessionId LEFT OUTER JOIN serviceTimes st on st.id = s.serviceTimeId LEFT OUTER JOIN services ser on ser.Id = st.serviceId LEFT OUTER JOIN campuses c on c.id = ser.campusId WHERE v.churchId=${churchId} AND v.PersonId = ${personId} ${sinceFilter} ORDER BY v.visitDate desc, c.name, ser.name, st.name`.execute(getDb());
+    const sinceFilter = since ? sql`AND ${CalendarDateSql.from("v.visitDate", since)}` : sql``;
+    const rows = await sql<AttendanceRecordRow>`SELECT v.visitDate, v.checkinTime, v.checkoutTime, v.checkedOutBy, v.checkedInById, c.id as campusId, c.name as campusName, ser.id as serviceId, ser.name as serviceName, st.id as serviceTimeId, st.name as serviceTimeName, s.groupId FROM visits v INNER JOIN visitSessions vs on vs.visitId = v.id INNER JOIN sessions s on s.id = vs.sessionId LEFT OUTER JOIN serviceTimes st on st.id = s.serviceTimeId LEFT OUTER JOIN services ser on ser.Id = st.serviceId LEFT OUTER JOIN campuses c on c.id = ser.campusId WHERE v.churchId=${churchId} AND v.PersonId = ${personId} ${sinceFilter} ORDER BY date(v.visitDate) desc, c.name, ser.name, st.name`.execute(getDb());
     return rows.rows;
   }
 
   public async loadByCampusId(churchId: string, campusId: string, startDate: Date, endDate: Date) {
-    const start = DateHelper.toMysqlDate(startDate);
-    const end = DateHelper.toMysqlDate(endDate);
-
-    const rows = await sql<VisitRow & { campusId: string; campusName: string }>`SELECT v.*, ser.campusId as campusId, c.name as campusName FROM visits v INNER JOIN services ser on ser.id = v.serviceId LEFT JOIN campuses c on c.id = ser.campusId AND IFNULL(c.removed, 0)=0 WHERE v.churchId=${churchId} AND ser.campusId=${campusId} AND v.visitDate BETWEEN ${start} AND ${end}`.execute(getDb());
+    const rows = await sql<VisitRow & { campusId: string; campusName: string }>`SELECT v.*, ser.campusId as campusId, c.name as campusName FROM visits v INNER JOIN services ser on ser.id = v.serviceId LEFT JOIN campuses c on c.id = ser.campusId AND IFNULL(c.removed, 0)=0 WHERE v.churchId=${churchId} AND ser.campusId=${campusId} AND ${CalendarDateSql.between("v.visitDate", startDate, endDate)}`.execute(getDb());
     return rows.rows;
   }
 
   public async loadByServiceId(churchId: string, serviceId: string, startDate: Date, endDate: Date) {
-    const start = DateHelper.toMysqlDate(startDate);
-    const end = DateHelper.toMysqlDate(endDate);
-    const rows = await sql<VisitRow & { serviceName: string }>`SELECT v.*, ser.name as serviceName FROM visits v INNER JOIN services ser on ser.id = v.serviceId WHERE v.churchId=${churchId} AND v.serviceId=${serviceId} AND v.visitDate BETWEEN ${start} AND ${end}`.execute(getDb());
+    const rows = await sql<VisitRow & { serviceName: string }>`SELECT v.*, ser.name as serviceName FROM visits v INNER JOIN services ser on ser.id = v.serviceId WHERE v.churchId=${churchId} AND v.serviceId=${serviceId} AND ${CalendarDateSql.between("v.visitDate", startDate, endDate)}`.execute(getDb());
     return rows.rows;
   }
 
   public async loadByServiceTimeId(churchId: string, serviceTimeId: string, startDate: Date, endDate: Date) {
-    const start = DateHelper.toMysqlDate(startDate);
-    const end = DateHelper.toMysqlDate(endDate);
-    const rows = await sql<VisitRow & { serviceTimeName: string }>`SELECT v.*, st.name as serviceTimeName FROM visits v INNER JOIN visitSessions vs on vs.visitId = v.id INNER JOIN sessions s on s.id = vs.sessionId LEFT OUTER JOIN serviceTimes st on st.id = s.serviceTimeId WHERE v.churchId=${churchId} AND st.id=${serviceTimeId} AND v.visitDate BETWEEN ${start} AND ${end}`.execute(getDb());
+    const rows = await sql<VisitRow & { serviceTimeName: string }>`SELECT v.*, st.name as serviceTimeName FROM visits v INNER JOIN visitSessions vs on vs.visitId = v.id INNER JOIN sessions s on s.id = vs.sessionId LEFT OUTER JOIN serviceTimes st on st.id = s.serviceTimeId WHERE v.churchId=${churchId} AND st.id=${serviceTimeId} AND ${CalendarDateSql.between("v.visitDate", startDate, endDate)}`.execute(getDb());
     return rows.rows;
   }
 
   public async loadByGroupId(churchId: string, groupId: string, startDate: Date, endDate: Date) {
-    const start = DateHelper.toMysqlDate(startDate);
-    const end = DateHelper.toMysqlDate(endDate);
-    const rows = await sql<VisitRow>`SELECT v.* FROM visits v INNER JOIN visitSessions vs on vs.visitId = v.id INNER JOIN sessions s on s.id = vs.sessionId WHERE v.churchId=${churchId} AND s.groupId=${groupId} AND v.visitDate BETWEEN ${start} AND ${end}`.execute(getDb());
+    const rows = await sql<VisitRow>`SELECT v.* FROM visits v INNER JOIN visitSessions vs on vs.visitId = v.id INNER JOIN sessions s on s.id = vs.sessionId WHERE v.churchId=${churchId} AND s.groupId=${groupId} AND ${CalendarDateSql.between("v.visitDate", startDate, endDate)}`.execute(getDb());
     return rows.rows;
   }
 

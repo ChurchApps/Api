@@ -2,6 +2,7 @@ import { loginPersonQuery } from "./LoginQueries.js";
 import { injectable } from "inversify";
 import { sql, type Updateable } from "kysely";
 import { getDb } from "../db/index.js";
+import { CalendarDateSql } from "../../../shared/helpers/CalendarDateSql.js";
 import type { MembershipDatabase } from "../db/DatabaseTypes.js";
 import { UniqueIdHelper } from "@churchapps/apihelper";
 import { DateHelper, PersonHelper } from "../helpers/index.js";
@@ -382,7 +383,7 @@ export class PersonRepo {
           clauses.push(eb(this.phoneDigitsSql("MobilePhone"), "=", phoneDigits));
         }
         if (firstName && lastName && birthDate) {
-          clauses.push(eb.and([eb(sql`LOWER(FirstName)`, "=", firstName), eb(sql`LOWER(LastName)`, "=", lastName), eb(sql.ref<string>("birthDate"), "=", birthDate)]));
+          clauses.push(eb.and([eb(sql`LOWER(FirstName)`, "=", firstName), eb(sql`LOWER(LastName)`, "=", lastName), CalendarDateSql.on("birthDate", birthDate)]));
         }
         return eb.or(clauses);
       })
@@ -407,7 +408,7 @@ export class PersonRepo {
         UNION ALL ${phoneKey("workPhone")}
         UNION ALL ${phoneKey("mobilePhone")}
         UNION ALL
-        SELECT id, 'nameBirthDate' AS matchType, CONCAT(${first}, '|', LOWER(TRIM(lastName)), '|', birthDate) AS matchKey FROM people
+        SELECT id, 'nameBirthDate' AS matchType, CONCAT(${first}, '|', LOWER(TRIM(lastName)), '|', date(birthDate)) AS matchKey FROM people
         WHERE churchId = ${churchId} AND removed = 0 AND TRIM(IFNULL(firstName, '')) <> '' AND TRIM(IFNULL(lastName, '')) <> '' AND birthDate IS NOT NULL
       ) keyed
       GROUP BY matchType, matchKey
@@ -459,7 +460,7 @@ export class PersonRepo {
 
   public async loadAttendees(churchId: string, campusId: string, serviceId: string, serviceTimeId: string, categoryName: string, groupId: string, startDate: Date, endDate: Date) {
     const conditions: ReturnType<typeof sql>[] = [];
-    conditions.push(sql`p.churchId = ${churchId} AND v.visitDate BETWEEN ${startDate} AND ${endDate}`);
+    conditions.push(sql`p.churchId = ${churchId} AND ${CalendarDateSql.between("v.visitDate", startDate, endDate)}`);
 
     if (!UniqueIdHelper.isMissing(campusId)) conditions.push(sql`ser.campusId=${campusId}`);
     if (!UniqueIdHelper.isMissing(serviceId)) conditions.push(sql`ser.id=${serviceId}`);

@@ -59,7 +59,7 @@ export class CampaignRepo {
     const rows = await getDb().selectFrom("campaigns").selectAll()
       .where("churchId", "=", churchId)
       .where(sql.ref<number>("removed"), "=", 0)
-      .orderBy("startDate")
+      .orderBy(sql`date(startDate)`)
       .orderBy("name")
       .execute();
     return rows;
@@ -71,7 +71,7 @@ export class CampaignRepo {
       SELECT * FROM campaigns
       WHERE churchId = ${churchId} AND removed = 0 AND showPublic = 1
         AND (endDate IS NULL OR endDate >= ${today})
-      ORDER BY startDate, name`.execute(getDb());
+      ORDER BY date(startDate), name`.execute(getDb());
     return result.rows;
   }
 
@@ -82,8 +82,8 @@ export class CampaignRepo {
       INNER JOIN fundDonations fd ON fd.churchId = c.churchId AND fd.fundId = c.fundId
       INNER JOIN donations d ON d.id = fd.donationId AND d.churchId = fd.churchId
       WHERE c.churchId = ${churchId} AND c.removed = 0
-        AND d.donationDate >= c.startDate
-        AND (c.endDate IS NULL OR d.donationDate < DATE_ADD(c.endDate, INTERVAL 1 DAY))
+        AND d.donationDate >= date(c.startDate)
+        AND (c.endDate IS NULL OR d.donationDate < date(c.endDate, '+1 day'))
         AND (d.status IS NULL OR d.status = 'complete')
         ${campaignId ? sql`AND c.id = ${campaignId}` : sql``}
         ${personId ? sql`AND d.personId = ${personId}` : sql``}

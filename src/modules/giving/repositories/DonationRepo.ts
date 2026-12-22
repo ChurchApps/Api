@@ -4,6 +4,7 @@ import { sql } from "kysely";
 import { getDb } from "../db/index.js";
 import { UniqueIdHelper, DateHelper, ArrayHelper } from "@churchapps/apihelper";
 import { DateHelper as LocalDateHelper } from "../../../shared/helpers/DateHelper.js";
+import { CalendarDateSql } from "../../../shared/helpers/CalendarDateSql.js";
 import { Donation, FundDonation } from "../models/index.js";
 import type { DonationStatus } from "../models/Donation.js";
 import { FundDonationRepo } from "./FundDonationRepo.js";
@@ -114,8 +115,7 @@ export class DonationRepo {
     const rows = await getDb().selectFrom("donations").selectAll()
       .where("churchId", "=", churchId)
       .where((eb) => eb.or([eb("status", "is", null), eb("status", "=", "complete")]))
-      .where(sql.ref<string>("donationDate"), ">=", LocalDateHelper.toMysqlDateOnly(startDate))
-      .where(sql.ref<string>("donationDate"), "<=", LocalDateHelper.toMysqlDateOnly(endDate))
+      .where(CalendarDateSql.between("donationDate", startDate, endDate))
       .orderBy("donationDate", "desc")
       .execute();
     return rows;
@@ -175,19 +175,10 @@ export class DonationRepo {
   }
 
   public async findMatchingDonation(churchId: string, amount: number, donationDate: Date, personId?: string | null): Promise<Donation | null> {
-    const startOfDay = new Date(donationDate);
-    startOfDay.setHours(0, 0, 0, 0);
-    const endOfDay = new Date(donationDate);
-    endOfDay.setHours(23, 59, 59, 999);
-
-    const startStr = DateHelper.toMysqlDate(startOfDay);
-    const endStr = DateHelper.toMysqlDate(endOfDay);
-
     let query = getDb().selectFrom("donations").selectAll()
       .where("churchId", "=", churchId)
       .where("amount", "=", amount)
-      .where(sql.ref<string>("donationDate"), ">=", startStr)
-      .where(sql.ref<string>("donationDate"), "<=", endStr);
+      .where(CalendarDateSql.on("donationDate", donationDate));
 
     if (personId) {
       query = query.where("personId", "=", personId);
@@ -203,8 +194,7 @@ export class DonationRepo {
   // church currency before adding them up. Donor and gift counts are currency-agnostic, so they are
   // counted once across all currencies (a donor giving in two currencies is still one donor).
   public async loadDashboardKpis(churchId: string, startDate: Date, endDate: Date, fundId?: string) {
-    const sDate = DateHelper.toMysqlDate(startDate);
-    const eDate = DateHelper.toMysqlDate(endDate);
+    const inRange = CalendarDateSql.between("d.donationDate", startDate, endDate);
     const fundFilter = fundId ? sql`AND fd.fundId = ${fundId}` : sql``;
     const counts = await sql<{ donorCount: number | string; donationCount: number | string }>`
       SELECT COUNT(DISTINCT d.personId) as donorCount, COUNT(DISTINCT d.id) as donationCount
@@ -213,7 +203,7 @@ export class DonationRepo {
       INNER JOIN funds f on f.id = fd.fundId
       WHERE d.churchId = ${churchId}
         AND (d.status IS NULL OR d.status = 'complete')
-        AND d.donationDate BETWEEN ${sDate} AND ${eDate}
+        AND ${inRange}
         ${fundFilter}`.execute(getDb());
     const amounts = await sql<{ currency: string | null; totalGiving: number; giftSum: number; giftRows: number }>`
       SELECT d.currency AS currency, SUM(fd.amount) as totalGiving, SUM(d.amount) as giftSum, COUNT(*) as giftRows
@@ -222,7 +212,7 @@ export class DonationRepo {
       INNER JOIN funds f on f.id = fd.fundId
       WHERE d.churchId = ${churchId}
         AND (d.status IS NULL OR d.status = 'complete')
-        AND d.donationDate BETWEEN ${sDate} AND ${eDate}
+        AND ${inRange}
         ${fundFilter}
       GROUP BY d.currency`.execute(getDb());
     return {
@@ -233,8 +223,6 @@ export class DonationRepo {
   }
 
   public async loadSummary(churchId: string, startDate: Date, endDate: Date) {
-    const sDate = DateHelper.toMysqlDate(startDate);
-    const eDate = DateHelper.toMysqlDate(endDate);
     const sqlite = demoStore()?.current()?.sqlite;
     const sunday = sql`date(d.donationDate, '-6 days', 'weekday 0')`;
     const week = sqlite ? sunday : sql`STR_TO_DATE(concat(year(d.donationDate), ' ', week(d.donationDate, 0), ' Sunday'), '%X %V %W')`;
@@ -247,7 +235,7 @@ export class DonationRepo {
       INNER JOIN funds f on f.id = fd.fundId AND f.taxDeductible = 1
       WHERE d.churchId = ${churchId}
         AND (d.status IS NULL OR d.status = 'complete')
-        AND d.donationDate BETWEEN ${sDate} AND ${eDate}
+        AND ${CalendarDateSql.between("d.donationDate", startDate, endDate)}
       GROUP BY ${group}, f.name, d.currency
       ORDER BY ${group}, f.name`.execute(getDb());
     return result.rows;
@@ -261,7 +249,7 @@ export class DonationRepo {
       INNER JOIN funds f on f.id = fd.fundId AND f.taxDeductible = 1
       WHERE d.churchId = ${churchId}
         AND (d.status IS NULL OR d.status = 'complete')
-        AND d.donationDate BETWEEN ${DateHelper.toMysqlDate(startDate)} AND ${DateHelper.toMysqlDate(endDate)}`.execute(getDb());
+        AND ${CalendarDateSql.between("d.donationDate", startDate, endDate)}`.execute(getDb());
     return result.rows;
   }
 
