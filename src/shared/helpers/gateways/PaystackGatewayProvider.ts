@@ -1,13 +1,14 @@
 import express from "express";
 import Axios from "axios";
 import crypto from "crypto";
+import { ChurchDateHelper } from "../ChurchDateHelper.js";
 import { Environment } from "../Environment.js";
 import { Donation, DonationBatch, EventLog, FundDonation } from "../../../modules/giving/models/index.js";
 import type { Customer } from "../../../modules/giving/models/index.js";
 import {
   IGatewayProvider, WebhookResult, ChargeResult, SubscriptionResult, GatewayConfig, ProviderCapabilities, WebhookEventClassification, GatewayPaymentRequest,
   GatewaySubscriptionUpdate, GatewayPerson, GatewayInterval, GivingRepos, GatewayObject, GatewayWebhookData, GatewayAttachOptions, GatewayAttachBody,
-  LocalMethodRecord, NormalizedPaymentMethod, NormalizedSubscription, FundAllocation
+  LocalMethodRecord, NormalizedPaymentMethod, NormalizedSubscription, FundAllocation, GatewayRegistrationPayment
 } from "./IGatewayProvider.js";
 
 interface PaystackAuthorization {
@@ -147,6 +148,14 @@ export class PaystackGatewayProvider implements IGatewayProvider {
     if (eventType === "charge.success") return { action: "donation", status: "complete" };
     if (eventType === "subscription.disable" || eventType === "subscription.not_renew") return { action: "cancel-subscription" };
     return { action: "ignore" };
+  }
+
+  // An empty fund list means a registration: gifts always name a fund. The popup's metadata comes from the browser, so it
+  // cannot say which registration was paid; checkout verifies the reference and credits it.
+  getRegistrationPayment(eventData: PaystackTx): GatewayRegistrationPayment | null {
+    const funds = eventData.metadata?.funds;
+    if (!Array.isArray(funds) || funds.length > 0) return null;
+    return { transactionId: String(eventData.reference || eventData.id || ""), amount: fromSubunits(Number(eventData.amount)), currency: eventData.currency };
   }
 
   // Paystack has no webhook API; the church pastes the URL into its dashboard.
@@ -520,13 +529,14 @@ export class PaystackGatewayProvider implements IGatewayProvider {
     const method = isCard ? "Card" : "Mobile Money";
     const methodDetails = isCard ? `${String(auth.brand || auth.card_type || "Card").toUpperCase()} ****${auth.last4 || ""}` : `${auth.bank || eventData.channel || "Mobile Money"} ****${auth.last4 || ""}`;
 
-    const batch: DonationBatch = await repos.donationBatch.getOrCreateCurrent(churchId);
+    const donationDate = await ChurchDateHelper.toChurchDate(churchId, new Date(eventData.paid_at || eventData.created_at || Date.now()));
+    const batch: DonationBatch = await repos.donationBatch.getOrCreateCurrent(churchId, donationDate);
     const donation: Donation = {
       churchId,
       batchId: batch.id,
       personId,
       transactionId: String(eventData.reference || eventData.id || ""),
-      donationDate: new Date(eventData.paid_at || eventData.created_at || Date.now()),
+      donationDate,
       amount,
       method,
       methodDetails,
@@ -539,7 +549,7 @@ export class PaystackGatewayProvider implements IGatewayProvider {
     const fundDonations = funds
       .filter((f) => f.fundId || f.id)
       .map((f) => ({ churchId, fundId: f.fundId || f.id, amount: Number(f.amount || 0) } as FundDonation));
-    const saved = await repos.donation.save(donation, fundDonations);
+    const saved = await repos.donation.saveOnce(donation, fundDonations);
 
     if (eventData.saveCard && auth.reusable && auth.authorization_code && personId && customerCode) {
       try {

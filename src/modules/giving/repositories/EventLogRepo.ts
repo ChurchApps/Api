@@ -4,13 +4,7 @@ import { getDb } from "../db/index.js";
 import { UniqueIdHelper } from "@churchapps/apihelper";
 import { EventLog } from "../models/index.js";
 
-// MySQL duplicate-key (errno 1062 / ER_DUP_ENTRY) surfaced through mysql2/kysely.
-export function isDuplicateKeyError(err: unknown): boolean {
-  const e = err as { errno?: number; code?: string; message?: string } | null | undefined;
-  return e?.errno === 1062
-    || e?.code === "ER_DUP_ENTRY"
-    || /duplicate entry/i.test(e?.message || "");
-}
+export { isDuplicateKeyError } from "../../../shared/helpers/isDuplicateKeyError.js";
 
 @injectable()
 export class EventLogRepo {
@@ -46,6 +40,8 @@ export class EventLogRepo {
   }
 
   private async update(model: EventLog): Promise<EventLog> {
+    // The resolved flag is all that changes; a re-imported event carries none.
+    if (model.resolved === undefined) return model;
     await getDb().updateTable("eventLogs").set({ resolved: model.resolved }).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
     return model;
   }

@@ -15,6 +15,10 @@ import { DonationRequestGuard } from "../helpers/DonationRequestGuard.js";
 import { DonationRateLimiter } from "../helpers/DonationRateLimiter.js";
 import { CaptchaPass } from "../../../shared/helpers/CaptchaPass.js";
 import { isDuplicateKeyError } from "../repositories/EventLogRepo.js";
+import { getContentModuleGateway } from "../../../shared/modules/index.js";
+import { ChurchDateHelper } from "../../../shared/helpers/ChurchDateHelper.js";
+import { DateHelper } from "../../../shared/helpers/DateHelper.js";
+import type { GatewayRegistrationPayment, GatewayWebhookData, ReplayEvent } from "../../../shared/helpers/gateways/index.js";
 import { RepoManager } from "../../../shared/infrastructure/RepoManager.js";
 import Axios from "axios";
 
@@ -87,10 +91,10 @@ export class DonateController extends GivingBaseController {
         // authz-exempt: public donate flow; cross-checked against au.churchId with a 403 on mismatch
         const churchId = req.body.churchId || au.churchId;
         const amount = Number(req.body.amount);
-        const currency = (req.body.currency || "USD").toUpperCase();
+        const requestedCurrency = (req.body.currency || "USD").toUpperCase();
         if (!churchId) return this.json({ error: "Missing churchId" }, 400);
         if (au.churchId && au.churchId !== churchId) return this.json({ error: "Forbidden" }, 403);
-        if (!amount || amount <= 0 || !/^[A-Z]{3}$/.test(currency)) return this.json({ error: "Invalid amount or currency" }, 400);
+        if (!amount || amount <= 0 || !/^[A-Z]{3}$/.test(requestedCurrency)) return this.json({ error: "Invalid amount or currency" }, 400);
         if (!au.id && !(await DonationRateLimiter.allow(req, churchId))) return this.json({ error: TOO_MANY }, 429);
         if (!au.id && !CaptchaPass.verify(req, churchId)) return this.json({ error: CAPTCHA_REQUIRED }, 403);
 
@@ -103,6 +107,8 @@ export class DonateController extends GivingBaseController {
         }
 
         const funds = Array.isArray(req.body.funds) ? req.body.funds : [];
+        // Only a registration has no funds, and its price is in the gateway's currency whatever the client says.
+        const currency = funds.length > 0 && req.body.currency ? requestedCurrency : (gateway.currency || requestedCurrency).toUpperCase();
         // PayPal custom_id limited (~127 chars); keep compact.
         let customId = "";
         try {
@@ -167,7 +173,7 @@ export class DonateController extends GivingBaseController {
         const webhookResult = await GatewayService.verifyWebhook(gateway, req.headers, req.body, { notificationUrl });
 
         if (!webhookResult.success) {
-          console.error(`${provider} webhook verification failed`);
+          console.error(`${provider} webhook verification failed for church ${churchId}`, { churchId, provider, gatewayId: gateway.id });
           return this.json({ error: `Invalid ${provider} webhook signature` }, 401);
         }
 
@@ -175,88 +181,123 @@ export class DonateController extends GivingBaseController {
           return this.json({}, 200);
         }
 
-        const existingEvent = await this.repos.eventLog.loadByProviderId(churchId, webhookResult.eventId!);
+        // The event is logged only after its work is done, so a delivery that failed or died part way is done again.
+        // Deliveries running side by side are kept apart by the ids of the rows they write (DonationRepo.saveOnce).
+        if (await this.repos.eventLog.loadByProviderId(churchId, webhookResult.eventId!)) return this.json({}, 200);
 
-        if (!existingEvent) {
-          await GatewayService.logEvent(gateway, churchId, req.body, webhookResult.eventData, this.repos);
-
-          const classification = GatewayService.classifyWebhookEvent(gateway, webhookResult.eventType!);
-          if (classification.action === "donation") {
-            const donationStatus = classification.status || "complete";
-            const isPending = donationStatus === "pending";
-            // Some providers put the transaction ID at reference_number or transaction.id, not at
-            // the top-level id. Check every candidate so the idempotency match is reliable even if
-            // the webhook surfaces the id under a different field than the /charge response stored.
-            const candidateIds = [
-              webhookResult.eventData?.id,
-              webhookResult.eventData?.payment_intent,
-              // A PaymentIntent event must also find a gift already stored under its charge id.
-              webhookResult.eventData?.latest_charge?.id ?? webhookResult.eventData?.latest_charge,
-              webhookResult.eventData?.charge,
-              webhookResult.eventData?.reference_number,
-              webhookResult.eventData?.transaction?.id
-            ].map((v) => (v == null ? "" : String(v))).filter((v) => v !== "");
-
-            // Idempotency: always check for an existing donation by transactionId before creating.
-            // This protects against:
-            //   - Same webhook delivered twice (Cloud Tasks retries with same body.id are caught
-            //     by eventLog dedup above; retries with new delivery IDs are caught here)
-            //   - Multiple status webhooks for the same transaction (e.g., ACH succeeded then settled)
-            //   - The /donate/charge endpoint already logging the donation immediately, then the
-            //     async webhook arriving later
-            let existingDonation = null;
-            let matchedId: string | undefined = candidateIds[0];
-            for (const cid of candidateIds) {
-              const found = await this.repos.donation.loadByTransactionId(churchId, cid);
-              if (found) { existingDonation = found; matchedId = cid; break; }
-            }
-            const transactionId = matchedId;
-
-            if (isPending) {
-              if (existingDonation) {
-                // Pending webhook for a transaction we already know about — no-op
-                console.log(`Webhook: skipping duplicate pending event for txnId=${transactionId}`);
-              } else {
-                // Create a new pending donation for ACH payments awaiting settlement
-                await GatewayService.logDonation(gateway, churchId, webhookResult.eventData, this.repos, "pending");
-              }
-            } else if (existingDonation && transactionId) {
-              // Move the existing pending/failed donation to the status this event reports.
-              await GatewayService.updateDonationStatus(gateway, churchId, transactionId, donationStatus, this.repos);
-            } else if (donationStatus !== "refunded") {
-              // A retry sale carries the retried gift's id as its order id; its webhook can beat the retry's own update.
-              const orderId = donationStatus === "complete" ? webhookResult.eventData?.order_id : undefined;
-              const retried = orderId ? await this.repos.donation.load(churchId, String(orderId)) : null;
-              if (retried && transactionId && (retried.status === "failed" || retried.status === "pending")) {
-                await this.repos.donation.completeRetry(churchId, retried.id!, transactionId);
-              } else {
-                // A refund for a transaction we never recorded has nothing to update; never create a row for it.
-                await GatewayService.logDonation(gateway, churchId, webhookResult.eventData, this.repos, donationStatus);
-              }
-            }
-
-            if (donationStatus === "failed" && transactionId) {
-              const failed = await this.repos.donation.loadByTransactionId(churchId, transactionId);
-              if (failed) await DunningHelper.notify(churchId, failed, 0, this.repos);
-            }
-          } else if (classification.action === "cancel-subscription") {
-            const subscription = await this.repos.subscription.load(churchId, webhookResult.eventData.id);
-            await this.repos.subscription.delete(churchId, webhookResult.eventData.id);
-            // Stripe sets this when it gives up after failed retries; donor- or admin-initiated cancels stay silent.
-            if (subscription && webhookResult.eventData.cancellation_details?.reason === "payment_failed") {
-              await DunningHelper.notifyCanceled(churchId, subscription, this.repos);
-            }
+        const { eventData } = webhookResult;
+        const classification = GatewayService.classifyWebhookEvent(gateway, webhookResult.eventType!);
+        let notify: (() => Promise<unknown>) | null = null;
+        if (classification.action === "donation") {
+          const failed = await this.processDonationEvent(gateway, churchId, eventData, classification.status || "complete");
+          if (failed) notify = () => DunningHelper.notify(churchId, failed, 0, this.repos);
+        } else if (classification.action === "cancel-subscription") {
+          const subscription = await this.repos.subscription.load(churchId, eventData.id);
+          await this.repos.subscription.delete(churchId, eventData.id);
+          // Stripe sets this when it gives up after failed retries; donor- or admin-initiated cancels stay silent.
+          if (subscription && eventData.cancellation_details?.reason === "payment_failed") {
+            notify = () => DunningHelper.notifyCanceled(churchId, subscription, this.repos);
           }
         }
+
+        try {
+          await GatewayService.logEvent(gateway, churchId, req.body, eventData, this.repos);
+        } catch (error) {
+          // A concurrent delivery of the same event finished first; it sends the emails.
+          if (isDuplicateKeyError(error)) return this.json({}, 200);
+          throw error;
+        }
+
+        if (notify) await notify().catch((e: unknown) => console.error(`Webhook email failed for church ${churchId}:`, e));
       } catch (error) {
-        // A concurrent delivery of the same event already claimed it; that request does the processing.
-        if (isDuplicateKeyError(error)) return this.json({}, 200);
         console.error(`Webhook processing failed for ${provider}:`, error);
         return this.json({ error: "Webhook processing failed" }, 500);
       }
 
       return this.json({}, 200);
     });
+  }
+
+  // Applies a payment event to the church's records; running it again changes nothing. Returns a newly failed gift whose donor must be told.
+  private async processDonationEvent(gateway: Gateway, churchId: string, eventData: GatewayWebhookData, status: "pending" | "complete" | "failed" | "refunded"): Promise<Donation | null> {
+    const registrationPayment = GatewayService.getRegistrationPayment(gateway, eventData);
+    if (registrationPayment) {
+      if (status === "complete") await this.creditRegistration(gateway, churchId, registrationPayment);
+      return null;
+    }
+
+    // Some providers put the transaction ID at reference_number or transaction.id, not at
+    // the top-level id. Check every candidate so the idempotency match is reliable even if
+    // the webhook surfaces the id under a different field than the /charge response stored.
+    const candidateIds = [
+      eventData?.id,
+      eventData?.payment_intent,
+      // A PaymentIntent event must also find a gift already stored under its charge id.
+      eventData?.latest_charge?.id ?? eventData?.latest_charge,
+      eventData?.charge,
+      // A recurring gift is stored under its invoice; its refund names the charge.
+      eventData?.invoice,
+      eventData?.reference_number,
+      eventData?.transaction?.id
+    ].map((v) => (v == null ? "" : String(v))).filter((v) => v !== "");
+
+    // The gift may already be here: recorded by /donate/charge, by an earlier event for the same
+    // payment (ACH pending, then settled), or by an attempt at this event that did not finish.
+    let existingDonation: Donation | null = null;
+    let transactionId: string | undefined = candidateIds[0];
+    for (const cid of candidateIds) {
+      const found = await this.repos.donation.loadByTransactionId(churchId, cid);
+      if (found) { existingDonation = found; transactionId = cid; break; }
+    }
+
+    if (existingDonation) {
+      const current = existingDonation.status || "complete";
+      // An event delivered late must not undo what came after it.
+      if (status !== "refunded" && (current === "refunded" || (status === "failed" && current === "complete"))) return null;
+      // An attempt that died after the gift but before its funds left it unallocated; saving again adds them.
+      const savesSameGift = status !== "refunded" && transactionId === candidateIds[0];
+      if (savesSameGift && (await this.repos.fundDonation.loadByDonationId(churchId, existingDonation.id!)).length === 0) {
+        await GatewayService.logDonation(gateway, churchId, eventData, this.repos, status);
+      }
+      if (status !== "pending") await GatewayService.updateDonationStatus(gateway, churchId, transactionId!, status, this.repos);
+    } else if (status !== "refunded") {
+      // Registration charges made before they were tagged are only known by the payment already on the registration.
+      if (await getContentModuleGateway().hasRegistrationPayment(churchId, candidateIds)) return null;
+      // A retry sale carries the retried gift's id as its order id; its webhook can beat the retry's own update.
+      const orderId = status === "complete" ? eventData?.order_id : undefined;
+      const retried = orderId ? await this.repos.donation.load(churchId, String(orderId)) : null;
+      if (retried && transactionId && (retried.status === "failed" || retried.status === "pending")) {
+        await this.repos.donation.completeRetry(churchId, retried.id!, transactionId);
+      } else {
+        // A refund for a transaction we never recorded has nothing to update; never create a row for it.
+        await GatewayService.logDonation(gateway, churchId, eventData, this.repos, status);
+      }
+    }
+
+    return status === "failed" && transactionId ? await this.repos.donation.loadByTransactionId(churchId, transactionId) : null;
+  }
+
+  // The money is for an event registration: credit it there (once), never as a gift.
+  private async creditRegistration(gateway: Gateway, churchId: string, payment: GatewayRegistrationPayment): Promise<void> {
+    if (!payment.registrationId) {
+      console.warn(`${gateway.provider} registration payment ${payment.transactionId} for church ${churchId} names no registration; checkout records it.`);
+      return;
+    }
+    const outcome = await getContentModuleGateway().creditRegistrationPayment(churchId, {
+      registrationId: payment.registrationId,
+      kind: payment.kind || "balance",
+      transactionId: payment.transactionId,
+      amount: payment.amount,
+      currency: payment.currency || gateway.currency,
+      method: payment.method || "card",
+      provider: gateway.provider,
+      gatewayId: gateway.id
+    });
+    // Checkout is recording the same payment right now. Fail so the gateway delivers again, in case checkout does not finish.
+    if (outcome === "busy") throw new Error(`Registration payment ${payment.transactionId} is still being recorded`);
+    if (outcome === "missing" || outcome === "conflict") {
+      console.error(`${gateway.provider} payment ${payment.transactionId} for church ${churchId} could not be credited to registration ${payment.registrationId}: ${outcome}`);
+    }
   }
 
   @httpPost("/retry/:donationId")
@@ -368,6 +409,7 @@ export class DonateController extends GivingBaseController {
           status: "new" | "already_imported" | "imported" | "skipped" | "error";
           error?: string;
         }[] = [];
+        const listed = new Set<string>();
 
         for (const event of events) {
           const base = { eventId: event.id, type: event.type, amount: event.amount, created: event.created, customer: event.customerId };
@@ -378,16 +420,15 @@ export class DonateController extends GivingBaseController {
             continue;
           }
 
-          // Check if already processed via event log
-          const existingEvent = await this.repos.eventLog.loadByProviderId(au.churchId, event.id);
-          if (existingEvent) {
-            results.push({ ...base, status: "already_imported" });
+          const source: GatewayWebhookData = event.raw?.data?.object || event.eventData || {};
+          const obj = event.raw?.data?.object || {};
+          const txnIds = [event.id, obj.id, obj.payment_intent, obj.invoice, obj.latest_charge].filter((v): v is string => typeof v === "string" && !!v);
+          if (GatewayService.getRegistrationPayment(gateway, source) || await getContentModuleGateway().hasRegistrationPayment(au.churchId, txnIds)) {
+            results.push({ ...base, status: "skipped", error: "Event registration payment" });
             continue;
           }
 
           // ACH settles days after the donation date, so the amount/date match below misses it; the transaction ids don't.
-          const obj = event.raw?.data?.object || {};
-          const txnIds = [event.id, obj.id, obj.payment_intent, obj.invoice, obj.latest_charge].filter((v) => typeof v === "string" && v);
           let txnMatch = null;
           for (const txnId of txnIds) {
             txnMatch = await this.repos.donation.loadByTransactionId(au.churchId, txnId);
@@ -401,11 +442,19 @@ export class DonateController extends GivingBaseController {
           // Secondary check: look for matching donation by amount, date, and person
           const customerData: Customer | null = event.customerId ? await this.repos.customer.load(au.churchId, event.customerId) : null;
           const personId = customerData?.personId || null;
-          const existingDonation = await this.repos.donation.findMatchingDonation(au.churchId, event.amount, event.created, personId);
-          if (existingDonation) {
+          // An event on file without its gift was received but never recorded, so on its own it does not count as imported.
+          const existingEvent = await this.repos.eventLog.loadByProviderId(au.churchId, event.id);
+          if (await this.findReplayedGift(au.churchId, event, txnIds, personId, !!existingEvent)) {
             results.push({ ...base, status: "already_imported", error: "Matched existing donation by amount/date/person" });
             continue;
           }
+
+          // A gift can be listed as both its charge and its PaymentIntent.
+          if (txnIds.some((id) => listed.has(id))) {
+            results.push({ ...base, status: "skipped", error: "Same payment as another event in this list" });
+            continue;
+          }
+          txnIds.forEach((id) => listed.add(id));
 
           if (dryRun) {
             results.push({ ...base, status: "new" });
@@ -441,6 +490,21 @@ export class DonateController extends GivingBaseController {
     });
   }
 
+  // A gift that looks like the replayed payment but was not saved under any of its ids. Gifts were dated by the server's
+  // (UTC) day before they were dated by the church's own, so both days count.
+  private async findReplayedGift(churchId: string, event: ReplayEvent, txnIds: string[], personId: string | null, eventReceived: boolean): Promise<boolean> {
+    const dates = [await ChurchDateHelper.toChurchDate(churchId, event.created), DateHelper.toMysqlDateOnly(event.created)!];
+    const family = (id: string) => (id.includes("_") ? id.split("_")[0] : "");
+    const families = new Set(txnIds.map(family));
+    const gifts = await this.repos.donation.loadByAmountAndDates(churchId, event.amount, dates);
+    return gifts.some((gift) => {
+      // The same kind of id with another value is another payment.
+      if (gift.transactionId && families.has(family(gift.transactionId))) return false;
+      // An event received back when gifts carried no transaction id was recorded, even if staff moved the gift to another person since.
+      return (gift.personId || null) === personId || (eventReceived && !gift.transactionId);
+    });
+  }
+
   // authz-exempt: self-service — donor charges their own supplied payment token, scoped to au.churchId (body churchId only a fallback)
   @httpPost("/charge")
   public async charge(req: express.Request<{}, {}, ChargeRequest>, res: express.Response): Promise<unknown> {
@@ -455,6 +519,10 @@ export class DonateController extends GivingBaseController {
 
       const gateway = await this.getGateway(churchId, donationData.provider, donationData.gatewayId);
       if (!gateway) return this.json({ error: "Gateway not found" }, 404);
+
+      // Only checkout for an event registration may mark a charge as one.
+      delete donationData.registration;
+      if (/^registration-/i.test(String(donationData.orderId || ""))) delete donationData.orderId;
 
       const canEdit = !!au.id && au.checkAccess(Permissions.donations.edit);
       // Anonymous is enforced here, not on the client: the email is kept for the receipt, everything identifying is dropped.
@@ -486,7 +554,6 @@ export class DonateController extends GivingBaseController {
         // Providers without a webhook confirmation flow log the donation immediately.
         if (GatewayService.logsDonationsImmediately(gateway) && !chargeResult.data?.alreadyRecorded) {
           try {
-            await GatewayService.logEvent(gateway, churchId, chargeResult.data, chargeResult.data, this.repos);
             const logData = {
               ...chargeResult.data,
               amount: donationData.amount,
@@ -496,6 +563,8 @@ export class DonateController extends GivingBaseController {
               anonymous: donationData.anonymous
             };
             await GatewayService.logDonation(gateway, churchId, logData, this.repos, "complete");
+            // Last, because some webhooks share this event's id: logged without the gift, it would stop them from recording it.
+            await GatewayService.logEvent(gateway, churchId, chargeResult.data, chargeResult.data, this.repos);
           } catch (logErr) {
             const err = logErr as Error | null;
             console.error("Charge: Failed to log donation:", err?.message || logErr, err?.stack);
@@ -725,7 +794,7 @@ export class DonateController extends GivingBaseController {
   }
 
   private logDonation = async (donationData: Donation, fundData: FundDonation[]) => {
-    const batch: DonationBatch = await this.repos.donationBatch.getOrCreateCurrent(donationData.churchId as string);
+    const batch: DonationBatch = await this.repos.donationBatch.getOrCreateCurrent(donationData.churchId as string, donationData.donationDate);
     donationData.batchId = batch.id;
     // Fund rows go in with the donation so a donation trigger sees them.
     const fundDonations: FundDonation[] = fundData.map((fund: FundDonation) => ({ amount: fund.amount, fundId: fund.id }));

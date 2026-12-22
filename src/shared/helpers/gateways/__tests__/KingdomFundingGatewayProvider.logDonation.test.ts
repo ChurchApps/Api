@@ -5,6 +5,7 @@ import type { Donation } from "../../../../modules/giving/models/index.js";
 import { assertCalledWith, assertObjectContains, objectContains } from "../../../../__tests__/assertHelpers.js";
 
 // Stub Environment for unit isolation.
+mock.module("../../../modules/index.js", { exports: { getMembershipModuleGateway: () => ({ loadChurch: async () => ({ timeZone: "America/Chicago" }) }) } });
 mock.module("../../Environment.js", { exports: { Environment: { membershipApi: "http://test" } } });
 
 const { KingdomFundingGatewayProvider } = await import("../KingdomFundingGatewayProvider.js");
@@ -22,7 +23,7 @@ describe("KingdomFundingGatewayProvider.logDonation fund recovery", () => {
     customer: { load: mock.fn(async () => null) },
     donation: {
       loadByTransactionId: mock.fn(async () => null),
-      save: mock.fn(async (d: Donation, _funds?: unknown) => ({ ...d, id: "don1" }))
+      saveOnce: mock.fn(async (d: Donation, _funds?: unknown) => ({ ...d, id: "don1" }))
     },
     donationBatch: { getOrCreateCurrent: mock.fn(async () => ({ id: "batch1" })) },
     fundDonation: { save: mock.fn(async () => ({})) },
@@ -48,7 +49,7 @@ describe("KingdomFundingGatewayProvider.logDonation fund recovery", () => {
     assertCalledWith(repos.subscription.loadByCustomerId, "ch1", "cust1");
     assert.equal(repos.fund.getOrCreateGeneral.mock.callCount(), 0);
     // Fund rows ride in with the donation so they exist before donation.created fires.
-    const saved = repos.donation.save.mock.calls[0].arguments[1] as unknown[];
+    const saved = repos.donation.saveOnce.mock.calls[0].arguments[1] as unknown[];
     assert.ok(Array.isArray(saved));
     assert.ok(saved.some((f) => objectContains(f, { churchId: "ch1", fundId: "f1", amount: 60 })));
     assert.ok(saved.some((f) => objectContains(f, { fundId: "f2", amount: 40 })));
@@ -62,7 +63,7 @@ describe("KingdomFundingGatewayProvider.logDonation fund recovery", () => {
     await provider.logDonation({} as GatewayConfig, "ch1", eventData, repos, "complete");
 
     assertCalledWith(repos.fund.getOrCreateGeneral, "ch1");
-    const funds = repos.donation.save.mock.calls[0].arguments[1] as unknown[];
+    const funds = repos.donation.saveOnce.mock.calls[0].arguments[1] as unknown[];
     assert.equal(funds.length, 1);
     assertObjectContains(funds[0], { fundId: "general", amount: 50 });
   });
@@ -75,7 +76,7 @@ describe("KingdomFundingGatewayProvider.logDonation fund recovery", () => {
 
     assert.equal(repos.subscription.loadByCustomerId.mock.callCount(), 0);
     assert.equal(repos.fund.getOrCreateGeneral.mock.callCount(), 0);
-    const funds = repos.donation.save.mock.calls[0].arguments[1] as unknown[];
+    const funds = repos.donation.saveOnce.mock.calls[0].arguments[1] as unknown[];
     assert.equal(funds.length, 1);
     assertObjectContains(funds[0], { fundId: "fa", amount: 75 });
   });
@@ -86,6 +87,6 @@ describe("KingdomFundingGatewayProvider.logDonation fund recovery", () => {
 
     await provider.logDonation({} as GatewayConfig, "ch1", eventData, repos, "complete");
 
-    assertObjectContains(repos.donation.save.mock.calls[0].arguments[0], { memo: "Youth trip", notes: "KingdomFunding ref: 558" });
+    assertObjectContains(repos.donation.saveOnce.mock.calls[0].arguments[0], { memo: "Youth trip", notes: "KingdomFunding ref: 558" });
   });
 });

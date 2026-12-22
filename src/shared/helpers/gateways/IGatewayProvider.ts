@@ -32,6 +32,8 @@ export interface GatewayWebhookData extends GatewayObject {
   latest_charge?: ExpandableRef;
   // A Stripe dispute names its charge here.
   charge?: string;
+  // The invoice a Stripe charge or PaymentIntent paid; dropped from API version 2025-03-31 ("Basil") on.
+  invoice?: string;
   reference_number?: string;
   transaction?: { id?: string };
   // The merchant order id a gateway echoes back; a Kingdom Funding retry sale sets it to the retried gift's id.
@@ -58,7 +60,10 @@ export interface StripeEventObject extends GatewayWebhookData {
   billing_reason?: string;
   failure_message?: string;
   outcome?: { seller_message?: string };
-  metadata?: { funds?: string; memo?: string; notes?: string };
+  // From "Basil" on an invoice names its subscription here instead of in subscription.
+  parent?: { subscription_details?: { subscription?: string | { id?: string } } | null } | null;
+  lines?: { data?: { parent?: { subscription_item_details?: { subscription?: string } | null } | null }[] };
+  metadata?: { funds?: string; memo?: string; notes?: string; registrationId?: string; registrationKind?: string };
   payment_method_details?: Stripe.Charge.PaymentMethodDetails;
 }
 
@@ -94,6 +99,22 @@ export interface GatewayInterval {
   // Donation forms post this as text as often as a number.
   interval_count?: number | string;
   frequency?: string;
+}
+
+// The event registration a charge pays for: "signup" pays what is due at sign-up, "balance" pays the rest later.
+export interface RegistrationChargeTag {
+  id: string;
+  kind: "signup" | "balance";
+}
+
+// A registration payment read from a webhook event. registrationId is missing when the provider could not be told it.
+export interface GatewayRegistrationPayment {
+  registrationId?: string;
+  kind?: RegistrationChargeTag["kind"];
+  transactionId: string;
+  amount: number;
+  currency?: string;
+  method?: string;
 }
 
 /** A one-time charge or subscription request as posted by the donation UI. */
@@ -138,6 +159,8 @@ export interface GatewayPaymentRequest {
   sourceId?: string;
   nonce?: string;
   idempotencyKey?: string;
+  // Set by the server only; the webhook trusts it.
+  registration?: RegistrationChargeTag;
   interval?: GatewayInterval | string;
   billing_cycle_anchor?: number;
   proration_behavior?: string;
@@ -371,6 +394,9 @@ export interface IGatewayProvider {
   verifyWebhookSignature(config: GatewayConfig, headers: express.Request["headers"], body: unknown, extras?: { notificationUrl?: string }): Promise<WebhookResult>;
   // Semantic meaning of a verified webhook event; unknown events are "ignore".
   classifyWebhookEvent?(eventType: string): WebhookEventClassification;
+
+  // Set when a webhook event pays an event registration, which must never be recorded as a gift.
+  getRegistrationPayment?(eventData: GatewayObject): GatewayRegistrationPayment | null;
 
   // Payment processing
   processCharge(config: GatewayConfig, donationData: GatewayPaymentRequest): Promise<ChargeResult>;

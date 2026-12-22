@@ -1,5 +1,6 @@
 import Stripe from "stripe";
 import { Customer, Donation, DonationBatch, EventLog, FundDonation, PaymentDetails } from "../../modules/giving/models/index.js";
+import { ChurchDateHelper } from "./ChurchDateHelper.js";
 import type { Repos } from "../../modules/giving/repositories/Repos.js";
 import type { FundAllocation, GatewaySubscriptionUpdate, StripeCustomerPaymentMethods, StripeEventObject } from "./gateways/IGatewayProvider.js";
 
@@ -24,8 +25,11 @@ const STRIPE_ZERO_DECIMAL_CURRENCIES = new Set([
 // Paused gifts resume on the same method, so they count too.
 const LIVE_SUBSCRIPTION_STATUSES = new Set<string>(["active", "trialing", "past_due", "unpaid", "paused"]);
 
+// Pinned to the installed SDK's version. Webhook endpoints are created with it too, or their events arrive in the account's own version.
+export const STRIPE_API_VERSION = "2025-02-24.acacia";
+
 export class StripeHelper {
-  static donate = async (secretKey: string, payment: PaymentDetails) => {
+  static donate = async (secretKey: string, payment: PaymentDetails, idempotencyKey?: string) => {
     const stripe = StripeHelper.getStripeObj(secretKey);
     if (STRIPE_ZERO_DECIMAL_CURRENCIES.has((payment.currency || "").toLowerCase())) {
       payment.amount = Math.round(payment.amount * 1);
@@ -34,9 +38,9 @@ export class StripeHelper {
     }
     payment.currency = payment?.currency;
     // Use Payment Intents for all payment types (cards and ACH bank accounts)
-    if (payment?.payment_method) return await stripe.paymentIntents.create(payment);
+    if (payment?.payment_method) return idempotencyKey ? await stripe.paymentIntents.create(payment, { idempotencyKey }) : await stripe.paymentIntents.create(payment);
     // Legacy source-based payments (deprecated - will be removed after migration)
-    if (payment?.source) return await stripe.charges.create(payment);
+    if (payment?.source) return idempotencyKey ? await stripe.charges.create(payment, { idempotencyKey }) : await stripe.charges.create(payment);
   };
 
   static createSubscription = async (secretKey: string, donationData: StripeSubscriptionInput) => {
@@ -310,7 +314,7 @@ export class StripeHelper {
 
   static async createWebhookEndpoint(secretKey: string, webhookUrl: string) {
     const stripe = StripeHelper.getStripeObj(secretKey);
-    return await stripe.webhookEndpoints.create({ url: webhookUrl, enabled_events: StripeHelper.webhookEvents });
+    return await stripe.webhookEndpoints.create({ url: webhookUrl, enabled_events: StripeHelper.webhookEvents, api_version: STRIPE_API_VERSION });
   }
 
   // Changing this list does not touch existing endpoints; see tools/manual/stripe-webhook-events.ts.
@@ -387,19 +391,17 @@ export class StripeHelper {
     // PaymentIntent amounts are in cents, same as Charge events
     // amount_due is the failed-invoice case; amount_paid is 0 there.
     const rawAmount = eventData.amount || eventData.amount_paid || eventData.amount_received || eventData.amount_due;
-    const currencyLower = (eventData.currency || "usd").toLowerCase();
-
-    const divisor = STRIPE_ZERO_DECIMAL_CURRENCIES.has(currencyLower) ? 1 : 100;
-    const amount = rawAmount / divisor;
+    const amount = this.fromMinorUnits(rawAmount, eventData.currency);
 
     const customerData = await givingRepos.customer.load(churchId, eventData.customer);
     const personId = customerData?.personId;
     const { method, methodDetails } = await this.getPaymentDetails(secretKey, eventData);
-    const batch: DonationBatch = await givingRepos.donationBatch.getOrCreateCurrent(churchId);
+    const donationDate = await ChurchDateHelper.toChurchDate(churchId, new Date(eventData.created * 1000));
+    const batch: DonationBatch = await givingRepos.donationBatch.getOrCreateCurrent(churchId, donationDate);
 
     // Store a card gift under its PaymentIntent id whichever of charge.succeeded / payment_intent.succeeded
     // arrives first, so the second event finds the row. Invoices and legacy charges keep their own id.
-    const transactionId = eventData.object === "charge" && eventData.payment_intent ? eventData.payment_intent : eventData.id;
+    const transactionId = this.getTransactionId(eventData);
 
     const donationData: Donation = {
       batchId: batch.id,
@@ -409,7 +411,7 @@ export class StripeHelper {
       personId,
       method,
       methodDetails,
-      donationDate: new Date(eventData.created * 1000),
+      donationDate,
       // Subscriptions created before the memo split carry the donor memo as metadata.notes.
       memo: eventData?.metadata?.memo ?? eventData?.metadata?.notes,
       status,
@@ -419,10 +421,11 @@ export class StripeHelper {
     // Get funds from metadata, subscription, or fallback to general fund
     // PaymentIntent metadata is in eventData.metadata, same as Charge
     let funds: FundAllocation[] = [];
+    const subscriptionId = this.getSubscriptionId(eventData);
     if (eventData.metadata?.funds) {
       funds = JSON.parse(eventData.metadata.funds);
-    } else if (eventData.subscription && givingRepos.subscriptionFunds) {
-      funds = await givingRepos.subscriptionFunds.loadForSubscriptionLog(churchId, eventData.subscription);
+    } else if (subscriptionId && givingRepos.subscriptionFunds) {
+      funds = await givingRepos.subscriptionFunds.loadForSubscriptionLog(churchId, subscriptionId);
     }
 
     // If no funds found, allocate entire amount to general fund
@@ -435,7 +438,7 @@ export class StripeHelper {
       const fundId = (fund?.subscriptionId && fund.subscriptionId !== "") ? fund.fundId : fund.id;
       return { churchId, amount: fund.amount, fundId: fundId };
     });
-    await givingRepos.donation.save(donationData, fundDonations);
+    await givingRepos.donation.saveOnce(donationData, fundDonations);
     return fundDonations;
   }
 
@@ -446,6 +449,28 @@ export class StripeHelper {
   static async createRefund(secretKey: string, params: Stripe.RefundCreateParams, idempotencyKey?: string) {
     const stripe = StripeHelper.getStripeObj(secretKey);
     return idempotencyKey ? await stripe.refunds.create(params, { idempotencyKey }) : await stripe.refunds.create(params);
+  }
+
+  static getTransactionId(eventData: StripeEventObject): string | undefined {
+    return eventData.object === "charge" && eventData.payment_intent ? eventData.payment_intent : eventData.id;
+  }
+
+  // The subscription an invoice bills, in the shape of either API version.
+  static getSubscriptionId(eventData: StripeEventObject): string | undefined {
+    const subscription: string | { id?: string } | undefined = eventData.subscription
+      || eventData.parent?.subscription_details?.subscription
+      || eventData.lines?.data?.find((l) => l.parent?.subscription_item_details?.subscription)?.parent?.subscription_item_details?.subscription;
+    return typeof subscription === "string" ? subscription : subscription?.id;
+  }
+
+  // A charge or PaymentIntent of a recurring gift; its invoice event records the gift. "Basil" API versions dropped
+  // PaymentIntent.invoice, so there the description ("Subscription update") is the only marker left.
+  static isSubscriptionPayment(eventData: StripeEventObject): boolean {
+    return !!(eventData.invoice || eventData.subscription || eventData.description?.toLowerCase().includes("subscription"));
+  }
+
+  static fromMinorUnits(amount: number, currency?: string): number {
+    return STRIPE_ZERO_DECIMAL_CURRENCIES.has((currency || "").toLowerCase()) ? amount : amount / 100;
   }
 
   static toMinorUnits(amount: number, currency?: string): number {
@@ -493,6 +518,6 @@ export class StripeHelper {
     if (!secretKey) {
       throw new Error("Stripe API key is not configured. Please check your gateway settings.");
     }
-    return new Stripe(secretKey, { apiVersion: "2025-02-24.acacia" });
+    return new Stripe(secretKey, { apiVersion: STRIPE_API_VERSION });
   };
 }

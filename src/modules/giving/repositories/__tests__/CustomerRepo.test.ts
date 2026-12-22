@@ -19,6 +19,7 @@ describe("CustomerRepo.save (provider-scoped customer keying)", () => {
     repo["update"] = update;
     const del = mock.method(repo, "delete", async () => undefined);
     const byPerson = mock.method(repo, "loadByPersonId", async () => null);
+    mock.method(repo, "load", async () => null);
     return { repo, create, update, del, byPerson };
   };
 
@@ -55,6 +56,15 @@ describe("CustomerRepo.save (provider-scoped customer keying)", () => {
     await repo.save({ id: "new", churchId: "C1", personId: "P1", provider: "stripe" });
     assertCalledWith(del, "C1", "old");
     assert.equal(create.mock.callCount(), 1);
+  });
+
+  it("keeps the primary customer when the saved one is already on file for the person", async () => {
+    const { repo, create, del } = makeRepo();
+    mock.method(repo, "loadByPersonAndProvider", async () => ({ id: "primary", churchId: "C1", personId: "P1", provider: "stripe" }));
+    mock.method(repo, "load", async () => ({ id: "extra", churchId: "C1", personId: "P1", provider: "stripe", metadata: { guest: true } }));
+    assert.equal((await repo.save({ id: "extra", churchId: "C1", personId: "P1", provider: "stripe" })).id, "extra");
+    assert.equal(del.mock.callCount(), 0);
+    assert.equal(create.mock.callCount(), 0);
   });
 
   it("defaults the provider to stripe when unset (legacy callers)", async () => {

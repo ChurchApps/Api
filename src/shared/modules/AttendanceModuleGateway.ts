@@ -6,6 +6,7 @@ import { CheckinGateHelper } from "../../modules/attendance/helpers/CheckinGateH
 import type { Repos as AttendanceRepos } from "../../modules/attendance/repositories/index.js";
 import type { AttendanceDatabase } from "../../modules/attendance/db/DatabaseTypes.js";
 import type { Visit } from "../../modules/attendance/models/index.js";
+import type { PersonMerge, PersonMergeCounts } from "../infrastructure/PersonReferenceMover.js";
 
 // Gateway: the only seam through which other modules read attendance data.
 export interface AttendanceModuleGateway {
@@ -23,6 +24,8 @@ export interface AttendanceModuleGateway {
   // Marks the person present for each of the group's scheduled service times under way at `at`.
   // Returns how many sessions the person is now present for (0 when none is in progress). Re-runs never double count.
   recordAttendance(churchId: string, personId: string, groupId: string, at: Date): Promise<number>;
+  // Person merge: repoints every attendance row from the removed person to the kept one. Runs in the merge's transaction.
+  mergePerson(merge: PersonMerge): Promise<PersonMergeCounts>;
 }
 
 class AttendanceModuleGatewayDb implements AttendanceModuleGateway {
@@ -109,6 +112,11 @@ class AttendanceModuleGatewayDb implements AttendanceModuleGateway {
     const ids = new Set<string>();
     (rows || []).forEach((r) => { if (r.personId) ids.add(r.personId); });
     return Array.from(ids);
+  }
+
+  public async mergePerson(merge: PersonMerge) {
+    const { mergeAttendancePerson } = await import("../../modules/attendance/helpers/PersonMerge.js");
+    return mergeAttendancePerson(merge);
   }
 }
 

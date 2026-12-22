@@ -8,6 +8,8 @@ import { CalendarDateSql } from "../../../shared/helpers/CalendarDateSql.js";
 import { Donation, FundDonation } from "../models/index.js";
 import type { DonationStatus } from "../models/Donation.js";
 import { FundDonationRepo } from "./FundDonationRepo.js";
+import { isDuplicateKeyError } from "../../../shared/helpers/isDuplicateKeyError.js";
+import { deterministicId } from "../../../shared/helpers/DeterministicId.js";
 import type { DonationPersonFundRow, DonationRow, DonationWeekRow, WeeklyDonationSummary } from "./types.js";
 import { WebhookDispatcher } from "../../../shared/webhooks/index.js";
 import { DONATION_READY, InternalEventBus } from "../../../shared/events/InternalEventBus.js";
@@ -46,8 +48,53 @@ export class DonationRepo {
     return saved;
   }
 
+  // Records a gateway gift once per transaction, however many deliveries, retries and charge calls report it.
+  // Ids come from the transaction, so the primary keys settle a race, and a call that died between the
+  // donation and its fund rows is finished by the next one. Whoever completes the gift announces it.
+  public async saveOnce(donation: Donation, fundDonations: FundDonation[] = []): Promise<Donation> {
+    const { churchId, transactionId } = donation;
+    if (!transactionId) return this.save(donation, fundDonations);
+    if (donation.personId === "") donation.personId = null;
+
+    let saved = await this.loadByTransactionId(churchId, transactionId);
+    let inserted = false;
+    if (!saved) {
+      donation.id = deterministicId(churchId, "donation", transactionId);
+      try {
+        saved = await this.create(donation);
+        inserted = true;
+      } catch (e) {
+        if (!isDuplicateKeyError(e)) throw e;
+        const row = await this.load(churchId, donation.id);
+        if (!row) throw e;
+        saved = this.rowToModel(row);
+      }
+    }
+
+    let completed = inserted && fundDonations.length === 0;
+    const fundDonationRepo = new FundDonationRepo();
+    if (fundDonations.length > 0 && (inserted || (await fundDonationRepo.loadByDonationId(churchId, saved.id)).length === 0)) {
+      fundDonations.forEach((fd, i) => Object.assign(fd, { id: deterministicId(churchId, "fundDonation", saved.id, i), churchId, donationId: saved.id }));
+      try {
+        await fundDonationRepo.createAll(fundDonations);
+        completed = true;
+      } catch (e) {
+        if (!isDuplicateKeyError(e)) throw e;
+      }
+    }
+
+    if (completed) await WebhookDispatcher.emit(churchId, "donation.created", saved);
+    const status = donation.status || "complete";
+    // The other report of this payment stored it as pending while this one already knows the outcome.
+    if (!inserted && saved.transactionId === transactionId && saved.status === "pending" && status !== "pending") {
+      await this.updateStatus(churchId, transactionId, status);
+      saved.status = status;
+    }
+    return saved;
+  }
+
   private async create(donation: Donation): Promise<Donation> {
-    donation.id = UniqueIdHelper.shortId();
+    if (!donation.id) donation.id = UniqueIdHelper.shortId();
     donation.entryTime = new Date();
     if (!donation.status) donation.status = "complete";
     const donationDate = LocalDateHelper.toMysqlDateOnly(donation.donationDate);
@@ -188,6 +235,21 @@ export class DonationRepo {
 
     const row = (await query.limit(1).executeTakeFirst()) ?? null;
     return row ? this.rowToModel(row) : null;
+  }
+
+  // Gifts of one amount dated on any of these calendar days, whatever their status. The next day is the open end because
+  // a stored date may or may not carry a time.
+  public async loadByAmountAndDates(churchId: string, amount: number, dates: string[]): Promise<Donation[]> {
+    const days = [...new Set(dates)];
+    const rows = await getDb().selectFrom("donations").selectAll()
+      .where("churchId", "=", churchId)
+      .where("amount", "=", amount)
+      .where((eb) => eb.or(days.map((day) => eb.and([
+        eb(sql.ref<string>("donationDate"), ">=", day),
+        eb(sql.ref<string>("donationDate"), "<", LocalDateHelper.addDays(day, 1).slice(0, 10))
+      ]))))
+      .execute();
+    return rows.map((row) => this.rowToModel(row));
   }
 
   // Amounts come back one row per gift currency so the controller can convert each group into the

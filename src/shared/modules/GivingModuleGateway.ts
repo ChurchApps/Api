@@ -1,10 +1,14 @@
+import type { AuthenticatedUser } from "@churchapps/apihelper";
 import { RepoManager } from "../infrastructure/RepoManager.js";
 import { DynamicDatabase, KyselyPool } from "../infrastructure/KyselyPool.js";
 import { DonationDateRow, LapsedGiverMatch, LapsedGiverRule } from "../../modules/giving/helpers/LapsedGiverMatch.js";
+import { BatchAccessHelper } from "../../modules/giving/helpers/BatchAccessHelper.js";
+import { Permissions } from "../helpers/Permissions.js";
 import { ReceiptHelper } from "../../modules/giving/helpers/ReceiptHelper.js";
 import type { Repos as GivingRepos } from "../../modules/giving/repositories/index.js";
 import type { GivingDatabase } from "../../modules/giving/db/DatabaseTypes.js";
 import type { Customer, Donation, FundDonation, GatewayPaymentMethod, Subscription, SubscriptionFund } from "../../modules/giving/models/index.js";
+import type { PersonMerge, PersonMergeCounts } from "../infrastructure/PersonReferenceMover.js";
 
 export type SubscriptionWithFunds = Subscription & { funds: SubscriptionFund[] };
 export type PaymentMethodSummary = Pick<GatewayPaymentMethod, "id" | "churchId" | "gatewayId" | "customerId" | "methodType" | "displayName" | "createdAt" | "updatedAt">;
@@ -37,6 +41,10 @@ export interface GivingModuleGateway {
   loadLapsedRegularGiverIds(churchId: string, anchorDate: string, rule: Partial<LapsedGiverRule>): Promise<string[]>;
   // Command palette catalog: fund names only, never donation rows.
   loadPalette(churchId: string): Promise<{ id: string; name: string }[]>;
+  // Person merge: repoints every giving row from the removed person to the kept one. Runs in the merge's transaction.
+  mergePerson(merge: PersonMerge): Promise<PersonMergeCounts & { donations: { id?: string }[] }>;
+  // Whether the caller could re-save every completed gift of this person, which is what a merge does to them.
+  canReassignDonations(au: AuthenticatedUser, personId: string): Promise<boolean>;
 }
 
 class GivingModuleGatewayDb implements GivingModuleGateway {
@@ -151,6 +159,19 @@ class GivingModuleGatewayDb implements GivingModuleGateway {
       .where("removed", "=", false)
       .orderBy("name")
       .execute() as Promise<{ id: string; name: string }[]>;
+  }
+
+  public async mergePerson(merge: PersonMerge) {
+    const { mergeGivingPerson } = await import("../../modules/giving/helpers/PersonMerge.js");
+    return mergeGivingPerson(merge);
+  }
+
+  public async canReassignDonations(au: AuthenticatedUser, personId: string) {
+    if (au.checkAccess(Permissions.donations.edit)) return true;
+    const repos = await this.repos();
+    const donations = await repos.donation.loadByPersonId(au.churchId, personId, true) as Donation[];
+    for (const donation of donations) if (!(await BatchAccessHelper.canChangeDonation(repos, au, donation))) return false;
+    return true;
   }
 }
 

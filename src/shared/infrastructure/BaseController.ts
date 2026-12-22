@@ -98,6 +98,8 @@ export class BaseController extends CustomBaseController {
 
   // Overrides + opt-outs only. Everything not listed is audited with derived defaults.
   private static AUDIT_REGISTRY: Record<string, AuditRouteConfig> = {
+    // PersonMergeHelper writes one row of its own.
+    "/membership/people/merge": { optOut: true },
     "/membership/people": { category: "person", entityType: "person", dbModule: "membership", table: "people" },
     "/membership/rolepermissions": { category: "permission", entityType: "rolePermission", dbModule: "membership", table: "rolePermissions" },
     "/membership/rolemembers": { category: "permission", entityType: "roleMember", dbModule: "membership", table: "roleMembers" },

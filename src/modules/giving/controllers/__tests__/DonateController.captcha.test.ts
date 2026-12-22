@@ -7,6 +7,7 @@ import type { DonateController as DonateControllerType } from "../DonateControll
 
 type AnyFn = (...args: unknown[]) => unknown;
 const env = { appEnv: "dev", membershipApi: "http://test", jwtSecret: "test-secret", captchaEnforce: true, googleRecaptchaSecretKey: "k", isDevLikeEnvironment: () => false };
+mock.module("../../../../shared/modules/index.js", { exports: { getContentModuleGateway: () => ({ hasRegistrationPayment: async () => false }), getMembershipModuleGateway: () => ({ loadChurch: async (): Promise<null> => null, loadCampusTimeZone: async (): Promise<null> => null }) } });
 mock.module("../GivingBaseController.js", { exports: { GivingBaseController: class { public repos: unknown; } } });
 mock.module("../../../../shared/helpers/Permissions.js", { exports: { Permissions: { donations: { edit: "e", view: "v" } } } });
 mock.module("../../../../shared/helpers/Environment.js", { exports: { Environment: env } });
