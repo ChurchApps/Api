@@ -131,6 +131,18 @@ export function unknownScopes(scopes: string[]): string[] {
   return scopes.filter((s) => !SCOPE_CATALOG[s]);
 }
 
+/**
+ * Whether a credential limited to `held` may hand out `requested`. Empty means unlimited on both sides, so a
+ * limited caller must name scopes, and each may only allow what its own scopes already do.
+ */
+export function scopesWithin(requested: string[], held: string[] | undefined): boolean {
+  if (!held) return false;
+  if (held.length === 0) return true;
+  if (requested.length === 0) return false;
+  const allowed = new Set(held.flatMap((s) => SCOPE_CATALOG[s] ?? []).map((p) => pairKey(p.contentType, p.action)));
+  return requested.every((s) => SCOPE_CATALOG[s]?.every((p) => allowed.has(pairKey(p.contentType, p.action))));
+}
+
 // A perm-string is `[apiName_]contentType_<contentId>_action`. contentType and
 // action may contain spaces but never underscores; apiName and contentId never
 // contain underscores — so splitting on "_" is safe and positional.

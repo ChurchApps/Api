@@ -82,6 +82,33 @@ describe("AuthenticatedUser.verifyRefreshableJwt", () => {
   });
 });
 
+describe("AuthenticatedUser sign-in with a church token", () => {
+  const DAY = 24 * 60 * 60;
+  const userChurch = { church: { id: "c1" }, person: { id: "p1" }, groups: [], apis: [] } as LoginUserChurch;
+  const claims = { id: "u1", churchId: "c1", permissions: [] as string[], groupIds: [] as string[] };
+
+  it("rejects OAuth access tokens, whatever their lifetime or scopes", () => {
+    for (const token of [
+      AuthenticatedUser.getCombinedApiJwt(user, userChurch, 7 * DAY, ["people:read"]),
+      AuthenticatedUser.getCombinedApiJwt(user, userChurch, 2 * DAY),
+      AuthenticatedUser.getCombinedApiJwt(user, userChurch)
+    ]) assert.throws(() => AuthenticatedUser.verifyRefreshableJwt(token));
+  });
+
+  it("rejects OAuth access tokens issued before the tokenType claim", () => {
+    for (const expiresIn of [7 * DAY, 900]) assert.throws(() => AuthenticatedUser.verifyRefreshableJwt(jwt.sign(claims, "test-secret", { expiresIn })));
+  });
+
+  // B1App -> B1Admin, B1Admin -> B1App/Lessons/Transfer send the church or API token.
+  it("accepts the church and API tokens our apps hand to each other, old and new", () => {
+    for (const token of [
+      AuthenticatedUser.getChurchJwt(user, userChurch),
+      AuthenticatedUser.getApiJwt({ keyName: "MembershipApi" }, user, userChurch),
+      jwt.sign(claims, "test-secret", { expiresIn: "2 days" })
+    ]) assert.equal(AuthenticatedUser.verifyRefreshableJwt(token).id, "u1");
+  });
+});
+
 describe("AuthenticatedUser.login with a church's own membership status (#1745)", () => {
   it("signs the base status into the token but keeps the person's own status in the response", async () => {
     settingRows = [{ churchId: "c1", keyName: "membershipStatuses", value: JSON.stringify({ custom: [{ name: "Deacon", base: "Member" }] }) }];

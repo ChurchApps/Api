@@ -139,6 +139,15 @@ describe("BatchUndoHelper round-trip", () => {
   });
 });
 
+describe("BatchUndoHelper redacted values", () => {
+  it("keeps the current value instead of writing the placeholder back", async () => {
+    store.settings = [{ id: "s1", churchId: "ch1", keyName: "syncToken", value: "live", public: 1 }];
+    const rows = [auditRow({ entityType: "setting", action: "setting_saved", entityId: "s1", details: JSON.stringify({ op: "update", before: { id: "s1", churchId: "ch1", keyName: "syncToken", value: "[redacted]", public: 0 } }) }, 1)];
+    await BatchUndoHelper.undo(repos(rows), "ch1", { id: "b1" }, "u1");
+    assertObjectContains(store.settings[0], { value: "live", public: 0 });
+  });
+});
+
 describe("BatchUndoHelper op-marker safety", () => {
   it("fails (never deletes) a _saved row with no before-image and no op marker", async () => {
     store.people = [{ id: "p1", churchId: "ch1", firstName: "Alicia", removed: false }];

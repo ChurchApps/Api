@@ -161,4 +161,23 @@ describe("BaseController audit", () => {
     await ctrl.actionWrapperAnon(req, res, async () => ({ id: "f1" }));
     assert.equal(sink().length, 0);
   });
+
+  for (const routePath of ["/updatePassword", "/updateEmail", "/mfa/enable", "/mfa/disable", "/mfa/reset/:userId"]) {
+    it(`leaves ${routePath} to its own security row`, async () => {
+      const ctrl = makeController("membership", au);
+      const path = "/membership/users" + routePath;
+      await ctrl.actionWrapper(mockReq({ method: "POST", path, route: { path }, body: { currentPassword: "old-pw", newPassword: "new-pw", code: "123456" } }), res, async () => ({}));
+      assert.equal(sink().length, 0);
+    });
+  }
+
+  it("logs other account routes without the body", async () => {
+    const ctrl = makeController("membership", au);
+    const path = "/membership/users/updateOptedOut";
+    await ctrl.actionWrapper(mockReq({ method: "POST", path, route: { path }, body: { personId: "p1", optedOut: true, password: "x", email: "a@b.c" } }), res, async () => ({}));
+    assert.equal(sink().length, 1);
+    assert.equal(sink()[0].userId, "u1");
+    assert.equal(sink()[0].action, "user_post:/updateOptedOut");
+    assert.deepEqual(JSON.parse(sink()[0].details), { after: { personId: "p1", optedOut: true } });
+  });
 });

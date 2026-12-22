@@ -176,7 +176,8 @@ export const handleMidnightTimer = async (_event: ScheduledEvent, _context: Cont
   // Audit log retention (365 days) — must stay above any future undo window.
   await timed(() => runChurchJob("purgeAuditLogs", async () => {
     const membershipRepos = await RepoManager.getRepos<MembershipRepos>("membership");
-    return membershipRepos.auditLog.deleteOld(365);
+    await membershipRepos.auditLog.deleteOld(365);
+    return membershipRepos.auditLog.scrubCredentials();
   }));
 
   await runGlobalJob("purgeJobRuns", async () => {
