@@ -78,11 +78,12 @@ export class PostRepo {
     return "(^|,)[[:space:]]*" + escaped + "[[:space:]]*(,|$)";
   }
 
-  public async loadPublished(churchId: string, options: { categories?: string[]; tag?: string; limit?: number; offset?: number } = {}): Promise<Post[]> {
+  public async loadPublished(churchId: string, options: { categories?: string[]; tag?: string; limit?: number; offset?: number; excludeIds?: string[] } = {}): Promise<Post[]> {
     let query = getDb().selectFrom("posts").selectAll()
       .where("churchId", "=", churchId)
       .where("publishDate", "is not", null)
       .where("publishDate", "<=", new Date());
+    if (options.excludeIds?.length) query = query.where("id", "not in", options.excludeIds);
     // TRIM also matches posts saved with a stray space before categories were trimmed on save.
     const categories = [...new Set((options.categories || []).map((c) => (c || "").trim()).filter(Boolean))];
     if (categories.length === 1) query = query.where(sql<string>`TRIM(category)`, "=", categories[0]);
@@ -98,15 +99,15 @@ export class PostRepo {
     return query.execute();
   }
 
-  public async loadPublishedCategories(churchId: string): Promise<string[]> {
-    const rows = await getDb().selectFrom("posts").select("category").distinct()
+  public async loadPublishedCategories(churchId: string, excludeIds?: string[]): Promise<string[]> {
+    let query = getDb().selectFrom("posts").select("category").distinct()
       .where("churchId", "=", churchId)
       .where("publishDate", "is not", null)
       .where("publishDate", "<=", new Date())
       .where("category", "is not", null)
-      .where("category", "!=", "")
-      .orderBy("category")
-      .execute();
+      .where("category", "!=", "");
+    if (excludeIds?.length) query = query.where("id", "not in", excludeIds);
+    const rows = await query.orderBy("category").execute();
     const names = new Set(rows.map((r) => (r.category || "").trim()).filter(Boolean));
     return [...names].sort((a, b) => a.localeCompare(b));
   }

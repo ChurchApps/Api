@@ -11,4 +11,7 @@ export class Post {
   publishDate?: Date;
   category?: string;
   tags?: string;
+  // Kept in the postVisibility setting, never in the posts table.
+  visibility?: string;
+  restricted?: boolean;
 }
