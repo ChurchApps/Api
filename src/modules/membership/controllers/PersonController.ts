@@ -471,7 +471,10 @@ export class PersonController extends MembershipBaseController {
         }
         const result = this.repos.person.convertAllToModelWithPermissions(au.churchId, data, au.checkAccess(Permissions.people.edit));
         await this.appendAllowDirectMessages(result, result, au);
-        return await this.filterPeople(result, au);
+        const visible = await this.filterPeople(result, au);
+        // People Edit keeps the full record: a client may post it back, and a missing field would be saved as blank.
+        const fullRecords = au.checkAccess(Permissions.people.view) || au.checkAccess(Permissions.people.edit);
+        return fullRecords ? visible : visible.map((p) => this.toDirectoryEntry(p));
       }
     });
   }
@@ -788,6 +791,21 @@ export class PersonController extends MembershipBaseController {
       // List payloads carry full contactInfo; apply the same per-field visibility rules as GET /people/:id.
       return ContactVisibilityHelper.redactAll(au, result, this.repos);
     }
+  }
+
+  // What the member directory shows and groups by; nothing else from the record.
+  private toDirectoryEntry(p: Person): Person {
+    return {
+      id: p.id,
+      name: p.name,
+      contactInfo: p.contactInfo,
+      photo: p.photo,
+      photoUpdated: p.photoUpdated,
+      membershipStatus: p.membershipStatus,
+      householdId: p.householdId,
+      householdRole: p.householdRole,
+      allowDirectMessages: p.allowDirectMessages
+    };
   }
 
   // membershipStatus is a base status (callers resolve a church's own status first).
