@@ -1,3 +1,4 @@
+import { sql, type SqlBool } from "kysely";
 import { KyselyPool, type DynamicDatabase } from "../../../shared/infrastructure/KyselyPool.js";
 import { PersonReferenceMover, type PersonMerge } from "../../../shared/infrastructure/PersonReferenceMover.js";
 import { ConversationRepo } from "../repositories/ConversationRepo.js";
@@ -46,20 +47,14 @@ export async function mergeMessagingPerson(merge: PersonMerge, conversationIds: 
 
   const conversationId = await mergeNotes(merge, "person", [conversationIds.winner, conversationIds.loser]);
   await mergeNotes(merge, "personConfidential", []);
-  await mover.move("conversations", "contentId", { contentType: "privateMessage" });
-  await mover.move("messages", "personId");
-  await mover.moveUnique("messageReactions", "personId", ["messageId", "emoji"]);
 
-  // Threads with the same third person stay separate: folding two private threads would interleave them.
-  await mover.move("privateMessages", "fromPersonId");
-  await mover.move("privateMessages", "toPersonId");
-  await mover.move("privateMessages", "notifyPersonId");
-  // The two profiles had written to each other. Nobody is left to notify.
-  await db.updateTable("privateMessages").set({ notifyPersonId: null })
-    .where("churchId", "=", churchId).where("fromPersonId", "=", winnerId).where("toPersonId", "=", winnerId).execute();
-
-  await mover.move("notifications", "personId");
-  await mover.move("notifications", "triggeredByPersonId");
+  // Private messages stay with the removed person: moving them would show them to whoever uses the kept profile.
+  const notPrivateThread = sql<SqlBool>`(conversationId IS NULL OR conversationId NOT IN (SELECT id FROM conversations WHERE churchId = ${churchId} AND contentType = 'privateMessage'))`;
+  const notPrivate = sql<SqlBool>`(contentType IS NULL OR contentType <> 'privateMessage')`;
+  await mover.move("messages", "personId", {}, {}, notPrivateThread);
+  await mover.moveUnique("messageReactions", "personId", ["messageId", "emoji"], {}, undefined, notPrivateThread);
+  await mover.move("notifications", "personId", {}, {}, notPrivate);
+  await mover.move("notifications", "triggeredByPersonId", {}, {}, notPrivate);
   for (const contentType of NOTE_TYPES) {
     await mover.move("notifications", "contentId", { contentType });
     await mover.move("deliveryLogs", "contentId", { contentType });
@@ -75,7 +70,7 @@ export async function mergeMessagingPerson(merge: PersonMerge, conversationIds: 
   await mover.moveUnique("notificationPreferenceOverrides", "personId", ["categoryKey", "channel"]);
   await mover.moveUnique("notificationEntityMutes", "personId", ["entityType", "entityId"]);
   await mover.move("devices", "personId");
-  await mover.move("deliveryLogs", "personId");
+  await mover.move("deliveryLogs", "personId", {}, {}, notPrivate);
   await mover.move("reminderSentLog", "personId");
   await mover.move("scheduledNotifications", "createdByPersonId");
   await mover.move("sentTexts", "recipientPersonId");

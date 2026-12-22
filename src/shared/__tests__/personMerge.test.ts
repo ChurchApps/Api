@@ -113,12 +113,8 @@ const MOVED: [module: string, table: string, column: string, extra?: Row][] = [
   ["content", "posts", "authorId", { title: "p", slug: "s8" }],
   ["content", "files", "contentId", { contentType: "person", fileName: "a.pdf", externalId: "kept" }],
   ["content", "links", "linkData", { category: "personLink", url: "https://example.com", linkType: "url", text: "t" }],
-  ["messaging", "conversations", "contentId", { contentType: "privateMessage" }],
   ["messaging", "messages", "personId", { conversationId: "conv8", content: "c" }],
   ["messaging", "messageReactions", "personId", { messageId: "m8", conversationId: "conv8", emoji: "+1" }],
-  ["messaging", "privateMessages", "fromPersonId", { toPersonId: X, conversationId: "conv8" }],
-  ["messaging", "privateMessages", "toPersonId", { fromPersonId: X, conversationId: "conv8" }],
-  ["messaging", "privateMessages", "notifyPersonId", { fromPersonId: X, toPersonId: "p7", conversationId: "conv8" }],
   ["messaging", "notifications", "personId", { contentType: "task", contentId: "t" }],
   ["messaging", "notifications", "triggeredByPersonId", { personId: X, contentType: "task", contentId: "t" }],
   ["messaging", "notifications", "contentId", { personId: X, contentType: "personConfidential", link: `https://admin.example.com/people/${L}?view=notes` }],
@@ -143,7 +139,10 @@ const NOT_MOVED: Record<string, string> = {
   "membership.churchCustomizations.updatedBy": "user id",
   "membership.webhooks.createdBy": "user id",
   "membership.roleMembers.addedBy": "user id",
-  "giving.donationBatches.closedBy": "user id"
+  "giving.donationBatches.closedBy": "user id",
+  "messaging.privateMessages.fromPersonId": "private messages stay with the removed person",
+  "messaging.privateMessages.toPersonId": "private messages stay with the removed person",
+  "messaging.privateMessages.notifyPersonId": "private messages stay with the removed person"
 };
 
 // Where the removed person's id is still found, as table.column.
@@ -326,6 +325,26 @@ describe("person merge on a real church file", () => {
       assert.equal((await byId("messaging", "messages", secret)).conversationId, lSecret);
       const notes = await getMessagingModuleGateway().loadPersonNotes(church, W, ["person", "personConfidential"]);
       assert.deepEqual(notes.map((n) => n.messages.length), [2, 1]);
+    });
+  });
+
+  it("leaves private messages with the removed person", async () => {
+    await inChurch(async () => {
+      const thread = await add("messaging", "conversations", { contentType: "privateMessage", contentId: L });
+      const kept: [string, string, string][] = [
+        ["conversations", "contentId", thread],
+        ["privateMessages", "fromPersonId", await add("messaging", "privateMessages", { fromPersonId: L, toPersonId: X, conversationId: thread })],
+        ["privateMessages", "toPersonId", await add("messaging", "privateMessages", { fromPersonId: X, toPersonId: L, notifyPersonId: L, conversationId: thread })],
+        ["messages", "personId", await add("messaging", "messages", { conversationId: thread, personId: L, content: "secret" })],
+        ["messageReactions", "personId", await add("messaging", "messageReactions", { messageId: "m9", conversationId: thread, personId: L, emoji: "+1" })],
+        ["notifications", "personId", await add("messaging", "notifications", { personId: L, contentType: "privateMessage", contentId: "pm" })],
+        ["notifications", "triggeredByPersonId", await add("messaging", "notifications", { personId: X, triggeredByPersonId: L, contentType: "privateMessage", contentId: "pm" })],
+        ["deliveryLogs", "personId", await add("messaging", "deliveryLogs", { personId: L, contentType: "privateMessage", contentId: "pm", deliveryMethod: "push", success: 1 })]
+      ];
+      await merge();
+      for (const [table, column, rowId] of kept) assert.equal((await byId("messaging", table, rowId))?.[column], L, `${table}.${column}`);
+      const { Repos: MessagingRepos } = await import("../../modules/messaging/repositories/index.js");
+      assert.deepEqual(await new MessagingRepos().privateMessage.loadByPersonId(church, W), []);
     });
   });
 

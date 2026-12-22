@@ -1,4 +1,4 @@
-import type { Kysely } from "kysely";
+import type { Kysely, RawBuilder, SqlBool } from "kysely";
 import type { DynamicDatabase } from "./KyselyPool.js";
 
 export interface PersonMerge {
@@ -20,21 +20,23 @@ export class PersonReferenceMover {
 
   constructor(private db: Kysely<DynamicDatabase>, private merge: PersonMerge) {}
 
-  // `set` adds columns that change with the reference, such as a stored name.
-  public async move(table: string, column: string, where: Where = {}, set: Where = {}) {
+  // `set` adds columns that change with the reference, such as a stored name. `only` limits it to some of the rows.
+  public async move(table: string, column: string, where: Where = {}, set: Where = {}, only?: RawBuilder<SqlBool>) {
     let query = this.db.updateTable(table).set({ [column]: this.merge.winnerId, ...set })
       .where("churchId", "=", this.merge.churchId).where(column, "=", this.merge.loserId);
     for (const [key, value] of Object.entries(where)) query = query.where(key, "=", value);
+    if (only) query = query.where(only);
     const result = await query.executeTakeFirst();
     this.count(this.moved, table, Number(result?.numUpdatedRows ?? 0));
   }
 
   // Where both people have a row with the same `keys`, the kept person's wins and the other is deleted. No keys
   // means one row per person. Returns the pairs so a caller can carry something over first.
-  public async moveUnique<T extends { id: string }>(table: string, column: string, keys: string[], where: Where = {}, onDuplicate?: (kept: T, dropped: T) => Promise<void>) {
+  public async moveUnique<T extends { id: string }>(table: string, column: string, keys: string[], where: Where = {}, onDuplicate?: (kept: T, dropped: T) => Promise<void>, only?: RawBuilder<SqlBool>) {
     const { churchId, winnerId, loserId } = this.merge;
     let query = this.db.selectFrom(table).selectAll().where("churchId", "=", churchId).where(column, "in", [winnerId, loserId]);
     for (const [key, value] of Object.entries(where)) query = query.where(key, "=", value);
+    if (only) query = query.where(only);
     const rows = await query.execute() as (T & Record<string, unknown>)[];
     const keyOf = (row: Record<string, unknown>) => JSON.stringify(keys.map((k) => (row[k] instanceof Date ? (row[k] as Date).getTime() : row[k] ?? null)));
     const kept = new Map(rows.filter((r) => r[column] === winnerId).map((r) => [keyOf(r), r]));
@@ -47,7 +49,7 @@ export class PersonReferenceMover {
       } else kept.set(keyOf(row), row);
     }
     await this.drop(table, duplicates);
-    await this.move(table, column, where);
+    await this.move(table, column, where, {}, only);
   }
 
   public async drop(table: string, ids: string[]) {
