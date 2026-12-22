@@ -1,4 +1,5 @@
 import { Donation, DonationBatch, EventLog, FundDonation } from "../../modules/giving/models/index.js";
+import { ChurchDateHelper } from "./ChurchDateHelper.js";
 import type { Repos } from "../../modules/giving/repositories/Repos.js";
 import type { FundAllocation, GatewayObject, GatewayWebhookData } from "./gateways/IGatewayProvider.js";
 
@@ -349,7 +350,8 @@ export class EPayMintsHelper {
     const customerData = customerId ? await givingRepos.customer.load(churchId, customerId) : null;
     const personId = customerData?.personId;
 
-    const batch: DonationBatch = await givingRepos.donationBatch.getOrCreateCurrent(churchId);
+    const donationDate = await ChurchDateHelper.toChurchDate(churchId, new Date(eventData.timestamp || Date.now()));
+    const batch: DonationBatch = await givingRepos.donationBatch.getOrCreateCurrent(churchId, donationDate);
     const donationData: Donation = {
       batchId: batch.id,
       amount,
@@ -357,7 +359,7 @@ export class EPayMintsHelper {
       personId,
       method: "ePayMints",
       methodDetails: eventData.transaction_id,
-      donationDate: new Date(eventData.timestamp || Date.now()),
+      donationDate,
       notes: eventData.description || ""
     };
 

@@ -6,6 +6,7 @@ import type { Donation, Gateway } from "../../models/index.js";
 import type { DonateController as DonateControllerType } from "../DonateController.js";
 import { assertCalledWith } from "../../../../__tests__/assertHelpers.js";
 
+mock.module("../../../../shared/modules/index.js", { exports: { getContentModuleGateway: () => ({ hasRegistrationPayment: async () => false }), getMembershipModuleGateway: () => ({ loadChurch: async (): Promise<null> => null, loadCampusTimeZone: async (): Promise<null> => null }) } });
 mock.module("../GivingBaseController.js", { exports: { GivingBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } } });
 mock.module("../../../../shared/helpers/Permissions.js", { exports: { Permissions: { donations: { edit: "donationsEdit" } } } });
 mock.module("../../../../shared/helpers/Environment.js", { exports: { Environment: { membershipApi: "http://membership" } } });
@@ -19,6 +20,7 @@ mock.module("stripe", { exports: { default: class Stripe {} } });
 const isKf = (g: Gateway) => g.provider === "kingdomfunding";
 const GatewayService: Record<string, ReturnType<typeof mock.fn>> = {};
 const resetGatewayService = () => Object.assign(GatewayService, {
+  getRegistrationPayment: mock.fn((): null => null),
   supportsRetry: mock.fn((g: Gateway) => isKf(g)),
   retryFailedPayment: mock.fn(async (..._args: unknown[]): Promise<unknown> => ({ success: true, transactionId: "8001" })),
   supportsReplayEvents: mock.fn((g: Gateway) => isKf(g)),
@@ -60,10 +62,11 @@ function makeController(donation: Donation | null, gateways: Gateway[] = [KF]) {
         hit.forEach((r) => { r.status = "complete"; r.transactionId = txn; });
         return hit.length > 0;
       }),
-      findMatchingDonation: mock.fn(async (): Promise<null> => null)
+      loadByAmountAndDates: mock.fn(async (): Promise<Donation[]> => [])
     },
     gateway: { loadAll: mock.fn(async () => gateways) },
     eventLog: { loadByProviderId: mock.fn(async (): Promise<null> => null) },
+    fundDonation: { loadByDonationId: mock.fn(async () => [{ id: "FD1" }]) },
     customer: { load: mock.fn(async (): Promise<null> => null) }
   };
   Object.assign(controller, {
@@ -209,6 +212,36 @@ describe("DonateController import missing gifts", () => {
     assert.equal(GatewayService.importReplayEvent.mock.callCount(), 1);
     assert.equal((GatewayService.importReplayEvent.mock.calls[0].arguments[2] as { id: string }).id, "9002");
     assert.equal(result.summary.imported, 1);
+  });
+
+  it("offers a gift whose webhook is on file but was never recorded, and imports it", async () => {
+    GatewayService.listReplayEvents.mock.mockImplementation(async () => [event("9001")]);
+    const { controller, repos } = makeController(null);
+    repos.eventLog.loadByProviderId.mock.mockImplementation((async () => ({ id: "EVT" })) as never);
+    assert.deepEqual((await replay(controller, true)).results.map((r) => r.status), ["new"]);
+    assert.equal((await replay(controller, false)).summary.imported, 1);
+  });
+
+  it("tells two same-day gifts of one amount apart by transaction id, and still matches one without an id", async () => {
+    GatewayService.listReplayEvents.mock.mockImplementation(async () => [event("9002")]);
+    const { controller, repos } = makeController(null);
+    repos.donation.loadByAmountAndDates.mock.mockImplementation(async () => [{ id: "D1", amount: 50, transactionId: "9001" }]);
+    assert.deepEqual((await replay(controller, true)).results.map((r) => r.status), ["new"]);
+    repos.donation.loadByAmountAndDates.mock.mockImplementation(async () => [{ id: "D1", amount: 50 }]);
+    assert.deepEqual((await replay(controller, true)).results.map((r) => r.status), ["already_imported"]);
+  });
+
+  it("lists a gift once when both its charge and its PaymentIntent are missing", async () => {
+    const raw = (id: string, object: Record<string, unknown>) => ({ ...event(id), raw: { id, type: "x", created: 1, data: { object } } });
+    GatewayService.listReplayEvents.mock.mockImplementation(async () => [raw("evt_1", { id: "ch_1", payment_intent: "pi_1" }), raw("evt_2", { id: "pi_1", latest_charge: "ch_1" })]);
+    assert.deepEqual((await replay(makeController(null).controller, true)).results.map((r) => r.status), ["new", "skipped"]);
+  });
+
+  it("skips registration payments", async () => {
+    GatewayService.listReplayEvents.mock.mockImplementation(async () => [event("9001")]);
+    GatewayService.getRegistrationPayment = mock.fn(() => ({ registrationId: "R1", transactionId: "9001", amount: 50 }));
+    assert.deepEqual((await replay(makeController(null).controller, false)).results.map((r) => r.status), ["skipped"]);
+    assert.equal(GatewayService.importReplayEvent.mock.callCount(), 0);
   });
 
   it("returns the gateway's own error as a 400 instead of an empty summary", async () => {

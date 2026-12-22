@@ -68,7 +68,7 @@ export class GatewayController extends GivingBaseController {
               const privateKey = typeof gateway.privateKey === "string" ? gateway.privateKey : "";
               const webhookKey = typeof gateway.webhookKey === "string" ? gateway.webhookKey : "";
               // B1Admin never gets the stored keys back, so a resave of the same provider sends them blank: keep them.
-              const stored = gateway.id && (!privateKey || !webhookKey) ? await this.loadSameProviderGateway(au.churchId, gateway.id, gateway.provider) : null;
+              const stored = !privateKey || !webhookKey ? await this.loadSameProviderGateway(au.churchId, gateway.id, gateway.provider) : null;
 
               // Encrypt secrets immediately so downstream helpers receive encrypted values
               const encryptedGateway: Gateway = {
@@ -122,9 +122,12 @@ export class GatewayController extends GivingBaseController {
     });
   }
 
-  private async loadSameProviderGateway(churchId: string, id: string, provider?: string) {
+  // Without an id the save replaces the church's gateway of the same provider, so that one's keys are the ones to keep.
+  private async loadSameProviderGateway(churchId: string, id: string | undefined, provider?: string): Promise<Pick<Gateway, "privateKey" | "webhookKey" | "productId"> | null> {
+    const isSame = (g: { provider?: string } | null | undefined) => !!g && (g.provider || "").toLowerCase() === (provider || "").toLowerCase();
+    if (!id) return (await this.repos.gateway.loadAll(churchId)).find(isSame) ?? null;
     const existing = await this.repos.gateway.load(churchId, id);
-    return (existing?.provider || "").toLowerCase() === (provider || "").toLowerCase() ? existing : null;
+    return isSame(existing) ? existing : null;
   }
 
   @httpPatch("/:id")
@@ -154,14 +157,12 @@ export class GatewayController extends GivingBaseController {
             churchId: au.churchId
           };
 
-          if (req.body.privateKey !== undefined) {
-            const privateKey = typeof req.body.privateKey === "string" ? req.body.privateKey : "";
-            updatedGateway.privateKey = privateKey ? EncryptionHelper.encrypt(privateKey) : "";
-          }
-
-          if (req.body.webhookKey !== undefined) {
-            const webhookKey = typeof req.body.webhookKey === "string" ? req.body.webhookKey : "";
-            updatedGateway.webhookKey = webhookKey ? EncryptionHelper.encrypt(webhookKey) : "";
+          // A blank key means "unchanged" (clients never get the stored one back), unless the provider itself changed.
+          const sameProvider = (existing.provider || "").toLowerCase() === (provider || "").toLowerCase();
+          for (const key of ["privateKey", "webhookKey"] as const) {
+            const value = req.body[key];
+            if (value === undefined) continue;
+            updatedGateway[key] = typeof value === "string" && value ? EncryptionHelper.encrypt(value) : sameProvider ? existing[key] : "";
           }
 
           await this.repos.gateway.save(updatedGateway);

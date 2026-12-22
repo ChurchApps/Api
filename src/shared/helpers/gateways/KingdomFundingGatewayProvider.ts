@@ -4,9 +4,10 @@ import { AbstractExperimentalGatewayProvider } from "./AbstractExperimentalGatew
 import {
   GatewayConfig, WebhookResult, ChargeResult, SubscriptionResult, ProviderCapabilities, WebhookEventClassification, GatewayPaymentRequest,
   GatewaySubscriptionUpdate, GatewayPerson, GatewayInterval, GivingRepos, GatewayObject, GatewayWebhookData, GatewayAttachOptions, GatewayAttachBody,
-  LocalMethodRecord, NormalizedPaymentMethod, NormalizedSubscription, FundAllocation, ReplayEvent, RetryDonation, GatewayDonationLogResult
+  LocalMethodRecord, NormalizedPaymentMethod, NormalizedSubscription, FundAllocation, ReplayEvent, RetryDonation, GatewayDonationLogResult, GatewayRegistrationPayment
 } from "./IGatewayProvider.js";
 import Axios from "axios";
+import { ChurchDateHelper } from "../ChurchDateHelper.js";
 import { Environment } from "../Environment.js";
 import { Customer, Donation, DonationBatch, EventLog, FundDonation } from "../../../modules/giving/models/index.js";
 import type { Repos as MembershipRepos } from "../../../modules/membership/repositories/Repos.js";
@@ -582,7 +583,7 @@ export class KingdomFundingGatewayProvider extends AbstractExperimentalGatewayPr
     const webhookSecret = config.webhookKey;
 
     if (!webhookSecret) {
-      console.error("KingdomFunding(NMI) webhook: no signing key configured for this church; rejecting.");
+      console.error(`KingdomFunding(NMI) webhook: no signing key configured for church ${config.churchId}; rejecting.`);
       return { success: false, shouldProcess: false };
     }
     if (!signatureHeader) {
@@ -690,6 +691,24 @@ export class KingdomFundingGatewayProvider extends AbstractExperimentalGatewayPr
     };
   }
 
+  // NMI echoes the order id back on webhooks and Query API reports, so it says which registration a sale pays for.
+  private orderId(donationData: GatewayPaymentRequest): string | undefined {
+    const registration = donationData.registration;
+    return registration ? `registration-${registration.kind}-${registration.id}` : donationData.orderId;
+  }
+
+  getRegistrationPayment(eventData: KingdomFundingEventData): GatewayRegistrationPayment | null {
+    const match = /^registration-(signup|balance)-(.+)$/.exec(eventData.order_id || "");
+    if (!match) return null;
+    return {
+      registrationId: match[2],
+      kind: match[1] as GatewayRegistrationPayment["kind"],
+      transactionId: String(eventData.id || eventData.reference_number || ""),
+      amount: Number(eventData.auth_amount || eventData.amount || 0),
+      method: eventData.paymentType
+    };
+  }
+
   /**
    * Process a one-time charge via NMI.
    *
@@ -725,7 +744,8 @@ export class KingdomFundingGatewayProvider extends AbstractExperimentalGatewayPr
         return { success: false, transactionId: "", data: { error: "Missing payment token or saved payment method" } };
       }
 
-      if (donationData.orderId) params.orderid = donationData.orderId;
+      const orderId = this.orderId(donationData);
+      if (orderId) params.orderid = orderId;
 
       const resp = await this.nmiPost(config, params);
 
@@ -777,6 +797,7 @@ export class KingdomFundingGatewayProvider extends AbstractExperimentalGatewayPr
         account_type: donationData.account_type || "checking",
         account_holder_type: donationData.account_holder_type || "personal",
         sec_code: donationData.sec_code || "WEB",
+        orderid: this.orderId(donationData),
         ...this.billingFields(donationData)
       };
 
@@ -1402,17 +1423,18 @@ export class KingdomFundingGatewayProvider extends AbstractExperimentalGatewayPr
       const last4 = eventData.last_4 || eventData.cc_number?.slice(-4) || "";
       const methodDetails = isCheck ? `Check ****${last4}` : `${eventData.card_type || "Card"} ****${last4}`;
 
-      const batch: DonationBatch = await repos.donationBatch.getOrCreateCurrent(churchId);
       const refNumber = String(eventData.reference_number || eventData.id || eventData.transaction?.transaction_id || "");
 
       // Use the actual transaction timestamp instead of "now" — ACH webhooks can arrive
       // days after the charge. Falls back to now if no timestamp is provided.
-      let donationDate: Date = new Date();
+      let paidAt: Date = new Date();
       const txTimestamp = eventData.transaction?.created_at || eventData.created_at || eventData.timestamp;
       if (txTimestamp) {
         const parsed = new Date(txTimestamp);
-        if (!isNaN(parsed.getTime())) donationDate = parsed;
+        if (!isNaN(parsed.getTime())) paidAt = parsed;
       }
+      const donationDate = await ChurchDateHelper.toChurchDate(churchId, paidAt);
+      const batch: DonationBatch = await repos.donationBatch.getOrCreateCurrent(churchId, donationDate);
 
       const donation: Donation = {
         churchId,
@@ -1442,7 +1464,7 @@ export class KingdomFundingGatewayProvider extends AbstractExperimentalGatewayPr
       const fundDonations: FundDonation[] = fundsArray
         .map((fund) => ({ churchId, fundId: fund.fundId || fund.id || "", amount: fund.amount || 0 }))
         .filter((fd: FundDonation) => fd.fundId);
-      const savedDonation = await repos.donation.save(donation, fundDonations);
+      const savedDonation = await repos.donation.saveOnce(donation, fundDonations);
 
       return savedDonation;
     } catch (err) {
@@ -1495,11 +1517,11 @@ export class KingdomFundingGatewayProvider extends AbstractExperimentalGatewayPr
     return events;
   }
 
-  // Record a listed sale: event log under the transaction id, then the gift (donor from the vault, funds from its subscription).
+  // Record a listed sale: the gift (donor from the vault, funds from its subscription), then an event log under the transaction id.
   async importReplayEvent(config: GatewayConfig, churchId: string, event: ReplayEvent, repos: GivingRepos): Promise<void> {
     const eventData: KingdomFundingEventData = { ...(event.eventData as KingdomFundingEventData), id: event.id, reference_number: event.id, eventType: "imported.charge" };
-    await this.logEvent(churchId, eventData, eventData, repos);
     await this.logDonation(config, churchId, eventData, repos, "complete");
+    await this.logEvent(churchId, eventData, eventData, repos);
   }
 
   /**
@@ -1541,11 +1563,8 @@ export class KingdomFundingGatewayProvider extends AbstractExperimentalGatewayPr
     status: "pending" | "complete" | "failed",
     repos: GivingRepos
   ): Promise<void> {
-    try {
-      await repos.donation.updateStatus(churchId, transactionId, status);
-    } catch (err) {
-      console.error("KingdomFunding(NMI) updateDonationStatus error:", err);
-    }
+    // A failure must reach the webhook route so the gateway delivers the event again.
+    await repos.donation.updateStatus(churchId, transactionId, status);
   }
 }
 
@@ -1642,7 +1661,8 @@ function parseNmiTransactions(xml: string): KingdomFundingEventData[] {
       last_4: masked.slice(-4),
       card_type: tag(block, "cc_type") || undefined,
       paymentType: isCheck ? "bank" : "card",
-      check_account: isCheck ? masked : undefined
+      check_account: isCheck ? masked : undefined,
+      order_id: tag(block, "order_id") || undefined
     };
   });
 }

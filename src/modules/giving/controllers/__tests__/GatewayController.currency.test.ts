@@ -23,7 +23,7 @@ const makeController = () => {
   const save = mock.fn(async (g: Gateway) => g);
   const au = { churchId: "CHU1", checkAccess: () => true };
   Object.assign(controller, {
-    repos: { gateway: { save, convertAllToModel: (_c: string, rows: Gateway[]) => rows } },
+    repos: { gateway: { save, loadAll: async (): Promise<Gateway[]> => [], convertAllToModel: (_c: string, rows: Gateway[]) => rows } },
     actionWrapper: (_req: express.Request, _res: express.Response, action: (a: typeof au) => unknown) => action(au),
     validateProviderSettings: (_p: string, s: unknown) => s,
     normalizeEnvironment: (e: unknown) => e

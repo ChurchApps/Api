@@ -6,6 +6,7 @@ import type { GatewayConfig } from "../../../../shared/helpers/gateways/IGateway
 import type { Donation } from "../../models/index.js";
 import type { DonateController as DonateControllerType } from "../DonateController.js";
 
+mock.module("../../../../shared/modules/index.js", { exports: { getContentModuleGateway: () => ({ hasRegistrationPayment: async () => false }), getMembershipModuleGateway: () => ({ loadChurch: async (): Promise<null> => null, loadCampusTimeZone: async (): Promise<null> => null }) } });
 mock.module("../GivingBaseController.js", { exports: { GivingBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } } });
 mock.module("../../../../shared/helpers/Permissions.js", { exports: { Permissions: { donations: { edit: "donationsEdit" } } } });
 mock.module("../../../../shared/helpers/Environment.js", { exports: { Environment: { membershipApi: "http://membership" } } });
@@ -22,6 +23,7 @@ const { StripeHelper } = await import("../../../../shared/helpers/StripeHelper.j
 const { StripeGatewayProvider } = await import("../../../../shared/helpers/gateways/StripeGatewayProvider.js");
 const GatewayService = {
   getProviderFromGateway: mock.fn(() => ({ capabilities: { supportsWebhooks: true } })),
+  getRegistrationPayment: (): null => null,
   verifyWebhook: mock.fn<(...args: unknown[]) => Promise<unknown>>(),
   classifyWebhookEvent: (_gateway: unknown, eventType: string) => new StripeGatewayProvider().classifyWebhookEvent(eventType),
   logEvent: mock.fn<(...args: unknown[]) => Promise<void>>(),
@@ -46,7 +48,7 @@ function makeController(seed: Donation[]) {
     eventLog: { loadByProviderId: mock.fn(async (_c: string, id: string) => (seenEvents.has(id) ? { id } : null)) },
     donation: {
       loadByTransactionId: mock.fn(async (churchId: string, id: string) => rows.find((r) => r.churchId === churchId && r.transactionId === id) || null),
-      save: mock.fn(),
+      saveOnce: mock.fn(),
       updateStatus: mock.fn(async (churchId: string, id: string, status: Donation["status"]) => { rows.filter((r) => r.churchId === churchId && r.transactionId === id).forEach((r) => { r.status = status; }); })
     }
   };
@@ -105,7 +107,7 @@ describe("DonateController Stripe webhook: charge.dispute.closed", () => {
     const { controller, rows, repos } = makeController([gift({ transactionId: "pi_other" })]);
     const result = await deliver(controller, "evt_1", dispute("lost"));
     assert.deepEqual(result, { obj: {}, status: 200 });
-    assert.equal(repos.donation.save.mock.callCount(), 0);
+    assert.equal(repos.donation.saveOnce.mock.callCount(), 0);
     assert.equal(GatewayService.logDonation.mock.callCount(), 0);
     assert.equal(rows[0].status, "complete");
   });

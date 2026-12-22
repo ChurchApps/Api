@@ -3,7 +3,12 @@ import { sql } from "kysely";
 import { getDb } from "../db/index.js";
 import { RegistrationPayment } from "../models/index.js";
 import { injectable } from "inversify";
+import { deterministicId } from "../../../shared/helpers/DeterministicId.js";
+import { isDuplicateKeyError } from "../../../shared/helpers/isDuplicateKeyError.js";
 import type { MysqlWriteResult } from "./types.js";
+
+// Not money: a short hold on the registration while its balance is being charged.
+const RESERVATION = "reservation";
 
 @injectable()
 export class RegistrationPaymentRepo {
@@ -12,7 +17,7 @@ export class RegistrationPaymentRepo {
   }
 
   private async create(model: RegistrationPayment): Promise<RegistrationPayment> {
-    model.id = UniqueIdHelper.shortId();
+    if (!model.id) model.id = UniqueIdHelper.shortId();
     const createdDate = DateHelper.toMysqlDate(model.createdDate || new Date());
     await getDb().insertInto("registrationPayments").values({
       id: model.id,
@@ -39,6 +44,48 @@ export class RegistrationPaymentRepo {
       amount: model.amount ?? null
     }).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
     return model;
+  }
+
+  // Stores a charge as pending; false when the same transaction is already stored. Its id comes from the transaction,
+  // so of two requests reporting one charge only one gets to credit it.
+  public async claimCharge(model: RegistrationPayment): Promise<boolean> {
+    return this.insertOnce(model, deterministicId(model.churchId, "registrationPayment", model.transactionId));
+  }
+
+  // Holds the registration while its balance is charged, so a double click cannot charge twice; null while another payment
+  // holds it. A hold older than staleBefore belongs to a request that died: its key is used again, so a gateway that
+  // honors the key repeats that request's charge instead of making a second one.
+  public async reserveCharge(churchId: string, registrationId: string, staleBefore: Date): Promise<{ id: string; key: string } | null> {
+    const id = deterministicId(churchId, "registrationReservation", registrationId);
+    const key = UniqueIdHelper.shortId();
+    if (await this.insertOnce({ churchId, registrationId, kind: RESERVATION, status: "pending", amount: 0, transactionId: key }, id)) return { id, key };
+
+    const taken = await getDb().updateTable("registrationPayments").set({ createdDate: DateHelper.toMysqlDate(new Date()) })
+      .where("id", "=", id)
+      .where("churchId", "=", churchId)
+      .where(sql.ref<string>("createdDate"), "<", DateHelper.toMysqlDate(staleBefore))
+      .executeTakeFirst();
+    if (Number(taken?.numUpdatedRows ?? 0) === 0) return null;
+    return { id, key: (await this.load(churchId, id))?.transactionId || key };
+  }
+
+  private async insertOnce(model: RegistrationPayment, id: string): Promise<boolean> {
+    try {
+      model.createdDate = new Date();
+      model.id = id;
+      await this.create(model);
+      return true;
+    } catch (e) {
+      if (isDuplicateKeyError(e)) return false;
+      throw e;
+    }
+  }
+
+  public async loadCharge(churchId: string, transactionId: string): Promise<RegistrationPayment | undefined> {
+    return getDb().selectFrom("registrationPayments").selectAll()
+      .where("churchId", "=", churchId)
+      .where("transactionId", "=", transactionId)
+      .where("kind", "=", "charge").executeTakeFirst();
   }
 
   // Inserts a pending gateway refund only when no other recent pending refund exists on the registration
@@ -74,6 +121,7 @@ export class RegistrationPaymentRepo {
     return getDb().selectFrom("registrationPayments").selectAll()
       .where("churchId", "=", churchId)
       .where("registrationId", "=", registrationId)
+      .where("kind", "<>", RESERVATION)
       .orderBy("createdDate").execute();
   }
 

@@ -2,6 +2,7 @@ import paypal from "@paypal/checkout-server-sdk";
 import express from "express";
 import { Donation, DonationBatch, EventLog, FundDonation } from "../../modules/giving/models/index.js";
 import { Environment } from "./Environment.js";
+import { ChurchDateHelper } from "./ChurchDateHelper.js";
 import type { Repos } from "../../modules/giving/repositories/Repos.js";
 import type { FundAllocation, GatewayObject, GatewayPerson, GatewaySubscriptionUpdate, GatewayWebhookData } from "./gateways/IGatewayProvider.js";
 
@@ -383,7 +384,8 @@ export class PayPalHelper {
       const customerData = await givingRepos.customer.load(churchId, payerId);
       personId = customerData?.personId;
     }
-    const batch: DonationBatch = await givingRepos.donationBatch.getOrCreateCurrent(churchId);
+    const donationDate = await ChurchDateHelper.toChurchDate(churchId, new Date(eventData.create_time || Date.now()));
+    const batch: DonationBatch = await givingRepos.donationBatch.getOrCreateCurrent(churchId, donationDate);
     const donationData: Donation = {
       batchId: batch.id,
       amount,
@@ -393,7 +395,7 @@ export class PayPalHelper {
       methodDetails: eventData.id,
       transactionId: eventData.id || undefined,
       currency: currency ? String(currency).toLowerCase() : undefined,
-      donationDate: new Date(eventData.create_time || Date.now()),
+      donationDate,
       memo: eventData.notes || undefined,
       notes: eventData.custom_id || ""
     };
@@ -408,7 +410,7 @@ export class PayPalHelper {
     const fundDonations: FundDonation[] = funds
       .filter((f) => f.fundId || f.id)
       .map((f) => ({ churchId, fundId: f.fundId || f.id, amount: Number(f.amount || 0) }));
-    await givingRepos.donation.save(donationData, fundDonations);
+    await givingRepos.donation.saveOnce(donationData, fundDonations);
     return fundDonations;
   }
 

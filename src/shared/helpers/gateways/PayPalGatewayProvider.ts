@@ -6,7 +6,7 @@ import type { Customer } from "../../../modules/giving/models/index.js";
 import {
   IGatewayProvider, WebhookResult, ChargeResult, SubscriptionResult, GatewayConfig, ProviderCapabilities, WebhookEventClassification, GivingRepos,
   GatewayAttachBody, LocalMethodRecord, GatewayPaymentRequest, GatewaySubscriptionUpdate, GatewayOrderRequest, GatewayObject, NormalizedPaymentMethod,
-  GatewayAttachOptions, GatewayPlanRequest
+  GatewayAttachOptions, GatewayPlanRequest, GatewayRegistrationPayment
 } from "./IGatewayProvider.js";
 
 export class PayPalGatewayProvider implements IGatewayProvider {
@@ -43,6 +43,13 @@ export class PayPalGatewayProvider implements IGatewayProvider {
     if (eventType === "PAYMENT.CAPTURE.COMPLETED") return { action: "donation", status: "complete" };
     if (eventType === "BILLING.SUBSCRIPTION.CANCELLED") return { action: "cancel-subscription" };
     return { action: "ignore" };
+  }
+
+  // Orders made for a registration carry an empty fund list. Checkout captures the order and credits the registration.
+  getRegistrationPayment(eventData: PayPalEventData): GatewayRegistrationPayment | null {
+    if (eventData.custom_id !== "[]") return null;
+    const amount = eventData.amount as PayPalMoney;
+    return { transactionId: eventData.id || "", amount: Number(amount?.value || 0), currency: amount?.currency_code };
   }
 
   // The attach flow keys saved methods to the provider-scoped customer, not the request-supplied id.
@@ -105,6 +112,11 @@ export class PayPalGatewayProvider implements IGatewayProvider {
     if (!Number.isFinite(captured) || Math.round(captured * 100) !== Math.round(Number(donationData.amount) * 100)) {
       console.error("PayPal capture amount mismatch", { captureId: eventData.id, captured: amount?.value, requested: donationData.amount });
       return { success: false, transactionId: eventData.id || "", data: { error: "Captured amount does not match the donation amount" } };
+    }
+    // Registration prices are in the gateway's currency, so the same number in another one is not the same price.
+    if (donationData.registration && (amount?.currency_code || "").toLowerCase() !== (donationData.currency || "").toLowerCase()) {
+      console.error("PayPal capture currency mismatch", { captureId: eventData.id, captured: amount?.currency_code, requested: donationData.currency });
+      return { success: false, transactionId: eventData.id || "", data: { error: "Captured currency does not match the registration currency" } };
     }
     const data: PayPalEventData = { ...eventData, currency: amount?.currency_code };
     return {

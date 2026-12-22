@@ -5,6 +5,7 @@ import type { GatewayConfig, GatewayPaymentRequest } from "../IGatewayProvider.j
 import type { Donation } from "../../../../modules/giving/models/index.js";
 import { assertCalledWith, assertCalledWithMatching, assertObjectContains } from "../../../../__tests__/assertHelpers.js";
 
+mock.module("../../../modules/index.js", { exports: { getMembershipModuleGateway: () => ({ loadChurch: async () => ({ timeZone: "America/Chicago" }) }) } });
 mock.module("../../Environment.js", { exports: { Environment: { membershipApi: "http://test" } } });
 // Axios is read at call time, so beforeEach can swap in fresh mocks (mockReset).
 type AnyFn = (...args: any[]) => any; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -164,7 +165,7 @@ describe("PaystackGatewayProvider", () => {
   describe("logDonation", () => {
     const repos = () => ({
       donationBatch: { getOrCreateCurrent: mock.fn(async () => ({ id: "BAT1" })) },
-      donation: { save: mock.fn(async (d: Donation, _funds?: unknown) => ({ ...d, id: "DON1" })) },
+      donation: { saveOnce: mock.fn(async (d: Donation, _funds?: unknown) => ({ ...d, id: "DON1" })) },
       fundDonation: { save: mock.fn() },
       customer: { load: mock.fn(async () => ({ personId: "PER_CUS" })), save: mock.fn() },
       gatewayPaymentMethod: { loadByExternalId: mock.fn(async () => null), save: mock.fn() },
@@ -178,11 +179,11 @@ describe("PaystackGatewayProvider", () => {
       r.subscription.loadByCustomerId.mock.mockImplementation(async () => [{ id: "SUB_1" }]);
       r.subscriptionFunds.loadBySubscriptionId.mock.mockImplementation(async () => [{ fundId: "FUN_SUB", amount: 15 }]);
       await provider.logDonation(config, "CHU1", { reference: "r1", amount: 1500, customer: { customer_code: "CUS_1" }, authorization: { channel: "card" } }, r);
-      assertSingleFund(r.donation.save.mock.calls[0].arguments[1], { fundId: "FUN_SUB", amount: 15 });
+      assertSingleFund(r.donation.saveOnce.mock.calls[0].arguments[1], { fundId: "FUN_SUB", amount: 15 });
 
       const r2 = repos();
       await provider.logDonation(config, "CHU1", { reference: "r2", amount: 1500, customer: { customer_code: "CUS_1" }, authorization: { channel: "card" } }, r2);
-      assertSingleFund(r2.donation.save.mock.calls[0].arguments[1], { fundId: "FUN_GEN", amount: 15 });
+      assertSingleFund(r2.donation.saveOnce.mock.calls[0].arguments[1], { fundId: "FUN_GEN", amount: 15 });
     });
 
     it("logs a charge-path gift in major units with its funds and saves a reusable card", async () => {
@@ -196,8 +197,8 @@ describe("PaystackGatewayProvider", () => {
         customer: { customer_code: "CUS_1" },
         authorization: { authorization_code: "AUTH_1", reusable: true, channel: "card", brand: "visa", last4: "4081" }
       }, r);
-      assertObjectContains(r.donation.save.mock.calls[0].arguments[0], { amount: 25, personId: "PER1", transactionId: "ref_1", method: "Card", methodDetails: "VISA ****4081" });
-      assertSingleFund(r.donation.save.mock.calls[0].arguments[1], { fundId: "FUN1", amount: 25 });
+      assertObjectContains(r.donation.saveOnce.mock.calls[0].arguments[0], { amount: 25, personId: "PER1", transactionId: "ref_1", method: "Card", methodDetails: "VISA ****4081" });
+      assertSingleFund(r.donation.saveOnce.mock.calls[0].arguments[1], { fundId: "FUN1", amount: 25 });
       assertCalledWithMatching(r.gatewayPaymentMethod.save, { externalId: "AUTH_1", customerId: "CUS_1" });
     });
 
@@ -212,14 +213,14 @@ describe("PaystackGatewayProvider", () => {
         saveCard: true,
         metadata: { funds: [{ id: "FUN2", amount: 1500 }] }
       }, r);
-      assertObjectContains(r.donation.save.mock.calls[0].arguments[0], { amount: 1500, personId: "PER_CUS", method: "Mobile Money", methodDetails: "MTN ****1234" });
+      assertObjectContains(r.donation.saveOnce.mock.calls[0].arguments[0], { amount: 1500, personId: "PER_CUS", method: "Mobile Money", methodDetails: "MTN ****1234" });
       assert.equal(r.gatewayPaymentMethod.save.mock.callCount(), 0);
     });
 
     it("stores the donor's note as the memo and keeps the Paystack reference in internal notes", async () => {
       const r = repos();
       await provider.logDonation(config, "CHU1", { reference: "ref_3", amount: 25, person: { id: "PER1" }, notes: "Youth trip", funds: [{ id: "FUN1", amount: 25 }], authorization: { channel: "card" } }, r);
-      assertObjectContains(r.donation.save.mock.calls[0].arguments[0], { memo: "Youth trip", notes: "Paystack ref: ref_3" });
+      assertObjectContains(r.donation.saveOnce.mock.calls[0].arguments[0], { memo: "Youth trip", notes: "Paystack ref: ref_3" });
     });
 
     it("leaves an anonymous gift unlinked even when the gateway customer maps to a person", async () => {
@@ -233,8 +234,8 @@ describe("PaystackGatewayProvider", () => {
         customer: { customer_code: "CUS_1" },
         authorization: { channel: "card", brand: "visa", last4: "4081" }
       }, r);
-      assert.equal(r.donation.save.mock.calls[0].arguments[0].personId, undefined);
-      assertSingleFund(r.donation.save.mock.calls[0].arguments[1], { fundId: "FUN1", amount: 25 });
+      assert.equal(r.donation.saveOnce.mock.calls[0].arguments[0].personId, undefined);
+      assertSingleFund(r.donation.saveOnce.mock.calls[0].arguments[1], { fundId: "FUN1", amount: 25 });
     });
   });
 

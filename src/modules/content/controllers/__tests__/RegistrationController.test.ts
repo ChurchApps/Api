@@ -78,14 +78,16 @@ interface ControllerOpts {
 let processCharge = GatewayService.processCharge;
 
 function makeController(opts: ControllerOpts = {}) {
+  let inserted: Registration | undefined;
   const repos = {
     event: { load: mock.fn(async () => opts.event ?? { id: "e1", registrationEnabled: true, capacity: 50 }) },
     registration: {
       loadForEvent: mock.fn(async () => opts.existingRegs ?? []),
-      atomicInsertWithCapacityCheck: mock.fn(async (reg: Registration) => { reg.id = "REGID"; return opts.capacityOk ?? true; }),
+      atomicInsertWithCapacityCheck: mock.fn(async (reg: Registration) => { reg.id = "REGID"; inserted = { ...reg }; return opts.capacityOk ?? true; }),
       save: mock.fn(async (r: Registration) => { if (!r.id) r.id = "REGID"; return r; }),
       delete: mock.fn(),
-      load: mock.fn(async () => opts.existing),
+      load: mock.fn(async () => opts.existing ?? inserted),
+      updatePaidIfUnchanged: mock.fn(async (_c: string, _id: string, _expected: Registration, _next: Registration) => true),
       countActiveForCoupon: mock.fn(async () => opts.couponUses ?? 0),
       promoteFromWaitlist: mock.fn(async () => opts.promoted ?? null),
       restoreWithCapacityCheck: mock.fn(async (..._args: unknown[]) => opts.capacityOk ?? true),
@@ -101,7 +103,15 @@ function makeController(opts: ControllerOpts = {}) {
       countActiveForType: mock.fn(async () => opts.typeCount ?? 0)
     },
     registrationSelectionChoice: { atomicInsertWithCapacityCheck: mock.fn(async () => opts.selOk ?? true), deleteForRegistration: mock.fn(), loadForRegistration: mock.fn(async (): Promise<RegistrationSelectionChoice[]> => []) },
-    registrationPayment: { save: mock.fn(async (r: RegistrationPayment) => r), deleteForRegistration: mock.fn(), loadForRegistration: mock.fn(async (): Promise<RegistrationPayment[]> => opts.payments ?? []) }
+    registrationPayment: {
+      save: mock.fn(async (r: RegistrationPayment) => r),
+      loadCharge: mock.fn(async (_c: string, _txn: string): Promise<RegistrationPayment | undefined> => undefined),
+      claimCharge: mock.fn(async (p: RegistrationPayment) => { p.id = "PAYID"; return true; }),
+      reserveCharge: mock.fn(async (): Promise<{ id: string; key: string } | null> => ({ id: "HOLD", key: "k1" })),
+      delete: mock.fn(),
+      deleteForRegistration: mock.fn(),
+      loadForRegistration: mock.fn(async (): Promise<RegistrationPayment[]> => opts.payments ?? [])
+    }
   };
   const au = { churchId: "c1", personId: opts.auPersonId ?? "admin1", leaderGroupIds: opts.leaderGroupIds ?? [], checkAccess: () => opts.checkAccess ?? true };
   const controller = new RegistrationController();
@@ -828,5 +838,84 @@ describe("saveType body shape", () => {
     const { controller } = makeController();
     const result = (await controller.saveType({ body: { name: "Adult", price: 10 } } as unknown as express.Request, {} as express.Response)) as { status: number };
     assert.equal(result.status, 400);
+  });
+});
+
+describe("registration charges", () => {
+  const types = [{ id: "t1", price: "5000", active: true }];
+  const signup = (extra: Record<string, unknown> = {}) => ({ body: { churchId: "c1", eventId: "e1", personId: "p1", provider: "stripe", token: "tok", members: [{ firstName: "A", lastName: "B", registrationTypeId: "t1" }], ...extra } } as express.Request);
+  const owing = (extra: Partial<Registration> = {}): Registration => ({ id: "r1", churchId: "c1", personId: "p1", totalAmount: 100, amountPaid: 40, status: "confirmed", ...extra });
+  const payReq = { body: { provider: "stripe", token: "tok" } } as express.Request;
+  const succeed = () => processCharge.mock.mockImplementation(async () => ({ success: true, transactionId: "tx1", data: { id: "tx1", status: "succeeded" } }));
+  const chargeSent = () => processCharge.mock.calls[0].arguments[1] as unknown as { currency: string; registration: unknown; idempotencyKey: string };
+
+  beforeEach(() => WebhookDispatcher.emit.mock.resetCalls());
+
+  it("charges and records the gateway's currency, not the client's", async () => {
+    succeed();
+    GatewayService.getGatewayForChurch.mock.mockImplementationOnce(async () => ({ provider: "stripe", currency: "JPY" }));
+    const { controller, repos } = makeController({ types, auPersonId: "p1" });
+    await controller.register(signup({ currency: "vnd" }), {} as express.Response);
+    assert.equal(chargeSent().currency, "jpy");
+    assert.deepEqual(chargeSent().registration, { id: "REGID", kind: "signup" });
+    assertCalledWithMatching(repos.registrationPayment.save, { currency: "jpy", amount: 5000, status: "succeeded" });
+  });
+
+  it("leaves a sign-up waiting for 3-D Secure uncredited and unannounced", async () => {
+    processCharge.mock.mockImplementation(async () => ({ success: true, transactionId: "pi_1", data: { id: "pi_1", status: "requires_action", client_secret: "s" } }));
+    const { controller, repos } = makeController({ types, auPersonId: "p1" });
+    const result = (await controller.register(signup(), {} as express.Response)) as RegResult;
+    assert.equal(result.status, "pending");
+    assert.equal(repos.registrationPayment.claimCharge.mock.callCount(), 0);
+    assert.equal(WebhookDispatcher.emit.mock.callCount(), 0);
+  });
+
+  it("does not announce the sign-up again when the webhook credited it first", async () => {
+    succeed();
+    const { controller, repos } = makeController({ types, auPersonId: "p1" });
+    repos.registrationPayment.loadCharge.mock.mockImplementation(async () => ({ id: "PAY1", registrationId: "REGID", status: "succeeded" }));
+    const result = (await controller.register(signup(), {} as express.Response)) as RegResult;
+    assert.equal(result.id, "REGID");
+    assert.equal(repos.registration.updatePaidIfUnchanged.mock.callCount(), 0);
+    assert.equal(WebhookDispatcher.emit.mock.callCount(), 0);
+  });
+
+  it("refuses a payment reference that paid for another registration", async () => {
+    succeed();
+    const { controller, repos } = makeController({ types, auPersonId: "p1" });
+    repos.registrationPayment.loadCharge.mock.mockImplementation(async () => ({ id: "PAY1", registrationId: "OTHER", status: "succeeded" }));
+    assert.equal(((await controller.register(signup(), {} as express.Response)) as RegResult).status, 409);
+    assert.equal(repos.registration.delete.mock.callCount(), 1);
+  });
+
+  it("refuses to take payment for a cancelled registration", async () => {
+    const { controller } = makeController({ existing: owing({ status: "cancelled" }), auPersonId: "p1" });
+    assert.equal(((await controller.pay("r1", payReq, {} as express.Response)) as RegResult).status, 409);
+    assert.equal(processCharge.mock.callCount(), 0);
+  });
+
+  it("does not charge while another payment on the registration is in progress", async () => {
+    const { controller, repos } = makeController({ existing: owing(), auPersonId: "p1" });
+    repos.registrationPayment.reserveCharge.mock.mockImplementation(async () => null);
+    assert.equal(((await controller.pay("r1", payReq, {} as express.Response)) as RegResult).status, 409);
+    assert.equal(processCharge.mock.callCount(), 0);
+  });
+
+  it("charges the balance read under the hold, tagged and keyed, then releases it", async () => {
+    succeed();
+    const { controller, repos } = makeController({ existing: owing(), auPersonId: "p1" });
+    const result = (await controller.pay("r1", payReq, {} as express.Response)) as RegResult;
+    assert.equal(processCharge.mock.calls[0].arguments[1].amount, 60);
+    assert.deepEqual(chargeSent().registration, { id: "r1", kind: "balance" });
+    assert.equal(chargeSent().idempotencyKey, "registration-balance-r1-k1");
+    assert.equal(result.amountPaid, 100);
+    assertCalledWith(repos.registrationPayment.delete, "c1", "HOLD");
+  });
+
+  it("releases the hold when the charge is declined", async () => {
+    processCharge.mock.mockImplementation(async () => ({ success: false, error: "Card declined" }));
+    const { controller, repos } = makeController({ existing: owing(), auPersonId: "p1" });
+    assert.equal(((await controller.pay("r1", payReq, {} as express.Response)) as RegResult).status, 400);
+    assertCalledWith(repos.registrationPayment.delete, "c1", "HOLD");
   });
 });

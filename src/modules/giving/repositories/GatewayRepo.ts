@@ -3,7 +3,7 @@ import { injectable } from "inversify";
 import { sql } from "kysely";
 import { getDb } from "../db/index.js";
 import type { GatewayRow } from "./types.js";
-import { UniqueIdHelper } from "@churchapps/apihelper";
+import { EncryptionHelper, UniqueIdHelper } from "@churchapps/apihelper";
 import { Gateway } from "../models/index.js";
 
 @injectable()
@@ -90,7 +90,17 @@ export class GatewayRepo {
     const model = this.rowToModel(data);
     // Strip sensitive fields - privateKey/webhookKey should never be returned to clients
     const { privateKey: _privateKey, webhookKey: _webhookKey, ...safeModel } = model;
-    return safeModel;
+    return { ...safeModel, webhookKeyConfigured: this.hasSecret(model.webhookKey) };
+  }
+
+  // A blank key used to be stored encrypted too, so only the decrypted value tells whether there is one.
+  private hasSecret(encrypted: string | null | undefined): boolean {
+    if (!encrypted) return false;
+    try {
+      return !!EncryptionHelper.decrypt(encrypted);
+    } catch {
+      return false;
+    }
   }
 
   public convertAllToModel(churchId: string, data: GatewayRow[]) {

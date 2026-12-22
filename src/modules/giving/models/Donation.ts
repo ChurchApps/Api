@@ -7,7 +7,8 @@ export class Donation {
   public churchId?: string;
   public batchId?: string;
   public personId?: string;
-  public donationDate?: Date;
+  // A "YYYY-MM-DD" string is stored as is; a Date is stored as the server's calendar day.
+  public donationDate?: Date | string;
   public amount?: number;
   public currency?: string;
   public method?: string;

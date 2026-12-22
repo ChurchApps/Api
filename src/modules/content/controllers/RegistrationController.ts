@@ -7,8 +7,9 @@ import { getMembershipModuleGateway } from "../../../shared/modules/index.js";
 import { WebhookDispatcher } from "../../../shared/webhooks/index.js";
 import { RepoManager } from "../../../shared/infrastructure/RepoManager.js";
 import { GatewayService } from "../../../shared/helpers/GatewayService.js";
-import type { ChargeResult } from "../../../shared/helpers/gateways/index.js";
+import type { ChargeResult, RegistrationChargeTag } from "../../../shared/helpers/gateways/index.js";
 import { Environment } from "../../../shared/helpers/Environment.js";
+import { RegistrationCreditHelper } from "../helpers/RegistrationCreditHelper.js";
 import { AnonymousRateLimiter } from "../helpers/AnonymousRateLimiter.js";
 import { CaptchaPass } from "../../../shared/helpers/CaptchaPass.js";
 import { AppUrlHelper } from "../../../shared/helpers/AppUrlHelper.js";
@@ -67,6 +68,9 @@ interface RegistrationChargeOutcome {
   requiresAction?: boolean;
   data?: ChargeResult["data"];
   transactionId?: string;
+  provider?: string;
+  gatewayId?: string;
+  currency?: string;
 }
 
 // Registration as returned by GET /:id and GET /person/:personId, with its related records attached.
@@ -87,6 +91,9 @@ interface RegistrationChargeData {
   funds: { fundId?: string; amount?: number }[];
   person: { email?: string; name?: string };
   church: { churchURL?: string };
+  // Tags the charge at the gateway so its webhook credits the registration instead of recording a gift.
+  registration: RegistrationChargeTag;
+  idempotencyKey: string;
 }
 
 // loadActiveWithUsage rows: the type/selection columns plus a computed usage count.
@@ -245,26 +252,23 @@ export class RegistrationController extends ContentBaseController {
           return this.json({ error: "Captcha verification required" }, 403);
         }
         const dueNow = RegistrationPricingHelper.computeDueNow(activeTypes, activeSelections, members, choices, total);
-        const charge = await this.processRegistrationCharge(churchId, dueNow, data, { personId, email, name });
+        const charge = await this.processRegistrationCharge(churchId, dueNow, data, { personId, email, name }, { id: registration.id, kind: "signup" }, `registration-signup-${registration.id}`);
         if (!charge.ok) {
           await this.deleteCascade(churchId, registration.id);
           return this.json({ error: charge.error || "Payment failed" }, 400);
         }
         if (charge.requiresAction) return redact({ ...registration, members: memberResult.members, payment: charge.data });
-        await this.recordPayment(churchId, registration.id, charge, dueNow, data.type, personId);
-        registration.amountPaid = dueNow;
-        registration.status = "confirmed";
-        await this.repos.registration.save(registration);
+        const credit = await this.creditCharge(churchId, registration.id, "signup", charge, dueNow, data.type);
+        if (credit.result === "conflict") {
+          await this.deleteCascade(churchId, registration.id);
+          return this.json({ error: "This payment was already used for another registration" }, 409);
+        }
+        // Another request (the gateway's webhook) is recording this payment, or already did, and finishes the sign-up.
+        if (credit.result !== "credited") return redact({ ...registration, ...this.paidFields(credit.registration), members: memberResult.members });
+        Object.assign(registration, this.paidFields(credit.registration));
       }
 
-      await WebhookDispatcher.emit(churchId, "registration.created", { ...registration, members: memberResult.members });
-
-      try {
-        const church = await getMembershipModuleGateway().loadChurch(churchId);
-        await RegistrationHelper.sendConfirmationEmail(email, church?.name || "Church", event, registration, memberResult.members, church?.timeZone);
-      } catch (e) {
-        console.error("Failed to send registration confirmation email", e);
-      }
+      await RegistrationCreditHelper.completeSignup(this.repos, churchId, registration, { event, members: memberResult.members, email });
 
       return redact({ ...registration, members: memberResult.members });
     });
@@ -598,10 +602,8 @@ export class RegistrationController extends ContentBaseController {
       if (!registration) return this.json({ error: "Registration not found" }, 404);
       const isSelf = registration.personId === au.personId;
       if (!isSelf && !au.checkAccess(Permissions.registrations.edit)) return this.json({}, 401);
-      if (registration.status === "waitlisted") return this.json({ error: "Registration is waitlisted" }, 409);
-
-      const balance = RegistrationPaymentHelper.balanceDue(registration);
-      if (balance <= 0) return this.json({ error: "No balance due" }, 400);
+      const refused = this.payRefusal(registration);
+      if (refused) return refused;
 
       let email: string = null;
       if (registration.personId) {
@@ -609,16 +611,33 @@ export class RegistrationController extends ContentBaseController {
         email = person?.email;
       }
 
-      const charge = await this.processRegistrationCharge(au.churchId, balance, req.body, { personId: registration.personId, email, name: "" });
-      if (!charge.ok) return this.json({ error: charge.error || "Payment failed" }, 400);
-      if (charge.requiresAction) return { ...registration, payment: charge.data };
+      const hold = await this.repos.registrationPayment.reserveCharge(au.churchId, id, new Date(Date.now() - RegistrationCreditHelper.STALE_MS));
+      if (!hold) return this.json({ error: "Another payment on this registration is in progress" }, 409);
+      try {
+        // Read again under the hold: a payment that just finished has changed the balance.
+        const current = await this.repos.registration.load(au.churchId, id);
+        const refusedNow = this.payRefusal(current);
+        if (refusedNow) return refusedNow;
+        const balance = RegistrationPaymentHelper.balanceDue(current);
 
-      await this.recordPayment(au.churchId, id, charge, balance, req.body?.type, registration.personId);
-      registration.amountPaid = RegistrationPricingHelper.round(RegistrationPricingHelper.num(registration.amountPaid) + balance);
-      registration.status = RegistrationPaymentHelper.statusAfterPayment(registration, registration.amountPaid);
-      await this.repos.registration.save(registration);
-      return registration;
+        const charge = await this.processRegistrationCharge(au.churchId, balance, req.body, { personId: current.personId, email, name: "" }, { id, kind: "balance" }, `registration-balance-${id}-${hold.key}`);
+        if (!charge.ok) return this.json({ error: charge.error || "Payment failed" }, 400);
+        if (charge.requiresAction) return { ...current, payment: charge.data };
+
+        const credit = await this.creditCharge(au.churchId, id, "balance", charge, balance, req.body?.type);
+        if (credit.result === "conflict") return this.json({ error: "This payment was already used for another registration" }, 409);
+        return { ...current, ...this.paidFields(credit.registration) };
+      } finally {
+        await this.repos.registrationPayment.delete(au.churchId, hold.id);
+      }
     });
+  }
+
+  private payRefusal(registration: Registration | null | undefined) {
+    if (!registration) return this.json({ error: "Registration not found" }, 404);
+    if (registration.status === "waitlisted" || registration.status === "cancelled") return this.json({ error: `Registration is ${registration.status}` }, 409);
+    if (RegistrationPaymentHelper.balanceDue(registration) <= 0) return this.json({ error: "No balance due" }, 400);
+    return null;
   }
 
   @httpPost("/:id/payments")
@@ -914,7 +933,9 @@ export class RegistrationController extends ContentBaseController {
     churchId: string,
     amount: number,
     body: ChargeRequestBody,
-    person: { personId?: string; email?: string; name?: string }
+    person: { personId?: string; email?: string; name?: string },
+    registration: RegistrationChargeTag,
+    idempotencyKey: string
   ): Promise<RegistrationChargeOutcome> {
     if (!body.provider && !body.gatewayId) return { ok: false, error: "Either provider or gatewayId is required" };
     let gateway;
@@ -929,14 +950,17 @@ export class RegistrationController extends ContentBaseController {
 
     const chargeData: RegistrationChargeData = {
       amount,
-      currency: (body.currency || gateway.currency || "USD").toLowerCase(),
+      // Prices are in the church's currency; the client has no say in it.
+      currency: (gateway.currency || await this.churchCurrency(churchId)).toLowerCase(),
       type: body.type || "card",
       id: body.token || body.id,
       customerId: body.customerId,
       paymentMethodId: body.paymentMethodId,
       funds: [],
       person: { email: person.email, name: person.name },
-      church: { churchURL: Environment.b1AdminRoot }
+      church: { churchURL: Environment.b1AdminRoot },
+      registration,
+      idempotencyKey
     };
     let chargeResult: ChargeResult;
     try {
@@ -948,23 +972,25 @@ export class RegistrationController extends ContentBaseController {
     }
     if (!chargeResult?.success) return { ok: false, error: chargeResult?.data?.error || chargeResult?.error || "Payment failed" };
     if (chargeResult.data?.status === "requires_action") return { ok: true, requiresAction: true, data: chargeResult.data };
-    return { ok: true, data: chargeResult.data, transactionId: chargeResult.transactionId, error: gateway.provider };
+    return { ok: true, data: chargeResult.data, transactionId: chargeResult.transactionId, provider: gateway.provider, gatewayId: gateway.id, currency: chargeData.currency };
   }
 
-  private async recordPayment(churchId: string, registrationId: string, charge: RegistrationChargeOutcome, amount: number, method: string, personId: string): Promise<void> {
-    const payment: RegistrationPayment = {
-      churchId,
+  private async creditCharge(churchId: string, registrationId: string, kind: RegistrationChargeTag["kind"], charge: RegistrationChargeOutcome, amount: number, method: string) {
+    return RegistrationCreditHelper.credit(this.repos, churchId, {
       registrationId,
-      provider: charge.error,
-      transactionId: charge.transactionId || charge.data?.id || null,
-      method: method || "card",
+      kind,
+      // The ledger is keyed on the transaction, so a gateway that names none still needs a value of its own.
+      transactionId: charge.transactionId || charge.data?.id || `none-${registrationId}-${Date.now()}`,
       amount,
-      currency: charge.data?.currency || "usd",
-      kind: "charge",
-      status: "succeeded",
-      personId: personId || null
-    };
-    await this.repos.registrationPayment.save(payment);
+      currency: charge.currency,
+      method,
+      provider: charge.provider,
+      gatewayId: charge.gatewayId
+    });
+  }
+
+  private paidFields(registration: Registration | undefined): Partial<Registration> {
+    return registration ? { amountPaid: RegistrationPricingHelper.num(registration.amountPaid), status: registration.status } : {};
   }
 
   // The member site's My Registrations page, where a registrant pays a balance.

@@ -27,7 +27,7 @@ const saveGateway = async (gateway: Gateway, existing?: Partial<Gateway>) => {
   const save = mock.fn(async (g: Gateway) => g);
   const au = { churchId: "CHU1", checkAccess: () => true };
   Object.assign(controller, {
-    repos: { gateway: { save, load: mock.fn(async () => existing ?? null), convertAllToModel: (_c: string, rows: Gateway[]) => rows } },
+    repos: { gateway: { save, loadAll: async (): Promise<Gateway[]> => [], load: mock.fn(async () => existing ?? null), convertAllToModel: (_c: string, rows: Gateway[]) => rows } },
     actionWrapper: (_req: express.Request, _res: express.Response, action: (a: typeof au) => unknown) => action(au),
     validateProviderSettings: (_p: string, s: unknown) => s,
     normalizeEnvironment: (e: unknown) => e
@@ -98,5 +98,35 @@ describe("GatewayController.save blank secret key", () => {
     const saved = await saveGateway({ id: "g1", provider: "stripe", publicKey: "pk", privateKey: "new-sk" }, { id: "g1", provider: "stripe", privateKey: "enc:stored-sk", productId: "prod_1" });
     assert.equal(saved.privateKey, "enc:new-sk");
     assert.equal(saved.productId, "prod_new");
+  });
+});
+
+describe("GatewayController keeps stored keys it is not given", () => {
+  const stored: Gateway = { id: "g1", churchId: "CHU1", provider: "kingdomfunding", privateKey: "enc:stored-priv", webhookKey: "enc:stored-key" };
+  const make = () => {
+    const controller = new GatewayController();
+    const save = mock.fn(async (g: Gateway) => g);
+    const au = { churchId: "CHU1", checkAccess: () => true };
+    Object.assign(controller, {
+      repos: { gateway: { save, load: async () => stored, loadAll: async () => [stored], convertToModel: (_c: string, g: Gateway) => g, convertAllToModel: (_c: string, g: Gateway[]) => g } },
+      actionWrapper: (_req: express.Request, _res: express.Response, action: (a: typeof au) => unknown) => action(au),
+      validateProviderSettings: (_p: string, s: unknown) => s
+    });
+    return { controller, save };
+  };
+
+  it("when a POST without an id replaces the provider's gateway", async () => {
+    const { controller, save } = make();
+    await controller.save({ body: [{ provider: "KingdomFunding", publicKey: "pub" }], hostname: "localhost" } as express.Request, {} as express.Response);
+    assert.equal(save.mock.calls[0].arguments[0].privateKey, "enc:stored-priv");
+    assert.equal(save.mock.calls[0].arguments[0].webhookKey, "enc:stored-key");
+  });
+
+  it("when a PATCH sends them blank, but not for a different provider", async () => {
+    const { controller, save } = make();
+    const patch = (body: Partial<Gateway>) => controller.update("g1", { body } as never, {} as express.Response);
+    await patch({ privateKey: "", webhookKey: "" });
+    await patch({ provider: "stripe", privateKey: "new-sk", webhookKey: "" });
+    assert.deepEqual(save.mock.calls.map((c) => [c.arguments[0].privateKey, c.arguments[0].webhookKey]), [["enc:stored-priv", "enc:stored-key"], ["enc:new-sk", ""]]);
   });
 });

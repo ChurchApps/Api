@@ -2,7 +2,8 @@ import { GatewayFactory, IGatewayProvider, GatewayConfig } from "./gateways/inde
 import type {
   ProviderCapabilities, WebhookEventClassification, ReplayEvent, RetryDonation, SubscriptionResult, GatewayObject, GatewayPaymentRequest, GatewayPerson,
   GatewaySubscriptionUpdate, GatewayAttachBody, GatewayAttachOptions, LocalMethodRecord, NormalizedPaymentMethod, NormalizedSubscription,
-  GatewayPaymentMethodList, GatewaySubscriptionList, GatewayBankAccountOptions, GatewayErrorMapping, GatewayDonationLogResult, GatewayOrderRequest, GatewayPlanRequest, RefundOptions
+  GatewayPaymentMethodList, GatewaySubscriptionList, GatewayBankAccountOptions, GatewayErrorMapping, GatewayDonationLogResult, GatewayOrderRequest, GatewayPlanRequest, RefundOptions,
+  GatewayRegistrationPayment
 } from "./gateways/index.js";
 import type Stripe from "stripe";
 import type express from "express";
@@ -85,6 +86,11 @@ export class GatewayService {
   static classifyWebhookEvent(gateway: Gateway, eventType: string): WebhookEventClassification {
     const provider = this.getProviderFromGateway(gateway);
     return provider.classifyWebhookEvent?.(eventType) || { action: "ignore" };
+  }
+
+  static getRegistrationPayment(gateway: Gateway, eventData: GatewayObject): GatewayRegistrationPayment | null {
+    const provider = this.getProviderFromGateway(gateway);
+    return (eventData && provider.getRegistrationPayment?.(eventData)) || null;
   }
 
   static logsDonationsImmediately(gateway: Gateway): boolean {

@@ -6,6 +6,7 @@ import type { ChargeRequest } from "../types.js";
 import type { DonateController as DonateControllerType } from "../DonateController.js";
 
 type AnyFn = (...args: unknown[]) => unknown;
+mock.module("../../../../shared/modules/index.js", { exports: { getContentModuleGateway: () => ({ hasRegistrationPayment: async () => false }), getMembershipModuleGateway: () => ({ loadChurch: async (): Promise<null> => null, loadCampusTimeZone: async (): Promise<null> => null }) } });
 mock.module("../GivingBaseController.js", { exports: { GivingBaseController: class { public repos: unknown; } } });
 mock.module("../../../../shared/helpers/Permissions.js", { exports: { Permissions: { donations: { edit: "e", view: "v" } } } });
 mock.module("../../../../shared/helpers/Environment.js", { exports: { Environment: { appEnv: "dev", membershipApi: "http://test" } } });
@@ -21,6 +22,8 @@ const gatewayService = {
   logsDonationsImmediately: mock.fn<AnyFn>(),
   logEvent: mock.fn<AnyFn>(),
   logDonation: mock.fn<AnyFn>(),
+  getProviderCapabilities: mock.fn<AnyFn>(),
+  createOrder: mock.fn<AnyFn>(),
   getCustomerCreatedAt: mock.fn<AnyFn>()
 };
 // The controller reads these objects' members at call time, so beforeEach can swap in fresh mocks (jest's mockReset).
@@ -167,5 +170,33 @@ describe("DonateController.charge saved methods for signed-in donors", () => {
     const controller = signedIn(makeController(vaultRepos("PER1")));
     await charge(controller, chargeBody({ provider: "kingdomfunding", id: "123456" }));
     assert.notEqual(gatewayService.processCharge.mock.callCount(), 0);
+  });
+});
+
+describe("DonateController registration safeguards", () => {
+  it("does not let a donor mark a gift as a registration payment", async () => {
+    await charge(makeController(), chargeBody({ registration: { id: "REG1", kind: "signup" }, orderId: "registration-signup-REG1" }));
+    const sent = gatewayService.processCharge.mock.calls[0].arguments[1] as ChargeRequest;
+    assert.equal(sent.registration, undefined);
+    assert.equal(sent.orderId, undefined);
+  });
+
+  it("logs the event only after the gift, so a failed save can still be recorded by the webhook", async () => {
+    gatewayService.logsDonationsImmediately.mock.mockImplementation(() => true);
+    gatewayService.logDonation.mock.mockImplementation(async () => { throw new Error("storage timed out"); });
+    const error = mock.method(console, "error", () => {});
+    await charge(makeController(), chargeBody());
+    error.mock.restore();
+    assert.equal(gatewayService.logEvent.mock.callCount(), 0);
+  });
+
+  it("orders a registration (no funds) in the gateway's currency and a gift in the requested one", async () => {
+    gatewayService.getGatewayForChurch.mock.mockImplementation(async () => ({ id: "GAT1", churchId: "CHU1", provider: "paypal", currency: "eur" }));
+    gatewayService.getProviderCapabilities.mock.mockImplementation(() => ({ supportsOrders: true }));
+    gatewayService.createOrder.mock.mockImplementation(async () => ({ id: "ORDER1" }));
+    const order = (funds: unknown[]) => makeController().createOrder({ body: { churchId: "CHU1", provider: "paypal", amount: 45, currency: "USD", funds } } as express.Request, {} as express.Response);
+    await order([]);
+    await order([{ id: "FUN1", amount: 45 }]);
+    assert.deepEqual(gatewayService.createOrder.mock.calls.map((c) => (c.arguments[1] as { currency: string }).currency), ["EUR", "USD"]);
   });
 });

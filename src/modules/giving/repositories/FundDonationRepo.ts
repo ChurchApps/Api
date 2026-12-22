@@ -24,6 +24,17 @@ export class FundDonationRepo {
     return model;
   }
 
+  // One statement, so either every row of the split is stored or none is. The rows bring their own ids.
+  public async createAll(models: FundDonation[]): Promise<void> {
+    await getDb().insertInto("fundDonations").values(models.map((m) => ({
+      id: m.id,
+      churchId: m.churchId,
+      donationId: m.donationId,
+      fundId: m.fundId,
+      amount: m.amount
+    }))).execute();
+  }
+
   private async update(model: FundDonation): Promise<FundDonation> {
     await getDb().updateTable("fundDonations").set({
       donationId: model.donationId,

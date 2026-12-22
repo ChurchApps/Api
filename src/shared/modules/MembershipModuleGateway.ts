@@ -37,7 +37,7 @@ export interface MembershipModuleGateway {
   loadGroupLeaderPersonIds(churchId: string, groupId: string): Promise<string[]>;
   loadPersonIdsWithPermission(churchId: string, contentType: string, action: string): Promise<string[]>;
   loadHouseholdPeople(churchId: string, personIds: string[]): Promise<{ id: string; householdId: string }[]>;
-  loadChurch(churchId: string): Promise<{ id: string; name: string; subDomain: string; timeZone?: string } | null>;
+  loadChurch(churchId: string): Promise<{ id: string; name: string; subDomain: string; timeZone?: string; country?: string } | null>;
   // The first campus (lowest id) with a time zone, for churches whose own timeZone was never set.
   loadCampusTimeZone(churchId: string): Promise<string | null>;
   // Every campus that has a time zone, keyed by campus id.
