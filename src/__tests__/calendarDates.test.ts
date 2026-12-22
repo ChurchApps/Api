@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { sql } from "kysely";
 import type { Report } from "../modules/reporting/models/index.js";
+import { CheckinDays } from "../modules/attendance/helpers/CheckinDays.js";
 
 // Calendar-date columns hold "2026-01-01" on new rows and "2026-01-01 00:00:00" on rows that came from MySQL.
 // Every fixture day below has one row of each, read through the real repositories on a scratch church store.
@@ -190,9 +191,10 @@ describe("calendar dates in both stored formats", () => {
       const rows = both(daysFromNow(0)).map(([kind, visitDate]) => ({ id: "today-" + kind, personId: "t-" + kind, serviceId: "today", visitDate, securityCode: "ZZ99" }));
       await insert("attendance", "visits", rows);
       const repo = new VisitRepo();
-      assert.deepEqual(ids(await repo.loadByCodeToday(CHURCH, "zz99")), ["today-new", "today-old"]);
-      assert.deepEqual(ids(await repo.loadActiveTodayByPeople(CHURCH, ["t-new", "t-old"])), ["today-new", "today-old"]);
-      assert.deepEqual(ids(await repo.loadActiveByServiceToday(CHURCH, "today")), ["today-new", "today-old"]);
+      const days = new CheckinDays(() => "UTC");
+      assert.deepEqual(ids(await repo.loadByCodeToday(CHURCH, "zz99", days)), ["today-new", "today-old"]);
+      assert.deepEqual(ids(await repo.loadActiveTodayByPeople(CHURCH, ["t-new", "t-old"], days)), ["today-new", "today-old"]);
+      assert.deepEqual(ids(await repo.loadActiveByServiceToday(CHURCH, "today", days)), ["today-new", "today-old"]);
     }));
 
     it("joins a session to a visit stored in the other format", () => church(async () => {
