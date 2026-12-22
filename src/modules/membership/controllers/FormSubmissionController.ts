@@ -154,7 +154,7 @@ export class FormSubmissionController extends MembershipBaseController {
         const key = FormFileRules.buildKey(churchId, form.id, question.id, uploadToken, fileName);
         if (!key) return this.json({ error: "invalid_file" }, 400);
         try {
-          const upload = await getContentModuleGateway().getFormUploadUrl(churchId, key, body.mimeType.toLowerCase(), Number(body.size));
+          const upload = await getContentModuleGateway().getFormUploadUrl(churchId, key, body.mimeType.toLowerCase(), Number(body.size), req.headers?.origin);
           if (!upload) return this.json({ error: "storage_not_connected" }, 400);
           return { upload, uploadToken, fileName };
         } catch (e) {
