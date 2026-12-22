@@ -97,6 +97,31 @@ describe("PostRepo published queries", () => {
     assert.equal(firstArg(calls, "offset"), 20);
   });
 
+  it("excludeIds drops posts in the query so paging stays correct", async () => {
+    const { proxy, calls } = recordingDb({ execute: [] });
+    getDb.mock.mockImplementation(() => proxy);
+    await new PostRepo().loadPublished("c1", { limit: 10, excludeIds: ["p1", "p2"] });
+    await new PostRepo().loadPublishedCategories("c1", ["p3"]);
+    assert.deepEqual(whereCalls(calls).filter((c) => c.args[0] === "id").map((c) => c.args), [["id", "not in", ["p1", "p2"]], ["id", "not in", ["p3"]]]);
+  });
+
+  it("an empty excludeIds adds no condition", async () => {
+    const { proxy, calls } = recordingDb({ execute: [] });
+    getDb.mock.mockImplementation(() => proxy);
+    await new PostRepo().loadPublished("c1", { excludeIds: [] });
+    await new PostRepo().loadPublishedCategories("c1", []);
+    assert.equal(whereCalls(calls).some((c) => c.args[0] === "id"), false);
+  });
+
+  it("never writes the audience to the posts table", async () => {
+    const { proxy, calls } = recordingDb();
+    getDb.mock.mockImplementation(() => proxy);
+    await new PostRepo().save({ churchId: "c1", title: "A", visibility: "members" });
+    await new PostRepo().save({ id: "x1", churchId: "c1", title: "A", visibility: "members" });
+    assert.equal("visibility" in (firstArg(calls, "values") as object), false);
+    assert.equal("visibility" in (firstArg(calls, "set") as object), false);
+  });
+
   it("loadPublishedBySlug requires a published, past slug", async () => {
     const { proxy, calls } = recordingDb({ executeTakeFirst: null });
     getDb.mock.mockImplementation(() => proxy);
