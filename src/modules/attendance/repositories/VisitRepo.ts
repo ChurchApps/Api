@@ -1,6 +1,7 @@
 import { sql } from "kysely";
 import { UniqueIdHelper } from "@churchapps/apihelper";
 import { DateHelper } from "../../../shared/helpers/DateHelper.js";
+import { CalendarDateSql } from "../../../shared/helpers/CalendarDateSql.js";
 import { getDb } from "../db/index.js";
 import { Visit } from "../models/index.js";
 import type { CheckinDays } from "../helpers/CheckinDays.js";
@@ -67,18 +68,18 @@ export class VisitRepo {
   public async loadAllByDate(churchId: string, startDate: Date, endDate: Date) {
     const start = DateHelper.toMysqlDateOnly(startDate);
     const end = DateHelper.toMysqlDateOnly(endDate);
-    const rows = await sql<VisitRow>`SELECT * FROM visits WHERE churchId=${churchId} AND visitDate BETWEEN ${start} AND ${end}`.execute(getDb());
+    const rows = await sql<VisitRow>`SELECT * FROM visits WHERE churchId=${churchId} AND ${CalendarDateSql.between("visitDate", start, end)}`.execute(getDb());
     return rows.rows;
   }
 
   public async loadForSessionPerson(churchId: string, sessionId: string, personId: string) {
-    const rows = await sql<VisitRow>`SELECT v.* FROM sessions s LEFT OUTER JOIN serviceTimes st on st.id = s.serviceTimeId INNER JOIN visits v on(v.serviceId = st.serviceId or v.groupId = s.groupId) and v.visitDate = s.sessionDate WHERE v.churchId=${churchId} AND s.id = ${sessionId} AND v.personId=${personId} LIMIT 1`.execute(getDb());
+    const rows = await sql<VisitRow>`SELECT v.* FROM sessions s LEFT OUTER JOIN serviceTimes st on st.id = s.serviceTimeId INNER JOIN visits v on(v.serviceId = st.serviceId or v.groupId = s.groupId) and ${CalendarDateSql.sameDay("v.visitDate", "s.sessionDate")} WHERE v.churchId=${churchId} AND s.id = ${sessionId} AND v.personId=${personId} LIMIT 1`.execute(getDb());
     return rows.rows.length > 0 ? rows.rows[0] : null;
   }
 
   public async loadByServiceDatePeopleIds(churchId: string, serviceId: string, visitDate: Date, peopleIds: string[]) {
     const vsDate = DateHelper.toMysqlDateOnly(visitDate);
-    const rows = await sql<VisitRow>`SELECT * FROM visits WHERE churchId=${churchId} AND serviceId = ${serviceId} AND visitDate = ${vsDate} AND personId IN (${sql.join(peopleIds)})`.execute(getDb());
+    const rows = await sql<VisitRow>`SELECT * FROM visits WHERE churchId=${churchId} AND serviceId = ${serviceId} AND ${CalendarDateSql.on("visitDate", vsDate)} AND personId IN (${sql.join(peopleIds)})`.execute(getDb());
     return rows.rows;
   }
 
@@ -106,7 +107,7 @@ export class VisitRepo {
   public async stationVisits(churchId: string, serviceId: string, date: string) {
     // Include completed pickups in history, but never send pickup codes to the dashboard.
     const result = await sql<VisitRow>`SELECT id, personId, checkinTime, checkoutTime, checkedOutBy, checkinType
-      FROM visits WHERE churchId=${churchId} AND serviceId=${serviceId} AND visitDate=${date}
+      FROM visits WHERE churchId=${churchId} AND serviceId=${serviceId} AND ${CalendarDateSql.on("visitDate", date)}
       ORDER BY checkinTime DESC, id`.execute(getDb());
     return result.rows;
   }

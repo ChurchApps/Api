@@ -14,10 +14,10 @@
         " WHERE d.churchId=:churchId",
         " AND (d.status IS NULL OR d.status = 'complete')",
         " AND d.personId IS NOT NULL",
-        " AND d.donationDate BETWEEN :prevStart AND :prevEnd",
+        " AND d.donationDate >= :prevStart AND d.donationDate < DATE_ADD(:prevEnd, INTERVAL 1 DAY)",
         " AND d.personId NOT IN (",
         "   SELECT d2.personId FROM donations d2",
-        "   WHERE d2.churchId=:churchId AND d2.personId IS NOT NULL AND (d2.status IS NULL OR d2.status = 'complete') AND d2.donationDate BETWEEN :currStart AND :currEnd",
+        "   WHERE d2.churchId=:churchId AND d2.personId IS NOT NULL AND (d2.status IS NULL OR d2.status = 'complete') AND d2.donationDate >= :currStart AND d2.donationDate < DATE_ADD(:currEnd, INTERVAL 1 DAY)",
         " )",
         " GROUP BY d.personId",
         " ORDER BY previousTotal DESC"

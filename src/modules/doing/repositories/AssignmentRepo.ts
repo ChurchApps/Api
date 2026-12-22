@@ -3,7 +3,7 @@ import { sql } from "kysely";
 import { UniqueIdHelper } from "@churchapps/apihelper";
 import { Assignment } from "../models/index.js";
 import { getDb } from "../db/index.js";
-import { mysqlValue } from "./sqlValues.js";
+import { CalendarDateSql } from "../../../shared/helpers/CalendarDateSql.js";
 import { cleanDeclineReason } from "../helpers/DeclineReason.js";
 
 @injectable()
@@ -131,7 +131,7 @@ export class AssignmentRepo {
     let query = getDb().selectFrom("assignments as a")
       .innerJoin("positions as p", "p.id", "a.positionId")
       .innerJoin("plans as pl", "pl.id", "p.planId")
-      .select(["a.personId", sql`max(pl.serviceDate)`.as("serviceDate")])
+      .select(["a.personId", sql`date(max(pl.serviceDate))`.as("serviceDate")])
       .where("a.churchId", "=", churchId);
     if (options?.personIds) query = query.where("a.personId", "in", options.personIds);
     if (options?.before) {
@@ -232,8 +232,8 @@ export class AssignmentRepo {
       .select("a.personId")
       .distinct()
       .where("a.churchId", "=", churchId);
-    if (startDate) query = query.where("pl.serviceDate", ">=", startDate);
-    if (endDate) query = query.where("pl.serviceDate", "<=", endDate);
+    if (startDate) query = query.where(CalendarDateSql.from("pl.serviceDate", startDate));
+    if (endDate) query = query.where(CalendarDateSql.through("pl.serviceDate", endDate));
     const rows = await query.execute();
     return rows.map((r) => r.personId).filter((id: string) => !!id);
   }
@@ -292,8 +292,7 @@ export class AssignmentRepo {
         "a.status"
       ])
       .where("pl.churchId", "=", churchId)
-      .where("pl.serviceDate", ">=", mysqlValue<Date>(startDate))
-      .where("pl.serviceDate", "<=", mysqlValue<Date>(endDate));
+      .where(CalendarDateSql.between("pl.serviceDate", startDate, endDate));
 
     if (ministryId) {
       query = query.where("pl.ministryId", "=", ministryId);

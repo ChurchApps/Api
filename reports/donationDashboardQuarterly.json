@@ -14,7 +14,7 @@
         " INNER JOIN funds f on f.id = fd.fundId",
         " WHERE d.churchId=:churchId",
         " AND (d.status IS NULL OR d.status = 'complete')",
-        " AND d.donationDate BETWEEN :startDate AND :endDate",
+        " AND d.donationDate >= :startDate AND d.donationDate < DATE_ADD(:endDate, INTERVAL 1 DAY)",
         " AND (:fundId='' OR fd.fundId = :fundId)",
         " GROUP BY MAKEDATE(YEAR(d.donationDate), 1) + INTERVAL (QUARTER(d.donationDate) - 1) * 3 MONTH, f.name",
         " ORDER BY MAKEDATE(YEAR(d.donationDate), 1) + INTERVAL (QUARTER(d.donationDate) - 1) * 3 MONTH, f.name"

@@ -4,6 +4,7 @@ import { sql } from "kysely";
 import { UniqueIdHelper } from "@churchapps/apihelper";
 import { Plan } from "../models/index.js";
 import { getDb } from "../db/index.js";
+import { CalendarDateSql } from "../../../shared/helpers/CalendarDateSql.js";
 import { mysqlValue } from "./sqlValues.js";
 
 @injectable()
@@ -87,8 +88,7 @@ export class PlanRepo {
     return getDb().selectFrom("plans").selectAll()
       .where("churchId", "=", churchId)
       .where("planTypeId", "=", planTypeId)
-      .where("serviceDate", ">=", mysqlValue<Date>(from.toISOString().split("T")[0]))
-      .where("serviceDate", "<=", mysqlValue<Date>(to.toISOString().split("T")[0]))
+      .where(CalendarDateSql.between("serviceDate", from.toISOString(), to.toISOString()))
       .execute();
   }
 
@@ -109,7 +109,7 @@ export class PlanRepo {
     return getDb().selectFrom("plans").selectAll()
       .where("churchId", "=", churchId)
       .where("serviceDate", ">=", sql<Date>`CURDATE()`)
-      .where("serviceDate", "<=", sql<Date>`CURDATE() + INTERVAL 7 DAY`)
+      .where("serviceDate", "<", sql<Date>`CURDATE() + INTERVAL 8 DAY`)
       .orderBy("serviceDate", "desc")
       .execute();
   }

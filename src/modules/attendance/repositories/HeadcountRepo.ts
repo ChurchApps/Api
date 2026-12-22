@@ -48,7 +48,7 @@ export class HeadcountRepo {
   }
 
   public async loadAll(churchId: string) {
-    const rows = await sql<Headcount>`SELECT h.*, ser.name AS serviceName, st.name AS serviceTimeName FROM headcounts h LEFT JOIN serviceTimes st ON st.id = h.serviceTimeId LEFT JOIN services ser ON ser.id = COALESCE(h.serviceId, st.serviceId) WHERE h.churchId=${churchId} ORDER BY h.headcountDate DESC, ser.name, st.name`.execute(getDb());
+    const rows = await sql<Headcount>`SELECT h.*, ser.name AS serviceName, st.name AS serviceTimeName FROM headcounts h LEFT JOIN serviceTimes st ON st.id = h.serviceTimeId LEFT JOIN services ser ON ser.id = COALESCE(h.serviceId, st.serviceId) WHERE h.churchId=${churchId} ORDER BY date(h.headcountDate) DESC, ser.name, st.name`.execute(getDb());
     return rows.rows;
   }
 

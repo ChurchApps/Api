@@ -30,7 +30,7 @@ export function sqliteReport(sql: string) {
     .replace(/year\(([\w.]+)\), week\(\1, 0\)/gi, "date($1, '-6 days', 'weekday 0')")
     .replaceAll("MAKEDATE(YEAR(d.donationDate), 1) + INTERVAL (QUARTER(d.donationDate) - 1) * 3 MONTH",
       "date(d.donationDate, 'start of month', '-' || ((month(d.donationDate) - 1) % 3) || ' months')")
-    .replaceAll("DATE_ADD(:endDate, INTERVAL 1 DAY)", "date(:endDate, '+1 day')")
+    .replace(/DATE_ADD\((:\w+), INTERVAL 1 DAY\)/g, "date($1, '+1 day')")
     .replace(/month\(([\w.]+)\) = :month/gi, "month($1) = cast(:month as integer)")
     .replace(/DAYOFMONTH\(([\w.]+)\)/gi, "cast(day($1) as integer)")
     .replace("GROUP_CONCAT(DISTINCT DATE_FORMAT(v.visitDate, '%c/%e') ORDER BY DATE_FORMAT(v.visitDate, '%Y-%m-%d') SEPARATOR ', ')",
