@@ -1,6 +1,6 @@
 import { ScheduledEvent, Context } from "aws-lambda";
 
-import { runTenantJob, runWebhookSweep, withScanDeadline } from "../shared/infrastructure/demo/tenantJobs.js";
+import { claimForRun, runTenantJob, runWebhookSweep, withScanDeadline, type ScanRun } from "../shared/infrastructure/demo/tenantJobs.js";
 import { Environment } from "../shared/helpers/Environment.js";
 import { JobRunHelper } from "../shared/helpers/JobRunHelper.js";
 
@@ -22,13 +22,14 @@ const runChurchJob = (name: string, action: () => Promise<unknown>) =>
 // keeping a reserve for the global jobs that follow. A scan that reaches its
 // share stops and resumes on the next run, so the function never times out
 // (a timeout also makes Lambda retry the whole run twice).
-export const jobClock = (context: Context | undefined, scans: number, reserveMs: number) => {
+// With a run, a scan left without time starts nothing: the retry gets to it.
+export const jobClock = (context: Context | undefined, scans: number, reserveMs: number, run?: ScanRun) => {
   let left = scans;
   return <T>(action: () => Promise<T>): Promise<T> => {
     const remaining = context?.getRemainingTimeInMillis?.();
     const share = left > 0 ? left-- : 1;
     if (typeof remaining !== "number") return action();
-    return withScanDeadline(Date.now() + Math.max(5000, (remaining - reserveMs) / share), action);
+    return withScanDeadline(Date.now() + Math.max(run ? 0 : 5000, (remaining - reserveMs) / share), action, run);
   };
 };
 
@@ -129,72 +130,85 @@ export const handleMidnightTimer = async (_event: ScheduledEvent, _context: Cont
   console.log("[handleMidnightTimer] Timestamp:", new Date().toISOString());
   await initEnv();
 
-  await runChurchJob("remindGroupAttendance", () => AutomationHelper.remindGroupAttendance());
+  // A full pass over the churches takes several minutes per scan, more than one Lambda
+  // run in total. The scans stop in time and the two Lambda retries continue them; the
+  // event id is the same on a retry. Three minutes are kept for the global jobs.
+  const reserveMs = 180000;
+  const run: ScanRun | undefined = _event?.id ? { id: _event.id, unfinished: [] } : undefined;
+  const runGlobalJob = (name: string, action: () => Promise<unknown>) =>
+    JobRunHelper.run(name, async () => (await claimForRun(name, run)) ? action() : undefined);
 
-  await runChurchJob("advanceRecurringServices", async () => {
-    const contentRepos = await RepoManager.getRepos<ContentRepos>("content");
-    const { RecurringStreamHelper } = await import("../modules/content/helpers/RecurringStreamHelper.js");
-    return RecurringStreamHelper.advanceStale(contentRepos.streamingService);
-  });
-
-  // Re-evaluate auto-refresh Lists (saved filters) and run their attached actions.
-  await runChurchJob("refreshAutoLists", async () => {
-    const { ListRefreshHelper } = await import("../modules/membership/helpers/ListRefreshHelper.js");
-    return ListRefreshHelper.refreshAutoLists();
-  });
-
-  // Annual grade promotion for churches that opted in via the gradePromotionDate setting.
-  await runChurchJob("gradePromotions", async () => {
-    const { GradePromotionHelper } = await import("../modules/membership/helpers/GradePromotionHelper.js");
-    return GradePromotionHelper.checkPromotions();
-  });
-
-  // Automation execution history retention (>= 32 days required; we keep 90).
-  await runChurchJob("purgeAutomationExecutions", async () => {
-    const doingRepos = await RepoManager.getRepos<DoingRepos>("doing");
-    return doingRepos.automationExecution.purgeOld();
-  });
-
-  await runChurchJob("expandReminders", async () => {
+  // Tomorrow's reminders and yesterday's attendance depend on tonight, so these two go first with all the time they need.
+  await jobClock(_context, 1, reserveMs, run)(() => runChurchJob("expandReminders", async () => {
     const { expandReminders } = await import("../modules/messaging/helpers/ReminderBootstrap.js");
     const messagingRepos = await RepoManager.getRepos<MessagingRepos>("messaging");
     return expandReminders(messagingRepos);
-  });
+  }));
+  await jobClock(_context, 1, reserveMs, run)(() => runChurchJob("remindGroupAttendance", () => AutomationHelper.remindGroupAttendance()));
+
+  // Seven church scans share what is left.
+  const timed = jobClock(_context, 7, reserveMs, run);
+
+  await timed(() => runChurchJob("advanceRecurringServices", async () => {
+    const contentRepos = await RepoManager.getRepos<ContentRepos>("content");
+    const { RecurringStreamHelper } = await import("../modules/content/helpers/RecurringStreamHelper.js");
+    return RecurringStreamHelper.advanceStale(contentRepos.streamingService);
+  }));
+
+  // Re-evaluate auto-refresh Lists (saved filters) and run their attached actions.
+  await timed(() => runChurchJob("refreshAutoLists", async () => {
+    const { ListRefreshHelper } = await import("../modules/membership/helpers/ListRefreshHelper.js");
+    return ListRefreshHelper.refreshAutoLists();
+  }));
+
+  // Annual grade promotion for churches that opted in via the gradePromotionDate setting.
+  await timed(() => runChurchJob("gradePromotions", async () => {
+    const { GradePromotionHelper } = await import("../modules/membership/helpers/GradePromotionHelper.js");
+    return GradePromotionHelper.checkPromotions();
+  }));
+
+  // Automation execution history retention (>= 32 days required; we keep 90).
+  await timed(() => runChurchJob("purgeAutomationExecutions", async () => {
+    const doingRepos = await RepoManager.getRepos<DoingRepos>("doing");
+    return doingRepos.automationExecution.purgeOld();
+  }));
 
   // Audit log retention (365 days) — must stay above any future undo window.
-  await runChurchJob("purgeAuditLogs", async () => {
+  await timed(() => runChurchJob("purgeAuditLogs", async () => {
     const membershipRepos = await RepoManager.getRepos<MembershipRepos>("membership");
     return membershipRepos.auditLog.deleteOld(365);
-  });
+  }));
 
-  await JobRunHelper.run("purgeJobRuns", async () => {
+  await runGlobalJob("purgeJobRuns", async () => {
     const membershipRepos = await RepoManager.getRepos<MembershipRepos>("membership");
     return membershipRepos.jobRun.deleteOld(30);
   });
 
   // Failed-login counters expire after minutes; a day of slack is plenty before reclaiming rows.
-  await JobRunHelper.run("purgeLoginAttempts", async () => {
+  await runGlobalJob("purgeLoginAttempts", async () => {
     const membershipRepos = await RepoManager.getRepos<MembershipRepos>("membership");
     return membershipRepos.loginAttempt.deleteOld(1);
   });
 
-  await runChurchJob("dunningEmails", async () => {
+  await timed(() => runChurchJob("dunningEmails", async () => {
     const { DunningHelper } = await import("../modules/giving/helpers/DunningHelper.js");
     return DunningHelper.run();
-  });
+  }));
 
-  await runChurchJob("dailyEmails", () => NotificationHelper.sendEmailNotifications("daily"));
-  await JobRunHelper.run("commonsNightly", async () => {
+  await timed(() => runChurchJob("dailyEmails", () => NotificationHelper.sendEmailNotifications("daily")));
+
+  await runGlobalJob("commonsNightly", async () => {
     const { MaintenanceHelper } = await import("../modules/commons/helpers/MaintenanceHelper.js");
     const commonsRepos = await RepoManager.getRepos<CommonsRepos>("commons");
     return MaintenanceHelper.nightly(commonsRepos);
   });
-  await JobRunHelper.run("commonsWriterStats", async () => {
+  await runGlobalJob("commonsWriterStats", async () => {
     const { CommonsMauticHelper } = await import("../modules/commons/helpers/CommonsMauticHelper.js");
     const commonsRepos = await RepoManager.getRepos<CommonsRepos>("commons");
     return CommonsMauticHelper.syncAllWriters(commonsRepos);
   });
 
+  if (run?.unfinished.length) throw new Error(`Nightly church scans need another run: ${run.unfinished.join(", ")}`);
 
   console.log("[handleMidnightTimer] ========== TIMER COMPLETE ==========");
   console.log("[handleMidnightTimer] Total execution time:", Date.now() - startTime, "ms");

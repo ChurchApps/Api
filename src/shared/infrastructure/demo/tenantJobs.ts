@@ -35,8 +35,48 @@ async function reconciliationBatch(scan?: string): Promise<string[] | undefined>
 // A tenant scan visits every active church through the relay, so a full pass
 // can outlast the Lambda. Under a deadline a scan stops starting churches, saves
 // where it stopped and the next run resumes there instead of timing out.
-const scanDeadline = new AsyncLocalStorage<number>();
-export const withScanDeadline = <T>(deadline: number, action: () => Promise<T>) => scanDeadline.run(deadline, action);
+const scanDeadline = new AsyncLocalStorage<{ deadline: number; run?: ScanRun }>();
+export const withScanDeadline = <T>(deadline: number, action: () => Promise<T>, run?: ScanRun) => scanDeadline.run({ deadline, run }, action);
+
+// One timer event and its Lambda retries. Each scan makes a single pass over the
+// churches for the event: a retry continues that pass and skips finished scans.
+export interface ScanRun { id: string; unfinished: string[] }
+interface ScanPass { id: string; start: string; last: string; done: boolean }
+
+/** The churches this attempt still has to visit, or undefined when the event's pass is finished. */
+export function continuePass(churches: string[], saved: ScanPass | undefined, id: string): { pass: ScanPass; churches: string[] } | undefined {
+  if (saved?.id !== id) {
+    // A new event starts where an unfinished earlier pass stopped.
+    const start = !saved || saved.done ? "" : saved.last || saved.start;
+    return { pass: { id, start, last: "", done: false }, churches: resumeOrder(churches, start) };
+  }
+  if (saved.done) return undefined;
+  const order = resumeOrder(churches, saved.start);
+  // A last church that has since gone gives -1, which safely repeats the pass.
+  return { pass: saved, churches: saved.last ? order.slice(order.indexOf(saved.last) + 1) : order };
+}
+
+async function loadPass(scan: string): Promise<ScanPass | undefined> {
+  const { rows } = await sql<{ owner: string }>`select owner from assignmentLocks where lockKey=${"timer:scan-pass:" + scan}`
+    .execute(demoStore().directory("doing"));
+  return rows[0] ? JSON.parse(rows[0].owner) : undefined;
+}
+
+async function savePass(scan: string, pass: ScanPass) {
+  await sql`insert into assignmentLocks (lockKey, owner, expiresAt) values (${"timer:scan-pass:" + scan}, ${JSON.stringify(pass)}, unixepoch() + 172800)
+    on conflict(lockKey) do update set owner=excluded.owner, expiresAt=excluded.expiresAt`.execute(demoStore().directory("doing"));
+}
+
+/** True for the first attempt of an event to ask, so a retry does not repeat a global job. */
+export async function claimForRun(job: string, run?: ScanRun): Promise<boolean> {
+  if (!run || !productionDirectorySqliteEnabled()) return true;
+  const { numAffectedRows } = await sql`
+    insert into assignmentLocks (lockKey, owner, expiresAt) values (${"timer:run-once:" + job}, ${run.id}, unixepoch() + 172800)
+    on conflict(lockKey) do update set owner=excluded.owner, expiresAt=excluded.expiresAt
+    where assignmentLocks.owner <> excluded.owner
+  `.execute(demoStore().directory("doing"));
+  return numAffectedRows === 1n;
+}
 
 async function scanCursor(scan: string): Promise<string> {
   const { rows } = await sql<{ owner: string }>`select owner from assignmentLocks where lockKey=${"timer:scan-cursor:" + scan}`
@@ -118,11 +158,21 @@ async function scanChurches<T>(action: () => Promise<T>, ownedOnly: boolean, sca
     errors.push(new Error("Tenant job could not list active demo churches", { cause }));
   }
 
-  const deadline = scanDeadline.getStore();
+  const { deadline, run } = scanDeadline.getStore() ?? {};
   const resumable = !!deadline && !!scan && productionDirectorySqliteEnabled();
-  if (resumable) {
+  let pass: ScanPass | undefined;
+  // Without a church list the pass did not happen; leave it for the retry.
+  if (resumable && run && errors.length) run.unfinished.push(scan);
+  else if (resumable) {
     try {
-      churches = resumeOrder(churches, await scanCursor(scan));
+      if (run) {
+        const todo = continuePass(churches, await loadPass(scan), run.id);
+        if (!todo) return result!;
+        pass = todo.pass;
+        churches = todo.churches;
+      } else {
+        churches = resumeOrder(churches, await scanCursor(scan));
+      }
     } catch (cause) {
       errors.push(new Error("Tenant job could not read its scan cursor", { cause }));
     }
@@ -165,11 +215,13 @@ async function scanChurches<T>(action: () => Promise<T>, ownedOnly: boolean, sca
 
   if (deadline && next < churches.length) {
     console.warn(`[tenantJobs] ${scan || "scan"} reached its time limit; ${churches.length - next} of ${churches.length} churches wait for the next run`);
+    if (resumable) run?.unfinished.push(scan);
   }
   // Keep the saved place when the deadline passed before any church started.
   if (resumable && (next > 0 || !churches.length)) {
     try {
-      await saveScanCursor(scan, next < churches.length ? last : "");
+      if (!run) await saveScanCursor(scan, next < churches.length ? last : "");
+      else if (pass) await savePass(scan, { ...pass, last: last || pass.last, done: next >= churches.length });
     } catch (cause) {
       errors.push(new Error("Tenant job could not save its scan cursor", { cause }));
     }
