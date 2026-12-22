@@ -34,8 +34,8 @@ const storage = await import("./storage.mjs");
 if (fixture || operation === "--seed" || operation === "--reset-demo") {
   const { seed } = await import("./seed.mjs");
   await seed(storage, { fixture });
-  // Only ephemeral loopback browser tests exercise server administration and MFA resets.
-  if (fixture) {
+  // Demo sign-in has to carry church-0 server admin for migrations and MFA resets.
+  if (fixture || operation === "--reset-demo") {
     const { execFileSync } = await import("node:child_process");
     execFileSync(process.execPath, ["tools/selfhost/grant-admin.mjs", "USR00000001", "demo@b1.church"]);
   }
