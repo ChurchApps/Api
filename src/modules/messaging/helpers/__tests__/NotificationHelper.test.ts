@@ -21,6 +21,7 @@ const sendBulkTypedMessagesMock = mock.fn<typeof WebPushHelper.sendBulkTypedMess
 
 mock.module("../WebPushHelper.js", {
   exports: {
+    B1_ADMIN_PUSH_APP: "B1AdminPwa",
     WebPushHelper: {
       sendBulkTypedMessages: sendBulkTypedMessagesMock,
       isWebPushToken: (t?: string) => !!t && t.startsWith("webpush:"),
@@ -135,6 +136,44 @@ describe("NotificationHelper.attemptDeliveryWithEscalation", () => {
     assert.equal(args[4], "PMID00001");
 
     assert.equal(result, "push");
+  });
+
+  describe("with B1Admin installed", () => {
+    const device = (appName: string, id: string, deviceInfo: string): Device => ({ appName, deviceInfo, fcmToken: "webpush:" + JSON.stringify({ endpoint: "https://e/" + id, keys: { p256dh: "p", auth: "a" } }) });
+    const send = async (devices: Device[], navData: Record<string, unknown>) => {
+      NotificationHelper.init(asRepos(buildRepos({ devices })));
+      const result = await NotificationHelper.attemptDeliveryWithEscalation("CHU1", "PER1", 1, "T", "B", "notification", "NOT1", navData);
+      const calls = sendBulkTypedMessagesMock.mock.calls;
+      return { result, ids: (calls[0]?.arguments[0] as string[] || []).map((t) => JSON.parse(t.slice(8)).endpoint.slice(10)), extra: calls[0]?.arguments[5] };
+    };
+
+    it("sends staff items to B1Admin once per device, and still to the person's other devices", async () => {
+      const { ids, extra } = await send(
+        [device("B1AppPwa", "member-phone", "phone"), device("B1AdminPwa", "admin-phone", "phone"), device("B1AppPwa", "member-tablet", "tablet")],
+        { innerType: "event", innerId: "E1", link: "https://admin.example.org/calendars/approvals?request=E1" }
+      );
+      assert.deepEqual(ids, ["admin-phone", "member-tablet"]);
+      assert.equal(extra?.churchId, "CHU1");
+    });
+
+    it("routes tasks and form submissions without a link to B1Admin", async () => {
+      assert.deepEqual((await send([device("B1AdminPwa", "admin", "phone")], { innerType: "form", innerId: "F1" })).ids, ["admin"]);
+    });
+
+    it("keeps member items out of B1Admin", async () => {
+      const both = [device("B1AppPwa", "member", "phone"), device("B1AdminPwa", "admin", "phone")];
+      assert.deepEqual((await send(both, { innerType: "groupJoinRequest", innerId: "G1", link: "/mobile/groups/G1" })).ids, ["member"]);
+    });
+
+    it("falls through to email when B1Admin is the only device and the item is for members", async () => {
+      const { ids, result } = await send([device("B1AdminPwa", "admin", "phone")], { innerType: "assignment", innerId: "P1" });
+      assert.deepEqual(ids, []);
+      assert.equal(result, "email");
+    });
+
+    it("does not treat a lookalike host as the admin site", async () => {
+      assert.deepEqual((await send([device("B1AdminPwa", "admin", "phone")], { innerType: "x", link: "https://admin.example.org.evil.test/a" })).ids, []);
+    });
   });
 
   it("also attempts push when the recipient is online (socket success no longer suppresses push)", async () => {
