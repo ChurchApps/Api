@@ -4,9 +4,12 @@ import { describe, it, mock } from "node:test";
 import { assertObjectContains } from "../../../../__tests__/assertHelpers.js";
 
 type WhereChain = { where: () => WhereChain; execute: () => Promise<void> };
+type ReadChain = { selectAll: () => ReadChain; where: () => ReadChain; executeTakeFirst: () => Promise<Record<string, unknown>> };
 const inserted: Record<string, unknown>[] = [];
 const updated: Record<string, unknown>[] = [];
 const db = {
+  // save reads the gift before an edit; this one already has its donor.
+  selectFrom: () => { const chain: ReadChain = { selectAll: () => chain, where: () => chain, executeTakeFirst: async () => ({ id: "d1", personId: "p1", status: "complete" }) }; return chain; },
   insertInto: () => ({ values: (v: Record<string, unknown>) => { inserted.push(v); return { execute: async () => {} }; } }),
   updateTable: () => ({ set: (v: Record<string, unknown>) => { updated.push(v); const chain: WhereChain = { where: () => chain, execute: async () => {} }; return chain; } })
 };

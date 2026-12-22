@@ -179,3 +179,40 @@ describe("EventTriggerHelper registration.cancelled", () => {
     assert.deepEqual(result, [{ subject: { type: "person", id: "p1" }, facts: { "registration.eventId": "e1", "person.membershipStatus": "Visitor" } }]);
   });
 });
+
+// A thank-you belongs to a gift that was paid and has a donor. A gift saved before both were true starts its triggers once they are.
+describe("EventTriggerHelper donation.created for a gift that is not ready yet", () => {
+  beforeEach(() => restoreAllMocks());
+
+  for (const status of ["pending", "failed", "refunded"]) {
+    it(`has no subject while the gift is ${status}`, async () => {
+      assert.deepEqual(await EventTriggerHelper["resolve"]("c1", "donation.created", { id: "d1", personId: "p1", amount: 50, status }), []);
+    });
+  }
+
+  it("starts Donation · Created triggers when the gift later gets its donor or is paid", async () => {
+    startAndAttempt.mock.resetCalls();
+    const trigger = { id: "t3", workflowId: "wf1", conditions: "[]" };
+    const loadByEventType = mock.fn(async (..._args: unknown[]) => [trigger]);
+    getRepos.mock.mockImplementation(async () => ({ workflowTrigger: { loadByEventType } }));
+    FilterMatcher.matches = () => true;
+    FilterMatcher.parseConditions = (): unknown[] => [];
+    FilterMatcher.toBool = () => false;
+    spyResolved("eventTypesForChurch", new Set(["donation.created"]));
+    spyResolved("resolve", [{ subject: { type: "person", id: "p1", label: "Donald Clark" }, facts: {} }]);
+
+    await EventTriggerHelper.onEvent("c1", "donation.ready", { id: "d1", personId: "p1", amount: 50, currency: "usd", method: "Check", status: "complete" });
+
+    assertCalledWith(loadByEventType, "c1", "donation.created");
+    assert.equal(startAndAttempt.mock.callCount(), 1);
+    assert.ok(calledWithAnythingAt(
+      startAndAttempt,
+      3,
+      trigger,
+      { type: "person", id: "p1", label: "Donald Clark" },
+      "donation.created",
+      undefined,
+      { type: "donation.created", donationId: "d1", amount: 50, currency: "usd", donationDate: undefined, method: "Check" }
+    ));
+  });
+});

@@ -21,7 +21,8 @@ export class WorkflowTriggerRepo {
       workflowId: model.workflowId,
       stepId: model.stepId || null,
       conditions: model.conditions || null,
-      oncePerSubject: model.oncePerSubject ?? true,
+      // A donor gives again and again, so a Donation trigger left unset starts for every gift.
+      oncePerSubject: model.oncePerSubject ?? model.eventType !== "donation.created",
       allowRepeatAfterClose: model.allowRepeatAfterClose ?? false,
       active: model.active ?? true
     }).execute();
