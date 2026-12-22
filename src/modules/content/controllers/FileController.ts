@@ -219,8 +219,11 @@ export class FileController extends ContentBaseController {
           const mimeType = isEditor ? inferred : safeMemberMimeType(inferred);
           let result;
           if (this.isFreeShowSync(req.body) && storage.name === "churchapps") result = await this.freeShowPresignedUrl(key, size);
-          else if (this.isSyncFile(req.body) && storage.provider instanceof GoogleDriveStorageProvider) result = await storage.provider.getReplaceUploadUrl(key, mimeType, size);
-          else result = await storage.provider.getUploadUrl(key, mimeType, size);
+          else if (storage.provider instanceof GoogleDriveStorageProvider) {
+            const options = { origin: req.headers?.origin };
+            if (this.isSyncFile(req.body)) result = await storage.provider.getReplaceUploadUrl(key, mimeType, size, options);
+            else result = await storage.provider.getUploadUrl(key, mimeType, size, options);
+          } else result = await storage.provider.getUploadUrl(key, mimeType, size);
           return result || {};
         } catch (e) {
           if (e instanceof QuotaExceededError) return this.json({ error: "storage_quota_exceeded", usedBytes: e.usedBytes, quotaBytes: e.quotaBytes }, 400);

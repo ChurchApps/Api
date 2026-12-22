@@ -2,6 +2,7 @@ import { injectable } from "inversify";
 import { sql } from "kysely";
 import { UniqueIdHelper } from "@churchapps/apihelper";
 import { getDb } from "../db/index.js";
+import { CalendarDateSql } from "../../../shared/helpers/CalendarDateSql.js";
 import { Visit, VisitSession } from "../models/index.js";
 import type { VisitRow } from "./VisitRepo.js";
 
@@ -75,7 +76,7 @@ export class VisitSessionRepo {
   }
 
   public async loadForSessionPerson(churchId: string, sessionId: string, personId: string) {
-    const rows = await sql<VisitRow>`SELECT v.* FROM sessions s LEFT OUTER JOIN serviceTimes st on st.id = s.serviceTimeId INNER JOIN visits v on(v.serviceId = st.serviceId or v.groupId = s.groupId) and v.visitDate = s.sessionDate WHERE v.churchId=${churchId} AND s.id = ${sessionId} AND v.personId=${personId} LIMIT 1`.execute(getDb());
+    const rows = await sql<VisitRow>`SELECT v.* FROM sessions s LEFT OUTER JOIN serviceTimes st on st.id = s.serviceTimeId INNER JOIN visits v on(v.serviceId = st.serviceId or v.groupId = s.groupId) and ${CalendarDateSql.sameDay("v.visitDate", "s.sessionDate")} WHERE v.churchId=${churchId} AND s.id = ${sessionId} AND v.personId=${personId} LIMIT 1`.execute(getDb());
     return rows.rows.length > 0 ? rows.rows[0] : null;
   }
 
@@ -86,10 +87,12 @@ export class VisitSessionRepo {
   }
 
   // One record per person present in the session (a person can hold duplicate records); records with no person are left out.
+  // Someone picked up and checked in again shows the record that is still open.
   public async loadForSession(churchId: string, sessionId: string) {
     const rows = await sql<VisitSessionRow>`SELECT vs.*, v.personId, v.checkinType, v.checkinTime, v.checkoutTime, v.checkedOutBy, v.checkedInById FROM visitSessions vs INNER JOIN visits v on v.id = vs.visitId WHERE vs.churchId=${churchId} AND vs.sessionId = ${sessionId} AND v.personId IS NOT NULL ORDER BY v.checkinTime, vs.id`.execute(getDb());
+    const open = new Set(rows.rows.filter((row) => !row.checkoutTime).map((row) => row.personId));
     const seen = new Set<string>();
-    return rows.rows.filter((row) => !seen.has(row.personId) && !!seen.add(row.personId)).map((row) => this.rowToModel(row));
+    return rows.rows.filter((row) => (!row.checkoutTime || !open.has(row.personId)) && !seen.has(row.personId) && !!seen.add(row.personId)).map((row) => this.rowToModel(row));
   }
 
   public convertToModel(_churchId: string, data: VisitSessionRow): VisitSession {

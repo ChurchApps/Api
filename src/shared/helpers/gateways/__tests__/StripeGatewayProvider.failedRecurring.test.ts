@@ -7,6 +7,7 @@ import { assertCalledWith } from "../../../../__tests__/assertHelpers.js";
 type AnyFn = (...args: any[]) => any; // eslint-disable-line @typescript-eslint/no-explicit-any
 // Mock the stripe constructor so the invoice calls can be inspected.
 const Stripe = mock.fn<AnyFn>();
+mock.module("../../../modules/index.js", { exports: { getMembershipModuleGateway: () => ({ loadChurch: async () => ({ timeZone: "America/Chicago" }) }) } });
 mock.module("stripe", { exports: { default: Stripe } });
 // Stub Environment for unit isolation.
 mock.module("../../Environment.js", { exports: { Environment: { membershipApi: "http://test" } } });
@@ -32,7 +33,7 @@ describe("StripeGatewayProvider failed recurring payments", () => {
     const makeRepos = () => ({
       customer: { load: mock.fn(async () => ({ personId: "per1" })) },
       donationBatch: { getOrCreateCurrent: mock.fn(async () => ({ id: "batch1" })) },
-      donation: { save: mock.fn(async (d: Donation) => ({ ...d, id: "don1" })) },
+      donation: { saveOnce: mock.fn(async (d: Donation) => ({ ...d, id: "don1" })) },
       fundDonation: { save: mock.fn(async () => ({})) },
       subscriptionFunds: { loadForSubscriptionLog: mock.fn(async (_c: string, _s: string) => [{ id: "f1", amount: 25 }]) },
       fund: { getOrCreateGeneral: mock.fn(async () => ({ id: "general" })) }
@@ -44,7 +45,7 @@ describe("StripeGatewayProvider failed recurring payments", () => {
 
       await provider.logDonation(config, "ch1", invoice, repos, "failed");
 
-      const saved = repos.donation.save.mock.calls[0].arguments[0];
+      const saved = repos.donation.saveOnce.mock.calls[0].arguments[0];
       assert.deepEqual(saved.status, "failed");
       assert.deepEqual(saved.amount, 25);
       assert.deepEqual(saved.transactionId, "in_1");

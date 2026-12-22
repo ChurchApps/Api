@@ -3,6 +3,7 @@
 
 import crypto from "crypto";
 import { Donation, DonationBatch, EventLog, FundDonation } from "../../modules/giving/models/index.js";
+import { ChurchDateHelper } from "./ChurchDateHelper.js";
 import type { Repos } from "../../modules/giving/repositories/Repos.js";
 import type { FundAllocation, GatewayObject, GatewayWebhookData } from "./gateways/IGatewayProvider.js";
 
@@ -322,7 +323,8 @@ export class SquareHelper {
     const customerData = customerId ? await givingRepos.customer.load(churchId, customerId) : null;
     const personId = customerData?.personId;
 
-    const batch: DonationBatch = await givingRepos.donationBatch.getOrCreateCurrent(churchId);
+    const donationDate = await ChurchDateHelper.toChurchDate(churchId, new Date(eventData.created_at || Date.now()));
+    const batch: DonationBatch = await givingRepos.donationBatch.getOrCreateCurrent(churchId, donationDate);
     const donationData: Donation = {
       batchId: batch.id,
       amount,
@@ -330,7 +332,8 @@ export class SquareHelper {
       personId,
       method: "Square",
       methodDetails: eventData.id,
-      donationDate: new Date(eventData.created_at),
+      transactionId: eventData.id || undefined,
+      donationDate,
       notes: eventData.note || ""
     };
 
@@ -347,7 +350,7 @@ export class SquareHelper {
       // Ignore JSON parse errors
     }
 
-    await givingRepos.donation.save(donationData, funds);
+    await givingRepos.donation.saveOnce(donationData, funds);
     return funds;
   }
 }

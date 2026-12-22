@@ -1140,3 +1140,28 @@ describe("PersonController opted-out people in staff lists", () => {
     assert.deepEqual(recent.map((p) => p.id), ["p2"]);
   });
 });
+
+describe("PersonController GET / member directory fields", () => {
+  const row = { id: "p2", name: { display: "Donald Clark", first: "Donald", last: "Clark" }, photo: "d.png", membershipStatus: "Member", householdId: "h1", householdRole: "Head", contactInfo: { email: "donald@x.org" }, birthDate: "1980-01-01", anniversary: "2005-06-01", donorNumber: "77", nametagNotes: "Peanuts", grade: "5", school: "Central", importKey: "k1" };
+  const load = async (access: string[]) => {
+    const { controller, repos } = personController({ access, membershipStatus: "Member", settings: [{ keyName: "directoryVisibility", value: "Members" }] });
+    repos.person.loadMembersByVisibility = mock.fn(async () => [{ ...row }]);
+    repos.person.loadAll = mock.fn(async () => [{ ...row }]);
+    return ((await controller.getAll(makeReq({ query: {} }), res)) as Person[])[0];
+  };
+
+  it("gives a member only what the directory uses", async () => {
+    const person = await load([]);
+    assert.deepEqual(Object.keys(person).sort(), [
+      "allowDirectMessages", "contactInfo", "householdId", "householdRole", "id", "membershipStatus", "name", "photo", "photoUpdated"
+    ]);
+    assert.equal(person.householdId, "h1");
+    assert.equal(person.householdRole, "Head");
+    assert.equal(person.contactInfo.email, "donald@x.org");
+  });
+
+  it("keeps full records for People View and People Edit", async () => {
+    assert.equal((await load(["peopleView"])).donorNumber, "77");
+    assert.equal((await load(["peopleEdit"])).donorNumber, "77");
+  });
+});

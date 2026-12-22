@@ -1,3 +1,5 @@
+import type { Person } from "./index.js";
+
 interface RequestBase {
   // Common request properties
 }
@@ -19,4 +21,11 @@ export interface BulkPersonUpdateRequest extends RequestBase {
 export interface BulkGroupMemberRequest extends RequestBase {
   groupId: string;
   personIds: string[];
+}
+
+export interface PersonMergeBody extends RequestBase {
+  winnerId?: string;
+  loserId?: string;
+  // The kept person's fields as resolved in the dialog.
+  person?: Partial<Person>;
 }

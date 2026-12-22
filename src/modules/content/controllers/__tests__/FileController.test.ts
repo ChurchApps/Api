@@ -387,17 +387,17 @@ describe("FileController FreeShow sync on Google Drive", () => {
   it("presigns sync zips as a replace of the keyed Drive file", async () => {
     const provider = useDrive();
     const { controller } = makeController({ au: groupAu });
-    const result = await controller.getUploadUrl({ body: { contentType: "group", contentId: "g1", fileName: "current.zip", mimeType: "application/zip", size: 10 } } as express.Request, {} as express.Response);
+    const result = await controller.getUploadUrl({ body: { contentType: "group", contentId: "g1", fileName: "current.zip", mimeType: "application/zip", size: 10 }, headers: { origin: "https://admin.b1.church" } } as express.Request, {} as express.Response);
     assert.deepEqual(result, { url: "replace" });
-    assertCalledWith(provider.getReplaceUploadUrl, "/c1/files/group/g1/current.zip", "application/zip", 10);
+    assertCalledWith(provider.getReplaceUploadUrl, "/c1/files/group/g1/current.zip", "application/zip", 10, { origin: "https://admin.b1.church" });
     assert.equal(provider.getUploadUrl.mock.callCount(), 0);
   });
 
   it("still creates new Drive files for other group uploads", async () => {
     const provider = useDrive();
     const { controller } = makeController({ au: groupAu });
-    await controller.getUploadUrl({ body: { contentType: "group", contentId: "g1", fileName: "notes.zip", mimeType: "application/zip", size: 10 } } as express.Request, {} as express.Response);
-    assert.ok(provider.getUploadUrl.mock.callCount() > 0);
+    await controller.getUploadUrl({ body: { contentType: "group", contentId: "g1", fileName: "notes.zip", mimeType: "application/zip", size: 10 }, headers: { origin: "https://admin.b1.church" } } as express.Request, {} as express.Response);
+    assertCalledWith(provider.getUploadUrl, "/c1/files/group/g1/notes.zip", "application/zip", 10, { origin: "https://admin.b1.church" });
     assert.equal(provider.getReplaceUploadUrl.mock.callCount(), 0);
   });
 

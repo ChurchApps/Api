@@ -4,6 +4,7 @@ import { MembershipBaseController } from "./MembershipBaseController.js";
 import { AuditLogHelper, LoginRateLimiter, Permissions } from "../helpers/index.js";
 import { MfaHelper } from "../helpers/MfaHelper.js";
 import { TotpHelper } from "../helpers/TotpHelper.js";
+import { isDelegated, SESSION_REQUIRED } from "../../../shared/auth/credential.js";
 
 @controller("/membership/users/mfa")
 export class UserMfaController extends MembershipBaseController {
@@ -21,6 +22,7 @@ export class UserMfaController extends MembershipBaseController {
   @httpPost("/setup")
   public async setup(req: express.Request, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
+      if (isDelegated(this.httpContext)) return this.json(SESSION_REQUIRED, 403);
       if (!au?.id) return this.json({}, 401);
       if (await this.repos.userMfa.isEnabled(au.id)) return this.json({ errors: ["Two-factor sign-in is already on"] }, 400);
       const user = await this.repos.user.load(au.id);
@@ -35,6 +37,7 @@ export class UserMfaController extends MembershipBaseController {
   @httpPost("/enable")
   public async enable(req: express.Request<{}, {}, { code: string }>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
+      if (isDelegated(this.httpContext)) return this.json(SESSION_REQUIRED, 403);
       if (!au?.id) return this.json({}, 401);
       const ip = LoginRateLimiter.getClientIp(req);
       const account = "mfa-setup:" + au.id;
@@ -51,7 +54,7 @@ export class UserMfaController extends MembershipBaseController {
       const backup = MfaHelper.generateBackupCodes();
       if (!(await this.repos.userMfa.enable(au.id, JSON.stringify(backup.hashes), step))) return this.json({ errors: ["Start setup again"] }, 400);
       await LoginRateLimiter.clearFailures(this.repos, account, ip);
-      AuditLogHelper.log(this.repos, au.churchId, au.id, "security", "mfa_enabled", "user", au.id, {}, AuditLogHelper.getClientIp(req));
+      await AuditLogHelper.log(this.repos, au.churchId, au.id, "security", "mfa_enabled", "user", au.id, {}, AuditLogHelper.getClientIp(req));
       return this.json({ backupCodes: backup.codes }, 200);
     });
   }
@@ -60,6 +63,7 @@ export class UserMfaController extends MembershipBaseController {
   @httpPost("/disable")
   public async disable(req: express.Request<{}, {}, { code: string }>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
+      if (isDelegated(this.httpContext)) return this.json(SESSION_REQUIRED, 403);
       if (!au?.id) return this.json({}, 401);
       const ip = LoginRateLimiter.getClientIp(req);
       const account = "mfa:" + au.id;
@@ -69,7 +73,7 @@ export class UserMfaController extends MembershipBaseController {
         return this.json({ errors: ["Invalid code"] }, 400);
       }
       await this.repos.userMfa.delete(au.id);
-      AuditLogHelper.log(this.repos, au.churchId, au.id, "security", "mfa_disabled", "user", au.id, {}, AuditLogHelper.getClientIp(req));
+      await AuditLogHelper.log(this.repos, au.churchId, au.id, "security", "mfa_disabled", "user", au.id, {}, AuditLogHelper.getClientIp(req));
       return this.json({ enabled: false }, 200);
     });
   }
@@ -77,9 +81,10 @@ export class UserMfaController extends MembershipBaseController {
   @httpPost("/reset/:userId")
   public async reset(@requestParam("userId") userId: string, req: express.Request, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
+      if (isDelegated(this.httpContext)) return this.json(SESSION_REQUIRED, 403);
       if (!au.checkAccess(Permissions.server.admin)) return this.json({}, 401);
       await this.repos.userMfa.delete(userId);
-      AuditLogHelper.log(this.repos, au.churchId, au.id, "security", "mfa_reset", "user", userId, {}, AuditLogHelper.getClientIp(req));
+      await AuditLogHelper.log(this.repos, au.churchId, au.id, "security", "mfa_reset", "user", userId, {}, AuditLogHelper.getClientIp(req));
       return this.json({ enabled: false }, 200);
     });
   }

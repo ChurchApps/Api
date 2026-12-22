@@ -3,9 +3,11 @@ import { civilDate, civilISO, CivilOccurrence } from "../helpers/CivilDate.js";
 import { FormFileRules, FORM_FILE_CONTENT_TYPE, FORM_FILE_MAX_BYTES } from "../helpers/FormFileRules.js";
 import type { Repos as ContentRepos } from "../../modules/content/repositories/index.js";
 import type { ContentDatabase } from "../../modules/content/db/DatabaseTypes.js";
+import type { RegistrationCharge, RegistrationCreditResult } from "../../modules/content/helpers/RegistrationCreditHelper.js";
 import type express from "express";
 import type { PresignedPostData } from "@churchapps/apihelper";
 import type { Event, EventBooking, EventRsvp, File, Link, Registration, RegistrationMember } from "../../modules/content/models/index.js";
+import type { PersonMerge, PersonMergeCounts } from "../infrastructure/PersonReferenceMover.js";
 
 // The fields the recurrence engine reads from an event.
 interface RecurringEventSource {
@@ -33,7 +35,7 @@ export interface ContentModuleGateway {
   deleteSiteContent(churchId: string, siteId: string): Promise<void>;
   // "File Upload" form answers, kept privately in the church's connected Google Drive, Dropbox or OneDrive (FormFileStorage).
   // null when the church has no eligible storage connected.
-  getFormUploadUrl(churchId: string, key: string, mimeType: string, size: number): Promise<PresignedPostData | null>;
+  getFormUploadUrl(churchId: string, key: string, mimeType: string, size: number, origin?: string): Promise<PresignedPostData | null>;
   // Finds the uploaded object by key and checks its size and first bytes; a bad file is removed.
   verifyFormUpload(churchId: string, key: string, fileName: string): Promise<FormUploadCheck>;
   saveFormFile(churchId: string, submissionId: string, key: string, fileName: string, verified: VerifiedFormUpload): Promise<void>;
@@ -41,6 +43,11 @@ export interface ContentModuleGateway {
   deleteFormFiles(churchId: string, submissionId: string, questionId?: string): Promise<void>;
   // Rate limit for signed-out uploads: per IP and per form. false when either bucket is full.
   consumeFormUploadRate(req: express.Request, formId: string): Promise<boolean>;
+  // Credits an online payment to its registration, once however often it is reported, and finishes the sign-up it paid for.
+  creditRegistrationPayment(churchId: string, charge: RegistrationCharge): Promise<RegistrationCreditResult>;
+  hasRegistrationPayment(churchId: string, transactionIds: string[]): Promise<boolean>;
+  // Person merge: repoints every content row from the removed person to the kept one. Runs in the merge's transaction.
+  mergePerson(merge: PersonMerge, households?: { winner: string; loser: string }): Promise<PersonMergeCounts>;
 }
 
 export interface VerifiedFormUpload { provider: string; externalId: string; size: number }
@@ -170,11 +177,11 @@ class ContentModuleGatewayDb implements ContentModuleGateway {
     return { FormFileStorage, StorageResolver, repos: await this.repos() };
   }
 
-  public async getFormUploadUrl(churchId: string, key: string, mimeType: string, size: number) {
+  public async getFormUploadUrl(churchId: string, key: string, mimeType: string, size: number, origin?: string) {
     const { FormFileStorage, repos } = await this.formFiles();
     const storage = await FormFileStorage.resolve(repos.storageProvider, churchId);
     if (!storage) return null;
-    return storage.provider.getPrivateUploadUrl(key, mimeType, size);
+    return storage.provider.getPrivateUploadUrl(key, mimeType, size, { origin });
   }
 
   public async verifyFormUpload(churchId: string, key: string, fileName: string): Promise<FormUploadCheck> {
@@ -230,9 +237,33 @@ class ContentModuleGatewayDb implements ContentModuleGateway {
     }
   }
 
+  public async creditRegistrationPayment(churchId: string, charge: RegistrationCharge): Promise<RegistrationCreditResult> {
+    const { RegistrationCreditHelper } = await import("../../modules/content/helpers/RegistrationCreditHelper.js");
+    const repos = await RepoManager.getRepos<ContentRepos>("content");
+    const { result, registration } = await RegistrationCreditHelper.credit(repos, churchId, charge);
+    if (result === "credited" && charge.kind === "signup") await RegistrationCreditHelper.completeSignup(repos, churchId, registration);
+    return result;
+  }
+
+  // Whether any of these gateway transactions paid for a registration.
+  public async hasRegistrationPayment(churchId: string, transactionIds: string[]): Promise<boolean> {
+    if (transactionIds.length === 0) return false;
+    const row = await (await this.db()).selectFrom("registrationPayments").select("id")
+      .where("churchId", "=", churchId)
+      .where("transactionId", "in", transactionIds)
+      .where("kind", "=", "charge")
+      .executeTakeFirst();
+    return !!row;
+  }
+
   public async consumeFormUploadRate(req: express.Request, formId: string) {
     const { AnonymousRateLimiter } = await import("../../modules/content/helpers/AnonymousRateLimiter.js");
     return AnonymousRateLimiter.consume([AnonymousRateLimiter.ipBucket(req, "formUpload", 20), AnonymousRateLimiter.keyBucket("formUpload", formId, 200)]);
+  }
+
+  public async mergePerson(merge: PersonMerge, households?: { winner: string; loser: string }) {
+    const { mergeContentPerson } = await import("../../modules/content/helpers/PersonMerge.js");
+    return mergeContentPerson(merge, households);
   }
 }
 

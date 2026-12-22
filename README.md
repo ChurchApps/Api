@@ -19,6 +19,27 @@ The Core APIs combine the following modules into a single deployable monolith:
 - **MessagingApi** - Real-time messaging and notifications
 - **DoingApi** - Task automation and workflows
 
+## Get a JWT for command-line tools
+
+Run the standalone [ChurchApps JWT helper](tools/churchapps-jwt.mjs) with Node 20+ on the computer where you browse. No package install is needed.
+
+```bash
+JWT="$(node tools/churchapps-jwt.mjs groups:read)" || exit 1
+printf 'Authorization: Bearer %s\n' "$JWT" | curl -fsS -H @- https://api.churchapps.org/membership/groups/my
+unset JWT
+```
+
+Sign in to B1 Admin, check the church and permissions, and approve **ChurchApps CLI**.
+The first run registers a public client and saves its ID in `~/.churchapps/cli-client-id`.
+The browser returns a one-time code to `http://127.0.0.1:53682/callback`.
+The helper exchanges it using PKCE and writes only the access JWT to stdout.
+Use `--no-browser` to open the link printed on stderr yourself.
+
+Choose [supported scopes](https://api.churchapps.org/.well-known/oauth-authorization-server) for your tool.
+Use `--full-access` alone only if it needs all your permissions for that church.
+Capture the JWT once and reuse it for requests until it expires. Run the helper again to sign in again.
+Keep the token out of logs and shell history. The helper does not save access or refresh tokens.
+
 ## Self-host with SQLite
 
 From a clean checkout, run `docker compose up --build -d --wait` and check [API health](http://localhost:8084/health). [Self-hosting instructions](docs/selfhost.md) cover direct Node startup, local storage, administrator access, backups and the optional Lessons service. Bible lookups use the public ChurchApps API. The installation contains no Bible text.

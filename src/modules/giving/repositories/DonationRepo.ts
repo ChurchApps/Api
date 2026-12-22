@@ -4,9 +4,12 @@ import { sql } from "kysely";
 import { getDb } from "../db/index.js";
 import { UniqueIdHelper, DateHelper, ArrayHelper } from "@churchapps/apihelper";
 import { DateHelper as LocalDateHelper } from "../../../shared/helpers/DateHelper.js";
+import { CalendarDateSql } from "../../../shared/helpers/CalendarDateSql.js";
 import { Donation, FundDonation } from "../models/index.js";
 import type { DonationStatus } from "../models/Donation.js";
 import { FundDonationRepo } from "./FundDonationRepo.js";
+import { isDuplicateKeyError } from "../../../shared/helpers/isDuplicateKeyError.js";
+import { deterministicId } from "../../../shared/helpers/DeterministicId.js";
 import type { DonationPersonFundRow, DonationRow, DonationWeekRow, WeeklyDonationSummary } from "./types.js";
 import { WebhookDispatcher } from "../../../shared/webhooks/index.js";
 import { DONATION_READY, InternalEventBus } from "../../../shared/events/InternalEventBus.js";
@@ -45,8 +48,53 @@ export class DonationRepo {
     return saved;
   }
 
+  // Records a gateway gift once per transaction, however many deliveries, retries and charge calls report it.
+  // Ids come from the transaction, so the primary keys settle a race, and a call that died between the
+  // donation and its fund rows is finished by the next one. Whoever completes the gift announces it.
+  public async saveOnce(donation: Donation, fundDonations: FundDonation[] = []): Promise<Donation> {
+    const { churchId, transactionId } = donation;
+    if (!transactionId) return this.save(donation, fundDonations);
+    if (donation.personId === "") donation.personId = null;
+
+    let saved = await this.loadByTransactionId(churchId, transactionId);
+    let inserted = false;
+    if (!saved) {
+      donation.id = deterministicId(churchId, "donation", transactionId);
+      try {
+        saved = await this.create(donation);
+        inserted = true;
+      } catch (e) {
+        if (!isDuplicateKeyError(e)) throw e;
+        const row = await this.load(churchId, donation.id);
+        if (!row) throw e;
+        saved = this.rowToModel(row);
+      }
+    }
+
+    let completed = inserted && fundDonations.length === 0;
+    const fundDonationRepo = new FundDonationRepo();
+    if (fundDonations.length > 0 && (inserted || (await fundDonationRepo.loadByDonationId(churchId, saved.id)).length === 0)) {
+      fundDonations.forEach((fd, i) => Object.assign(fd, { id: deterministicId(churchId, "fundDonation", saved.id, i), churchId, donationId: saved.id }));
+      try {
+        await fundDonationRepo.createAll(fundDonations);
+        completed = true;
+      } catch (e) {
+        if (!isDuplicateKeyError(e)) throw e;
+      }
+    }
+
+    if (completed) await WebhookDispatcher.emit(churchId, "donation.created", saved);
+    const status = donation.status || "complete";
+    // The other report of this payment stored it as pending while this one already knows the outcome.
+    if (!inserted && saved.transactionId === transactionId && saved.status === "pending" && status !== "pending") {
+      await this.updateStatus(churchId, transactionId, status);
+      saved.status = status;
+    }
+    return saved;
+  }
+
   private async create(donation: Donation): Promise<Donation> {
-    donation.id = UniqueIdHelper.shortId();
+    if (!donation.id) donation.id = UniqueIdHelper.shortId();
     donation.entryTime = new Date();
     if (!donation.status) donation.status = "complete";
     const donationDate = LocalDateHelper.toMysqlDateOnly(donation.donationDate);
@@ -114,8 +162,7 @@ export class DonationRepo {
     const rows = await getDb().selectFrom("donations").selectAll()
       .where("churchId", "=", churchId)
       .where((eb) => eb.or([eb("status", "is", null), eb("status", "=", "complete")]))
-      .where(sql.ref<string>("donationDate"), ">=", LocalDateHelper.toMysqlDateOnly(startDate))
-      .where(sql.ref<string>("donationDate"), "<=", LocalDateHelper.toMysqlDateOnly(endDate))
+      .where(CalendarDateSql.between("donationDate", startDate, endDate))
       .orderBy("donationDate", "desc")
       .execute();
     return rows;
@@ -175,19 +222,10 @@ export class DonationRepo {
   }
 
   public async findMatchingDonation(churchId: string, amount: number, donationDate: Date, personId?: string | null): Promise<Donation | null> {
-    const startOfDay = new Date(donationDate);
-    startOfDay.setHours(0, 0, 0, 0);
-    const endOfDay = new Date(donationDate);
-    endOfDay.setHours(23, 59, 59, 999);
-
-    const startStr = DateHelper.toMysqlDate(startOfDay);
-    const endStr = DateHelper.toMysqlDate(endOfDay);
-
     let query = getDb().selectFrom("donations").selectAll()
       .where("churchId", "=", churchId)
       .where("amount", "=", amount)
-      .where(sql.ref<string>("donationDate"), ">=", startStr)
-      .where(sql.ref<string>("donationDate"), "<=", endStr);
+      .where(CalendarDateSql.on("donationDate", donationDate));
 
     if (personId) {
       query = query.where("personId", "=", personId);
@@ -199,12 +237,26 @@ export class DonationRepo {
     return row ? this.rowToModel(row) : null;
   }
 
+  // Gifts of one amount dated on any of these calendar days, whatever their status. The next day is the open end because
+  // a stored date may or may not carry a time.
+  public async loadByAmountAndDates(churchId: string, amount: number, dates: string[]): Promise<Donation[]> {
+    const days = [...new Set(dates)];
+    const rows = await getDb().selectFrom("donations").selectAll()
+      .where("churchId", "=", churchId)
+      .where("amount", "=", amount)
+      .where((eb) => eb.or(days.map((day) => eb.and([
+        eb(sql.ref<string>("donationDate"), ">=", day),
+        eb(sql.ref<string>("donationDate"), "<", LocalDateHelper.addDays(day, 1).slice(0, 10))
+      ]))))
+      .execute();
+    return rows.map((row) => this.rowToModel(row));
+  }
+
   // Amounts come back one row per gift currency so the controller can convert each group into the
   // church currency before adding them up. Donor and gift counts are currency-agnostic, so they are
   // counted once across all currencies (a donor giving in two currencies is still one donor).
   public async loadDashboardKpis(churchId: string, startDate: Date, endDate: Date, fundId?: string) {
-    const sDate = DateHelper.toMysqlDate(startDate);
-    const eDate = DateHelper.toMysqlDate(endDate);
+    const inRange = CalendarDateSql.between("d.donationDate", startDate, endDate);
     const fundFilter = fundId ? sql`AND fd.fundId = ${fundId}` : sql``;
     const counts = await sql<{ donorCount: number | string; donationCount: number | string }>`
       SELECT COUNT(DISTINCT d.personId) as donorCount, COUNT(DISTINCT d.id) as donationCount
@@ -213,7 +265,7 @@ export class DonationRepo {
       INNER JOIN funds f on f.id = fd.fundId
       WHERE d.churchId = ${churchId}
         AND (d.status IS NULL OR d.status = 'complete')
-        AND d.donationDate BETWEEN ${sDate} AND ${eDate}
+        AND ${inRange}
         ${fundFilter}`.execute(getDb());
     const amounts = await sql<{ currency: string | null; totalGiving: number; giftSum: number; giftRows: number }>`
       SELECT d.currency AS currency, SUM(fd.amount) as totalGiving, SUM(d.amount) as giftSum, COUNT(*) as giftRows
@@ -222,7 +274,7 @@ export class DonationRepo {
       INNER JOIN funds f on f.id = fd.fundId
       WHERE d.churchId = ${churchId}
         AND (d.status IS NULL OR d.status = 'complete')
-        AND d.donationDate BETWEEN ${sDate} AND ${eDate}
+        AND ${inRange}
         ${fundFilter}
       GROUP BY d.currency`.execute(getDb());
     return {
@@ -233,8 +285,6 @@ export class DonationRepo {
   }
 
   public async loadSummary(churchId: string, startDate: Date, endDate: Date) {
-    const sDate = DateHelper.toMysqlDate(startDate);
-    const eDate = DateHelper.toMysqlDate(endDate);
     const sqlite = demoStore()?.current()?.sqlite;
     const sunday = sql`date(d.donationDate, '-6 days', 'weekday 0')`;
     const week = sqlite ? sunday : sql`STR_TO_DATE(concat(year(d.donationDate), ' ', week(d.donationDate, 0), ' Sunday'), '%X %V %W')`;
@@ -247,7 +297,7 @@ export class DonationRepo {
       INNER JOIN funds f on f.id = fd.fundId AND f.taxDeductible = 1
       WHERE d.churchId = ${churchId}
         AND (d.status IS NULL OR d.status = 'complete')
-        AND d.donationDate BETWEEN ${sDate} AND ${eDate}
+        AND ${CalendarDateSql.between("d.donationDate", startDate, endDate)}
       GROUP BY ${group}, f.name, d.currency
       ORDER BY ${group}, f.name`.execute(getDb());
     return result.rows;
@@ -261,7 +311,7 @@ export class DonationRepo {
       INNER JOIN funds f on f.id = fd.fundId AND f.taxDeductible = 1
       WHERE d.churchId = ${churchId}
         AND (d.status IS NULL OR d.status = 'complete')
-        AND d.donationDate BETWEEN ${DateHelper.toMysqlDate(startDate)} AND ${DateHelper.toMysqlDate(endDate)}`.execute(getDb());
+        AND ${CalendarDateSql.between("d.donationDate", startDate, endDate)}`.execute(getDb());
     return result.rows;
   }
 

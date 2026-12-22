@@ -66,6 +66,29 @@ describe("GoogleDriveStorageProvider", () => {
     assert.equal(config.headers["X-Upload-Content-Length"], "1234");
   });
 
+  it("opens every upload session with the browser's origin so the browser may PUT to it", async () => {
+    const row = connectedRow("googledrive", { settings: JSON.stringify({ folderId: "fld1" }) });
+    const session = async () => ({ headers: { location: "https://upload.session/xyz" }, data: {} });
+    mockedAxios.post.mock.mockImplementation(session);
+    mockedAxios.patch.mock.mockImplementation(session);
+    mockedAxios.get.mock.mockImplementation(async () => ({ data: { files: [{ id: "drv1" }] } }));
+    const provider = new GoogleDriveStorageProvider(row, asRepo(makeRepo([row])));
+    const options = { origin: "https://grace.b1.church" };
+    await provider.getUploadUrl("/ch1/files/a.pdf", "application/pdf", 9, options);
+    await provider.getPrivateUploadUrl("/ch1/files/a.pdf", "application/pdf", 9, options);
+    await provider.getReplaceUploadUrl("/ch1/files/current.zip", "application/zip", 9, options);
+    const configs = [...mockedAxios.post.mock.calls, ...mockedAxios.patch.mock.calls].map((c) => c.arguments[2]);
+    assert.deepEqual(configs.map((c) => c.headers.Origin), Array(3).fill("https://grace.b1.church"));
+  });
+
+  it("sends no Origin for callers without a web origin", async () => {
+    const row = connectedRow("googledrive", { settings: JSON.stringify({ folderId: "fld1" }) });
+    mockedAxios.post.mock.mockImplementation(async () => ({ headers: { location: "https://upload.session/xyz" }, data: {} }));
+    const provider = new GoogleDriveStorageProvider(row, asRepo(makeRepo([row])));
+    for (const origin of [undefined, "null", "file://"]) await provider.getUploadUrl("/ch1/files/a.pdf", "application/pdf", 9, { origin });
+    assert.ok(mockedAxios.post.mock.calls.every((c) => !("Origin" in c.arguments[2].headers)));
+  });
+
   it("makes the file public on confirmUpload using the drive file id", async () => {
     const row = connectedRow("googledrive");
     mockedAxios.post.mock.mockImplementation(async () => ({ data: {} }));

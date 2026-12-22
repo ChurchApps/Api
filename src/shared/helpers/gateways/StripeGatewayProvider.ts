@@ -1,13 +1,13 @@
 import express from "express";
 import Axios from "axios";
 import Stripe from "stripe";
-import { StripeHelper } from "../StripeHelper.js";
+import { StripeHelper, STRIPE_API_VERSION } from "../StripeHelper.js";
 import { Environment } from "../Environment.js";
 import type { Customer, PaymentDetails } from "../../../modules/giving/models/index.js";
 import {
   IGatewayProvider, WebhookResult, ChargeResult, SubscriptionResult, GatewayConfig, ProviderCapabilities, WebhookEventClassification, ReplayEvent,
   GatewayObject, GatewayPaymentRequest, GatewaySubscriptionUpdate, GivingRepos, StripeEventObject, StripeEventRecord, NormalizedPaymentMethod,
-  GatewayErrorMapping, GatewayAttachOptions, RefundOptions
+  GatewayErrorMapping, GatewayAttachOptions, RefundOptions, GatewayRegistrationPayment
 } from "./IGatewayProvider.js";
 
 // A charge awaiting 3DS carries what the client needs to finish authentication.
@@ -89,18 +89,18 @@ export class StripeGatewayProvider implements IGatewayProvider {
 
       const stripeEvent = await StripeHelper.verifySignature(config.privateKey, { body }, sig, config.webhookKey);
       const eventData = stripeEvent.data.object as StripeEventObject;
-      const subscriptionEvent = eventData.subscription || eventData.description?.toLowerCase().includes("subscription");
+      const subscriptionEvent = StripeHelper.isSubscriptionPayment(eventData);
 
       // Skip processing subscription charge.succeeded events to avoid duplicates
-      // Also skip payment_intent.succeeded for subscription invoices (handled by invoice.paid)
       let shouldProcess = true;
       // A charge made through a PaymentIntent is recorded from payment_intent.succeeded; processing
       // charge.succeeded too let the two concurrent deliveries both insert the gift.
       if (stripeEvent.type === "charge.succeeded" && (subscriptionEvent || eventData.payment_intent)) {
         shouldProcess = false;
       }
-      if (stripeEvent.type === "payment_intent.succeeded" && eventData.invoice) {
-        // This is a subscription payment - handled by invoice.paid
+      // invoice.paid records a recurring gift with its own funds. A pending row made from payment_intent.processing
+      // (bank gifts) would sit in the General Fund and keep it.
+      if ((stripeEvent.type === "payment_intent.succeeded" || stripeEvent.type === "payment_intent.processing") && subscriptionEvent) {
         shouldProcess = false;
       }
       if (stripeEvent.type === "charge.dispute.closed" && eventData.status !== "lost") shouldProcess = false;
@@ -117,11 +117,26 @@ export class StripeGatewayProvider implements IGatewayProvider {
     }
   }
 
+  // Registration charges carry an empty fund list, which no gift can have; ones made before the tag existed have only that.
+  getRegistrationPayment(eventData: StripeEventObject): GatewayRegistrationPayment | null {
+    const { metadata } = eventData;
+    if (!metadata?.registrationId && metadata?.funds !== "[]") return null;
+    return {
+      registrationId: metadata.registrationId,
+      kind: metadata.registrationKind === "balance" ? "balance" : "signup",
+      transactionId: StripeHelper.getTransactionId(eventData),
+      amount: StripeHelper.fromMinorUnits(eventData.amount_received || eventData.amount || 0, eventData.currency),
+      currency: eventData.currency
+    };
+  }
+
   async processCharge(config: GatewayConfig, donationData: GatewayPaymentRequest): Promise<ChargeResult> {
 
     const currency = donationData?.currency || "usd";
 
     const paymentData: StripePaymentData = { amount: donationData.amount, currency, customer: donationData.customerId, metadata: { funds: JSON.stringify(donationData.funds), memo: donationData.notes } };
+    const registration = donationData.registration;
+    if (registration) paymentData.metadata = { ...paymentData.metadata, registrationId: registration.id, registrationKind: registration.kind };
 
     if (donationData.type === "card") {
       paymentData.payment_method = donationData.id;
@@ -155,7 +170,7 @@ export class StripeGatewayProvider implements IGatewayProvider {
     }
 
     try {
-      const result = await StripeHelper.donate(config.privateKey, paymentData);
+      const result = await StripeHelper.donate(config.privateKey, paymentData, registration ? donationData.idempotencyKey : undefined);
 
       // Check if 3DS authentication is required
       // Only a PaymentIntent can be requires_action.
@@ -348,7 +363,7 @@ export class StripeGatewayProvider implements IGatewayProvider {
 
   async getCustomerCreatedAt(config: GatewayConfig, customerId: string): Promise<Date | null> {
     try {
-      const customer: Stripe.Customer | Stripe.DeletedCustomer = await new Stripe(config.privateKey, { apiVersion: "2025-02-24.acacia" }).customers.retrieve(customerId);
+      const customer: Stripe.Customer | Stripe.DeletedCustomer = await new Stripe(config.privateKey, { apiVersion: STRIPE_API_VERSION }).customers.retrieve(customerId);
       // Past the deleted check it is a live Customer.
       const created = (customer as Stripe.Customer)?.created;
       return customer && !customer.deleted && created ? new Date(created * 1000) : null;
@@ -471,16 +486,14 @@ export class StripeGatewayProvider implements IGatewayProvider {
     return events.map((stripeEvent) => {
       const event = stripeEvent as StripeEventRecord;
       const eventData = event.data.object;
-      const isSubscriptionEvent = eventData.subscription || eventData.description?.toLowerCase().includes("subscription");
       return {
         id: event.id,
         type: event.type,
         created: new Date(event.created * 1000),
-        amount: (eventData.amount || eventData.amount_paid || 0) / 100,
+        amount: StripeHelper.fromMinorUnits(eventData.amount || eventData.amount_paid || 0, eventData.currency),
         customerId: eventData.customer || "",
         raw: event,
-        // Basil-era API versions dropped PaymentIntent.invoice, so the description is the only subscription marker left on a PI.
-        skipReason: (event.type === "charge.succeeded" && isSubscriptionEvent) || (event.type === "payment_intent.succeeded" && (eventData.invoice || isSubscriptionEvent))
+        skipReason: event.type !== "invoice.paid" && StripeHelper.isSubscriptionPayment(eventData)
           ? "Subscription event - handled by invoice.paid"
           : undefined
       };
@@ -490,8 +503,8 @@ export class StripeGatewayProvider implements IGatewayProvider {
   async importReplayEvent(config: GatewayConfig, churchId: string, event: ReplayEvent, repos: GivingRepos): Promise<void> {
     if (!event.raw) throw new Error("Stripe replay event has no event body");
     const eventData = event.raw.data.object;
-    await StripeHelper.logEvent(churchId, event.raw, eventData, repos);
     await StripeHelper.logDonation(config.privateKey, churchId, eventData, repos);
+    await StripeHelper.logEvent(churchId, event.raw, eventData, repos);
   }
 
   // Payment method management

@@ -15,7 +15,7 @@
         "AND (:groupId = '' OR gm.groupId=:groupId)",
         "AND p.anniversary IS NOT NULL",
         "AND month(p.anniversary) = :month",
-        "GROUP BY p.anniversary, p.displayName",
+        "GROUP BY DATE(p.anniversary), p.displayName",
         "ORDER BY dayofmonth(p.anniversary)"
       ]
     }

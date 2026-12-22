@@ -2,8 +2,9 @@ import { injectable } from "inversify";
 import { sql } from "kysely";
 import { getDb } from "../db/index.js";
 import type { FundDonationRow } from "./types.js";
-import { UniqueIdHelper, DateHelper } from "@churchapps/apihelper";
+import { UniqueIdHelper } from "@churchapps/apihelper";
 import { FundDonation } from "../models/index.js";
+import { CalendarDateSql } from "../../../shared/helpers/CalendarDateSql.js";
 
 @injectable()
 export class FundDonationRepo {
@@ -22,6 +23,17 @@ export class FundDonationRepo {
       amount: model.amount
     }).execute();
     return model;
+  }
+
+  // One statement, so either every row of the split is stored or none is. The rows bring their own ids.
+  public async createAll(models: FundDonation[]): Promise<void> {
+    await getDb().insertInto("fundDonations").values(models.map((m) => ({
+      id: m.id,
+      churchId: m.churchId,
+      donationId: m.donationId,
+      fundId: m.fundId,
+      amount: m.amount
+    }))).execute();
   }
 
   private async update(model: FundDonation): Promise<FundDonation> {
@@ -62,7 +74,7 @@ export class FundDonationRepo {
       FROM fundDonations fd
       INNER JOIN donations d ON d.id = fd.donationId AND d.churchId = fd.churchId
       WHERE fd.churchId = ${churchId}
-        AND d.donationDate BETWEEN ${DateHelper.toMysqlDate(startDate)} AND ${DateHelper.toMysqlDate(endDate)}
+        AND ${CalendarDateSql.between("d.donationDate", startDate, endDate)}
       ORDER BY d.donationDate DESC`.execute(getDb());
     return result.rows;
   }
@@ -113,14 +125,14 @@ export class FundDonationRepo {
       FROM fundDonations fd
       INNER JOIN donations d ON d.id = fd.donationId AND d.churchId = fd.churchId
       WHERE fd.churchId = ${churchId} AND fd.fundId = ${fundId}
-        AND d.donationDate BETWEEN ${DateHelper.toMysqlDate(startDate)} AND ${DateHelper.toMysqlDate(endDate)}
+        AND ${CalendarDateSql.between("d.donationDate", startDate, endDate)}
       ORDER BY d.donationDate DESC`.execute(getDb());
     return result.rows;
   }
 
   // Fund total grouped by gift currency (one row per currency) so the controller can convert without reading every gift.
   public async loadFundTotalsByCurrency(churchId: string, fundId: string, startDate?: Date, endDate?: Date) {
-    const dateFilter = startDate && endDate ? sql`AND d.donationDate BETWEEN ${DateHelper.toMysqlDate(startDate)} AND ${DateHelper.toMysqlDate(endDate)}` : sql``;
+    const dateFilter = startDate && endDate ? sql`AND ${CalendarDateSql.between("d.donationDate", startDate, endDate)}` : sql``;
     const result = await sql<{ currency: string | null; amount: number | string | null }>`
       SELECT d.currency AS currency, SUM(fd.amount) AS amount
       FROM fundDonations fd
@@ -152,7 +164,7 @@ export class FundDonationRepo {
       INNER JOIN donations d ON d.id = fd.donationId AND d.churchId = fd.churchId
       INNER JOIN funds f ON f.id = fd.fundId
       WHERE fd.churchId = ${churchId} AND f.name LIKE ${pattern}
-        AND d.donationDate BETWEEN ${DateHelper.toMysqlDate(startDate)} AND ${DateHelper.toMysqlDate(endDate)}
+        AND ${CalendarDateSql.between("d.donationDate", startDate, endDate)}
       ORDER BY d.donationDate DESC`.execute(getDb());
     return result.rows;
   }
@@ -167,8 +179,8 @@ export class FundDonationRepo {
         eb.fn.sum("fd.amount").as("totalAmount"),
         eb.fn.count("fd.donationId").distinct().as("donationCount")
       ]);
-    if (startDate) query = query.where("d.donationDate", ">=", startDate);
-    if (endDate) query = query.where("d.donationDate", "<=", endDate);
+    if (startDate) query = query.where(CalendarDateSql.from("d.donationDate", startDate));
+    if (endDate) query = query.where(CalendarDateSql.through("d.donationDate", endDate));
     const row = await query.executeTakeFirst();
     return { totalAmount: Number(row?.totalAmount) || 0, donationCount: Number(row?.donationCount) || 0 };
   }

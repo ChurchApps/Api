@@ -43,6 +43,7 @@ interface AuditRouteConfig {
   entityType?: string;
   optOut?: boolean;
   sensitive?: boolean; // audit anonymous mutations on this route
+  bodyFields?: string[]; // log only these body fields, never the whole body
   dbModule?: string;   // KyselyPool module for DELETE before-image + undo
   table?: string;
   onUndo?: (args: UndoArgs) => Promise<boolean>; // side-effect entities; return true if fully handled
@@ -97,6 +98,8 @@ export class BaseController extends CustomBaseController {
 
   // Overrides + opt-outs only. Everything not listed is audited with derived defaults.
   private static AUDIT_REGISTRY: Record<string, AuditRouteConfig> = {
+    // PersonMergeHelper writes one row of its own.
+    "/membership/people/merge": { optOut: true },
     "/membership/people": { category: "person", entityType: "person", dbModule: "membership", table: "people" },
     "/membership/rolepermissions": { category: "permission", entityType: "rolePermission", dbModule: "membership", table: "rolePermissions" },
     "/membership/rolemembers": { category: "permission", entityType: "roleMember", dbModule: "membership", table: "roleMembers" },
@@ -146,6 +149,14 @@ export class BaseController extends CustomBaseController {
     "/giving/donate": { category: "donation", entityType: "donation", sensitive: true },
     // Batch management is its own audited surface (undo writes _undone rows directly).
     "/membership/batches": { optOut: true },
+    // Account routes carry passwords and sign-in codes, so only who was affected is logged.
+    "/membership/users": { bodyFields: ["userId", "personId", "optedOut"] },
+    // These write their own security rows.
+    "/membership/users/updatePassword": { optOut: true },
+    "/membership/users/updateEmail": { optOut: true },
+    "/membership/users/mfa/enable": { optOut: true },
+    "/membership/users/mfa/disable": { optOut: true },
+    "/membership/users/mfa/reset": { optOut: true },
     // Firehose opt-outs (Sunday check-in storm + chat/presence).
     "/attendance/visits": { optOut: true },
     "/attendance/visitsessions": { optOut: true },
@@ -373,7 +384,9 @@ export class BaseController extends CustomBaseController {
         push(ctx.action!, undefined, AuditLogHelper.capDetails({ after: req.body }));
       }
     } else {
-      push(ctx.action!, req.params?.id, AuditLogHelper.capDetails({ after: req.body }));
+      const fields = ctx.config?.bodyFields;
+      const after = fields ? Object.fromEntries(Object.entries(req.body ?? {}).filter(([k]) => fields.includes(k))) : req.body;
+      push(ctx.action!, req.params?.id, AuditLogHelper.capDetails({ after }));
     }
 
     await Promise.allSettled(promises);

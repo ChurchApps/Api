@@ -8,6 +8,7 @@ type Mock = ReturnType<typeof mock.fn<AnyFn>>;
 
 // Mock the stripe constructor so we can inspect the exact arguments StripeHelper passes to Stripe.
 const Stripe = mock.fn<AnyFn>();
+mock.module("../../modules/index.js", { exports: { getMembershipModuleGateway: () => ({ loadChurch: async () => ({ timeZone: "America/Chicago" }) }) } });
 mock.module("stripe", { exports: { default: Stripe } });
 
 const { StripeHelper } = await import("../StripeHelper.js");
@@ -123,7 +124,7 @@ describe("StripeHelper currency handling", () => {
           donationBatch: { getOrCreateCurrent: mock.fn(async () => ({ id: "BAT1" })) },
           fund: { getOrCreateGeneral: mock.fn(async () => ({ id: "FUN1" })) },
           donation: {
-            save: mock.fn((d: Donation) => {
+            saveOnce: mock.fn((d: Donation) => {
               const saved = { ...d, id: "DON1" };
               savedDonations.push(saved);
               return Promise.resolve(saved);

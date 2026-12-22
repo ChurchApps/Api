@@ -2,6 +2,7 @@ import { injectable } from "inversify";
 import { sql } from "kysely";
 import { getDb } from "../db/index.js";
 import { UniqueIdHelper } from "@churchapps/apihelper";
+import { ChurchDateHelper } from "../../../shared/helpers/ChurchDateHelper.js";
 import { DateHelper } from "../../../shared/helpers/DateHelper.js";
 import { DonationBatch } from "../models/index.js";
 
@@ -54,7 +55,8 @@ export class DonationBatchRepo {
   }
 
   // Online and API-logged gifts go to the online batch, never into a staff-entered batch like "Sunday cash".
-  public async getOrCreateCurrent(churchId: string) {
+  // batchDate is only used when the batch has to be created: the first gift's calendar day.
+  public async getOrCreateCurrent(churchId: string, batchDate?: Date | string) {
     const data = (await getDb().selectFrom("donationBatches").selectAll()
       .where("churchId", "=", churchId)
       .where("name", "=", "Online Donation")
@@ -63,7 +65,7 @@ export class DonationBatchRepo {
       .executeTakeFirst()) ?? null;
     if (data) return this.convertToModel(churchId, data);
     else {
-      const batch: DonationBatch = { churchId, name: "Online Donation", batchDate: new Date() };
+      const batch: DonationBatch = { churchId, name: "Online Donation", batchDate: batchDate ?? (await ChurchDateHelper.toChurchDate(churchId, new Date())) };
       await this.save(batch);
       return batch;
     }

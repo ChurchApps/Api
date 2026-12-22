@@ -4,7 +4,7 @@ import { MembershipBaseController } from "./MembershipBaseController.js";
 import { Person, Household, SearchCondition, Group } from "../models/index.js";
 import { Repos } from "../repositories/index.js";
 import { FormSubmission, Form } from "../models/index.js";
-import { BulkPersonDeleteRequest, BulkPersonUpdateRequest } from "../models/requests.js";
+import { BulkPersonDeleteRequest, BulkPersonUpdateRequest, PersonMergeBody } from "../models/requests.js";
 import { ArrayHelper } from "@churchapps/apihelper";
 import { Environment, Permissions, PersonConditionHelper, PersonHelper, PublicChurchContext, PublicEmailThrottle, PublicPersonRateLimiter, LoginRateLimiter, UserChurchHelper, ListRuleHelper } from "../helpers/index.js";
 import { WebhookDispatcher } from "../../../shared/webhooks/index.js";
@@ -13,6 +13,7 @@ import { TransactionalEmailHelper } from "../../../shared/helpers/TransactionalE
 import { ContactVisibilityHelper } from "../helpers/ContactVisibilityHelper.js";
 import { MembershipStatusHelper, type MembershipStatusConfig } from "../helpers/MembershipStatusHelper.js";
 import { GuestRegistrationHelper, type GuestAddress, type GuestFieldModes, type GuestMember } from "../helpers/GuestRegistrationHelper.js";
+import { CustomFieldPermissionHelper } from "../helpers/CustomFieldPermissionHelper.js";
 import { MessagingSafetyHelper, type MessagingSafetyPerson } from "../../../shared/helpers/MessagingSafetyHelper.js";
 import { PhotoDataUrl } from "../../../shared/helpers/PhotoDataUrl.js";
 
@@ -471,7 +472,10 @@ export class PersonController extends MembershipBaseController {
         }
         const result = this.repos.person.convertAllToModelWithPermissions(au.churchId, data, au.checkAccess(Permissions.people.edit));
         await this.appendAllowDirectMessages(result, result, au);
-        return await this.filterPeople(result, au);
+        const visible = await this.filterPeople(result, au);
+        // People Edit keeps the full record: a client may post it back, and a missing field would be saved as blank.
+        const fullRecords = au.checkAccess(Permissions.people.view) || au.checkAccess(Permissions.people.edit);
+        return fullRecords ? visible : visible.map((p) => this.toDirectoryEntry(p));
       }
     });
   }
@@ -644,6 +648,33 @@ export class PersonController extends MembershipBaseController {
     });
   }
 
+  // Moves everything recorded for one person onto another, then removes the emptied person.
+  @httpPost("/merge")
+  public async merge(req: express.Request<{}, {}, PersonMergeBody>, res: express.Response): Promise<unknown> {
+    return this.actionWrapper(req, res, async (au) => {
+      if (!au.checkAccess(Permissions.people.edit)) return this.json({}, 401);
+      const { winnerId, loserId, person } = req.body || {};
+      if (!winnerId || !loserId || typeof winnerId !== "string" || typeof loserId !== "string") return this.json({ error: "winnerId and loserId are required" }, 400);
+      if (winnerId === loserId) return this.json({ error: "A person cannot be merged with themselves" }, 400);
+      if (loserId === au.personId) return this.json({ error: "You cannot remove your own person record" }, 400);
+      if (person !== undefined && (!person || typeof person !== "object" || Array.isArray(person))) return this.json({ error: "person must be an object" }, 400);
+      const [winner, loser] = await Promise.all([this.repos.person.load(au.churchId, winnerId), this.repos.person.load(au.churchId, loserId)]);
+      if (!winner || !loser) return this.json({ error: "Person not found" }, 404);
+
+      const denied = await this.mergeDeniedReason(au, loserId);
+      if (denied) return this.json({ error: denied }, 401);
+      // Lazy-load: the merge reaches into every module.
+      const { PersonMergeHelper, PersonMergeNotFound } = await import("../helpers/PersonMergeHelper.js");
+      try {
+        return await PersonMergeHelper.merge(this.repos, au, { winnerId, loserId, person, managedFormIds: await this.loadManagedFormIds(au, loserId), ipAddress: LoginRateLimiter.getClientIp(req) });
+      } catch (e) {
+        // Someone else removed or merged one of them after the check above.
+        if (e instanceof PersonMergeNotFound) return this.json({ error: "Person not found" }, 404);
+        throw e;
+      }
+    });
+  }
+
   @httpPost("/bulk-delete")
   public async bulkDelete(req: express.Request<{}, {}, BulkPersonDeleteRequest>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
@@ -738,6 +769,43 @@ export class PersonController extends MembershipBaseController {
     return this.json({ success: true, deletedIds: personIds, count: personIds.length, batchId });
   }
 
+  // A merge reads the person's groups, attendance, gifts and form answers and rewrites the ones that exist, so the caller
+  // needs the same rights as for doing that one record at a time. Rows kept only by person id (notes, documents, serving,
+  // pledges...) need no more than people.edit: nothing in them is shown to the caller or taken from the request.
+  private async mergeDeniedReason(au: AuthenticatedUser, loserId: string): Promise<string | null> {
+    const P = Permissions;
+    const canRead = au.checkAccess(P.people.view) && au.checkAccess(P.groupMembers.view) && au.checkAccess(P.attendance.view) && au.checkAccess(P.donations.view)
+      && (au.checkAccess(P.forms.admin) || au.checkAccess(P.forms.edit));
+    if (!canRead) return "Merging people needs access to groups, attendance, donations and forms";
+    const { getAttendanceModuleGateway, getGivingModuleGateway } = await import("../../../shared/modules/index.js");
+    if (!au.checkAccess(P.groupMembers.edit) && (await this.repos.groupMember.loadForPerson(au.churchId, loserId)).length > 0) return "You cannot change this person's groups";
+    if (!au.checkAccess(P.attendance.edit) && (await getAttendanceModuleGateway().loadVisitsByPerson(au.churchId, loserId)).length > 0) return "You cannot change this person's attendance";
+    if (!(await getGivingModuleGateway().canReassignDonations(au, loserId))) return "You cannot change this person's donations";
+
+    const submissions: FormSubmission[] = await this.repos.formSubmission.loadForContent(au.churchId, "person", loserId);
+    for (const formId of ArrayHelper.getUnique(submissions.map((s) => s.formId))) {
+      // formAccess also refuses a form that has since been deleted, which must not block an admin.
+      if (!au.checkAccess(P.forms.admin) && !(await this.formAccess(au, formId))) return "You cannot change this person's form submissions";
+    }
+    // Values in fields the caller cannot see still move, unseen. One they can see but not edit stops the merge.
+    const values = (await this.repos.personFieldValue.loadForPerson(au.churchId, loserId)).filter((v) => !!v.value);
+    if (values.length > 0) {
+      const fields = this.repos.customField.convertAllToModel(await this.repos.customField.loadByIds(au.churchId, ArrayHelper.getUnique(values.map((v) => v.fieldId))));
+      const locked = fields.find((f) => CustomFieldPermissionHelper.canViewField(au, f) && !CustomFieldPermissionHelper.canEditField(au, f));
+      if (locked) return `You can't edit "${locked.name}"`;
+    }
+    return null;
+  }
+
+  private async loadManagedFormIds(au: AuthenticatedUser, personId: string): Promise<string[]> {
+    const permissions = await this.repos.memberPermission.loadFormsByPerson(au.churchId, personId) as { contentId?: string }[];
+    const result: string[] = [];
+    for (const formId of ArrayHelper.getUnique(permissions.map((p) => p.contentId).filter(Boolean))) {
+      if (await this.formAccess(au, formId)) result.push(formId);
+    }
+    return result;
+  }
+
   private async appendFormSubmissions(churchId: string, person: Person, repos: Repos) {
     const submissions: FormSubmission[] = repos.formSubmission.convertAllToModel(churchId, await repos.formSubmission.loadForContent(churchId, "person", person.id));
     if (submissions.length > 0) {
@@ -788,6 +856,21 @@ export class PersonController extends MembershipBaseController {
       // List payloads carry full contactInfo; apply the same per-field visibility rules as GET /people/:id.
       return ContactVisibilityHelper.redactAll(au, result, this.repos);
     }
+  }
+
+  // What the member directory shows and groups by; nothing else from the record.
+  private toDirectoryEntry(p: Person): Person {
+    return {
+      id: p.id,
+      name: p.name,
+      contactInfo: p.contactInfo,
+      photo: p.photo,
+      photoUpdated: p.photoUpdated,
+      membershipStatus: p.membershipStatus,
+      householdId: p.householdId,
+      householdRole: p.householdRole,
+      allowDirectMessages: p.allowDirectMessages
+    };
   }
 
   // membershipStatus is a base status (callers resolve a church's own status first).

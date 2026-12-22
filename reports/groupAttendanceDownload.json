@@ -17,7 +17,7 @@
           " WHERE v.churchId=:churchId",
           " AND (:serviceId IN ('', '0') OR ser.id = :serviceId) ",
           " AND s.sessionDate >= :startDate AND s.sessionDate < DATE_ADD(:endDate, INTERVAL 1 DAY)",
-          " ORDER BY s.sessionDate, ser.name, st.name"
+          " ORDER BY DATE(s.sessionDate), ser.name, st.name"
         ]
       },
       {

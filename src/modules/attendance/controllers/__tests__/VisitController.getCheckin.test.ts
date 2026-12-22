@@ -73,8 +73,7 @@ describe("getCheckin template visit", () => {
   });
 
   it("keeps every session of today's visit", async () => {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+    const today = new Date(2026, 10, 2); // the church's date, whatever the server's is
     const result = (await makeController(today).getCheckin(req, res)) as Visit[];
     assert.deepEqual(serviceTimeIds(result), ["stMon", "stWed"]);
   });
@@ -117,8 +116,7 @@ describe("getCheckin template visit with a closed group", () => {
   });
 
   it("keeps a closed group in today's visit", async () => {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+    const today = new Date(2026, 10, 2); // the church's date, whatever the server's is
     const result = (await makeController(today).getCheckin(req, res)) as Visit[];
     assert.deepEqual(groupIds(result), ["g1", "g2"]);
   });

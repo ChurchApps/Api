@@ -3,6 +3,7 @@ import { afterEach, describe, it, mock } from "node:test";
 import type { GatewayConfig } from "../IGatewayProvider.js";
 import type { Donation, FundDonation } from "../../../../modules/giving/models/index.js";
 
+mock.module("../../../modules/index.js", { exports: { getMembershipModuleGateway: () => ({ loadChurch: async () => ({ timeZone: "America/Chicago" }) }) } });
 mock.module("../../Environment.js", { exports: { Environment: { membershipApi: "http://test", apiEnv: "dev" } } });
 
 const { PayPalHelper } = await import("../../PayPalHelper.js");
@@ -50,7 +51,7 @@ describe("PayPalGatewayProvider", () => {
     const makeRepos = () => ({
       customer: { load: mock.fn(async () => null) },
       donationBatch: { getOrCreateCurrent: mock.fn(async () => ({ id: "BAT1" })) },
-      donation: { save: mock.fn(async (d: Donation, _funds?: unknown) => ({ ...d, id: "DON1" })) },
+      donation: { saveOnce: mock.fn(async (d: Donation, _funds?: unknown) => ({ ...d, id: "DON1" })) },
       fundDonation: { save: mock.fn(async (f: FundDonation) => f) },
       fund: { getOrCreateGeneral: mock.fn(async () => ({ id: "GEN" })) }
     });
@@ -59,11 +60,11 @@ describe("PayPalGatewayProvider", () => {
       const repos = makeRepos();
       const capture = { id: "CAP1", status: "COMPLETED", amount: { value: "25.00", currency_code: "USD" }, create_time: "2026-09-01T00:00:00Z" };
       await provider.logDonation(config, "CHU1", { ...capture, amount: 25, person: { id: "PER1" }, funds: [{ id: "F1", amount: 25 }] }, repos);
-      const saved = repos.donation.save.mock.calls[0].arguments[0];
+      const saved = repos.donation.saveOnce.mock.calls[0].arguments[0];
       assert.equal(saved.amount, 25);
       assert.equal(saved.transactionId, "CAP1");
       assert.equal(saved.personId, "PER1");
-      assert.deepEqual(repos.donation.save.mock.calls[0].arguments[1], [{ churchId: "CHU1", fundId: "F1", amount: 25 }]);
+      assert.deepEqual(repos.donation.saveOnce.mock.calls[0].arguments[1], [{ churchId: "CHU1", fundId: "F1", amount: 25 }]);
       assert.equal(repos.fund.getOrCreateGeneral.mock.callCount(), 0);
     });
 
@@ -71,7 +72,7 @@ describe("PayPalGatewayProvider", () => {
       const repos = makeRepos();
       const capture = { id: "CAP2", status: "COMPLETED", amount: { value: "25.00", currency_code: "USD" }, create_time: "2026-09-01T00:00:00Z" };
       await provider.logDonation(config, "CHU1", { ...capture, amount: 25, person: { id: "PER1" }, funds: [{ id: "F1", amount: 25 }], notes: "Youth trip" }, repos);
-      const saved = repos.donation.save.mock.calls[0].arguments[0];
+      const saved = repos.donation.saveOnce.mock.calls[0].arguments[0];
       assert.equal(saved.memo, "Youth trip");
       assert.notEqual(saved.notes, "Youth trip");
     });
@@ -79,10 +80,10 @@ describe("PayPalGatewayProvider", () => {
     it("reads the amount from a webhook capture and falls back to the General Fund", async () => {
       const repos = makeRepos();
       await provider.logDonation(config, "CHU1", { id: "CAP2", amount: { value: "10.50", currency_code: "USD" }, create_time: "2026-09-01T00:00:00Z" }, repos);
-      const saved = repos.donation.save.mock.calls[0].arguments[0];
+      const saved = repos.donation.saveOnce.mock.calls[0].arguments[0];
       assert.equal(saved.amount, 10.5);
       assert.equal(saved.currency, "usd");
-      assert.deepEqual(repos.donation.save.mock.calls[0].arguments[1], [{ churchId: "CHU1", fundId: "GEN", amount: 10.5 }]);
+      assert.deepEqual(repos.donation.saveOnce.mock.calls[0].arguments[1], [{ churchId: "CHU1", fundId: "GEN", amount: 10.5 }]);
     });
   });
 });

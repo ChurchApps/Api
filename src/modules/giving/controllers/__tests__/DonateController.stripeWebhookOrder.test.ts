@@ -6,6 +6,7 @@ import type { GatewayConfig } from "../../../../shared/helpers/gateways/IGateway
 import type { Donation } from "../../models/index.js";
 import type { DonateController as DonateControllerType } from "../DonateController.js";
 
+mock.module("../../../../shared/modules/index.js", { exports: { getContentModuleGateway: () => ({ hasRegistrationPayment: async () => false }), getMembershipModuleGateway: () => ({ loadChurch: async (): Promise<null> => null, loadCampusTimeZone: async (): Promise<null> => null }) } });
 mock.module("../GivingBaseController.js", { exports: { GivingBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } } });
 mock.module("../../../../shared/helpers/Permissions.js", { exports: { Permissions: { donations: { edit: "donationsEdit" } } } });
 mock.module("../../../../shared/helpers/Environment.js", { exports: { Environment: { membershipApi: "http://membership" } } });
@@ -26,6 +27,7 @@ const GatewayService = {
   getProviderFromGateway: mock.fn(() => ({ capabilities: { supportsWebhooks: true } })),
   // jest's mockImplementationOnce queue: node's mockImplementationOnce targets the next call number, so two deliveries
   // queued before either call would overwrite each other. Each delivery pushes its handler; calls take them in order.
+  getRegistrationPayment: (): null => null,
   verifyWebhook: mock.fn(async () => verifyWebhookOnce.shift()?.()),
   classifyWebhookEvent: mock.fn(() => ({ action: "donation", status: "complete" })),
   logEvent: mock.fn(),
@@ -60,10 +62,11 @@ function makeController() {
     eventLog: { loadByProviderId: mock.fn(async (): Promise<null> => null) },
     customer: { load: mock.fn(async () => ({ personId: "PER1" })) },
     donationBatch: { getOrCreateCurrent: mock.fn(async () => ({ id: "BAT1" })) },
+    fundDonation: { loadByDonationId: mock.fn(async () => [{ id: "FD1" }]) },
     fund: { getOrCreateGeneral: mock.fn(async () => ({ id: "FUN1" })) },
     donation: {
       loadByTransactionId: mock.fn(async (_c: string, id: string) => rows.find((r) => r.transactionId === id) || null),
-      save: mock.fn(async (d: Donation) => { rows.push(d); }),
+      saveOnce: mock.fn(async (d: Donation) => { rows.push(d); }),
       updateStatus: mock.fn(async (_c: string, id: string, status: Donation["status"]) => { rows.filter((r) => r.transactionId === id).forEach((r) => { r.status = status; }); })
     }
   };

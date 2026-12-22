@@ -3,6 +3,7 @@ import { demoStore } from "../../../shared/infrastructure/demo/ChurchStore.js";
 import express from "express";
 import { AuditLog } from "../models/index.js";
 import { Repos } from "../repositories/Repos.js";
+import { sanitizeAuditValue } from "./AuditRedaction.js";
 
 export class AuditLogHelper {
 
@@ -58,51 +59,10 @@ export class AuditLogHelper {
     }
   }
 
-  // Field names whose values are never stored in audit details (payment/credential secrets).
-  private static SENSITIVE_KEYS = new Set([
-    "password",
-    "token",
-    "account_number",
-    "accountnumber",
-    "routing_number",
-    "routingnumber",
-    "cvv",
-    "cvc",
-    "cardnumber",
-    "card_number",
-    "nonce",
-    "secret",
-    "privatekey",
-    "accesstoken",
-    "refreshtoken",
-    "clientsecret"
-  ]);
-
-  private static sanitizeValue(value: unknown, depth: number): unknown {
-    if (depth > 8) return null;
-    if (typeof value === "string") {
-      if (value.startsWith("data:") || value.length > 4096) return "[stripped]";
-      return value;
-    }
-    // Dates have no own enumerable keys, so the object walk below would turn them into {} and undo
-    // would later write "[object Object]" into datetime columns. Keep them as ISO strings.
-    if (value instanceof Date) return isNaN(value.getTime()) ? null : value.toISOString();
-    if (Array.isArray(value)) return value.map((v) => AuditLogHelper.sanitizeValue(v, depth + 1));
-    if (value && typeof value === "object") {
-      const out: Record<string, unknown> = {};
-      for (const [k, v] of Object.entries(value)) {
-        if (AuditLogHelper.SENSITIVE_KEYS.has(k.toLowerCase())) out[k] = "[redacted]";
-        else out[k] = AuditLogHelper.sanitizeValue(v, depth + 1);
-      }
-      return out;
-    }
-    return value;
-  }
-
   // Strips huge/secret fields and caps serialized size at ~64 KB (oversized -> truncated marker).
   public static capDetails(details?: object): object | undefined {
     if (details === undefined || details === null) return undefined;
-    const stripped = AuditLogHelper.sanitizeValue(details, 0);
+    const stripped = sanitizeAuditValue(details);
     let json: string | undefined;
     try { json = JSON.stringify(stripped); } catch { return { truncated: true }; }
     if (json === undefined) return undefined;

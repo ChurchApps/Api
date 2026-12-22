@@ -37,7 +37,7 @@ export interface MembershipModuleGateway {
   loadGroupLeaderPersonIds(churchId: string, groupId: string): Promise<string[]>;
   loadPersonIdsWithPermission(churchId: string, contentType: string, action: string): Promise<string[]>;
   loadHouseholdPeople(churchId: string, personIds: string[]): Promise<{ id: string; householdId: string }[]>;
-  loadChurch(churchId: string): Promise<{ id: string; name: string; subDomain: string; timeZone?: string } | null>;
+  loadChurch(churchId: string): Promise<{ id: string; name: string; subDomain: string; timeZone?: string; country?: string } | null>;
   // The first campus (lowest id) with a time zone, for churches whose own timeZone was never set.
   loadCampusTimeZone(churchId: string): Promise<string | null>;
   // Every campus that has a time zone, keyed by campus id.
@@ -138,6 +138,8 @@ class MembershipModuleGatewayDb implements MembershipModuleGateway {
     "zip",
     "maritalStatus"
   ]);
+  // Stored as "2026-01-01" or "2026-01-01 00:00:00", so compare the day alone.
+  private static readonly DATE_FIELDS = new Set(["birthDate", "anniversary"]);
   // Same prefix list rules and advanced search use to address a custom field.
   private static readonly CUSTOM_FIELD_PREFIX = "personField_";
   private static readonly ALLOWED_OPERATORS = new Set(["=", "!=", ">", "<", ">=", "<=", "LIKE"]);
@@ -198,6 +200,7 @@ class MembershipModuleGatewayDb implements MembershipModuleGateway {
     const dbField = this.getDBField(condition);
     let dbValue: string | number = this.getDBValue(condition);
     let operator = condition.operator;
+    const isDay = dbField === condition.field && MembershipModuleGatewayDb.DATE_FIELDS.has(dbField);
     if (likePattern) {
       operator = "LIKE";
       dbValue = likePattern((dbValue || "").replace(/[\\%_]/g, "\\$&"));
@@ -212,7 +215,7 @@ class MembershipModuleGatewayDb implements MembershipModuleGateway {
       .select("id")
       .where("churchId", "=", condition.churchId)
       .where("removed", "=", 0)
-      .where(sql<boolean>`${sql.raw(dbField)} ${sql.raw(operator)} ${dbValue}`)
+      .where(sql<boolean>`${sql.raw(isDay ? `date(${dbField})` : dbField)} ${sql.raw(operator)} ${dbValue}`)
       .execute()) as { id: string }[];
 
     return rows.map((r) => r.id);
