@@ -25,7 +25,7 @@ describe("VisitRepo.rowToModel checkinType", () => {
 });
 
 describe("VisitRepo.loadLastLoggedDate", () => {
-  it("keeps SQLite's DATE aggregate on the logged calendar day", async (t) => {
+  it("keeps SQLite's DATE aggregate on the logged calendar day and skips later dates", async (t) => {
     const timezone = process.env.TZ;
     process.env.TZ = "America/Chicago";
     t.after(() => {
@@ -37,6 +37,7 @@ describe("VisitRepo.loadLastLoggedDate", () => {
       CREATE TABLE visits (churchId TEXT, serviceId TEXT, personId TEXT, visitDate TEXT, checkinType TEXT);
       INSERT INTO visits VALUES ('church', 'service', 'person', '2026-12-12', 'member');
       INSERT INTO visits VALUES ('church', 'service', 'person', '2026-12-13', 'volunteer');
+      INSERT INTO visits VALUES ('church', 'service', 'person', '2026-12-14 00:00:00', 'guest');
     `);
     const db = new Kysely({
       dialect: new SqliteDialect({
@@ -58,7 +59,7 @@ describe("VisitRepo.loadLastLoggedDate", () => {
     getDb.mock.mockImplementation(() => db);
     t.after(() => getDb.mock.restore());
     const repo = new VisitRepo();
-    const lastDate = await repo.loadLastLoggedDate("church", "service", ["person"]);
+    const lastDate = await repo.loadLastLoggedDate("church", "service", ["person"], "2026-12-13");
     const visits = await repo.loadByServiceDatePeopleIds("church", "service", lastDate, ["person"]);
     assert.equal(visits[0]?.checkinType, "volunteer");
   });

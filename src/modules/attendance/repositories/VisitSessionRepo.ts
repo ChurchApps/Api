@@ -86,10 +86,12 @@ export class VisitSessionRepo {
   }
 
   // One record per person present in the session (a person can hold duplicate records); records with no person are left out.
+  // Someone picked up and checked in again shows the record that is still open.
   public async loadForSession(churchId: string, sessionId: string) {
     const rows = await sql<VisitSessionRow>`SELECT vs.*, v.personId, v.checkinType, v.checkinTime, v.checkoutTime, v.checkedOutBy, v.checkedInById FROM visitSessions vs INNER JOIN visits v on v.id = vs.visitId WHERE vs.churchId=${churchId} AND vs.sessionId = ${sessionId} AND v.personId IS NOT NULL ORDER BY v.checkinTime, vs.id`.execute(getDb());
+    const open = new Set(rows.rows.filter((row) => !row.checkoutTime).map((row) => row.personId));
     const seen = new Set<string>();
-    return rows.rows.filter((row) => !seen.has(row.personId) && !!seen.add(row.personId)).map((row) => this.rowToModel(row));
+    return rows.rows.filter((row) => (!row.checkoutTime || !open.has(row.personId)) && !seen.has(row.personId) && !!seen.add(row.personId)).map((row) => this.rowToModel(row));
   }
 
   public convertToModel(_churchId: string, data: VisitSessionRow): VisitSession {
