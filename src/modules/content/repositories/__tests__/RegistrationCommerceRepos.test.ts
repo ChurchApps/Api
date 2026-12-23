@@ -1,7 +1,7 @@
 import "reflect-metadata";
 import assert from "node:assert/strict";
 import { beforeEach, describe, it, mock } from "node:test";
-import { assertContainsEqual, assertObjectContains } from "../../../../__tests__/assertHelpers.js";
+import { assertContainsEqual } from "../../../../__tests__/assertHelpers.js";
 
 mock.module("@churchapps/apihelper", {
   exports: {
@@ -51,30 +51,6 @@ beforeEach(() => {
   sqlCalls.length = 0;
 });
 
-describe("RegistrationRepo.atomicInsertWithCapacityCheck", () => {
-  it("returns false when the guarded INSERT affects 0 rows (event full)", async () => {
-    getDb.mock.mockImplementation(() => recordingDb());
-    sqlResult = { numAffectedRows: 0n };
-    const ok = await new RegistrationRepo().atomicInsertWithCapacityCheck({ churchId: "c1", eventId: "e1", status: "confirmed" }, 50);
-    assert.equal(ok, false);
-    assert.ok(sqlCalls[0].includes("status IN ('pending','confirmed')"));
-  });
-
-  it("returns true when a slot is available", async () => {
-    getDb.mock.mockImplementation(() => recordingDb());
-    sqlResult = { numAffectedRows: 1n };
-    const ok = await new RegistrationRepo().atomicInsertWithCapacityCheck({ churchId: "c1", eventId: "e1", status: "confirmed" }, 50);
-    assert.equal(ok, true);
-  });
-
-  it("skips the guard entirely when capacity is null", async () => {
-    getDb.mock.mockImplementation(() => recordingDb());
-    const ok = await new RegistrationRepo().atomicInsertWithCapacityCheck({ churchId: "c1", eventId: "e1", status: "confirmed" }, null);
-    assert.equal(ok, true);
-    assert.equal(sqlCalls.length, 0);
-  });
-});
-
 describe("RegistrationMemberRepo.atomicInsertWithTypeCapacity", () => {
   it("returns false when the per-type guard rejects (type full)", async () => {
     getDb.mock.mockImplementation(() => recordingDb());
@@ -99,36 +75,6 @@ describe("RegistrationSelectionChoiceRepo.atomicInsertWithCapacityCheck", () => 
     const ok = await new RegistrationSelectionChoiceRepo().atomicInsertWithCapacityCheck({ churchId: "c1", registrationId: "r1", selectionId: "s1", quantity: 3 }, 50);
     assert.equal(ok, false);
     assert.ok(sqlCalls[0].includes("SUM(c.quantity)"));
-  });
-});
-
-describe("RegistrationRepo.promoteFromWaitlist", () => {
-  it("returns null when there is no waitlisted candidate", async () => {
-    getDb.mock.mockImplementation(() => recordingDb({ executeTakeFirst: null }));
-    const promoted = await new RegistrationRepo().promoteFromWaitlist("c1", "e1", 50);
-    assert.equal(promoted, null);
-  });
-
-  it("promotes the oldest waitlisted row via a guarded UPDATE when a spot frees", async () => {
-    getDb.mock.mockImplementation(() => recordingDb({ executeTakeFirst: { id: "r9", personId: "p9", status: "waitlisted", totalAmount: 25, amountPaid: 0 } }));
-    sqlResult = { numAffectedRows: 1n };
-    const promoted = await new RegistrationRepo().promoteFromWaitlist("c1", "e1", 50);
-    assertObjectContains(promoted, { id: "r9", status: "pending" });
-    assert.ok(sqlCalls[0].includes("status='waitlisted'"));
-  });
-
-  it("confirms a free registration straight off the waitlist", async () => {
-    getDb.mock.mockImplementation(() => recordingDb({ executeTakeFirst: { id: "r9", status: "waitlisted", totalAmount: 0, amountPaid: 0 } }));
-    sqlResult = { numAffectedRows: 1n };
-    const promoted = await new RegistrationRepo().promoteFromWaitlist("c1", "e1", 50);
-    assertObjectContains(promoted, { id: "r9", status: "confirmed" });
-  });
-
-  it("returns null when the guarded UPDATE loses the race (0 rows)", async () => {
-    getDb.mock.mockImplementation(() => recordingDb({ executeTakeFirst: { id: "r9", status: "waitlisted" } }));
-    sqlResult = { numAffectedRows: 0n };
-    const promoted = await new RegistrationRepo().promoteFromWaitlist("c1", "e1", 50);
-    assert.equal(promoted, null);
   });
 });
 

@@ -13,6 +13,8 @@ import { RegistrationCreditHelper } from "../helpers/RegistrationCreditHelper.js
 import { AnonymousRateLimiter } from "../helpers/AnonymousRateLimiter.js";
 import { CaptchaPass } from "../../../shared/helpers/CaptchaPass.js";
 import { AppUrlHelper } from "../../../shared/helpers/AppUrlHelper.js";
+import { withChurchTransaction } from "../../../shared/infrastructure/ChurchTransaction.js";
+import { registrationPeople } from "../helpers/registrationPeople.js";
 import { CurrencyHelper } from "@churchapps/apihelper";
 
 interface RegisterMemberInput { personId?: string; firstName: string; lastName: string; registrationTypeId?: string }
@@ -209,8 +211,12 @@ export class RegistrationController extends ContentBaseController {
         couponId
       };
 
-      const inserted = await this.repos.registration.atomicInsertWithCapacityCheck(registration, event.capacity ?? null);
-      if (!inserted) {
+      // One transaction: the attendee rows make up the count the next sign-up is checked against.
+      const memberResult = await withChurchTransaction(async () => {
+        const inserted = await this.repos.registration.atomicInsertWithCapacityCheck(registration, event.capacity ?? null, registrationPeople(personId, members));
+        return inserted ? await this.insertMembers(churchId, registration.id, members, typeMap, false) : null;
+      });
+      if (!memberResult) {
         if (event.waitlistEnabled) {
           registration.status = "waitlisted";
           await this.repos.registration.save(registration);
@@ -229,8 +235,6 @@ export class RegistrationController extends ContentBaseController {
         return this.json({ error: "Coupon not valid", reason: "max-uses" }, 400);
       }
 
-      // Per-type member inserts with atomic capacity guards
-      const memberResult = await this.insertMembers(churchId, registration.id, members, typeMap, false);
       if (!memberResult.ok) {
         await this.deleteCascade(churchId, registration.id);
         return this.json({ error: "Attendee type is at capacity", status: "type-full", registrationTypeId: memberResult.fullTypeId }, 409);
@@ -555,25 +559,38 @@ export class RegistrationController extends ContentBaseController {
         }
       };
 
-      // Replace members (with atomic per-type capacity re-check on new type assignments)
-      if (members) {
-        await this.repos.registrationMember.deleteForRegistration(au.churchId, id);
-        const memberResult = await this.insertMembers(au.churchId, id, members, typeMap, false);
-        if (!memberResult.ok) {
-          await restore();
-          return this.json({ error: "Attendee type is at capacity", status: "type-full", registrationTypeId: memberResult.fullTypeId }, 409);
+      const event = members ? await this.repos.event.load(au.churchId, registration.eventId) : null;
+      // One transaction, so no one can take the places between removing the old rows and saving the new ones.
+      const full = await withChurchTransaction(async () => {
+        // Replace members (with atomic per-type capacity re-check on new type assignments)
+        if (members) {
+          await this.repos.registrationMember.deleteForRegistration(au.churchId, id);
+          const memberResult = await this.insertMembers(au.churchId, id, members, typeMap, false);
+          if (!memberResult.ok) {
+            await restore();
+            return this.json({ error: "Attendee type is at capacity", status: "type-full", registrationTypeId: memberResult.fullTypeId }, 409);
+          }
+          // Adding people needs room at the event. An event already over capacity still allows edits that add no one.
+          if (event?.capacity != null && ["pending", "confirmed"].includes(registration.status)
+            && registrationPeople(registration.personId, members) > registrationPeople(registration.personId, oldMembers)
+            && await this.repos.registration.countActiveForEvent(au.churchId, registration.eventId) > event.capacity) {
+            await restore();
+            return this.json({ error: "Event is at capacity", status: "full" }, 409);
+          }
         }
-      }
 
-      // Replace selection choices (with atomic per-selection quantity re-check)
-      if (choices) {
-        await this.repos.registrationSelectionChoice.deleteForRegistration(au.churchId, id);
-        const choiceResult = await this.insertChoices(au.churchId, id, choices, selMap);
-        if (!choiceResult.ok) {
-          await restore();
-          return this.json({ error: "Selection is at capacity", status: "selection-full", selectionId: choiceResult.fullSelectionId }, 409);
+        // Replace selection choices (with atomic per-selection quantity re-check)
+        if (choices) {
+          await this.repos.registrationSelectionChoice.deleteForRegistration(au.churchId, id);
+          const choiceResult = await this.insertChoices(au.churchId, id, choices, selMap);
+          if (!choiceResult.ok) {
+            await restore();
+            return this.json({ error: "Selection is at capacity", status: "selection-full", selectionId: choiceResult.fullSelectionId }, 409);
+          }
         }
-      }
+        return null;
+      });
+      if (full) return full;
 
       // Recompute totalAmount from the current members/choices; do NOT auto-charge or refund.
       // A changed total surfaces as balance-due in admin (overpayment is handled by staff).
@@ -589,6 +606,9 @@ export class RegistrationController extends ContentBaseController {
         registration.totalAmount = total;
       }
       await this.repos.registration.save(registration);
+      if (members && ["pending", "confirmed"].includes(registration.status)) {
+        await this.fillFromWaitlist(au.churchId, registration.eventId, event, registrationPeople(registration.personId, oldMembers) - registrationPeople(registration.personId, members));
+      }
 
       registration.members = await this.repos.registrationMember.loadForRegistration(au.churchId, id);
       return registration;
@@ -804,8 +824,7 @@ export class RegistrationController extends ContentBaseController {
         console.error("Failed to send cancellation email", e);
       }
 
-      const promoted = await this.repos.registration.promoteFromWaitlist(au.churchId, registration.eventId, event?.capacity ?? null);
-      if (promoted) await this.notifyPromotion(au.churchId, promoted, event);
+      await this.fillFromWaitlist(au.churchId, registration.eventId, event, await this.repos.registration.countPeople(au.churchId, id));
 
       return updated;
     });
@@ -871,14 +890,24 @@ export class RegistrationController extends ContentBaseController {
         const payments = await this.repos.registrationPayment.loadForRegistration(au.churchId, id);
         if (payments.length > 0) return this.json({ error: "This registration has payments. Cancel it instead of deleting it.", code: "registration-has-payments" }, 409);
       }
+      const people = registration ? await this.repos.registration.countPeople(au.churchId, id) : 0;
       await this.deleteCascade(au.churchId, id);
       if (registration) {
         const event = await this.repos.event.load(au.churchId, registration.eventId);
-        const promoted = await this.repos.registration.promoteFromWaitlist(au.churchId, registration.eventId, event?.capacity ?? null);
-        if (promoted) await this.notifyPromotion(au.churchId, promoted, event);
+        await this.fillFromWaitlist(au.churchId, registration.eventId, event, people);
       }
       return this.json({});
     });
+  }
+
+  // A family leaving can make room for several waiting sign-ups. Stops once as many people have come in as left.
+  private async fillFromWaitlist(churchId: string, eventId: string, event: Event, freed: number): Promise<void> {
+    while (freed > 0) {
+      const promoted = await this.repos.registration.promoteFromWaitlist(churchId, eventId, event?.capacity ?? null);
+      if (!promoted) return;
+      freed -= await this.repos.registration.countPeople(churchId, promoted.id);
+      await this.notifyPromotion(churchId, promoted, event);
+    }
   }
 
   private linkedPersonIds(members: { personId?: string }[], registrantPersonId?: string): string[] {

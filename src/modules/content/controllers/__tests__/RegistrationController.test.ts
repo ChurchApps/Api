@@ -42,6 +42,8 @@ mock.module("../../../../shared/helpers/GatewayService.js", { exports: { Gateway
 const consume = mock.fn(async (..._args: unknown[]) => true);
 mock.module("../../helpers/AnonymousRateLimiter.js", { exports: { AnonymousRateLimiter: { consume: (...args: unknown[]) => consume(...args), ipBucket: mock.fn(() => ({ key: "ip", max: 1 })), keyBucket: mock.fn(() => ({ key: "k", max: 1 })) } } });
 const Environment = { b1AdminRoot: "https://app.test", b1AppRoot: "https://{subdomain}.b1.test", supportEmail: "s@test" };
+const withChurchTransaction = mock.fn(async (work: () => Promise<unknown>) => work());
+mock.module("../../../../shared/infrastructure/ChurchTransaction.js", { exports: { withChurchTransaction } });
 mock.module("../../../../shared/helpers/Environment.js", { exports: { Environment } });
 
 const { RegistrationController } = await import("../RegistrationController.js");
@@ -73,6 +75,7 @@ interface ControllerOpts {
   typeCount?: number;
   payments?: RegistrationPayment[];
   registeredPersonIds?: string[];
+  activePeople?: number;
 }
 
 let processCharge = GatewayService.processCharge;
@@ -83,11 +86,13 @@ function makeController(opts: ControllerOpts = {}) {
     event: { load: mock.fn(async () => opts.event ?? { id: "e1", registrationEnabled: true, capacity: 50 }) },
     registration: {
       loadForEvent: mock.fn(async () => opts.existingRegs ?? []),
-      atomicInsertWithCapacityCheck: mock.fn(async (reg: Registration) => { reg.id = "REGID"; inserted = { ...reg }; return opts.capacityOk ?? true; }),
+      atomicInsertWithCapacityCheck: mock.fn(async (reg: Registration, _capacity: number | null, _people: number) => { reg.id = "REGID"; inserted = { ...reg }; return opts.capacityOk ?? true; }),
       save: mock.fn(async (r: Registration) => { if (!r.id) r.id = "REGID"; return r; }),
       delete: mock.fn(),
       load: mock.fn(async () => opts.existing ?? inserted),
       updatePaidIfUnchanged: mock.fn(async (_c: string, _id: string, _expected: Registration, _next: Registration) => true),
+      countActiveForEvent: mock.fn(async () => opts.activePeople ?? 0),
+      countPeople: mock.fn(async (_c: string, _id: string) => 1),
       countActiveForCoupon: mock.fn(async () => opts.couponUses ?? 0),
       promoteFromWaitlist: mock.fn(async () => opts.promoted ?? null),
       restoreWithCapacityCheck: mock.fn(async (..._args: unknown[]) => opts.capacityOk ?? true),
@@ -296,6 +301,47 @@ describe("edit", () => {
     assert.equal(processCharge.mock.callCount(), 0);
     assert.equal(result.totalAmount, 20);
     assert.ok(repos.registration.save.mock.callCount() > 0);
+  });
+});
+
+describe("event capacity counts people", () => {
+  const family = ["A", "B", "C"].map((firstName) => ({ firstName, lastName: "Lee" }));
+  const put = (controller: RegistrationControllerType, members: object[]) => controller.edit("r1", { body: { members } } as express.Request, {} as express.Response) as Promise<RegResult>;
+
+  it("asks for a place per attendee and saves them in the same transaction", async () => {
+    const { controller, repos } = makeController();
+    withChurchTransaction.mock.resetCalls();
+    await controller.register({ body: { churchId: "c1", eventId: "e1", members: family } } as express.Request, {} as express.Response);
+    assert.deepEqual(repos.registration.atomicInsertWithCapacityCheck.mock.calls[0].arguments.slice(1), [50, 3]);
+    assert.equal(repos.registrationMember.atomicInsertWithTypeCapacity.mock.callCount(), 3);
+    assert.equal(withChurchTransaction.mock.callCount(), 1);
+  });
+
+  it("refuses to add people past capacity and puts the old attendees back", async () => {
+    const savedMembers = [{ id: "m1", firstName: "A", lastName: "Lee" }];
+    const { controller, repos } = makeController({ existing: { id: "r1", churchId: "c1", eventId: "e1", personId: "p1", status: "confirmed" }, savedMembers, activePeople: 52 });
+    const result = await put(controller, family);
+    assert.equal(result.status, 409);
+    assert.equal(result.obj.status, "full");
+    assert.equal(repos.registrationMember.atomicInsertWithTypeCapacity.mock.calls.at(-1).arguments[0], savedMembers[0]);
+    assert.equal(repos.registration.save.mock.callCount(), 0);
+  });
+
+  it("still allows swapping or removing people when the event is already over capacity", async () => {
+    const { controller, repos } = makeController({ existing: { id: "r1", churchId: "c1", eventId: "e1", personId: "p1", status: "confirmed" }, savedMembers: family, activePeople: 60 });
+    await put(controller, family.slice(0, 2));
+    assert.equal(repos.registration.save.mock.callCount(), 1);
+    // The place given up is offered to the waitlist, which has its own capacity check.
+    assert.equal(repos.registration.promoteFromWaitlist.mock.callCount(), 1);
+  });
+
+  it("lets as many waiting people in as left", async () => {
+    const { controller, repos } = makeController({ existing: { id: "r1", churchId: "c1", eventId: "e1", personId: "p1", status: "confirmed" } });
+    repos.registration.countPeople.mock.mockImplementation(async (_c: string, id: string) => (id === "r1" ? 3 : 1));
+    let n = 0;
+    repos.registration.promoteFromWaitlist.mock.mockImplementation(async () => ({ id: "w" + (++n), status: "confirmed" }));
+    await controller.cancel("r1", { body: null } as express.Request, {} as express.Response);
+    assert.equal(n, 3);
   });
 });
 
