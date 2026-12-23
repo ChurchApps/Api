@@ -321,6 +321,48 @@ export class CommonsAdminController extends CommonsBaseController {
     });
   }
 
+  @httpGet("/authors")
+  public async authors(req: express.Request, res: express.Response): Promise<unknown> {
+    return this.actionWrapper(req, res, async (au) => {
+      if (!au.checkAccess(Permissions.server.admin)) return this.adminOnly(au);
+      const q = String(req.query.q || "").trim();
+      if (q.length < 2) return [];
+      const authors = await this.repos.author.search(q);
+      const names = await userNames(authors.map((a) => a.userId || "").filter(Boolean));
+      return authors.map((a) => ({ id: a.id, name: a.name, userId: a.userId || null, userName: a.userId ? names[a.userId] : null }));
+    });
+  }
+
+  /**
+   * Links an account to a writer so it can edit that writer's bio, links and support links, or unlinks it (userId null).
+   * The writer is named, not picked by id: a co-writer may have no row yet. An account has one writer page, and a
+   * writer already linked must be unlinked first, so a page never changes hands in one click.
+   */
+  @httpPost("/authors/link")
+  public async linkAuthor(req: express.Request<{}, {}, { name?: unknown; userId?: unknown }>, res: express.Response): Promise<unknown> {
+    return this.actionWrapper(req, res, async (au) => {
+      if (!au.checkAccess(Permissions.server.admin)) return this.adminOnly(au);
+      const name = typeof req.body?.name === "string" ? req.body.name.trim() : "";
+      const raw = req.body?.userId ?? null;
+      const userId = typeof raw === "string" ? raw : null;
+      if (!name || name.length > 255) return this.json({ errors: ["name is required"] }, 400);
+      if (raw !== null && !/^[A-Za-z0-9_-]{11}$/.test(userId || "")) return this.json({ errors: ["userId must be a user id, or null to unlink"] }, 400);
+      const existing = await this.repos.author.loadByName(name);
+      if (userId === null) {
+        if (!existing) return this.json({}, 404);
+        await this.repos.author.update(existing.id || "", { userId: null });
+        return { id: existing.id, name: existing.name, userId: null, userName: null };
+      }
+      if (existing?.userId && existing.userId !== userId) return this.json({ errors: [`${existing.name} is already linked to another account. Unlink it first.`] }, 409);
+      const own = await this.repos.author.loadByUserId(userId);
+      if (own && own.id !== existing?.id) return this.json({ errors: [`This account is already linked to ${own.name}. Unlink it first.`] }, 409);
+      const id = existing?.id || await this.repos.author.findOrCreate(name);
+      await this.repos.author.update(id, { userId });
+      const names = await userNames([userId]);
+      return { id, name: existing?.name || name, userId, userName: names[userId] };
+    });
+  }
+
   @httpPost("/assets/:id/unpublish")
   public async unpublish(req: express.Request, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
