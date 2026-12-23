@@ -1,3 +1,4 @@
+import { paymentOutcomeUnknown } from "../paymentOutcomeUnknown.js";
 import express from "express";
 import Axios from "axios";
 import Stripe from "stripe";
@@ -52,6 +53,7 @@ export class StripeGatewayProvider implements IGatewayProvider {
     supportsInstantCapture: true,
     supportsManualCapture: true,
     supportsSCA: true,
+    supportsIdempotencyKeys: true,
     maxRefundWindow: 180,
     minTransactionAmount: 50, // 50 cents
     maxTransactionAmount: 99999999, // $999,999.99
@@ -170,7 +172,7 @@ export class StripeGatewayProvider implements IGatewayProvider {
     }
 
     try {
-      const result = await StripeHelper.donate(config.privateKey, paymentData, registration ? donationData.idempotencyKey : undefined);
+      const result = await StripeHelper.donate(config.privateKey, paymentData, donationData.idempotencyKey);
 
       // Check if 3DS authentication is required
       // Only a PaymentIntent can be requires_action.
@@ -200,7 +202,8 @@ export class StripeGatewayProvider implements IGatewayProvider {
         success: false,
         transactionId: "",
         data: null,
-        error: (err as Error)?.message || "Payment processing failed"
+        error: (err as Error)?.message || "Payment processing failed",
+        outcomeUnknown: paymentOutcomeUnknown(err)
       };
     }
   }
@@ -219,7 +222,7 @@ export class StripeGatewayProvider implements IGatewayProvider {
       productId: config.productId
     };
 
-    const result = await StripeHelper.createSubscription(config.privateKey, paymentData);
+    const result = await StripeHelper.createSubscription(config.privateKey, paymentData, subscriptionData.idempotencyKey);
     return {
       success: !!result,
       subscriptionId: result?.id || "",
