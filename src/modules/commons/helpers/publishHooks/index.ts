@@ -71,6 +71,8 @@ async function previousRows(ctx: PublishContext): Promise<SourceRow[]> {
  * The sources inventory: every row of the previous manifest (harvested files, earlier uploads) survives unless
  * this approval removed the file; each live file a contributor uploaded gets a row — kept from the previous
  * manifest while the hash matches, freshly written (naming this submission) when this approval added or replaced it.
+ * A file nobody uploaded keeps its row and its provenance, with the hash of the bytes now live: a correction rewrites
+ * a harvested song's lyrics.chordpro, and the content repo refuses a row whose hash is stale.
  */
 export async function sourceRows(ctx: PublishContext): Promise<SourceRow[]> {
   const removed = new Set(ctx.filesChanged.filter((c) => c.action === "remove").map((c) => sourceFileName(c.name)));
@@ -78,10 +80,13 @@ export async function sourceRows(ctx: PublishContext): Promise<SourceRow[]> {
   const rows = new Map<string, SourceRow>();
   for (const p of await previousRows(ctx)) if (!removed.has(p.file)) rows.set(p.file, p);
   for (const f of ctx.files) {
-    if (!f.name || !f.uploadedBy) continue; // generated and seeded files have no uploader
-    if (relativeName(f.name).startsWith("output/")) continue; // a browser-made thumbnail lands in output/: not a source
+    if (!f.name || relativeName(f.name).startsWith("output/")) continue; // a browser-made thumbnail lands in output/: not a source
     const file = sourceFileName(f.name);
     const kept = rows.get(file);
+    if (!f.uploadedBy) { // generated and seeded files have no uploader
+      if (kept && f.contentHash && kept.sha256 !== f.contentHash) rows.set(file, { ...kept, sha256: f.contentHash });
+      continue;
+    }
     if (!changed.has(file) && kept && kept.sha256 === (f.contentHash || null)) continue;
     const mine = changed.has(file);
     rows.set(file, {

@@ -41,6 +41,7 @@ export class CommonsSongController extends CommonsBaseController {
     return this.actionWrapperAnon(req, res, async () => {
       const str = (k: string) => String(req.query?.[k] || "").trim().slice(0, MAX_QUERY) || undefined;
       const rows = await this.withUrls(await this.repos.song.loadPublishedSummaries({ sundayReady: req.query?.sundayReady === "true", confidence: str("confidence"), language: str("language"), q: str("q") }));
+      res.set("Cache-Control", "public, max-age=60"); // the same list for everyone, signed in or not
       return rows.map((row) => SongPackageHelper.listRow(row));
     });
   }

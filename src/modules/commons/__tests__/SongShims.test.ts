@@ -54,7 +54,7 @@ type ActionWrapper = (req: express.Request, res: express.Response, action: (au: 
 type JsonOut = { obj: unknown; status: number };
 type Row = Record<string, unknown>;
 const req = (r: Partial<express.Request>) => r as express.Request;
-const res = {} as express.Response;
+const res = { set: () => res } as unknown as express.Response;
 
 function songController(signedIn = true) {
   const repos = {
