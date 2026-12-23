@@ -69,6 +69,9 @@ export class CommonsSubmissionController extends CommonsBaseController {
       const payload = req.body.payload || sub.payload;
       await this.repos.submission.update(sub.id || "", { payload, type: SubmissionHelper.typeOf(payload, asset), note: req.body.note?.slice(0, 500) ?? sub.note });
       await this.repos.submission.touchDraft(sub.id || "");
+      // Lists and mails read the asset's name, which a translation starts with its original's title. A published song keeps its own.
+      const name = payload?.name?.trim().slice(0, 255);
+      if (name && name !== asset.name && !asset.publishedSubmissionId && asset.status === "pending") await this.repos.asset.update(asset.id || "", { name });
       return this.json({}, 204);
     });
   }

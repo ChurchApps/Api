@@ -62,7 +62,8 @@ export const LANG_CODES: Record<string, string> = {
   Maltese: "mt",
   Romanian: "ro",
   Slovak: "sk",
-  Finnish: "fi"
+  Finnish: "fi",
+  Hebrew: "he"
 };
 
 /** Folder name from a title: NFC lowercase, apostrophes dropped, other punctuation/space runs → "-". Cosmetic only. */

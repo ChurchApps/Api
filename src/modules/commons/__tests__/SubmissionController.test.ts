@@ -63,7 +63,7 @@ function controller(status = "pending", au: Partial<AuthenticatedUser> = { id: "
       touchDraft: mock.fn(async (_id: string) => {}),
       loadMine: mock.fn(async (): Promise<QueueRow[]> => [{ id: "sub00000001", assetId: "asset000001", submittedBy: "user0000001", status, type: "correction", publisherUserId: "user0000001", publishedSubmissionId: "sub00000000", payload: {} }])
     },
-    asset: { loadById: mock.fn(async (): Promise<Asset> => ({ id: "asset000001", assetType: "song", status: "pending" })), isPublisher: mock.fn(async (a: Asset | undefined, u?: string) => !!u && a?.publisherUserId === u), loadPublisherIds: mock.fn(async (a: Asset) => [a?.publisherUserId].filter(Boolean)) },
+    asset: { loadById: mock.fn(async (): Promise<Asset> => ({ id: "asset000001", assetType: "song", status: "pending" })), update: mock.fn(async (_id: string, _fields: Partial<Asset>) => {}), isPublisher: mock.fn(async (a: Asset | undefined, u?: string) => !!u && a?.publisherUserId === u), loadPublisherIds: mock.fn(async (a: Asset) => [a?.publisherUserId].filter(Boolean)) },
     assetFile: { loadBySubmission: mock.fn(async (): Promise<AssetFile[]> => []), loadLive: mock.fn(async (): Promise<AssetFile[]> => []) }
   };
   const c = new CommonsSubmissionController();
@@ -146,6 +146,26 @@ describe("CommonsSubmissionController draft retention clock", () => {
     await c.addFile({ params: { id: "sub00000001" }, body: { name: "tune.mid" } } as Parameters<typeof c.addFile>[0], res);
     await c.removeFile(request({ params: { id: "sub00000001", name: "tune.mid" } }), res);
     assert.equal(repos.submission.touchDraft.mock.callCount(), 3);
+  });
+});
+
+describe("CommonsSubmissionController.update — draft title", () => {
+  beforeEach(() => clearAllMocks());
+  const save = async (asset: Asset, name: string) => {
+    const { controller: c, repos } = controller("draft");
+    repos.asset.loadById.mock.mockImplementation(async () => asset);
+    await c.update(updateRequest({ params: { id: "sub00000001" }, body: { payload: { name } } }), res);
+    return repos.asset.update;
+  };
+
+  it("a new title replaces the one the draft started with", async () => {
+    const update = await save({ id: "asset000001", assetType: "song", status: "pending", name: "Silent Night" }, " Stille Nacht ");
+    assertCalledWith(update, "asset000001", { name: "Stille Nacht" });
+  });
+
+  it("a published song keeps its title until a reviewer approves the change", async () => {
+    const update = await save({ id: "asset000001", assetType: "song", status: "published", publishedSubmissionId: "sub00000000", name: "Silent Night" }, "Stille Nacht");
+    assert.equal(update.mock.callCount(), 0);
   });
 });
 
