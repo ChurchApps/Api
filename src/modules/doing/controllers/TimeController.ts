@@ -15,9 +15,16 @@ export class TimeController extends DoingBaseController {
     });
   }
 
+  // startDate and endDate (ISO timestamps) narrow this to the times overlapping that range. Without them it is the whole history.
   @httpGet("/all")
   public async getAll(req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
+      if (req.query.startDate !== undefined || req.query.endDate !== undefined) {
+        const start = new Date(req.query.startDate?.toString() ?? "");
+        const end = new Date(req.query.endDate?.toString() ?? "");
+        if (isNaN(start.getTime()) || isNaN(end.getTime())) return this.json({ error: "startDate and endDate must both be dates" }, 400);
+        return await this.repos.time.loadOverlapping(au.churchId, start, end);
+      }
       return await this.repos.time.loadAll(au.churchId);
     });
   }
