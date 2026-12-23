@@ -21,6 +21,7 @@ interface WebhookEventData {
   formName?: string;
   title?: string;
   amount?: unknown;
+  refundAmount?: unknown;
   currency?: string;
 }
 
@@ -40,6 +41,10 @@ export function describeEvent(envelope: WebhookEnvelope): string {
     case "household.destroyed": return "🏠 A household was removed";
     case "donation.created": return `💝 New donation: ${formatAmount(d)}${d.personName ? ` from ${d.personName}` : ""}`;
     case "donation.updated": return `💝 Donation updated: ${formatAmount(d)}${d.personName ? ` from ${d.personName}` : ""}`;
+    case "donation.completed": return `💝 Donation cleared: ${formatAmount(d)}${d.personName ? ` from ${d.personName}` : ""}`;
+    case "donation.refunded": return `↩️ Donation refunded: ${formatAmount({ ...d, amount: d.refundAmount })}${d.personName ? ` from ${d.personName}` : ""}`;
+    case "subscription.created": return `🔁 New recurring gift: ${formatAmount(d)}${d.personName ? ` from ${d.personName}` : ""}`;
+    case "subscription.cancelled": return `🔁 Recurring gift stopped${d.personName ? ` for ${d.personName}` : ""}`;
     case "attendance.recorded": return `✅ Attendance recorded${d.personName ? ` for ${d.personName}` : ""}`;
     case "session.created": return `📋 New attendance session created${d.groupName ? ` for ${d.groupName}` : ""}`;
     case "form.submission.created": return `📝 New form submission received${d.formName ? `: ${d.formName}` : ""}`;

@@ -50,8 +50,14 @@ export class SubscriptionRepo {
     return model;
   }
 
+  // Called once the recurring gift has stopped at the gateway. A cancel here and the gateway's own webhook both arrive, so
+  // only the call that removes the row announces it.
   public async delete(churchId: string, id: string) {
-    await getDb().deleteFrom("subscriptions").where("id", "=", id).where("churchId", "=", churchId).execute();
+    const row = await this.load(churchId, id);
+    if (!row) return;
+    const subscriptionFunds = (await new SubscriptionFundsRepo().loadBySubscriptionId(churchId, id)).map((f) => ({ fundId: f.fundId, amount: f.amount }));
+    const result = await getDb().deleteFrom("subscriptions").where("id", "=", id).where("churchId", "=", churchId).executeTakeFirst();
+    if (Number(result?.numDeletedRows ?? 0) > 0) await WebhookDispatcher.emit(churchId, "subscription.cancelled", { ...this.rowToModel(row), subscriptionFunds });
   }
 
   public async load(churchId: string, id: string) {

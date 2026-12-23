@@ -10,6 +10,7 @@ mock.module("../ByosAuth.js", { exports: { ByosAuth: { getAccessToken: async () 
 const { GoogleDriveStorageProvider } = await import("../GoogleDriveStorageProvider.js");
 const { DropboxStorageProvider } = await import("../DropboxStorageProvider.js");
 const { OneDriveStorageProvider } = await import("../OneDriveStorageProvider.js");
+const { FormFileRules } = await import("../../../../shared/helpers/FormFileRules.js");
 
 const row = (provider: string): StorageProvider => ({ id: "row1", churchId: "ch1", provider, enabled: true, settings: JSON.stringify({ folderId: "fld1" }) });
 const repo = { save: mock.fn(async (m: StorageProvider) => m) } as unknown as StorageProviderRepo;
@@ -37,6 +38,34 @@ describe("GoogleDriveStorageProvider form files", () => {
   it("finds the uploaded file by key", async () => {
     mockedAxios.get.mock.mockImplementation(async () => ({ data: { files: [{ id: "drive1", size: "2048" }] } }));
     assert.deepEqual(await new GoogleDriveStorageProvider(row("googledrive"), repo).getPrivateFileInfo(KEY), { externalId: "drive1", size: 2048 });
+  });
+
+  // Stand-in for Drive as the failing uploads behaved: opening the session succeeds whatever the metadata says, and the limit on
+  // appProperties (124 bytes of UTF-8, name and value together) is only enforced when the file is sent.
+  it("tags files so Drive accepts them and they are found again, whatever the file name", async () => {
+    const files: { id: string; size: string; appProperties: Record<string, string> }[] = [];
+    let opened: Record<string, string> = {};
+    mockedAxios.post.mock.mockImplementation(async (_url: string, body: { appProperties: Record<string, string> }) => {
+      opened = body.appProperties;
+      return { headers: { location: "https://upload.session/xyz" }, data: {} };
+    });
+    mockedAxios.get.mock.mockImplementation(async (_url: string, config: { params: { q: string } }) => {
+      const value = /and value='((?:[^'\\]|\\.)*)' \}/.exec(config.params.q)[1].replace(/\\(.)/g, "$1");
+      return { data: { files: files.filter((f) => f.appProperties.b1Key === value) } };
+    });
+    const browserPut = (id: string, size: number) => {
+      if (Object.entries(opened).some(([name, value]) => Buffer.byteLength(name + value, "utf8") > 124)) return 403;
+      files.push({ id, size: String(size), appProperties: opened });
+      return 200;
+    };
+    const names = ["a.pdf", "Working with Children Check 2026.pdf", "Führerschein für José's Kinderdienst.pdf", "x".repeat(116) + ".pdf"];
+    const provider = new GoogleDriveStorageProvider(row("googledrive"), repo);
+    const keys = names.map((name) => FormFileRules.buildKey("AbCdEfGhIjK", "FormIdAbcde", "QuestionAbc", FormFileRules.newToken(), name));
+    for (let i = 0; i < keys.length; i++) {
+      await provider.getPrivateUploadUrl(keys[i], "application/pdf", 100 + i);
+      assert.equal(browserPut("drive" + i, 100 + i), 200, names[i]);
+    }
+    for (let i = 0; i < keys.length; i++) assert.deepEqual(await provider.getPrivateFileInfo(keys[i]), { externalId: "drive" + i, size: 100 + i });
   });
 
   it("opens the file in Drive rather than through a shared download link", async () => {

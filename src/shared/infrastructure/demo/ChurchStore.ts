@@ -379,13 +379,14 @@ class ProductionChurchStore extends ChurchStore {
       AND routeKey IN (${sql.join(scans.map(scan => sql`${`${church}/${scan}`}`))})`.execute(this.directory());
   }
 
-  private affectedEmptyScans(module: string, statement: string): string[] {
+  private affectedEmptyScans(module: string, statement: string, parameters: readonly unknown[]): string[] {
     const written = new Set<string>();
     for (const match of statement.matchAll(/\b(?:insert(?:\s+ignore|\s+or\s+\w+)?\s+into|replace\s+into|update|delete\s+from)\s+[\`"']?([A-Za-z0-9_]+)/gi)) written.add(match[1].toLowerCase());
-    return Object.entries(emptyScanTables).filter(([, tables]) => tables.some(item => {
+    return Object.entries(emptyScanTables).filter(([scan, tables]) => tables.some(item => {
       const [tableModule, table] = item.split(".");
       return tableModule === module && written.has(table.toLowerCase());
-    })).map(([scan]) => scan);
+    // Only a failed gift needs follow-up. Importing or recording gifts skips the directory call.
+    }) && (scan !== "dunningEmails" || /failed/i.test(statement) || parameters.some(value => /^failed$/i.test(String(value))))).map(([scan]) => scan);
   }
 
   override async call(input: Request) {
@@ -403,7 +404,7 @@ class ProductionChurchStore extends ChurchStore {
   }
 
   async query<R>(church: string, module: string, q: CompiledQuery, tx?: string): Promise<QueryResult<R>> {
-    const writes = /^\s*select\b/i.test(q.sql) ? [] : this.affectedEmptyScans(module, q.sql);
+    const writes = /^\s*select\b/i.test(q.sql) ? [] : this.affectedEmptyScans(module, q.sql, q.parameters);
     if (!/^\s*select\b/i.test(q.sql)) {
       const placement = await this.placement(church);
       if ("inactive" in placement && placement.inactive) {

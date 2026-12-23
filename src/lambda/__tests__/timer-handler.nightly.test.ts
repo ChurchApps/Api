@@ -50,6 +50,8 @@ const store = {
 };
 mock.module("../../shared/infrastructure/demo/ChurchStore.js", { exports: { demoStore: () => store, withDemoChurch: (church: string, fn: () => Promise<unknown>) => scope.run(church, fn) } });
 mock.module("../../shared/infrastructure/demo/productionChurchStorage.js", { exports: { productionDirectorySqliteEnabled: () => true } });
+let indexSlow = false;
+mock.module("../../shared/infrastructure/demo/nightlyIndex.js", { exports: { nightlyScans: ["dailyEmails"], indexNightlyWork: async (_scans: string[], deadline: number) => { if (indexSlow) now = deadline; } } });
 mock.module("../../shared/infrastructure/demo/ownedRoutes.js", { exports: { withActiveOwnedChurch: async () => undefined } });
 mock.module("../../shared/helpers/Environment.js", { exports: { Environment: { currentEnvironment: "test", init: mock.fn() } } });
 mock.module("../../shared/helpers/JobRunHelper.js", { exports: { JobRunHelper: { run: async (_name: string, fn: () => Promise<unknown>) => { await fn(); } } } });
@@ -77,23 +79,26 @@ mock.module("../../modules/giving/helpers/DunningHelper.js", { exports: { Dunnin
 mock.module("../../modules/commons/helpers/MaintenanceHelper.js", { exports: { MaintenanceHelper: { nightly: once("commonsNightly") } } });
 mock.module("../../modules/commons/helpers/CommonsMauticHelper.js", { exports: { CommonsMauticHelper: { syncAllWriters: once("commonsWriterStats") } } });
 
-const { handleMidnightTimer } = await import("../timer-handler.js");
+mock.module("../../modules/doing/helpers/WorkflowHelper.js", { exports: { WorkflowHelper: { processOverdue: visit("workflowOverdue") } } });
+
+const { handleMidnightTimer, handleScheduledTasks } = await import("../timer-handler.js");
 
 mock.method(Date, "now", () => now);
 mock.method(console, "log", () => undefined);
+mock.method(console, "info", () => undefined);
 mock.method(console, "warn", () => undefined);
 mock.method(console, "debug", () => undefined);
 
 // Lambda runs an asynchronous event once, then retries it twice when it throws or times out.
-async function night(id: string) {
+async function night(id: string, handler = handleMidnightTimer, limit = LAMBDA_MS) {
   let attempts = 0;
   let timeouts = 0;
   while (attempts < 3) {
     attempts++;
-    end = now + LAMBDA_MS;
+    end = now + limit;
     let failed = false;
     try {
-      await handleMidnightTimer({ id } as ScheduledEvent, { getRemainingTimeInMillis: () => end - now } as Context);
+      await handler({ id } as ScheduledEvent, { getRemainingTimeInMillis: () => end - now } as Context);
     } catch {
       failed = true;
     }
@@ -110,6 +115,7 @@ describe("handleMidnightTimer", () => {
     now = Date.UTC(2026, 11, 22, 5);
     visits = [];
     globals = [];
+    indexSlow = false;
     locks.exec("DELETE FROM assignmentLocks");
   });
 
@@ -119,6 +125,13 @@ describe("handleMidnightTimer", () => {
     for (const job of ["expandReminders", "remindGroupAttendance", "purgeAuditLogs", "dunningEmails", "dailyEmails"]) {
       assert.deepEqual(reached(job), churches, job);
     }
+  });
+
+  it("leaves the scans half of the time when looking for work is slow", async () => {
+    visitMs = 10;
+    indexSlow = true;
+    assert.deepEqual(await night("a"), { attempts: 1, timeouts: 0 });
+    assert.deepEqual(reached("dailyEmails"), churches);
   });
 
   // ChurchAppsSupport#1863: reminders were behind five other scans and never got their turn.
@@ -156,5 +169,19 @@ describe("handleMidnightTimer", () => {
     visitMs = 900;
     await night("a");
     assert.deepEqual(globals.sort(), ["commonsNightly", "commonsWriterStats", "purgeJobRuns", "purgeLoginAttempts"]);
+  });
+});
+
+describe("handleScheduledTasks", () => {
+  beforeEach(() => {
+    now = Date.UTC(2026, 11, 22, 5);
+    visits = [];
+    locks.exec("DELETE FROM assignmentLocks");
+  });
+
+  it("reminds each church about overdue tasks once, over as many attempts as it takes", async () => {
+    visitMs = 2000;
+    assert.deepEqual(await night("a", handleScheduledTasks, 300000), { attempts: 3, timeouts: 0 });
+    assert.deepEqual(reached("workflowOverdue"), churches);
   });
 });

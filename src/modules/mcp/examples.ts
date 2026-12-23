@@ -46,6 +46,12 @@ const EXAMPLES: Record<string, EndpointExample> = {
       relatedEndpoints: ["GET /doing/plans/:id", "GET /doing/assignments/plan/:planId", "GET /doing/tasks/board/:workflowId", "GET /doing/plans/confirmationWorkflows"]
     }
   },
+  "POST /doing/plans/:id/sendRequests": {
+    summary: "Ask everyone assigned on a published plan who has not been notified yet to confirm. For plans without a confirmation workflow.",
+    requestBody: {},
+    responseSample: { sent: 2, failed: [], unsaved: [] },
+    notes: "This command sends app alerts and email. Requires plan/ministry edit permission, not Messaging Admin. The server picks the recipients and writes the message from the plan; the body is ignored. failed and unsaved list person ids."
+  },
   "POST /doing/workflowStepActions": {
     summary: "Configure automated actions on an existing workflow step. Serving confirmation uses sendAssignmentRequest for response-aware email/SMS.",
     requestBody: [{ stepId: "step1", sort: 1, actionType: "sendAssignmentRequest", config: "{\"channel\":\"email\",\"message\":\"Please confirm {{positionName}} for {{serviceDate}}.\"}" }],

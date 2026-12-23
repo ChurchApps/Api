@@ -1,4 +1,5 @@
 import axios, { AxiosError } from "axios";
+import crypto from "crypto";
 import path from "path";
 import type { IStorageProvider, PresignedPostData } from "@churchapps/apihelper";
 import { StorageProvider } from "../models/index.js";
@@ -10,6 +11,12 @@ const API = "https://www.googleapis.com/drive/v3";
 const UPLOAD_API = "https://www.googleapis.com/upload/drive/v3";
 // appProperties key holding the B1 storage key, for files looked up by key rather than by stored file id
 const KEY_PROPERTY = "b1Key";
+// Drive allows 124 bytes of UTF-8 per property, name and value together, and answers a longer one with a 403. With a
+// resumable session that 403 appears to reach the browser sending the file, not the call that opens the session.
+const MAX_PROPERTY_BYTES = 124;
+
+// Short keys are stored as they are (sync zips already in churches' Drives are tagged that way), longer ones as a hash.
+const keyTag = (key: string) => (Buffer.byteLength(KEY_PROPERTY + key, "utf8") <= MAX_PROPERTY_BYTES ? key : crypto.createHash("sha256").update(key).digest("hex"));
 
 // drive.file scope: only files/folders created by the app are visible, which is all we need.
 // Files are identified by Drive file id (stored in files.externalId), not by path.
@@ -84,7 +91,7 @@ export class GoogleDriveStorageProvider implements IStorageProvider {
     const existing = await this.findByKey(token, key);
     const resp = existing
       ? await axios.patch(UPLOAD_API + "/files/" + existing.id + "?uploadType=resumable", {}, { headers })
-      : await axios.post(UPLOAD_API + "/files?uploadType=resumable", { name: path.basename(key), parents: [await this.ensureFolder(token)], appProperties: { [KEY_PROPERTY]: key } }, { headers });
+      : await axios.post(UPLOAD_API + "/files?uploadType=resumable", { name: path.basename(key), parents: [await this.ensureFolder(token)], appProperties: { [KEY_PROPERTY]: keyTag(key) } }, { headers });
     const url = resp.headers.location || resp.headers.Location;
     if (!url) return null;
     return { url, fields: {}, key, method: "PUT", rawBody: true, externalIdField: "id" };
@@ -110,7 +117,7 @@ export class GoogleDriveStorageProvider implements IStorageProvider {
   public async getPrivateUploadUrl(key: string, contentType: string, size: number, options?: UploadUrlOptions): Promise<PresignedPostData | null> {
     const token = await this.token();
     const headers = this.uploadSessionHeaders(token, contentType, size, options?.origin);
-    const resp = await axios.post(UPLOAD_API + "/files?uploadType=resumable", { name: path.basename(key), parents: [await this.ensureFolder(token)], appProperties: { [KEY_PROPERTY]: key } }, { headers });
+    const resp = await axios.post(UPLOAD_API + "/files?uploadType=resumable", { name: path.basename(key), parents: [await this.ensureFolder(token)], appProperties: { [KEY_PROPERTY]: keyTag(key) } }, { headers });
     const url = resp.headers.location || resp.headers.Location;
     if (!url) return null;
     return { url, fields: {}, key, method: "PUT", rawBody: true, externalIdField: "id" };
@@ -136,7 +143,7 @@ export class GoogleDriveStorageProvider implements IStorageProvider {
 
   // Newest first, so if two first-time uploads ever raced into two files, both callers settle on the same one.
   private async findByKey(token: string, key: string): Promise<{ id: string; md5Checksum?: string; modifiedTime?: string; size?: string; shared?: boolean } | null> {
-    const escaped = key.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+    const escaped = keyTag(key).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
     const params = {
       q: `appProperties has { key='${KEY_PROPERTY}' and value='${escaped}' } and trashed=false`,
       fields: "files(id,md5Checksum,modifiedTime,size,shared)",

@@ -85,7 +85,9 @@ export class AutomationHelper {
       }
     }
 
-    if (notifications.length > 0) await getMessagingModuleGateway().createNotifications(notifications);
+    // Runs once per church, so say nothing when there was nothing to send.
+    if (!notifications.length) return 0;
+    await getMessagingModuleGateway().createNotifications(notifications);
     console.log(`Sent ${notifications.length} group attendance reminder notifications`);
     return notifications.length;
   }
