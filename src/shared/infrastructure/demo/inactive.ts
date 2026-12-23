@@ -46,6 +46,7 @@ export const emptyScanTables: Record<string, string[]> = {
   gradePromotions: ["membership.settings"],
   dunningEmails: ["giving.donations"],
   dailyEmails: ["messaging.notifications"],
+  workflowOverdue: ["doing.tasks"],
   // A new row is far too young to purge, so writes never add work here.
   purgeAutomationExecutions: [],
   purgeAuditLogs: []

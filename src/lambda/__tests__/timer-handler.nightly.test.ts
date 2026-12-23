@@ -79,7 +79,9 @@ mock.module("../../modules/giving/helpers/DunningHelper.js", { exports: { Dunnin
 mock.module("../../modules/commons/helpers/MaintenanceHelper.js", { exports: { MaintenanceHelper: { nightly: once("commonsNightly") } } });
 mock.module("../../modules/commons/helpers/CommonsMauticHelper.js", { exports: { CommonsMauticHelper: { syncAllWriters: once("commonsWriterStats") } } });
 
-const { handleMidnightTimer } = await import("../timer-handler.js");
+mock.module("../../modules/doing/helpers/WorkflowHelper.js", { exports: { WorkflowHelper: { processOverdue: visit("workflowOverdue") } } });
+
+const { handleMidnightTimer, handleScheduledTasks } = await import("../timer-handler.js");
 
 mock.method(Date, "now", () => now);
 mock.method(console, "log", () => undefined);
@@ -88,15 +90,15 @@ mock.method(console, "warn", () => undefined);
 mock.method(console, "debug", () => undefined);
 
 // Lambda runs an asynchronous event once, then retries it twice when it throws or times out.
-async function night(id: string) {
+async function night(id: string, handler = handleMidnightTimer, limit = LAMBDA_MS) {
   let attempts = 0;
   let timeouts = 0;
   while (attempts < 3) {
     attempts++;
-    end = now + LAMBDA_MS;
+    end = now + limit;
     let failed = false;
     try {
-      await handleMidnightTimer({ id } as ScheduledEvent, { getRemainingTimeInMillis: () => end - now } as Context);
+      await handler({ id } as ScheduledEvent, { getRemainingTimeInMillis: () => end - now } as Context);
     } catch {
       failed = true;
     }
@@ -167,5 +169,19 @@ describe("handleMidnightTimer", () => {
     visitMs = 900;
     await night("a");
     assert.deepEqual(globals.sort(), ["commonsNightly", "commonsWriterStats", "purgeJobRuns", "purgeLoginAttempts"]);
+  });
+});
+
+describe("handleScheduledTasks", () => {
+  beforeEach(() => {
+    now = Date.UTC(2026, 11, 22, 5);
+    visits = [];
+    locks.exec("DELETE FROM assignmentLocks");
+  });
+
+  it("reminds each church about overdue tasks once, over as many attempts as it takes", async () => {
+    visitMs = 2000;
+    assert.deepEqual(await night("a", handleScheduledTasks, 300000), { attempts: 3, timeouts: 0 });
+    assert.deepEqual(reached("workflowOverdue"), churches);
   });
 });

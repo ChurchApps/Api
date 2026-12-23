@@ -261,13 +261,21 @@ export const handleScheduledTasks = async (_event: ScheduledEvent, _context: Con
   await initEnv();
   console.log("Scheduled tasks timer triggered");
 
+  // Same plan as the nightly timer: skip churches with nothing due, stop in time, and let the
+  // Lambda retries carry on where this attempt stopped, so nobody is reminded twice.
+  const reserveMs = 15000;
+  const run: ScanRun | undefined = _event?.id ? { id: _event.id, unfinished: [] } : undefined;
+  await jobClock(_context, 2, reserveMs)(() => JobRunHelper.run("indexOverdueWork", () => indexNightlyWork(["workflowOverdue"], scanDeadlineAt() ?? Infinity, run)));
+
   const doingRepos = await RepoManager.getRepos<DoingRepos>("doing");
 
   // Workflow card overdue reminders (the un-snooze sweep runs on the 30-minute timer).
-  await runChurchJob("workflowOverdue", async () => {
+  await jobClock(_context, 1, reserveMs, run)(() => runChurchJob("workflowOverdue", async () => {
     const { WorkflowHelper } = await import("../modules/doing/helpers/WorkflowHelper.js");
     return WorkflowHelper.processOverdue(doingRepos);
-  });
+  }));
+
+  if (run?.unfinished.length) throw new Error(`Overdue reminders need another run: ${run.unfinished.join(", ")}`);
 
   console.log("Scheduled tasks completed");
 };
