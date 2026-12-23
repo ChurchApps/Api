@@ -74,7 +74,8 @@ export class DonationBatchRepo {
     }
   }
 
-  public async loadAll(churchId: string) {
+  // startDate ("2026-01-01") leaves out batches dated before it, and any batch without a date.
+  public async loadAll(churchId: string, startDate?: string) {
     const result = await sql<DonationBatch>`
       SELECT db.*,
         IFNULL(d.donationCount, 0) AS donationCount,
@@ -83,18 +84,18 @@ export class DonationBatchRepo {
       LEFT JOIN (
         SELECT batchId, COUNT(*) AS donationCount, ${RECEIVED} AS totalAmount
         FROM donations
-        WHERE churchId = ${churchId}
+        WHERE churchId = ${churchId} ${DonationBatchRepo.inBatchesSince(churchId, startDate)}
         GROUP BY batchId
       ) d ON db.id = d.batchId
-      WHERE db.churchId = ${churchId}
+      WHERE db.churchId = ${churchId} ${startDate ? sql`AND db.batchDate >= ${startDate}` : sql``}
       ORDER BY db.batchDate DESC`.execute(getDb());
     return this.convertAllToModel(churchId, result.rows);
   }
 
   // One row per batch + gift currency, so batch totals can be converted without reading every donation.
   // A null currency is left as-is; the caller treats it as the church currency.
-  public async loadAmountsByCurrency(churchId: string, batchId?: string) {
-    const batchFilter = batchId ? sql`AND batchId = ${batchId}` : sql``;
+  public async loadAmountsByCurrency(churchId: string, batchId?: string, startDate?: string) {
+    const batchFilter = batchId ? sql`AND batchId = ${batchId}` : DonationBatchRepo.inBatchesSince(churchId, startDate);
     const amounts = await sql<{ batchId: string; currency: string | null; donationCount: number | string; amount: number | string }>`
       SELECT batchId, currency, COUNT(*) AS donationCount, ${RECEIVED} AS amount
       FROM donations
@@ -109,6 +110,10 @@ export class DonationBatchRepo {
       amountsByBatch.set(row.batchId, list);
     }
     return amountsByBatch;
+  }
+
+  private static inBatchesSince(churchId: string, startDate?: string) {
+    return startDate ? sql`AND batchId IN (SELECT id FROM donationBatches WHERE churchId = ${churchId} AND batchDate >= ${startDate})` : sql``;
   }
 
   private rowToModel(data: DonationBatch): DonationBatch {

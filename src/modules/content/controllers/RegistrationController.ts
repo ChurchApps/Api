@@ -419,9 +419,9 @@ export class RegistrationController extends ContentBaseController {
         if (!event?.groupId || !au.leaderGroupIds?.includes(event.groupId)) return this.json({}, 401);
       }
       const registrations: Registration[] = await this.repos.registration.loadForEvent(au.churchId, eventId);
-      for (const reg of registrations) {
-        reg.members = await this.repos.registrationMember.loadForRegistration(au.churchId, reg.id);
-      }
+      const membersByRegistration = new Map<string, RegistrationMember[]>(registrations.map((reg): [string, RegistrationMember[]] => [reg.id, []]));
+      for (const member of await this.repos.registrationMember.loadForEvent(au.churchId, eventId)) membersByRegistration.get(member.registrationId)?.push(member);
+      for (const reg of registrations) reg.members = membersByRegistration.get(reg.id);
       return registrations;
     });
   }

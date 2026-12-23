@@ -28,9 +28,12 @@ export class DonationBatchController extends GivingBaseController {
   public async getAll(req: express.Request, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
       if (!this.canSeeBatches(au)) return this.json([], 401);
-      let data = await this.repos.donationBatch.loadAll(au.churchId);
+      // Optional: only batches dated on or after this day, for screens that need just the recent ones.
+      const startDate = req.query.startDate?.toString();
+      if (startDate !== undefined && (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || isNaN(new Date(startDate).getTime()))) return this.json({ error: "startDate must be YYYY-MM-DD" }, 400);
+      let data = await this.repos.donationBatch.loadAll(au.churchId, startDate);
       if (!BatchAccessHelper.canSeeClosedBatches(au)) data = data.filter((batch) => BatchAccessHelper.isOpen(batch));
-      const amounts = await this.repos.donationBatch.loadAmountsByCurrency(au.churchId);
+      const amounts = await this.repos.donationBatch.loadAmountsByCurrency(au.churchId, undefined, startDate);
       const { currency, rates } = await this.loadChurchRates(au.churchId);
       return data.map((batch) => this.withConvertedTotal(batch, amounts.get(batch.id!) ?? [], currency, rates));
     });

@@ -105,6 +105,7 @@ function makeController(opts: ControllerOpts = {}) {
       atomicInsertWithTypeCapacity: mock.fn(async (_m: RegistrationMember, _capacity: number | null) => opts.typeOk ?? true),
       deleteForRegistration: mock.fn(),
       loadForRegistration: mock.fn(async () => opts.savedMembers ?? []),
+      loadForEvent: mock.fn(async () => opts.savedMembers ?? []),
       countActiveForType: mock.fn(async () => opts.typeCount ?? 0)
     },
     registrationSelectionChoice: { atomicInsertWithCapacityCheck: mock.fn(async () => opts.selOk ?? true), deleteForRegistration: mock.fn(), loadForRegistration: mock.fn(async (): Promise<RegistrationSelectionChoice[]> => []) },
@@ -455,6 +456,15 @@ describe("event registrations for the event's group leaders", () => {
     const { controller } = makeController({ checkAccess: false, leaderGroupIds: ["g1"], event: { id: "e1", groupId: "g1" }, existingRegs: [{ id: "r1" }] });
     const result = await controller.getForEvent("e1", {} as express.Request, {} as express.Response);
     assert.deepEqual(((result as Registration[]).map((r) => r.id)), ["r1"]);
+  });
+
+  it("loads the whole roster's members in one read", async () => {
+    const savedMembers = [{ id: "m1", registrationId: "r1" }, { id: "m2", registrationId: "r2" }, { id: "m3", registrationId: "r1" }];
+    const { controller, repos } = makeController({ existingRegs: [{ id: "r1" }, { id: "r2" }, { id: "r3" }], savedMembers });
+    const result = await controller.getForEvent("e1", {} as express.Request, {} as express.Response) as Registration[];
+    assert.deepEqual(result.map((r) => r.members.map((m) => m.id)), [["m1", "m3"], ["m2"], []]);
+    assert.equal(repos.registrationMember.loadForEvent.mock.callCount(), 1);
+    assert.equal(repos.registrationMember.loadForRegistration.mock.callCount(), 0);
   });
 
   it("refuses a leader of a different group", async () => {

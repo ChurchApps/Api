@@ -20,6 +20,7 @@ doing/WorkflowTriggerRepo.loadScheduledAllChurches unscoped workflowtriggers
 giving/DonationRepo.loadFailedByAge unscoped donations
 giving/GatewayRepo.loadByProvider unscoped gateways
 membership/AuditLogRepo.deleteOld unscoped auditlogs
+membership/AuditLogRepo.hasRowsToClean unscoped auditlogs
 membership/ChurchRepo.loadForUser mixed churches,demochurchstorage,people,userchurches
 membership/DomainRepo.loadByName mixed churches,domains,sites
 membership/DomainRepo.loadPairs mixed churches,demoownedroutes,domains,sites

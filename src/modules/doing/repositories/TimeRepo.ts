@@ -37,6 +37,14 @@ export class TimeRepo {
     return getDb().selectFrom("times").selectAll().where("churchId", "=", churchId).execute();
   }
 
+  // Times that overlap the range. A time saved without a start counts as already started, as the B1Admin conflict check reads it.
+  public async loadOverlapping(churchId: string, start: Date, end: Date) {
+    return getDb().selectFrom("times").selectAll().where("churchId", "=", churchId)
+      .where("endTime", ">", mysqlValue<Date>(DateHelper.toMysqlDate(start)))
+      .where((eb) => eb.or([eb("startTime", "is", null), eb("startTime", "<", mysqlValue<Date>(DateHelper.toMysqlDate(end)))]))
+      .execute();
+  }
+
   public async deleteByPlanId(churchId: string, planId: string) {
     await getDb().deleteFrom("times").where("churchId", "=", churchId).where("planId", "=", planId).execute();
   }
