@@ -12,6 +12,17 @@ export class AssignmentRepo {
     return model.id ? this.update(model) : this.create(model);
   }
 
+  // A different person in the slot is a new request. A new row (not an edit) drops the old answer, notified date and
+  // auto-assign run, and lets a confirmation workflow start again; its card is keyed by assignment id.
+  public async replacePerson(existing: Assignment, model: Assignment): Promise<Assignment> {
+    const replacement: Assignment = { id: UniqueIdHelper.shortId(), churchId: existing.churchId, positionId: model.positionId, personId: model.personId, status: "Unconfirmed" };
+    await getDb().transaction().execute(async db => {
+      await db.deleteFrom("assignments").where("id", "=", existing.id).where("churchId", "=", existing.churchId).execute();
+      await db.insertInto("assignments").values(replacement).execute();
+    });
+    return replacement;
+  }
+
   // Serialize reacceptances for a position. Acquire a write lock before reading
   // capacity on both MySQL and SQLite, where SELECT FOR UPDATE is unavailable.
   public async reacceptIfOpen(churchId: string, assignment: Assignment): Promise<boolean> {
