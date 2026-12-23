@@ -70,6 +70,16 @@ export class CommonsAuthorController extends CommonsBaseController {
     });
   }
 
+  // A writer page is keyed on the person's name, and a co-writer's row has no song of its own to find it by.
+  @httpGet("/by-name")
+  public async byName(req: express.Request, res: express.Response): Promise<unknown> {
+    return this.actionWrapperAnon(req, res, async () => {
+      const name = String(req.query.name || "").trim();
+      const author = name ? await this.repos.author.loadByName(name) : undefined;
+      return author ? this.profile(author) : {};
+    });
+  }
+
   @httpGet("/:id")
   public async get(req: express.Request, res: express.Response): Promise<unknown> {
     return this.actionWrapperAnon(req, res, async () => {

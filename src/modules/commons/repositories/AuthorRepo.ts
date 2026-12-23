@@ -17,6 +17,15 @@ export class AuthorRepo {
     return (await getDb().selectFrom("authors").select("id").where("name", "=", name).executeTakeFirst())?.id;
   }
 
+  /** The writer's row for a name on a credit; a row an account is linked to wins over a duplicate nobody claimed. */
+  public async loadByName(name: string): Promise<Author | undefined> {
+    return await getDb().selectFrom("authors").selectAll().where("name", "=", name).orderBy("userId", "desc").executeTakeFirst() as Author | undefined;
+  }
+
+  public async search(term: string, limit = 25): Promise<Author[]> {
+    return await getDb().selectFrom("authors").selectAll().where("name", "like", `%${term}%`).orderBy("name").limit(limit).execute() as Author[];
+  }
+
   public async findOrCreate(name: string): Promise<string> {
     const existing = await getDb().selectFrom("authors").select("id").where("name", "=", name).executeTakeFirst();
     if (existing?.id) return existing.id;
