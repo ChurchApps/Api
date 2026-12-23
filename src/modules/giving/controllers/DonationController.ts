@@ -6,6 +6,7 @@ import { DonationSummaryRow, FailedDonationRow, MergedSummaryRow, PersonSummaryR
 import { Permissions } from "../../../shared/helpers/Permissions.js";
 import { GatewayService } from "../../../shared/helpers/GatewayService.js";
 import { ExchangeRateHelper } from "../../../shared/helpers/ExchangeRateHelper.js";
+import { DunningHelper } from "../helpers/DunningHelper.js";
 import { BatchAccessHelper } from "../helpers/BatchAccessHelper.js";
 
 @controller("/giving/donations")
@@ -110,7 +111,7 @@ export class DonationController extends GivingBaseController {
       const rows = (await this.repos.donation.loadFailed(au.churchId)) as FailedDonationRow[];
       const gateways: Gateway[] = await this.repos.gateway.loadAll(au.churchId);
       const canRetry = gateways.some((g) => GatewayService.supportsRetry(g));
-      return rows.map((row) => ({ ...this.repos.donation.convertToModel(au.churchId, row), gatewayMessage: row.gatewayMessage, canRetry }));
+      return rows.map((row) => ({ ...this.repos.donation.convertToModel(au.churchId, row), gatewayMessage: row.gatewayMessage, canRetry: canRetry && !DunningHelper.isOneTime(row) }));
     });
   }
 

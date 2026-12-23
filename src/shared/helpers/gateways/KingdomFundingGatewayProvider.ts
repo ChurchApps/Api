@@ -182,6 +182,9 @@ export class KingdomFundingGatewayProvider extends AbstractExperimentalGatewayPr
     if (eventType === "succeeded.charge" || eventType === "status.settled") return { action: "donation", status: "complete" };
     // A declined recurring charge (one-time checkout declines are dropped in verifyWebhookSignature).
     if (eventType === "failed.charge") return { action: "donation", status: "failed" };
+    // A void cancels the sale itself, before it settles. A refund is a new transaction, and NMI's refund event does not
+    // say which sale it came from, so refunds made in the portal still have to be entered here by hand.
+    if (eventType === "voided.charge") return { action: "donation", status: "refunded" };
     return { action: "ignore" };
   }
 
@@ -642,13 +645,15 @@ export class KingdomFundingGatewayProvider extends AbstractExperimentalGatewayPr
       canonicalType = "succeeded.charge";
     } else if (category === "transaction" && action === "sale" && result === "failure" && eventBody.action?.source === "recurring") {
       canonicalType = "failed.charge";
+    } else if (category === "transaction" && action === "void" && result === "success") {
+      canonicalType = "voided.charge";
     } else if (category === "check") {
       if (result === "settled") canonicalType = "status.settled";
       else if (result === "pending" || result === "processing" || result === "originated") canonicalType = "status.originated";
       else canonicalType = `status.${result || action || "update"}`;
     }
 
-    const shouldProcess = canonicalType === "succeeded.charge" || canonicalType === "status.settled" || canonicalType === "failed.charge";
+    const shouldProcess = canonicalType === "succeeded.charge" || canonicalType === "status.settled" || canonicalType === "failed.charge" || canonicalType === "voided.charge";
 
     const txn = eventBody.transaction || eventBody;
     const transactionId = txn.transaction_id || txn.transactionid || eventBody.transaction_id || eventId;
