@@ -299,3 +299,23 @@ describe("CommonsMailHelper proposal-type wording", () => {
     assert.equal(last()[4], "New Hymn is live on WorshipCommons");
   });
 });
+
+describe("CommonsMailHelper.notifyDraftsExpiring", () => {
+  beforeEach(() => clearAllMocks());
+
+  it("lists the drafts, escapes titles and reports that the mail went out", async () => {
+    assert.equal(await CommonsMailHelper.notifyDraftsExpiring("user0000001", [sub(), { ...sub(), payload: { name: "<b>Two" } }], 14), true);
+    const args = asMock(TransactionalEmailHelper.sendTransactional).mock.calls[0].arguments;
+    assert.equal(args[4], "2 of your drafts will be deleted in about 14 days");
+    assert.ok(args[5].includes("New Hymn") && args[5].includes("&lt;b&gt;Two") && args[5].includes("/my-songs"));
+  });
+
+  it("reports false when there is no address or the send fails", async () => {
+    loadByIds.mock.mockImplementationOnce(async () => []);
+    assert.equal(await CommonsMailHelper.notifyDraftsExpiring("user0000001", [sub()], 14), false);
+    const err = mock.method(console, "error", () => {});
+    asMock(TransactionalEmailHelper.sendTransactional).mock.mockImplementationOnce(async () => { throw new Error("ses down"); });
+    assert.equal(await CommonsMailHelper.notifyDraftsExpiring("user0000001", [sub()], 14), false);
+    err.mock.restore();
+  });
+});
