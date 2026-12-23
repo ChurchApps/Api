@@ -1,6 +1,7 @@
 import { ScheduledEvent, Context } from "aws-lambda";
 
-import { claimForRun, runTenantJob, runWebhookSweep, withScanDeadline, type ScanRun } from "../shared/infrastructure/demo/tenantJobs.js";
+import { claimForRun, runTenantJob, runWebhookSweep, scanDeadlineAt, withScanDeadline, type ScanRun } from "../shared/infrastructure/demo/tenantJobs.js";
+import { indexNightlyWork, nightlyScans } from "../shared/infrastructure/demo/nightlyIndex.js";
 import { Environment } from "../shared/helpers/Environment.js";
 import { JobRunHelper } from "../shared/helpers/JobRunHelper.js";
 
@@ -146,13 +147,16 @@ export const handleMidnightTimer = async (_event: ScheduledEvent, _context: Cont
   console.log("[handleMidnightTimer] Timestamp:", new Date().toISOString());
   await initEnv();
 
-  // A full pass over the churches takes several minutes per scan, more than one Lambda
-  // run in total. The scans stop in time and the two Lambda retries continue them; the
-  // event id is the same on a retry. Three minutes are kept for the global jobs.
+  // The scans stop in time and the two Lambda retries continue them; the event id is the
+  // same on a retry. Three minutes are kept for the global jobs.
   const reserveMs = 180000;
   const run: ScanRun | undefined = _event?.id ? { id: _event.id, unfinished: [] } : undefined;
   const runGlobalJob = (name: string, action: () => Promise<unknown>) =>
     JobRunHelper.run(name, async () => (await claimForRun(name, run)) ? action() : undefined);
+
+  // Find the churches with nothing to do first, so the scans below skip them. It gets at most half
+  // of the time: a scan still visits the churches this did not reach.
+  await jobClock(_context, 2, reserveMs)(() => JobRunHelper.run("indexNightlyWork", () => indexNightlyWork(nightlyScans, scanDeadlineAt() ?? Infinity, run)));
 
   // Tomorrow's reminders and yesterday's attendance depend on tonight, so these two go first with all the time they need.
   await jobClock(_context, 1, reserveMs, run)(() => runChurchJob("expandReminders", async () => {

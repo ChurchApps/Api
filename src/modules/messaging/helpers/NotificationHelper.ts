@@ -963,26 +963,26 @@ export class NotificationHelper {
 
   static sendEmailNotifications = async (frequency: string) => {
     const startTime = Date.now();
-    console.log("[NotificationHelper.sendEmailNotifications] ========== START ==========");
-    console.log("[NotificationHelper.sendEmailNotifications] Frequency: " + frequency + ", Timestamp: " + new Date().toISOString());
+    console.debug("[NotificationHelper.sendEmailNotifications] ========== START ==========");
+    console.debug("[NotificationHelper.sendEmailNotifications] Frequency: " + frequency + ", Timestamp: " + new Date().toISOString());
 
     this.ensureInitialized();
-    console.log("[NotificationHelper.sendEmailNotifications] Repos initialized check passed (" + (Date.now() - startTime) + "ms)");
+    console.debug("[NotificationHelper.sendEmailNotifications] Repos initialized check passed (" + (Date.now() - startTime) + "ms)");
 
     let promises: Promise<unknown>[] = [];
 
     // DMs now flow as notification rows (contentType "privateMessage"); no separate PM escalation queue.
     const rawNotifications = await NotificationHelper.repos.notification.loadUndelivered();
     const allNotifications: Notification[] = rawNotifications || [];
-    console.log("[NotificationHelper.sendEmailNotifications] Found " + allNotifications.length + " undelivered notifications");
+    console.debug("[NotificationHelper.sendEmailNotifications] Found " + allNotifications.length + " undelivered notifications");
 
     if (allNotifications.length === 0) {
-      console.log("[NotificationHelper.sendEmailNotifications] No undelivered items found, returning early");
+      console.debug("[NotificationHelper.sendEmailNotifications] No undelivered items found, returning early");
       return;
     }
 
     const peopleIds = ArrayHelper.getIds(allNotifications, "personId");
-    console.log("[NotificationHelper.sendEmailNotifications] Processing " + peopleIds.length + " unique people");
+    console.debug("[NotificationHelper.sendEmailNotifications] Processing " + peopleIds.length + " unique people");
 
     const notificationPrefs = await NotificationHelper.repos.notificationPreference.loadByPersonIds(peopleIds);
 
@@ -1001,7 +1001,7 @@ export class NotificationHelper {
       // else: leave for the other timer (don't mark as "none")
     }
 
-    console.log("[NotificationHelper.sendEmailNotifications] " + todoPrefs.length + " people to process for '" + frequency + "' frequency");
+    console.debug("[NotificationHelper.sendEmailNotifications] " + todoPrefs.length + " people to process for '" + frequency + "' frequency");
 
     if (todoPrefs.length > 0) {
       const allEmailData = await this.getEmailData(todoPrefs);
@@ -1044,8 +1044,9 @@ export class NotificationHelper {
       }
     }
     await Promise.all(promises);
-    console.log("[NotificationHelper.sendEmailNotifications] ========== COMPLETE ==========");
-    console.log("[NotificationHelper.sendEmailNotifications] Total execution time: " + (Date.now() - startTime) + "ms");
+    if (todoPrefs.length > 0) console.log("[NotificationHelper.sendEmailNotifications] Processed " + todoPrefs.length + " people for '" + frequency + "' emails");
+    console.debug("[NotificationHelper.sendEmailNotifications] ========== COMPLETE ==========");
+    console.debug("[NotificationHelper.sendEmailNotifications] Total execution time: " + (Date.now() - startTime) + "ms");
     return { frequency, notificationsProcessed: allNotifications.length, emailsSent: promises.length };
   };
 

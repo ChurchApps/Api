@@ -16,10 +16,12 @@ mock.module("../../shared/infrastructure/demo/tenantJobs.js", {
   exports: {
     claimForRun: async () => true,
     runTenantJob: async (fn: () => Promise<unknown>) => fn(),
+    scanDeadlineAt: () => undefined,
     runWebhookSweep: async (_ms: number, fn: () => Promise<void>) => fn(),
     withScanDeadline: async (deadline: number, fn: () => Promise<unknown>) => { deadlines.push(deadline); return fn(); }
   }
 });
+mock.module("../../shared/infrastructure/demo/nightlyIndex.js", { exports: { indexNightlyWork: async () => undefined, nightlyScans: [] } });
 mock.module("../../shared/infrastructure/RepoManager.js", { exports: { RepoManager: { getRepos: mock.fn(async () => ({ conversation: { cleanup } })) } } });
 
 const { handle30MinTimer, isSaturdaySomewhere, jobClock } = await import("../timer-handler.js");
