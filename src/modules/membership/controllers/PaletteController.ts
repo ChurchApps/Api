@@ -10,7 +10,7 @@ import { getGivingModuleGateway } from "../../../shared/modules/GivingModuleGate
 export interface PaletteItem { n: string; a?: string[]; t: "do" | "person" | "group" | "plan" | "fund" | "jump"; u: string }
 
 interface Access {
-  people: boolean; peopleEdit: boolean; groupsEdit: boolean; giving: boolean; givingView: boolean; givingEdit: boolean; attendance: boolean; content: boolean;
+  people: boolean; peopleEdit: boolean; groupsEdit: boolean; giving: boolean; givingView: boolean; givingEdit: boolean; attendance: boolean; content: boolean; approvals: boolean; registrations: boolean;
   sermons: boolean; settings: boolean; roles: boolean; forms: boolean; plans: boolean; serverAdmin: boolean
 }
 
@@ -64,10 +64,10 @@ export const staticItems = (c: Access): PaletteItem[] => {
     items.push(jump("Calendars", "/calendars", ["events", "rooms"]));
     items.push(jump("Availability", "/calendars/availability", ["time off", "unavailable", "blackout dates"]));
     items.push(jump("Rooms & resources", "/calendars/rooms", ["room booking", "equipment", "reservations"]));
-    items.push(jump("Approvals", "/calendars/approvals", ["event approvals", "pending events"]));
-    items.push(jump("Registrations", "/registrations", ["event registration", "sign ups", "rsvp", "tickets"]));
     items.push(jump("App navigation", "/mobile/navigation", ["mobile menu", "app tabs", "app links"]));
   }
+  if (c.content || c.approvals) items.push(jump("Approvals", "/calendars/approvals", ["event approvals", "pending events"]));
+  if (c.content || c.registrations) items.push(jump("Registrations", "/registrations", ["event registration", "sign ups", "rsvp", "tickets"]));
   if (c.sermons) {
     items.push(jump("Sermons", "/sermons", ["streaming", "livestream", "video", "messages", "add a sermon", "upload sermon"]));
     items.push(jump("Live stream times", "/sermons/times", ["stream schedule", "service stream"]));
@@ -143,6 +143,8 @@ export class PaletteController extends MembershipBaseController {
       givingEdit: can(Permissions.donations.edit),
       attendance: can(Permissions.attendance.viewSummary),
       content: can(Permissions.content.edit),
+      approvals: can(Permissions.calendars.admin),
+      registrations: can(Permissions.registrations.view) || can(Permissions.registrations.edit),
       sermons: can(Permissions.streamingServices.edit),
       settings: can(Permissions.settings.edit),
       roles: can(Permissions.roles.view),
