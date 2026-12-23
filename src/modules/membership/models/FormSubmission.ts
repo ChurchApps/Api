@@ -14,4 +14,6 @@ export class FormSubmission {
   public form?: Form;
   public questions?: Question[];
   public answers?: Answer[];
+  // Read only: who the submission is about (person forms) or from.
+  public personName?: string | null;
 }
