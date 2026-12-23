@@ -10,6 +10,7 @@ import { GatewayService } from "../../../shared/helpers/GatewayService.js";
 import type { ChargeResult, RegistrationChargeTag } from "../../../shared/helpers/gateways/index.js";
 import { Environment } from "../../../shared/helpers/Environment.js";
 import { RegistrationCreditHelper } from "../helpers/RegistrationCreditHelper.js";
+import { ChurchCurrencyHelper } from "../helpers/ChurchCurrencyHelper.js";
 import { AnonymousRateLimiter } from "../helpers/AnonymousRateLimiter.js";
 import { CaptchaPass } from "../../../shared/helpers/CaptchaPass.js";
 import { AppUrlHelper } from "../../../shared/helpers/AppUrlHelper.js";
@@ -75,7 +76,7 @@ interface RegistrationChargeOutcome {
 
 // Registration as returned by GET /:id and GET /person/:personId, with its related records attached.
 interface RegistrationDetail extends Registration {
-  event?: Event;
+  event?: Event & { currency?: string };
   selectionChoices?: RegistrationSelectionChoice[];
   payments?: RegistrationPayment[];
 }
@@ -459,7 +460,7 @@ export class RegistrationController extends ContentBaseController {
 
       const church = await getMembershipModuleGateway().loadChurch(au.churchId);
       const payUrl = this.payUrl(church);
-      const currency = await this.churchCurrency(au.churchId);
+      const currency = await ChurchCurrencyHelper.load(au.churchId);
       const money = (n: number) => CurrencyHelper.formatCurrencyWithLocale(n, currency);
       let sent = 0;
       for (const reg of owing) {
@@ -483,8 +484,10 @@ export class RegistrationController extends ContentBaseController {
     return this.actionWrapper(req, res, async (au) => {
       if (au.personId !== personId && !au.checkAccess(Permissions.registrations.view)) return this.json({}, 401);
       const registrations: RegistrationDetail[] = await this.repos.registration.loadForPerson(au.churchId, personId);
+      const currency = registrations.length > 0 ? await ChurchCurrencyHelper.load(au.churchId) : undefined;
       for (const reg of registrations) {
-        reg.event = await this.repos.event.load(au.churchId, reg.eventId);
+        const event = await this.repos.event.load(au.churchId, reg.eventId);
+        reg.event = event && { ...event, currency };
         reg.members = await this.repos.registrationMember.loadForRegistration(au.churchId, reg.id);
       }
       return registrations;
@@ -951,7 +954,7 @@ export class RegistrationController extends ContentBaseController {
     const chargeData: RegistrationChargeData = {
       amount,
       // Prices are in the church's currency; the client has no say in it.
-      currency: (gateway.currency || await this.churchCurrency(churchId)).toLowerCase(),
+      currency: (gateway.currency || await ChurchCurrencyHelper.load(churchId)).toLowerCase(),
       type: body.type || "card",
       id: body.token || body.id,
       customerId: body.customerId,
@@ -996,20 +999,6 @@ export class RegistrationController extends ContentBaseController {
   // The member site's My Registrations page, where a registrant pays a balance.
   private payUrl(church: { subDomain?: string } | null): string | undefined {
     return church?.subDomain ? AppUrlHelper.b1AppUrl(church.subDomain) + "/mobile/registrations" : undefined;
-  }
-
-  // The church currency: the first gateway's, else the church's "currency" setting, else usd (the apps' CurrencyHelper.loadCurrency rule).
-  private async churchCurrency(churchId: string): Promise<string> {
-    try {
-      const givingRepos = await RepoManager.getRepos<{ gateway: { loadAll(churchId: string): Promise<{ currency?: string }[]> } }>("giving");
-      const gateways = await givingRepos.gateway.loadAll(churchId);
-      if (Array.isArray(gateways) && gateways[0]?.currency) return gateways[0].currency.toLowerCase();
-      const membershipRepos = await RepoManager.getRepos<{ setting: { loadMulipleChurches(keyNames: string[], churchIds: string[]): Promise<{ value?: string }[]> } }>("membership");
-      const settings = await membershipRepos.setting.loadMulipleChurches(["currency"], [churchId]);
-      return (settings?.[0]?.value || "usd").toLowerCase();
-    } catch {
-      return "usd";
-    }
   }
 
   // Writes the ledger row, then moves amountPaid/status only if nobody changed them since they were read;
