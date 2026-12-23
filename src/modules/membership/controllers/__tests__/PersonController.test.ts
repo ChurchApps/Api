@@ -266,6 +266,44 @@ describe("PersonController.get authorization", () => {
   });
 });
 
+describe("PersonController directory profile", () => {
+  const member = { personId: "me", membershipStatus: "Member" };
+  const family: PersonRow[] = [
+    { id: "p1", householdId: "h1", membershipStatus: "Member", name: { display: "Ann Lee" }, householdRole: "Head", email: "ann@example.com", contactInfo: { email: "ann@example.com" } },
+    { id: "p2", householdId: "h1", membershipStatus: "Member", name: { display: "Ben Lee" }, optedOut: true },
+    { id: "p3", householdId: "h1", membershipStatus: "Visitor", name: { display: "Cam Lee" } },
+    { id: "p4", householdId: "h1", membershipStatus: "Member", name: { display: "Dee Lee" }, householdRole: "Child", birthDate: "2015-01-01" }
+  ];
+  const setup = (id: string, opts: ControllerOpts = member) => {
+    const built = personController({ ...opts, person: family.find((p) => p.id === id) });
+    built.repos.person.loadByHousehold = mock.fn(async () => family);
+    return built.controller;
+  };
+
+  it("lists the household the way the directory does: no opted-out people, no unlisted statuses, no contact details", async () => {
+    const result = (await setup("p1").getDirectoryHousehold("p1", req, res)) as Person[];
+    assert.deepEqual(result.map((p) => p.id), ["p1", "p4"]);
+    for (const p of result) for (const field of ["contactInfo", "email", "birthDate", "householdId", "optedOut"]) assert.equal(field in p, false, field);
+  });
+
+  it("gives nothing away about the family of someone the directory does not list", async () => {
+    assert.deepEqual(await setup("p2").getDirectoryHousehold("p2", req, res), []);
+    assert.deepEqual(await setup("p3").getDirectoryHousehold("p3", req, res), []);
+  });
+
+  it("blocks a caller who can't open the directory (401)", async () => {
+    const result = (await setup("p1", { personId: "me", membershipStatus: "Visitor" }).getDirectoryHousehold("p1", req, res)) as JsonOut;
+    assert.equal(result.status, 401);
+  });
+
+  it("tells the profile whether the person can be messaged", async () => {
+    const open = (await setup("p1").get("p1", req, res)) as Person;
+    assert.equal(open.allowDirectMessages, true);
+    const { controller } = personController({ ...member, person: { ...family[0], disablePrivateMessages: true } });
+    assert.equal(((await controller.get("p1", req, res)) as Person).allowDirectMessages, false);
+  });
+});
+
 describe("PersonController.apiEmails", () => {
   it("is not registered", () => {
     assert.ok(!Object.getOwnPropertyNames(PersonController.prototype).includes("apiEmails"));
