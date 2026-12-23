@@ -919,3 +919,19 @@ describe("registration charges", () => {
     assertCalledWith(repos.registrationPayment.delete, "c1", "HOLD");
   });
 });
+
+describe("RegistrationController.getForPerson", () => {
+  it("returns each event with the church's currency, so prices aren't shown in dollars everywhere", async () => {
+    const { controller, repos } = makeController({ auPersonId: "p1" });
+    Object.assign(repos.registration, { loadForPerson: mock.fn(async () => [{ id: "r1", eventId: "e1" }]) });
+    const original = RepoManager.getRepos;
+    RepoManager.getRepos = mock.fn(async (): Promise<unknown> => ({ gateway: { loadAll: mock.fn(async () => [{ id: "g1", currency: "GBP" }]) } }));
+    try {
+      const result = (await controller.getForPerson("p1", {} as express.Request, {} as express.Response)) as { event: Event & { currency?: string } }[];
+      assert.equal(result[0].event.id, "e1");
+      assert.equal(result[0].event.currency, "gbp");
+    } finally {
+      RepoManager.getRepos = original;
+    }
+  });
+});

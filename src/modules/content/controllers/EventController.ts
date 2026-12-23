@@ -5,6 +5,7 @@ import * as ics from "ics";
 import { ContentBaseController } from "./ContentBaseController.js";
 import { Event, EventBooking } from "../models/index.js";
 import { CalendarHelper, HolidayHelper, Permissions } from "../helpers/index.js";
+import { ChurchCurrencyHelper } from "../helpers/ChurchCurrencyHelper.js";
 import { ApprovalHelper } from "../helpers/ApprovalHelper.js";
 import { ConflictHelper, ProposedBooking } from "../helpers/ConflictHelper.js";
 import { IcsHelper } from "../helpers/IcsHelper.js";
@@ -205,7 +206,9 @@ export class EventController extends ContentBaseController {
       if (!event) return null;
       const bookings = await this.repos.eventBooking.loadForEvent(churchId, id);
       const roomNames = bookings.filter((b) => b.roomId && b.status !== "rejected" && b.roomName).map((b) => b.roomName as string);
-      return { ...EventController.withoutPrivateFields([event])[0], roomNames };
+      // Registration prices are shown in the church's currency.
+      const currency = event.registrationEnabled ? await ChurchCurrencyHelper.load(churchId) : undefined;
+      return { ...EventController.withoutPrivateFields([event])[0], roomNames, currency };
     });
   }
 
