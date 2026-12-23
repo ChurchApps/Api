@@ -271,6 +271,9 @@ export class ChurchStore {
       if (scan === "scheduledNotifications") {
         return !(await sql`SELECT 1 FROM scheduledNotifications WHERE status IN ('pending','processing') LIMIT 1`.execute(this.database("messaging"))).rows.length;
       }
+      if (scan === "screenReadiness") {
+        return !(await sql`SELECT 1 FROM settings WHERE keyName='freeplayReadinessEmail' LIMIT 1`.execute(this.database("membership"))).rows.length;
+      }
       // Mirrors NotificationRepo.loadPendingEscalation and loadUndelivered.
       if (scan === "escalateDelivery") {
         return !(await sql`SELECT 1 FROM notifications WHERE isNew=1 AND deliveryMethod IN ('socket','push') LIMIT 1`.execute(this.database("messaging"))).rows.length;

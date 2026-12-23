@@ -16,6 +16,7 @@ export const scanTables = {
   advanceRecurringServices: ["content.streamingServices"],
   refreshAutoLists: ["membership.lists"],
   gradePromotions: ["membership.settings"],
+  screenReadiness: ["membership.settings"],
   purgeAutomationExecutions: ["doing.automationExecutions"],
   purgeAuditLogs: ["membership.auditLogs"],
   dunningEmails: ["giving.donations", "giving.subscriptions"],
@@ -35,7 +36,8 @@ export const emptyScanTables: Record<string, string[]> = {
   scanReminders: ["messaging.reminderDefinitions", "messaging.reminderOccurrences"],
   scheduledNotifications: ["messaging.scheduledNotifications"],
   escalateDelivery: ["messaging.notifications"],
-  individualEmails: ["messaging.notifications"]
+  individualEmails: ["messaging.notifications"],
+  screenReadiness: ["membership.settings"]
 };
 
 export const emptyScanCacheSeconds: Record<string, number> = {
@@ -44,5 +46,6 @@ export const emptyScanCacheSeconds: Record<string, number> = {
   scanReminders: 6 * 60 * 60,
   scheduledNotifications: 6 * 60 * 60,
   escalateDelivery: 6 * 60 * 60,
-  individualEmails: 6 * 60 * 60
+  individualEmails: 6 * 60 * 60,
+  screenReadiness: 6 * 60 * 60
 };
