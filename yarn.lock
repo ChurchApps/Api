@@ -792,9 +792,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@churchapps/apihelper@npm:^1.2.0":
-  version: 1.2.0
-  resolution: "@churchapps/apihelper@npm:1.2.0"
+"@churchapps/apihelper@npm:^1.3.0":
+  version: 1.3.0
+  resolution: "@churchapps/apihelper@npm:1.3.0"
   dependencies:
     "@aws-sdk/client-cloudwatch-logs": "npm:^3.862.0"
     "@aws-sdk/client-s3": "npm:^3.862.0"
@@ -812,7 +812,7 @@ __metadata:
     winston-cloudwatch: "npm:^6.3.0"
   peerDependencies:
     "@churchapps/helpers": ^2.0.0
-  checksum: 10c0/338c210091629945fef1790beaa3796048863d6ad322a215860af83bbc36cfcd3826d266018a127a3f8b792b35fe2fd6c309f7d6d4d9c06fac8d0ed72b778cb7
+  checksum: 10c0/4a24aad4febf8f43a255ada13ad93df348e6b4222cd103ea4cc9f69f7859bf8ae067a73edd47bc0596f787c961543b171341d28a0b76da9b4a7407bef655e4d5
   languageName: node
   linkType: hard
 
@@ -846,12 +846,12 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@churchapps/texting@npm:^0.6.0":
-  version: 0.6.0
-  resolution: "@churchapps/texting@npm:0.6.0"
+"@churchapps/texting@npm:^0.6.1":
+  version: 0.6.1
+  resolution: "@churchapps/texting@npm:0.6.1"
   dependencies:
     axios: "npm:^1.11.0"
-  checksum: 10c0/4d4150235aa442dad57895586b3574f2a75d86293a3b2df0a2ab020ea48c253cd048d863fbc556603dc911c1390b325ce97283d810c20698457e44d981f0f399
+  checksum: 10c0/377a36f8400caaef6b500ec86ef5a1a41fd2ad2b988dc26125e6fc0a6f198163e604d8375231f7f296d05749facca0b14c494a7a11424aea512fd3c3baeb58fa
   languageName: node
   linkType: hard
 
@@ -2201,11 +2201,11 @@ __metadata:
     "@aws-sdk/client-s3": "npm:^3.862.0"
     "@aws-sdk/client-ssm": "npm:^3.862.0"
     "@aws-sdk/s3-request-presigner": "npm:3.1057.0"
-    "@churchapps/apihelper": "npm:^1.2.0"
+    "@churchapps/apihelper": "npm:^1.3.0"
     "@churchapps/content-providers": "npm:^0.18.4"
     "@churchapps/customizations": "npm:^0.1.0"
     "@churchapps/helpers": "npm:^2.18.3"
-    "@churchapps/texting": "npm:^0.6.0"
+    "@churchapps/texting": "npm:^0.6.1"
     "@codegenie/serverless-express": "npm:^4.15.0"
     "@hubspot/api-client": "npm:^13.1.0"
     "@modelcontextprotocol/sdk": "npm:^1.32.1"
