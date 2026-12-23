@@ -48,6 +48,11 @@ describe("describeEvent", () => {
     assert.ok(describeEvent(envelopeFor("donation.created")).includes("$50.00"));
   });
 
+  it("reports what a refund sent back, not what is left of the gift", () => {
+    const data = { ...samplePayloadFor("donation.refunded", "c"), amount: 70, refundAmount: 30 };
+    assert.ok(describeEvent({ ...envelopeFor("donation.refunded"), data }).includes("$30.00 from Sample Person"));
+  });
+
   it("includes the event title for calendar events", () => {
     assert.ok(describeEvent(envelopeFor("event.created")).includes("Sample Event"));
   });

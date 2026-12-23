@@ -27,8 +27,12 @@ describe("WebhookEvents catalog", () => {
     assert.equal(isValidWebhookEvent("registration.cancelled"), true);
   });
 
+  it("includes the gift status and recurring gift events", () => {
+    for (const e of ["donation.completed", "donation.refunded", "subscription.created", "subscription.cancelled"]) assert.equal(isValidWebhookEvent(e), true);
+  });
+
   it("rejects unknown events", () => {
-    assert.equal(isValidWebhookEvent("donation.refunded"), false);
+    assert.equal(isValidWebhookEvent("donation.exploded"), false);
   });
 });
 

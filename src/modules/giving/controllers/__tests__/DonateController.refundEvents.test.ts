@@ -38,6 +38,7 @@ const YEAR = [new Date("2026-01-01"), new Date("2026-12-31")] as const;
 let church = "";
 let repos: GivingRepos;
 let failOn: RegExp | null = null;
+const emitted: [string, Row][] = [];
 const db = () => KyselyPool.getDb<Record<string, Row>>("giving") as Kysely<Record<string, Row>>;
 const inChurch = <T>(fn: () => Promise<T>) => demoStore().runOwned(church, fn) as Promise<T>;
 const gift = async () => (await repos.donation.load(church, D)) as unknown as Donation;
@@ -72,7 +73,7 @@ before(() => {
       return { ok: false, church: input.church, code: [1555, 2067].includes((e as { errcode?: number }).errcode) ? "ER_DUP_ENTRY" : "SQLITE_ERROR" };
     }
   }, { sqliteDirectory: true, layout });
-  mock.method(WebhookDispatcher, "emit", async () => undefined);
+  mock.method(WebhookDispatcher, "emit", async (_church: string, name: string, payload: Row) => { emitted.push([name, payload]); });
   repos = new Repos() as unknown as GivingRepos;
 });
 
@@ -84,6 +85,7 @@ after(() => {
 
 beforeEach(async () => {
   failOn = null;
+  emitted.length = 0;
   church = randomUUID().replaceAll("-", "").slice(0, 11);
   await demoStore().provision(church);
   await inChurch(async () => {
@@ -234,6 +236,72 @@ describe("one-time bank gifts that do not clear", () => {
     await addGift(100, [["FUNDa", 100]]);
     assert.equal(await failed(), null);
     assert.equal((await gift()).status, "complete");
+  }));
+});
+
+// Gateways deliver the same event more than once, and an action taken in B1 also comes back as a gateway event.
+describe("events for connected apps", () => {
+  const refunds = () => emitted.map(([name, d]) => [name, Number(d.refundAmount), Number(d.amount), d.status]);
+
+  it("reports each partial refund once, then the rest", () => inChurch(async () => {
+    await addGift(100, [["FUNDa", 100]]);
+    await stripe(3000);
+    await stripe(3000);
+    await stripe(10000);
+    await stripe(10000);
+    await stripe(3000);
+    assert.deepEqual(refunds(), [["donation.refunded", 30, 70, "complete"], ["donation.refunded", 70, 100, "refunded"]]);
+    assert.deepEqual([emitted[0][1].id, emitted[0][1].personId], [D, P]);
+  }));
+
+  it("reports a refund made here once, though the gateway reports it too", () => inChurch(async () => {
+    await addGift(100, [["FUNDa", 100]]);
+    await Promise.all([repos.donation.updateStatus(church, "pi_1", "refunded"), stripe(10000)]);
+    await stripe(10000);
+    assert.deepEqual(refunds(), [["donation.refunded", 100, 100, "refunded"]]);
+  }));
+
+  it("reports nothing for a refund that could not be saved, and reports it when delivered again", () => inChurch(async () => {
+    await addGift(100, [["FUNDa", 100]]);
+    failOn = /update.{1,3}donations/i;
+    await assert.rejects(async () => stripe(3000));
+    failOn = null;
+    assert.deepEqual(emitted, []);
+    await stripe(3000);
+    assert.equal(emitted.length, 1);
+  }));
+
+  it("reports a pending gift once when it clears, with or without a donor", () => inChurch(async () => {
+    await addGift(100, [["FUNDa", 100]], { status: "pending", personId: null });
+    const settled = () => event("stripe", { id: "pi_1", object: "payment_intent", amount: 10000, currency: "usd" }, "complete");
+    await settled();
+    await settled();
+    assert.deepEqual(emitted.map(([name, d]) => [name, d.id, d.status]), [["donation.completed", D, "complete"]]);
+  }));
+
+  it("stays quiet when a pending gift fails", () => inChurch(async () => {
+    await addGift(100, [["FUNDa", 100]], { status: "pending" });
+    await event("stripe", { id: "pi_1", object: "payment_intent", amount: 10000, currency: "usd" }, "failed", true);
+    assert.deepEqual(emitted, []);
+  }));
+
+  it("reports a status staff change by hand, beside the edit", () => inChurch(async () => {
+    await addGift(100, [["FUNDa", 100]], { status: "pending" });
+    const edit = async (status: string) => repos.donation.save({ ...(await gift()), entryTime: new Date(), status } as Donation);
+    await edit("complete");
+    await edit("complete");
+    await edit("refunded");
+    assert.deepEqual(emitted.map(([name]) => name), ["donation.updated", "donation.completed", "donation.updated", "donation.updated", "donation.refunded"]);
+    assert.equal(Number(emitted[4][1].refundAmount), 100);
+  }));
+
+  it("reports a recurring gift starting, and stopping once", () => inChurch(async () => {
+    await repos.subscription.save({ id: "sub_1", churchId: church, personId: P, customerId: "cus_1", currency: "usd", amount: 25 }, [{ fundId: "FUNDa", amount: 25 }]);
+    await Promise.all([repos.subscription.delete(church, "sub_1"), repos.subscription.delete(church, "sub_1")]);
+    await repos.subscription.delete(church, "sub_1");
+    await repos.subscription.delete(church, "sub_unknown");
+    assert.deepEqual(emitted.map(([name]) => name), ["subscription.created", "subscription.cancelled"]);
+    assert.deepEqual(emitted[1][1], { id: "sub_1", churchId: church, personId: P, customerId: "cus_1", currency: "usd", subscriptionFunds: [{ fundId: "FUNDa", amount: 25 }] });
   }));
 });
 

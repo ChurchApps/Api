@@ -19,6 +19,11 @@ const SAMPLES: Record<string, (churchId: string) => Record<string, unknown>> = {
 
   "donation.created": (churchId) => ({ id: "smpl_donation", churchId, personId: "smpl_person", personName: "Sample Person", batchId: "smpl_batch", donationDate: new Date().toISOString(), amount: 50, method: "card", status: "complete" }),
   "donation.updated": (churchId) => ({ id: "smpl_donation", churchId, personId: "smpl_person", personName: "Sample Person", batchId: "smpl_batch", donationDate: new Date().toISOString(), amount: 50, method: "card", status: "complete" }),
+  "donation.completed": (churchId) => ({ id: "smpl_donation", churchId, personId: "smpl_person", personName: "Sample Person", batchId: "smpl_batch", donationDate: new Date().toISOString(), amount: 50, method: "card", status: "complete" }),
+  "donation.refunded": (churchId) => ({ id: "smpl_donation", churchId, personId: "smpl_person", personName: "Sample Person", batchId: "smpl_batch", donationDate: new Date().toISOString(), amount: 50, method: "card", status: "refunded", refundAmount: 50 }),
+
+  "subscription.created": (churchId) => ({ id: "smpl_subscription", churchId, personId: "smpl_person", personName: "Sample Person", customerId: "smpl_customer", currency: "usd", amount: 50, interval: { interval_count: 1, interval: "month" }, subscriptionFunds: [{ fundId: "smpl_fund", amount: 50 }] }),
+  "subscription.cancelled": (churchId) => ({ id: "smpl_subscription", churchId, personId: "smpl_person", personName: "Sample Person", customerId: "smpl_customer", currency: "usd", subscriptionFunds: [{ fundId: "smpl_fund", amount: 50 }] }),
 
   "attendance.recorded": (churchId) => ({ id: "smpl_visit", churchId, personId: "smpl_person", personName: "Sample Person", visitDate: new Date().toISOString(), checkinTime: new Date().toISOString() }),
   "attendance.checkout": (churchId) => ({ id: "smpl_visit", churchId, personId: "smpl_person", personName: "Sample Person", visitDate: new Date().toISOString(), checkoutTime: new Date().toISOString(), checkedOutBy: "Sample Parent" }),
