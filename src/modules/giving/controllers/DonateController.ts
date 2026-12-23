@@ -707,6 +707,7 @@ export class DonateController extends GivingBaseController {
             churchId,
             personId: person.id,
             customerId: providerCustomerId || subscriptionData.customerId,
+            currency: normalizedCurrency,
             amount,
             interval
           };

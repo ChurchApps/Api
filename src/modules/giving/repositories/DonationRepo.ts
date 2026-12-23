@@ -42,6 +42,9 @@ export class DonationRepo {
       }
     }
     await WebhookDispatcher.emit(saved.churchId, isNew ? "donation.created" : "donation.updated", saved);
+    // Staff can also settle or refund a gift by editing its status.
+    if (before && saved.status === "complete" && (before.status === "pending" || before.status === "failed")) await WebhookDispatcher.emit(saved.churchId, "donation.completed", saved);
+    if (before && saved.status === "refunded" && before.status !== "refunded") await this.announceRefund(saved.churchId, saved.id, Number(before.amount));
     // A gift entered as Anonymous started no Donation trigger; giving it a donor is the first chance to.
     if (before && !DonationRepo.canTrigger(before)) {
       const after = await this.load(saved.churchId, saved.id);
@@ -378,10 +381,13 @@ export class DonationRepo {
     // Only the call that moves an unpaid gift to complete announces it, so a webhook and a retry landing together announce it once.
     let paid = false;
     if (status === "refunded") {
-      await withChurchTransaction(async () => {
+      const refund = await withChurchTransaction(async () => {
         const donation = await this.loadByTransactionId(churchId, transactionId);
-        if (donation) await this.refundInFull(donation, await new FundDonationRepo().loadByDonationId(churchId, donation.id));
+        if (!donation) return null;
+        const amount = await this.refundInFull(donation, await new FundDonationRepo().loadByDonationId(churchId, donation.id));
+        return amount === null ? null : { id: donation.id, amount };
       });
+      if (refund) await this.announceRefund(churchId, refund.id, refund.amount);
       return;
     }
     if (status === "complete") {
@@ -389,31 +395,28 @@ export class DonationRepo {
       paid = Number(result?.numUpdatedRows ?? 0) > 0;
     }
     await getDb().updateTable("donations").set({ status: status as DonationStatus }).where("churchId", "=", churchId).where("transactionId", "=", transactionId).execute();
-    if (paid) await this.announceReady(await this.loadByTransactionId(churchId, transactionId));
+    if (paid) await this.announcePaid(await this.loadByTransactionId(churchId, transactionId));
   }
 
   // Takes a partial refund off the gift: its amount drops, and each fund gets a negative row for its share. Every total,
   // report and statement adds up those same numbers, so they all come out net, and the rows keep what was sent back.
   public async applyRefund(churchId: string, donationId: string, refund: { id: string; amount?: number; total?: number }): Promise<void> {
-    await withChurchTransaction(async () => {
+    const sentBack = await withChurchTransaction(async (): Promise<number | null> => {
       const row = await this.load(churchId, donationId);
-      if (!row || row.status === "refunded") return;
+      if (!row || row.status === "refunded") return null;
       const donation = this.rowToModel(row);
       const fundDonationRepo = new FundDonationRepo();
       const rows = await fundDonationRepo.loadByDonationId(churchId, donationId);
       const firstId = deterministicId(churchId, "fundDonation", donationId, "refund", refund.id, 0);
-      if (rows.some((r) => r.id === firstId)) return;
+      if (rows.some((r) => r.id === firstId)) return null;
 
       const unit = DonationRepo.minorUnit(donation.currency);
       const units = (amount: number | string | null | undefined) => Math.round(Number(amount || 0) * unit);
       const gross = rows.filter((r) => units(r.amount) > 0);
       const alreadyRefunded = -rows.reduce((sum, r) => sum + Math.min(units(r.amount), 0), 0);
       const refunded = refund.total !== undefined ? units(refund.total) - alreadyRefunded : units(refund.amount);
-      if (refunded <= 0) return;
-      if (refunded >= units(donation.amount)) {
-        await this.refundInFull(donation, rows);
-        return;
-      }
+      if (refunded <= 0) return null;
+      if (refunded >= units(donation.amount)) return this.refundInFull(donation, rows);
 
       // A gift stored without funds would show only the refund in fund totals, so it gets its General Fund row first.
       if (gross.length === 0) {
@@ -429,18 +432,29 @@ export class DonationRepo {
       });
       await fundDonationRepo.createAll(refundRows);
       await getDb().updateTable("donations").set({ amount: (units(donation.amount) - refunded) / unit }).where("churchId", "=", churchId).where("id", "=", donationId).execute();
+      return refunded / unit;
     });
+    if (sentBack !== null) await this.announceRefund(churchId, donationId, sentBack);
   }
 
   // Totals skip a refunded gift by its status, so it goes back to showing what was given.
-  private async refundInFull(donation: Donation, rows: FundDonation[]): Promise<void> {
-    if (donation.status === "refunded") return;
+  // Returns what this refund sent back, or null when the gift was already refunded, here or by an overlapping delivery.
+  private async refundInFull(donation: Donation, rows: FundDonation[]): Promise<number | null> {
+    if (donation.status === "refunded") return null;
     const { churchId, id } = donation;
     const refunds = rows.filter((r) => Number(r.amount) < 0);
     const unit = DonationRepo.minorUnit(donation.currency);
     const amount = refunds.reduce((sum, r) => sum - Math.round(Number(r.amount) * unit), Math.round(Number(donation.amount || 0) * unit)) / unit;
     if (refunds.length > 0) await getDb().deleteFrom("fundDonations").where("churchId", "=", churchId).where("id", "in", refunds.map((r) => r.id)).execute();
-    await getDb().updateTable("donations").set({ status: "refunded", ...(refunds.length > 0 ? { amount } : {}) }).where("churchId", "=", churchId).where("id", "=", id).execute();
+    const result = await getDb().updateTable("donations").set({ status: "refunded", ...(refunds.length > 0 ? { amount } : {}) }).where("churchId", "=", churchId).where("id", "=", id)
+      .where((eb) => eb.or([eb("status", "is", null), eb("status", "<>", "refunded")])).executeTakeFirst();
+    return Number(result?.numUpdatedRows ?? 0) > 0 ? Number(donation.amount || 0) : null;
+  }
+
+  // refundAmount is what this refund sent back. The gift itself shows what is left of it, or once fully refunded what was given.
+  private async announceRefund(churchId: string, donationId: string, refundAmount: number): Promise<void> {
+    const row = await this.load(churchId, donationId);
+    if (row) await WebhookDispatcher.emit(churchId, "donation.refunded", { ...this.rowToModel(row), refundAmount });
   }
 
   // Minor units in one of the currency: 100 cents, but 1 for the yen.
@@ -458,9 +472,12 @@ export class DonationRepo {
     return Number(result?.numUpdatedRows ?? 0) > 0;
   }
 
-  // A settled bank payment or a retried card is a gift from now on: Donation triggers that skipped it while unpaid run.
-  private async announceReady(donation: Donation | null): Promise<void> {
-    if (donation && DonationRepo.canTrigger(donation)) await InternalEventBus.publish(donation.churchId, DONATION_READY, donation);
+  // A settled bank payment or a retried card is a gift from now on: subscribers hear it was paid, and Donation triggers
+  // that skipped it while unpaid run.
+  private async announcePaid(donation: Donation | null): Promise<void> {
+    if (!donation) return;
+    await WebhookDispatcher.emit(donation.churchId, "donation.completed", donation);
+    if (DonationRepo.canTrigger(donation)) await InternalEventBus.publish(donation.churchId, DONATION_READY, donation);
   }
 
   // Claims a failed gift for one retry: failed -> pending. Only one of two overlapping retries changes the row.
@@ -478,7 +495,7 @@ export class DonationRepo {
   public async completeRetry(churchId: string, id: string, transactionId: string): Promise<boolean> {
     const result = await getDb().updateTable("donations").set({ status: "complete", transactionId }).where("churchId", "=", churchId).where("id", "=", id).where("status", "in", ["failed", "pending"]).executeTakeFirst();
     const completed = Number(result?.numUpdatedRows ?? 0) > 0;
-    if (completed) await this.announceReady(await this.loadByTransactionId(churchId, transactionId));
+    if (completed) await this.announcePaid(await this.loadByTransactionId(churchId, transactionId));
     return completed;
   }
 
