@@ -20,6 +20,9 @@ export interface PayPalEventData extends GatewayWebhookData {
   subscriber?: { payer_id?: string };
   create_time?: string;
   custom_id?: string;
+  // On a refund: what the capture has had refunded so far, and a link up to that capture.
+  seller_payable_breakdown?: { total_refunded_amount?: PayPalMoney };
+  links?: { rel?: string; href?: string }[];
   anonymous?: boolean;
   person?: GatewayPerson;
   notes?: string;
@@ -170,7 +173,7 @@ export class PayPalHelper {
       },
       body: JSON.stringify({
         url: webHookUrl,
-        event_types: [{ name: "PAYMENT.CAPTURE.COMPLETED" }, { name: "BILLING.SUBSCRIPTION.ACTIVATED" }, { name: "BILLING.SUBSCRIPTION.CANCELLED" }]
+        event_types: [{ name: "PAYMENT.CAPTURE.COMPLETED" }, { name: "PAYMENT.CAPTURE.REFUNDED" }, { name: "PAYMENT.CAPTURE.REVERSED" }, { name: "BILLING.SUBSCRIPTION.ACTIVATED" }, { name: "BILLING.SUBSCRIPTION.CANCELLED" }]
       })
     });
 

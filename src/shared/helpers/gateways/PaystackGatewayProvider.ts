@@ -8,7 +8,7 @@ import type { Customer } from "../../../modules/giving/models/index.js";
 import {
   IGatewayProvider, WebhookResult, ChargeResult, SubscriptionResult, GatewayConfig, ProviderCapabilities, WebhookEventClassification, GatewayPaymentRequest,
   GatewaySubscriptionUpdate, GatewayPerson, GatewayInterval, GivingRepos, GatewayObject, GatewayWebhookData, GatewayAttachOptions, GatewayAttachBody,
-  LocalMethodRecord, NormalizedPaymentMethod, NormalizedSubscription, FundAllocation, GatewayRegistrationPayment
+  LocalMethodRecord, NormalizedPaymentMethod, NormalizedSubscription, FundAllocation, GatewayRegistrationPayment, GatewayRefund
 } from "./IGatewayProvider.js";
 
 interface PaystackAuthorization {
@@ -26,6 +26,8 @@ interface PaystackAuthorization {
 // A Paystack transaction (verify/charge_authorization or webhook data), plus fields the charge route merges in.
 interface PaystackTx extends GatewayWebhookData {
   reference?: string;
+  transaction_reference?: string;
+  refund_reference?: string | null;
   amount?: number;
   currency?: string;
   channel?: string;
@@ -146,8 +148,16 @@ export class PaystackGatewayProvider implements IGatewayProvider {
 
   classifyWebhookEvent(eventType: string): WebhookEventClassification {
     if (eventType === "charge.success") return { action: "donation", status: "complete" };
+    if (eventType === "refund.processed") return { action: "donation", status: "refunded" };
     if (eventType === "subscription.disable" || eventType === "subscription.not_renew") return { action: "cancel-subscription" };
     return { action: "ignore" };
+  }
+
+  // Each event carries its own refund only, in subunits.
+  getRefund(eventData: PaystackTx): GatewayRefund | null {
+    const amount = fromSubunits(Number(eventData.amount));
+    if (!(amount > 0)) throw new Error(`Paystack refund on ${eventData.id} has no amount`);
+    return { id: String(eventData.providerEventId || ""), amount };
   }
 
   // An empty fund list means a registration: gifts always name a fund. The popup's metadata comes from the browser, so it
@@ -177,14 +187,17 @@ export class PaystackGatewayProvider implements IGatewayProvider {
     const data = parsed?.data || {};
     const eventType = String(parsed?.event || "");
     // Controllers key donations on reference and subscriptions on subscription_code; Paystack's numeric data.id is neither.
-    const id = eventType.startsWith("subscription.") ? data.subscription_code : data.reference;
-    const eventData: PaystackTx = { ...data, id, providerEventId: data.id };
+    // A refund names the payment it came from in transaction_reference and itself in refund_reference.
+    const isRefund = eventType.startsWith("refund.");
+    const id = eventType.startsWith("subscription.") ? data.subscription_code : isRefund ? data.transaction_reference : data.reference;
+    const providerEventId = isRefund ? data.id ?? data.refund_reference ?? `${data.transaction_reference}:${data.amount}` : data.id;
+    const eventData: PaystackTx = { ...data, id, providerEventId };
     return {
       success: true,
       shouldProcess: true,
       eventType,
       eventData,
-      eventId: `${eventType}:${data.id ?? data.reference ?? data.subscription_code ?? ""}`
+      eventId: `${eventType}:${providerEventId ?? data.reference ?? data.subscription_code ?? ""}`
     };
   }
 

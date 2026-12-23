@@ -42,7 +42,7 @@ mock.module("@churchapps/apihelper", {
   }
 });
 mock.module("../../../../shared/webhooks/index.js", { exports: { WebhookDispatcher: { emit: mock.fn(async () => undefined) } } });
-mock.module("../FundDonationRepo.js", { exports: { FundDonationRepo: class { save = mock.fn(); } } });
+mock.module("../FundDonationRepo.js", { exports: { FundDonationRepo: class { save = mock.fn(); loadByDonationId = mock.fn(async (): Promise<unknown[]> => []); } } });
 
 const { InternalEventBus } = await import("../../../../shared/events/InternalEventBus.js");
 const { DonationRepo } = await import("../DonationRepo.js");

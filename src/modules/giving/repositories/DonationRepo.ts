@@ -8,6 +8,8 @@ import { CalendarDateSql } from "../../../shared/helpers/CalendarDateSql.js";
 import { Donation, FundDonation } from "../models/index.js";
 import type { DonationStatus } from "../models/Donation.js";
 import { FundDonationRepo } from "./FundDonationRepo.js";
+import { FundRepo } from "./FundRepo.js";
+import { withChurchTransaction } from "../../../shared/infrastructure/ChurchTransaction.js";
 import { isDuplicateKeyError } from "../../../shared/helpers/isDuplicateKeyError.js";
 import { deterministicId } from "../../../shared/helpers/DeterministicId.js";
 import type { DonationPersonFundRow, DonationRow, DonationWeekRow, WeeklyDonationSummary } from "./types.js";
@@ -268,7 +270,8 @@ export class DonationRepo {
         AND ${inRange}
         ${fundFilter}`.execute(getDb());
     const amounts = await sql<{ currency: string | null; totalGiving: number; giftSum: number; giftRows: number }>`
-      SELECT d.currency AS currency, SUM(fd.amount) as totalGiving, SUM(d.amount) as giftSum, COUNT(*) as giftRows
+      SELECT d.currency AS currency, SUM(fd.amount) as totalGiving,
+        SUM(CASE WHEN fd.amount < 0 THEN 0 ELSE d.amount END) as giftSum, SUM(CASE WHEN fd.amount < 0 THEN 0 ELSE 1 END) as giftRows
       FROM donations d
       INNER JOIN fundDonations fd on fd.donationId = d.id
       INNER JOIN funds f on f.id = fd.fundId
@@ -374,12 +377,85 @@ export class DonationRepo {
   public async updateStatus(churchId: string, transactionId: string, status: string): Promise<void> {
     // Only the call that moves an unpaid gift to complete announces it, so a webhook and a retry landing together announce it once.
     let paid = false;
+    if (status === "refunded") {
+      await withChurchTransaction(async () => {
+        const donation = await this.loadByTransactionId(churchId, transactionId);
+        if (donation) await this.refundInFull(donation, await new FundDonationRepo().loadByDonationId(churchId, donation.id));
+      });
+      return;
+    }
     if (status === "complete") {
       const result = await getDb().updateTable("donations").set({ status: "complete" }).where("churchId", "=", churchId).where("transactionId", "=", transactionId).where("status", "in", ["pending", "failed"]).executeTakeFirst();
       paid = Number(result?.numUpdatedRows ?? 0) > 0;
     }
     await getDb().updateTable("donations").set({ status: status as DonationStatus }).where("churchId", "=", churchId).where("transactionId", "=", transactionId).execute();
     if (paid) await this.announceReady(await this.loadByTransactionId(churchId, transactionId));
+  }
+
+  // Takes a partial refund off the gift: its amount drops, and each fund gets a negative row for its share. Every total,
+  // report and statement adds up those same numbers, so they all come out net, and the rows keep what was sent back.
+  public async applyRefund(churchId: string, donationId: string, refund: { id: string; amount?: number; total?: number }): Promise<void> {
+    await withChurchTransaction(async () => {
+      const row = await this.load(churchId, donationId);
+      if (!row || row.status === "refunded") return;
+      const donation = this.rowToModel(row);
+      const fundDonationRepo = new FundDonationRepo();
+      const rows = await fundDonationRepo.loadByDonationId(churchId, donationId);
+      const firstId = deterministicId(churchId, "fundDonation", donationId, "refund", refund.id, 0);
+      if (rows.some((r) => r.id === firstId)) return;
+
+      const unit = DonationRepo.minorUnit(donation.currency);
+      const units = (amount: number | string | null | undefined) => Math.round(Number(amount || 0) * unit);
+      const gross = rows.filter((r) => units(r.amount) > 0);
+      const alreadyRefunded = -rows.reduce((sum, r) => sum + Math.min(units(r.amount), 0), 0);
+      const refunded = refund.total !== undefined ? units(refund.total) - alreadyRefunded : units(refund.amount);
+      if (refunded <= 0) return;
+      if (refunded >= units(donation.amount)) {
+        await this.refundInFull(donation, rows);
+        return;
+      }
+
+      // A gift stored without funds would show only the refund in fund totals, so it gets its General Fund row first.
+      if (gross.length === 0) {
+        const general = await new FundRepo().getOrCreateGeneral(churchId);
+        gross.push(await fundDonationRepo.save({ churchId, donationId, fundId: general.id, amount: donation.amount }));
+      }
+      const grossTotal = gross.reduce((sum, r) => sum + units(r.amount), 0);
+      let left = refunded;
+      const refundRows: FundDonation[] = gross.map((r, i) => {
+        const share = i === gross.length - 1 ? left : Math.min(left, Math.round((refunded * units(r.amount)) / grossTotal));
+        left -= share;
+        return { id: deterministicId(churchId, "fundDonation", donationId, "refund", refund.id, i), churchId, donationId, fundId: r.fundId, amount: -share / unit };
+      });
+      await fundDonationRepo.createAll(refundRows);
+      await getDb().updateTable("donations").set({ amount: (units(donation.amount) - refunded) / unit }).where("churchId", "=", churchId).where("id", "=", donationId).execute();
+    });
+  }
+
+  // Totals skip a refunded gift by its status, so it goes back to showing what was given.
+  private async refundInFull(donation: Donation, rows: FundDonation[]): Promise<void> {
+    if (donation.status === "refunded") return;
+    const { churchId, id } = donation;
+    const refunds = rows.filter((r) => Number(r.amount) < 0);
+    const unit = DonationRepo.minorUnit(donation.currency);
+    const amount = refunds.reduce((sum, r) => sum - Math.round(Number(r.amount) * unit), Math.round(Number(donation.amount || 0) * unit)) / unit;
+    if (refunds.length > 0) await getDb().deleteFrom("fundDonations").where("churchId", "=", churchId).where("id", "in", refunds.map((r) => r.id)).execute();
+    await getDb().updateTable("donations").set({ status: "refunded", ...(refunds.length > 0 ? { amount } : {}) }).where("churchId", "=", churchId).where("id", "=", id).execute();
+  }
+
+  // Minor units in one of the currency: 100 cents, but 1 for the yen.
+  private static minorUnit(currency?: string | null): number {
+    try {
+      return 10 ** new Intl.NumberFormat("en", { style: "currency", currency: currency || "usd" }).resolvedOptions().maximumFractionDigits;
+    } catch {
+      return 100;
+    }
+  }
+
+  // A bank payment that did not clear: pending -> failed. Only one of two overlapping deliveries changes the row.
+  public async failPending(churchId: string, transactionId: string): Promise<boolean> {
+    const result = await getDb().updateTable("donations").set({ status: "failed" }).where("churchId", "=", churchId).where("transactionId", "=", transactionId).where("status", "=", "pending").executeTakeFirst();
+    return Number(result?.numUpdatedRows ?? 0) > 0;
   }
 
   // A settled bank payment or a retried card is a gift from now on: Donation triggers that skipped it while unpaid run.
@@ -464,7 +540,7 @@ export class DonationRepo {
       let totalAmount: number = 0;
       const funds: { [fundName: string]: number }[] = [];
       anonDonations.forEach((ad) => {
-        totalAmount += ad.donationAmount;
+        totalAmount += ad.fundAmount;
       });
       const fundIds = ArrayHelper.getIds(anonDonations, "fundId");
       fundIds.forEach((fuId) => {

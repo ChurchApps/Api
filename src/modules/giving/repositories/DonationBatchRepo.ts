@@ -6,6 +6,9 @@ import { ChurchDateHelper } from "../../../shared/helpers/ChurchDateHelper.js";
 import { DateHelper } from "../../../shared/helpers/DateHelper.js";
 import { DonationBatch } from "../models/index.js";
 
+// A refunded or failed gift stays listed in its batch but is not money the church has.
+const RECEIVED = sql`SUM(CASE WHEN status IN ('refunded', 'failed') THEN 0 ELSE amount END)`;
+
 @injectable()
 export class DonationBatchRepo {
 
@@ -78,7 +81,7 @@ export class DonationBatchRepo {
         IFNULL(d.totalAmount, 0) AS totalAmount
       FROM donationBatches db
       LEFT JOIN (
-        SELECT batchId, COUNT(*) AS donationCount, SUM(amount) AS totalAmount
+        SELECT batchId, COUNT(*) AS donationCount, ${RECEIVED} AS totalAmount
         FROM donations
         WHERE churchId = ${churchId}
         GROUP BY batchId
@@ -93,7 +96,7 @@ export class DonationBatchRepo {
   public async loadAmountsByCurrency(churchId: string, batchId?: string) {
     const batchFilter = batchId ? sql`AND batchId = ${batchId}` : sql``;
     const amounts = await sql<{ batchId: string; currency: string | null; donationCount: number | string; amount: number | string }>`
-      SELECT batchId, currency, COUNT(*) AS donationCount, SUM(amount) AS amount
+      SELECT batchId, currency, COUNT(*) AS donationCount, ${RECEIVED} AS amount
       FROM donations
       WHERE churchId = ${churchId}
         ${batchFilter}

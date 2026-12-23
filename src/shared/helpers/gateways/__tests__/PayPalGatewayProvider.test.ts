@@ -20,6 +20,36 @@ describe("PayPalGatewayProvider", () => {
 
   afterEach(() => restoreSpies());
 
+  describe("refund events", () => {
+    // Trimmed from PayPal's v2 refund example: only the "up" link names the capture.
+    const body = {
+      id: "WH-1",
+      event_type: "PAYMENT.CAPTURE.REFUNDED",
+      resource: {
+        id: "1JU08902781691411",
+        status: "COMPLETED",
+        amount: { value: "10.99", currency_code: "USD" },
+        seller_payable_breakdown: { total_refunded_amount: { value: "20.98", currency_code: "USD" } },
+        links: [
+          { rel: "self", href: "https://api-m.paypal.com/v2/payments/refunds/1JU08902781691411" },
+          { rel: "up", href: "https://api-m.paypal.com/v2/payments/captures/2GG279541U471931P" }
+        ]
+      }
+    };
+
+    it("find the gift by its capture and carry the total refunded so far", async () => {
+      spy(mock.method(PayPalHelper, "verifySignature", async () => undefined));
+      const result = await provider.verifyWebhookSignature(config, {}, structuredClone(body));
+      assert.equal(result.eventData.charge, "2GG279541U471931P");
+      assert.deepEqual(provider.classifyWebhookEvent(result.eventType!), { action: "donation", status: "refunded" });
+      assert.deepEqual(provider.getRefund(result.eventData as never), { id: "1JU08902781691411", amount: 10.99, total: 20.98 });
+    });
+
+    it("are not treated as a full refund when the amount is missing", () => {
+      assert.throws(() => provider.getRefund({ id: "R1" }));
+    });
+  });
+
   describe("processCharge", () => {
     const captureWith = (status: string) => ({ purchase_units: [{ payments: { captures: [{ id: "CAP1", status, amount: { value: "25.00", currency_code: "USD" } }] } }] });
 

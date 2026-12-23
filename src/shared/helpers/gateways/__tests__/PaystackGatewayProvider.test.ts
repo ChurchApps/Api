@@ -64,6 +64,19 @@ describe("PaystackGatewayProvider", () => {
       assert.equal(result.eventData.id, "SUB_1");
       assert.equal(provider.classifyWebhookEvent(result.eventType!).action, "cancel-subscription");
     });
+
+    it("keys refund events on the payment and tells two refunds of it apart", async () => {
+      const refund = (reference: string) => ({ event: "refund.processed", data: { status: "processed", transaction_reference: "ref_1", refund_reference: reference, amount: "5000", currency: "ZAR" } });
+      const verify = (b: object) => provider.verifyWebhookSignature(config, { "x-paystack-signature": sign(JSON.stringify(b)) }, b as never);
+      const result = await verify(refund("RF1"));
+      assert.equal(result.eventData.id, "ref_1");
+      assert.equal(result.eventId, "refund.processed:RF1");
+      assert.equal((await verify(refund("RF2"))).eventId, "refund.processed:RF2");
+      assert.deepEqual(provider.classifyWebhookEvent(result.eventType!), { action: "donation", status: "refunded" });
+      assert.deepEqual(provider.getRefund(result.eventData as never), { id: "RF1", amount: 50 });
+      assert.equal(provider.classifyWebhookEvent("refund.pending").action, "ignore");
+      assert.equal(provider.classifyWebhookEvent("refund.failed").action, "ignore");
+    });
   });
 
   describe("processCharge", () => {

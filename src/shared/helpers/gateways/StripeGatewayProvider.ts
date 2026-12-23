@@ -7,7 +7,7 @@ import type { Customer, PaymentDetails } from "../../../modules/giving/models/in
 import {
   IGatewayProvider, WebhookResult, ChargeResult, SubscriptionResult, GatewayConfig, ProviderCapabilities, WebhookEventClassification, ReplayEvent,
   GatewayObject, GatewayPaymentRequest, GatewaySubscriptionUpdate, GivingRepos, StripeEventObject, StripeEventRecord, NormalizedPaymentMethod,
-  GatewayErrorMapping, GatewayAttachOptions, RefundOptions, GatewayRegistrationPayment
+  GatewayErrorMapping, GatewayAttachOptions, RefundOptions, GatewayRegistrationPayment, GatewayRefund
 } from "./IGatewayProvider.js";
 
 // A charge awaiting 3DS carries what the client needs to finish authentication.
@@ -64,6 +64,8 @@ export class StripeGatewayProvider implements IGatewayProvider {
       return { action: "donation", status: eventType === "payment_intent.processing" ? "pending" : "complete" };
     }
     if (eventType === "invoice.payment_failed") return { action: "donation", status: "failed" };
+    // A one-time bank gift the bank turned down days later. Card declines send this too, but never leave a pending gift.
+    if (eventType === "payment_intent.payment_failed") return { action: "donation", status: "failed", pendingOnly: true };
     // A lost dispute takes the money back like a refund; verifyWebhookSignature drops won/other closes.
     if (eventType === "charge.refunded" || eventType === "charge.dispute.closed") return { action: "donation", status: "refunded" };
     if (eventType === "customer.subscription.deleted") return { action: "cancel-subscription" };
@@ -100,7 +102,7 @@ export class StripeGatewayProvider implements IGatewayProvider {
       }
       // invoice.paid records a recurring gift with its own funds. A pending row made from payment_intent.processing
       // (bank gifts) would sit in the General Fund and keep it.
-      if ((stripeEvent.type === "payment_intent.succeeded" || stripeEvent.type === "payment_intent.processing") && subscriptionEvent) {
+      if ((stripeEvent.type === "payment_intent.succeeded" || stripeEvent.type === "payment_intent.processing" || stripeEvent.type === "payment_intent.payment_failed") && subscriptionEvent) {
         shouldProcess = false;
       }
       if (stripeEvent.type === "charge.dispute.closed" && eventData.status !== "lost") shouldProcess = false;
@@ -115,6 +117,13 @@ export class StripeGatewayProvider implements IGatewayProvider {
     } catch {
       return { success: false, shouldProcess: false };
     }
+  }
+
+  // charge.refunded carries the charge with everything refunded so far. A lost dispute has no amount_refunded and takes the whole gift.
+  getRefund(eventData: StripeEventObject): GatewayRefund | null {
+    const { amount, amount_refunded: refunded, currency } = eventData;
+    if (!refunded || !amount || refunded >= amount) return null;
+    return { id: `${eventData.id}:${refunded}`, total: StripeHelper.fromMinorUnits(refunded, currency) };
   }
 
   // Registration charges carry an empty fund list, which no gift can have; ones made before the tag existed have only that.

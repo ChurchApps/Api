@@ -189,7 +189,7 @@ export class DonateController extends GivingBaseController {
         const classification = GatewayService.classifyWebhookEvent(gateway, webhookResult.eventType!);
         let notify: (() => Promise<unknown>) | null = null;
         if (classification.action === "donation") {
-          const failed = await this.processDonationEvent(gateway, churchId, eventData, classification.status || "complete");
+          const failed = await this.processDonationEvent(gateway, churchId, eventData, classification.status || "complete", classification.pendingOnly);
           if (failed) notify = () => DunningHelper.notify(churchId, failed, 0, this.repos);
         } else if (classification.action === "cancel-subscription") {
           const subscription = await this.repos.subscription.load(churchId, eventData.id);
@@ -219,7 +219,7 @@ export class DonateController extends GivingBaseController {
   }
 
   // Applies a payment event to the church's records; running it again changes nothing. Returns a newly failed gift whose donor must be told.
-  private async processDonationEvent(gateway: Gateway, churchId: string, eventData: GatewayWebhookData, status: "pending" | "complete" | "failed" | "refunded"): Promise<Donation | null> {
+  private async processDonationEvent(gateway: Gateway, churchId: string, eventData: GatewayWebhookData, status: "pending" | "complete" | "failed" | "refunded", pendingOnly = false): Promise<Donation | null> {
     const registrationPayment = GatewayService.getRegistrationPayment(gateway, eventData);
     if (registrationPayment) {
       if (status === "complete") await this.creditRegistration(gateway, churchId, registrationPayment);
@@ -250,12 +250,25 @@ export class DonateController extends GivingBaseController {
       if (found) { existingDonation = found; transactionId = cid; break; }
     }
 
+    if (pendingOnly) {
+      if (!existingDonation) return null;
+      // A repeated delivery still reports the gift, in case the first died before telling the donor; DunningHelper tells them once.
+      const failed = await this.repos.donation.failPending(churchId, transactionId!);
+      return failed || existingDonation.status === "failed" ? existingDonation : null;
+    }
+
     if (existingDonation) {
       const current = existingDonation.status || "complete";
+      if (status === "refunded") {
+        const refund = GatewayService.getRefund(gateway, eventData);
+        if (refund) await this.repos.donation.applyRefund(churchId, existingDonation.id!, refund);
+        else await this.repos.donation.updateStatus(churchId, transactionId!, "refunded");
+        return null;
+      }
       // An event delivered late must not undo what came after it.
-      if (status !== "refunded" && (current === "refunded" || (status === "failed" && current === "complete"))) return null;
+      if (current === "refunded" || (status === "failed" && current === "complete")) return null;
       // An attempt that died after the gift but before its funds left it unallocated; saving again adds them.
-      const savesSameGift = status !== "refunded" && transactionId === candidateIds[0];
+      const savesSameGift = transactionId === candidateIds[0];
       if (savesSameGift && (await this.repos.fundDonation.loadByDonationId(churchId, existingDonation.id!)).length === 0) {
         await GatewayService.logDonation(gateway, churchId, eventData, this.repos, status);
       }
@@ -360,7 +373,7 @@ export class DonateController extends GivingBaseController {
       const gateway = gateways.find((g) => GatewayService.supportsRefund(g));
       if (!gateway) return this.json({ error: "This gateway does not support refunds" }, 400);
 
-      // ponytail: full refund only; partial refunds would need an amount and a separate status.
+      // Refunds whatever is left of the gift. A partial refund is made in the gateway and arrives through its webhook.
       const result = await GatewayService.refundDonation(gateway, donation.transactionId);
       if (!result.success) return this.json({ error: result.error || "Refund failed" }, 400);
 

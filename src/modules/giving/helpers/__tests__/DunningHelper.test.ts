@@ -51,6 +51,14 @@ describe("DunningHelper", () => {
       assert.deepEqual(logged.providerId, "don1:0");
     });
 
+    it("tells a one-time donor the gift did not go through, without calling it recurring", async () => {
+      assert.equal(await DunningHelper.notify("ch1", { ...failedDonation, transactionId: "pi_1" }, 0, makeGivingRepos()), true);
+      const [, , , , subject, contents] = sendTransactional.mock.calls[0].arguments as string[];
+      assert.equal(subject, "Your Donation Could Not Be Processed");
+      assert.ok(contents.includes("$25.00"));
+      assert.ok(!/recurring/i.test(contents));
+    });
+
     it("skips a day that was already sent", async () => {
       const repos = makeGivingRepos();
       repos.eventLog.loadByProviderId.mock.mockImplementation(async () => ({ id: "log1", providerId: "don1:3" }));
@@ -97,6 +105,11 @@ describe("DunningHelper", () => {
       assert.deepEqual(result, { sent: 2 });
       assert.equal(sendTransactional.mock.callCount(), 2);
       assert.deepEqual(givingRepos.eventLog.save.mock.calls.map((c) => c.arguments[0].providerId), ["don1:3", "don2:7"]);
+    });
+
+    it("does not remind one-time donors, who have no schedule to rescue", async () => {
+      getRepos.mock.mockImplementation(async (name: string) => (name === "membership" ? makeMembershipRepos() : makeGivingRepos({ 3: [{ ...failedDonation, transactionId: "pi_1" }] })));
+      assert.deepEqual(await DunningHelper.run(), { sent: 0 });
     });
 
     it("keeps going when one donor's email throws", async () => {

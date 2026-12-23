@@ -5,6 +5,7 @@ import { GivingBaseController } from "./GivingBaseController.js";
 import { Permissions } from "../../../shared/helpers/Permissions.js";
 import { DonationBatch } from "../models/index.js";
 import { ExchangeRateHelper } from "../../../shared/helpers/ExchangeRateHelper.js";
+import { withChurchTransaction } from "../../../shared/infrastructure/ChurchTransaction.js";
 import { BatchAccessHelper } from "../helpers/BatchAccessHelper.js";
 
 @controller("/giving/donationbatches")
@@ -74,8 +75,10 @@ export class DonationBatchController extends GivingBaseController {
   public async delete(@requestParam("id") id: string, req: express.Request, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
       if (!au.checkAccess(Permissions.donations.edit)) return this.json({}, 401);
-      await this.repos.donationBatch.delete(au.churchId, id);
-      await this.repos.donation.deleteByBatchId(au.churchId, id);
+      await withChurchTransaction(async () => {
+        await this.repos.donation.deleteByBatchId(au.churchId, id);
+        await this.repos.donationBatch.delete(au.churchId, id);
+      });
       return this.json({});
     });
   }

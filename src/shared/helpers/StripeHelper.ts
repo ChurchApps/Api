@@ -366,7 +366,8 @@ export class StripeHelper {
   // Note: These methods use dependency injection with repository parameters
 
   static async logEvent(churchId: string, stripeEvent: { id?: string; type?: string }, eventData: StripeEventObject, givingRepos: Repos) {
-    const { billing_reason, status, failure_message, outcome, created, customer } = eventData;
+    const { billing_reason, status, outcome, created, customer } = eventData;
+    const failure_message = eventData.failure_message || eventData.last_payment_error?.message;
     let message = billing_reason + " " + status;
     if (!billing_reason) {
       const sellerMessage = outcome?.seller_message || "";
