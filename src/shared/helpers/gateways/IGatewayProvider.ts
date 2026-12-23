@@ -48,6 +48,7 @@ export interface StripeEventObject extends GatewayWebhookData {
   amount_paid?: number;
   amount_received?: number;
   amount_due?: number;
+  amount_refunded?: number;
   currency?: string;
   customer?: string;
   created?: number;
@@ -59,6 +60,7 @@ export interface StripeEventObject extends GatewayWebhookData {
   description?: string;
   billing_reason?: string;
   failure_message?: string;
+  last_payment_error?: { message?: string } | null;
   outcome?: { seller_message?: string };
   // From "Basil" on an invoice names its subscription here instead of in subscription.
   parent?: { subscription_details?: { subscription?: string | { id?: string } } | null } | null;
@@ -303,6 +305,18 @@ export interface WebhookResult {
 export interface WebhookEventClassification {
   action: "donation" | "cancel-subscription" | "ignore";
   status?: "pending" | "complete" | "failed" | "refunded";
+  // The event only settles a gift already waiting on the bank; without one there is nothing to record.
+  pendingOnly?: boolean;
+}
+
+// Money sent back on a gift, in major units.
+export interface GatewayRefund {
+  // Unique per refund, so a repeated delivery is applied once.
+  id: string;
+  // This refund alone.
+  amount?: number;
+  // Everything refunded on the payment so far, for gateways that report it. Preferred over amount: it stays right when deliveries are late or missed.
+  total?: number;
 }
 
 export interface ProviderCapabilities {
@@ -317,6 +331,8 @@ export interface ProviderCapabilities {
   supportsInstantCapture: boolean;
   supportsManualCapture: boolean;
   supportsSCA: boolean;
+  // The gateway itself answers a repeated idempotencyKey with the first result, so asking again is safe.
+  supportsIdempotencyKeys?: boolean;
   requiresPlansForSubscriptions: boolean;
   requiresCustomerForSubscription: boolean;
   supportedPaymentMethods: string[];
@@ -353,12 +369,15 @@ export interface ChargeResult {
   transactionId: string;
   data: GatewayObject | null;
   error?: string;
+  // The gateway did not give a clear answer, so money may have moved.
+  outcomeUnknown?: boolean;
 }
 
 export interface SubscriptionResult {
   success: boolean;
   subscriptionId: string;
   data: GatewayObject;
+  outcomeUnknown?: boolean;
 }
 
 export interface GatewayConfig {
@@ -395,10 +414,15 @@ export interface IGatewayProvider {
   // Semantic meaning of a verified webhook event; unknown events are "ignore".
   classifyWebhookEvent?(eventType: string): WebhookEventClassification;
 
+  // The amount a "refunded" webhook event sent back. Null means the whole payment.
+  getRefund?(eventData: GatewayObject): GatewayRefund | null;
+
   // Set when a webhook event pays an event registration, which must never be recorded as a gift.
   getRegistrationPayment?(eventData: GatewayObject): GatewayRegistrationPayment | null;
 
   // Payment processing
+  // The donor already paid in the gateway's own window; the request only reports it, under a reference that is unique.
+  isAlreadyPaid?(donationData: GatewayPaymentRequest): boolean;
   processCharge(config: GatewayConfig, donationData: GatewayPaymentRequest): Promise<ChargeResult>;
   // Provider-specific request massaging before processCharge/createSubscription
   // (e.g. saved-method vaulting, customer reuse). May mutate the passed data.

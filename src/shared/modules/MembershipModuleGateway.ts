@@ -63,6 +63,8 @@ export interface MembershipModuleGateway {
   loadList(churchId: string, listId: string): Promise<{ id: string; name: string } | null>;
   loadListMemberPersonIds(churchId: string, listId: string): Promise<string[]>;
   loadSetting(churchId: string, keyName: string): Promise<string | null>;
+  // Every church's row for one key (inside a church scan, just that church's).
+  loadSettingsByKey(keyName: string): Promise<{ churchId?: string; value?: string }[]>;
   // The built-in membership statuses followed by the church's own.
   loadMembershipStatusOptions(churchId: string): Promise<{ value: string; label: string }[]>;
   // Saves a church setting that is not public (public stays NULL).
@@ -441,6 +443,11 @@ class MembershipModuleGatewayDb implements MembershipModuleGateway {
       .where("keyName", "=", keyName)
       .executeTakeFirst();
     return (row?.value as string) ?? null;
+  }
+
+  public async loadSettingsByKey(keyName: string): Promise<{ churchId?: string; value?: string }[]> {
+    const repos = await this.repos();
+    return repos.setting.loadAllByKeyName(keyName);
   }
 
   public async saveSetting(churchId: string, keyName: string, value: string): Promise<void> {

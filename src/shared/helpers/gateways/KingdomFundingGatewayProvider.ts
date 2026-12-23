@@ -1,3 +1,4 @@
+import { paymentOutcomeUnknown } from "../paymentOutcomeUnknown.js";
 import express from "express";
 import crypto from "crypto";
 import { AbstractExperimentalGatewayProvider } from "./AbstractExperimentalGatewayProvider.js";
@@ -182,6 +183,9 @@ export class KingdomFundingGatewayProvider extends AbstractExperimentalGatewayPr
     if (eventType === "succeeded.charge" || eventType === "status.settled") return { action: "donation", status: "complete" };
     // A declined recurring charge (one-time checkout declines are dropped in verifyWebhookSignature).
     if (eventType === "failed.charge") return { action: "donation", status: "failed" };
+    // A void cancels the sale itself, before it settles. A refund is a new transaction, and NMI's refund event does not
+    // say which sale it came from, so refunds made in the portal still have to be entered here by hand.
+    if (eventType === "voided.charge") return { action: "donation", status: "refunded" };
     return { action: "ignore" };
   }
 
@@ -642,13 +646,15 @@ export class KingdomFundingGatewayProvider extends AbstractExperimentalGatewayPr
       canonicalType = "succeeded.charge";
     } else if (category === "transaction" && action === "sale" && result === "failure" && eventBody.action?.source === "recurring") {
       canonicalType = "failed.charge";
+    } else if (category === "transaction" && action === "void" && result === "success") {
+      canonicalType = "voided.charge";
     } else if (category === "check") {
       if (result === "settled") canonicalType = "status.settled";
       else if (result === "pending" || result === "processing" || result === "originated") canonicalType = "status.originated";
       else canonicalType = `status.${result || action || "update"}`;
     }
 
-    const shouldProcess = canonicalType === "succeeded.charge" || canonicalType === "status.settled" || canonicalType === "failed.charge";
+    const shouldProcess = canonicalType === "succeeded.charge" || canonicalType === "status.settled" || canonicalType === "failed.charge" || canonicalType === "voided.charge";
 
     const txn = eventBody.transaction || eventBody;
     const transactionId = txn.transaction_id || txn.transactionid || eventBody.transaction_id || eventId;
@@ -775,7 +781,7 @@ export class KingdomFundingGatewayProvider extends AbstractExperimentalGatewayPr
       const error = err as HttpErrorLike;
       const msg = error.response?.data || error.message || "Charge failed";
       console.error("KingdomFunding(NMI) processCharge error:", typeof msg === "string" ? msg.slice(0, 200) : JSON.stringify(msg));
-      return { success: false, transactionId: "", data: { error: "Charge failed. Please try again." } };
+      return { success: false, transactionId: "", data: { error: "Charge failed. Please try again." }, outcomeUnknown: paymentOutcomeUnknown(err) };
     }
   }
 
@@ -815,7 +821,7 @@ export class KingdomFundingGatewayProvider extends AbstractExperimentalGatewayPr
       return { success: false, transactionId: "", data: { error: this.errorText(resp), ...resp } };
     } catch (error) {
       console.error("KingdomFunding(NMI) processBankCharge error:", (error as Error).message);
-      return { success: false, transactionId: "", data: { error: "ACH charge failed. Please try again." } };
+      return { success: false, transactionId: "", data: { error: "ACH charge failed. Please try again." }, outcomeUnknown: paymentOutcomeUnknown(error) };
     }
   }
 
@@ -944,6 +950,7 @@ export class KingdomFundingGatewayProvider extends AbstractExperimentalGatewayPr
    *   3. add_subscription against the customer_vault_id with a future start_date
    */
   async createSubscription(config: GatewayConfig, subscriptionData: GatewayPaymentRequest): Promise<SubscriptionResult> {
+    let initialTxnId: string | undefined;
     try {
       // person.name is either the display string or a name object.
       const personName = subscriptionData.person?.name;
@@ -977,7 +984,6 @@ export class KingdomFundingGatewayProvider extends AbstractExperimentalGatewayPr
       }
 
       // Step 2: if it starts today, charge the vault now.
-      let initialTxnId: string | undefined;
       if (startsToday) {
         const chargeResp = await this.nmiPost(config, {
           type: "sale",
@@ -1007,7 +1013,7 @@ export class KingdomFundingGatewayProvider extends AbstractExperimentalGatewayPr
 
       if (!this.isApproved(subResp) || !subResp.subscription_id) {
         console.error("KingdomFunding(NMI) createSubscription schedule declined:", this.errorText(subResp));
-        return { success: false, subscriptionId: "", data: { error: this.errorText(subResp) || "Recurring schedule creation failed" } };
+        return { success: false, subscriptionId: "", data: { error: this.errorText(subResp) || "Recurring schedule creation failed" }, outcomeUnknown: !!initialTxnId };
       }
 
       const data: KingdomFundingSubscriptionData = {
@@ -1025,7 +1031,7 @@ export class KingdomFundingGatewayProvider extends AbstractExperimentalGatewayPr
       };
     } catch (error) {
       console.error("KingdomFunding(NMI) createSubscription error:", (error as Error).message);
-      return { success: false, subscriptionId: "", data: { error: "Subscription creation failed. Please try again." } };
+      return { success: false, subscriptionId: "", data: { error: "Subscription creation failed. Please try again." }, outcomeUnknown: !!initialTxnId || paymentOutcomeUnknown(error) };
     }
   }
 

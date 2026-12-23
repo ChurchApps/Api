@@ -19,6 +19,7 @@ mock.module("../../helpers/IcsHelper.js", { exports: { IcsHelper: { parseEvents:
 mock.module("../../../../shared/webhooks/index.js", { exports: { WebhookDispatcher: { emit: mock.fn() } } });
 mock.module("../../../../shared/modules/index.js", { exports: { getMembershipModuleGateway: () => ({}) } });
 mock.module("../../../../shared/helpers/NotificationService.js", { exports: { NotificationService: { createNotifications: mock.fn() } } });
+mock.module("../../helpers/ChurchCurrencyHelper.js", { exports: { ChurchCurrencyHelper: { load: mock.fn(async () => "gbp") } } });
 
 const { EventController } = await import("../EventController.js");
 
@@ -53,6 +54,12 @@ describe("EventController public event", () => {
     assert.equal(result.photoUrl, "https://cdn/x.jpg");
     assert.deepEqual(result.roomNames, ["Sanctuary"]);
     assert.equal(result.bookings, undefined);
+  });
+
+  it("returns the church's currency with an event people can register for", async () => {
+    const get = async (event: Event) => (await build(event).getPublicById("c1", "e1", req, {} as express.Response)) as PublicEvent & { currency?: string };
+    assert.equal((await get({ ...publicEvent, registrationEnabled: true })).currency, "gbp");
+    assert.equal((await get(publicEvent)).currency, undefined);
   });
 
   it("hides private, non-registerable events", async () => {

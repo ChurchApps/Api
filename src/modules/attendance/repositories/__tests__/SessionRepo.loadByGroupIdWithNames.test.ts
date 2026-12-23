@@ -39,6 +39,13 @@ describe("SessionRepo.loadByGroupIdWithNames", () => {
     assert.ok(rows[0].sessionDate);
   });
 
+  it("finds every group's session at a service time on a day, whichever way the day was stored", async () => {
+    await db.insertInto("sessions" as never).values({ id: "tst1168b", churchId: CHURCH_ID, groupId: "other", serviceTimeId: "tst1168st", sessionDate: "2026-09-27 00:00:00" } as never).execute();
+    await db.insertInto("sessions" as never).values({ id: "tst1168c", churchId: CHURCH_ID, groupId: "other", serviceTimeId: "tst1168st", sessionDate: "2026-10-04" } as never).execute();
+    const rows = await new SessionRepo().loadByServiceTimeDate(CHURCH_ID, "tst1168st", "2026-09-27");
+    assert.deepEqual(rows.map((r) => r.id).sort(), ["tst1168a", "tst1168b"]);
+  });
+
   it("stays scoped to the church", async () => {
     const rows = await new SessionRepo().loadByGroupIdWithNames("tst1168other", GROUP_ID);
     assert.equal(rows.length, 0);

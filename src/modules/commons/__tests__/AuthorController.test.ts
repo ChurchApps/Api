@@ -22,6 +22,7 @@ function authorController(author: Author | null = ADA) {
     author: {
       loadById: mock.fn(async () => author),
       loadByUserId: mock.fn(async () => author),
+      loadByName: mock.fn(async (_name: string) => author),
       update: mock.fn(async () => {})
     },
     song: { loadPublishedByAuthor: mock.fn(async () => [{ id: "asset000001", title: "Blessed Assurance", year: 1873, language: "English", license: "PD" }]) }
@@ -48,6 +49,13 @@ describe("CommonsAuthorController", () => {
       supportLinks: [],
       songs: [{ id: "asset000001", title: "Blessed Assurance", year: 1873, language: "English", license: "PD" }]
     });
+  });
+
+  it("finds a writer by the name on a credit, and answers empty for nobody", async () => {
+    const { controller, repos } = authorController();
+    assertObjectContains(await controller.byName(req({ query: { name: " Ada Crosby " } }), res), { id: "author00001", bio: "Hymn writer" });
+    assertCalledWith(repos.author.loadByName, "Ada Crosby");
+    assert.deepEqual(await authorController(null).controller.byName(req({ query: { name: "Nobody" } }), res), {});
   });
 
   it("404s when the author is missing", async () => {

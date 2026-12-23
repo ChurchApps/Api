@@ -105,6 +105,13 @@ export class ScreenScheduleHelper {
     return crypto.createHash("sha1").update(`${providerId || ""}${fileId || ""}${(url || "").split("?")[0]}`).digest("hex");
   }
 
+  // Lessons.church and ChurchApps storage keep a file's address when it is replaced and only change `?dt=<upload time>`.
+  // Every other host's query string is a signature or token that changes on its own, so it says nothing about the file.
+  static fileVersion(url: string | undefined): string | undefined {
+    const match = /^https:\/\/content\.(?:lessons\.church|churchapps\.org)\/[^?#]*\?(?:[^#]*&)?dt=(\d+)(?:[&#]|$)/i.exec(url || "");
+    return match?.[1];
+  }
+
   static resolveType(providerId?: string): "url" | "lan" {
     return providerId === "freeshow" ? "lan" : "url";
   }

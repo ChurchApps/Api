@@ -43,7 +43,7 @@ export class StripeHelper {
     if (payment?.source) return idempotencyKey ? await stripe.charges.create(payment, { idempotencyKey }) : await stripe.charges.create(payment);
   };
 
-  static createSubscription = async (secretKey: string, donationData: StripeSubscriptionInput) => {
+  static createSubscription = async (secretKey: string, donationData: StripeSubscriptionInput, idempotencyKey?: string) => {
     const stripe = StripeHelper.getStripeObj(secretKey);
     const { customer, metadata, productId, interval, amount, payment_method_id, type, billing_cycle_anchor, currency } = donationData;
 
@@ -70,7 +70,7 @@ export class StripeHelper {
     // Use default_payment_method for both card and bank account types
     // (default_source is deprecated for ACH)
     if (type === "card" || type === "bank") subscriptionData.default_payment_method = payment_method_id;
-    return await stripe.subscriptions.create(subscriptionData);
+    return idempotencyKey ? await stripe.subscriptions.create(subscriptionData, { idempotencyKey }) : await stripe.subscriptions.create(subscriptionData);
   };
 
   static updateSubscription = async (secretKey: string, sub: GatewaySubscriptionUpdate) => {
@@ -366,7 +366,8 @@ export class StripeHelper {
   // Note: These methods use dependency injection with repository parameters
 
   static async logEvent(churchId: string, stripeEvent: { id?: string; type?: string }, eventData: StripeEventObject, givingRepos: Repos) {
-    const { billing_reason, status, failure_message, outcome, created, customer } = eventData;
+    const { billing_reason, status, outcome, created, customer } = eventData;
+    const failure_message = eventData.failure_message || eventData.last_payment_error?.message;
     let message = billing_reason + " " + status;
     if (!billing_reason) {
       const sellerMessage = outcome?.seller_message || "";

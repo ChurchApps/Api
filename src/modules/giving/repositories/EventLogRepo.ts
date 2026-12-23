@@ -4,6 +4,8 @@ import { getDb } from "../db/index.js";
 import { UniqueIdHelper } from "@churchapps/apihelper";
 import { EventLog } from "../models/index.js";
 
+import { isDuplicateKeyError } from "../../../shared/helpers/isDuplicateKeyError.js";
+
 export { isDuplicateKeyError } from "../../../shared/helpers/isDuplicateKeyError.js";
 
 @injectable()
@@ -19,6 +21,34 @@ export class EventLogRepo {
     // B1Admin's resolve toggle posts { id, resolved } with no providerId.
     if (eventLog.id) return this.update(eventLog);
     return this.create(eventLog);
+  }
+
+  // One donor's press of Give. The unique providerId lets one request start it; a repeat is told what came of it.
+  public async startAttempt(churchId: string, key: string): Promise<boolean> {
+    try {
+      await this.create({ id: "", churchId, provider: "donate", providerId: `attempt:${key}`, eventType: "attempt", status: "started", created: new Date() });
+      return true;
+    } catch (e) {
+      if (isDuplicateKeyError(e)) return false;
+      throw e;
+    }
+  }
+
+  public async loadAttemptResult(churchId: string, key: string): Promise<{ id?: string; status?: string } | null> {
+    const attempt = await this.loadByProviderId(churchId, `attempt:${key}`);
+    return attempt?.status === "finished" ? JSON.parse(attempt.message || "{}") : null;
+  }
+
+  // True for the one request that finishes it.
+  public async finishAttempt(churchId: string, key: string, result: { id?: string; status?: string }): Promise<boolean> {
+    const updated = await getDb().updateTable("eventLogs").set({ status: "finished", message: JSON.stringify(result) })
+      .where("churchId", "=", churchId).where("providerId", "=", `attempt:${key}`).where("status", "=", "started").executeTakeFirst();
+    return Number(updated?.numUpdatedRows ?? 0) > 0;
+  }
+
+  // Nothing was charged, so the same press may be tried again.
+  public async clearAttempt(churchId: string, key: string): Promise<void> {
+    await getDb().deleteFrom("eventLogs").where("churchId", "=", churchId).where("providerId", "=", `attempt:${key}`).where("status", "=", "started").execute();
   }
 
   // A duplicate providerId throws (ER_DUP_ENTRY): the caller that loses the race must not process the event again.

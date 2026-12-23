@@ -22,7 +22,7 @@ mock.module("../../shared/infrastructure/demo/tenantJobs.js", {
 });
 mock.module("../../shared/infrastructure/RepoManager.js", { exports: { RepoManager: { getRepos: mock.fn(async () => ({ conversation: { cleanup } })) } } });
 
-const { handle30MinTimer, jobClock } = await import("../timer-handler.js");
+const { handle30MinTimer, isSaturdaySomewhere, jobClock } = await import("../timer-handler.js");
 
 describe("jobClock", () => {
   it("shares the time left, after the reserve, among the scans still to run", async () => {
@@ -75,5 +75,14 @@ describe("handle30MinTimer", () => {
     mock.method(console, "log", () => undefined);
     await handle30MinTimer({} as ScheduledEvent, {} as Context);
     assert.ok(jobNames.includes("scheduledRules"));
+  });
+});
+
+describe("the Saturday screen check", () => {
+  it("covers Saturday in every time zone and nothing in mid-week", () => {
+    assert.equal(isSaturdaySomewhere(new Date("2026-10-23T09:59:00Z")), false);
+    assert.equal(isSaturdaySomewhere(new Date("2026-10-23T10:00:00Z")), true); // UTC+14
+    assert.equal(isSaturdaySomewhere(new Date("2026-10-25T11:59:00Z")), true); // UTC-12
+    assert.equal(isSaturdaySomewhere(new Date("2026-10-25T12:00:00Z")), false);
   });
 });

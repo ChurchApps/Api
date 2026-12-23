@@ -295,22 +295,30 @@ export class AssignmentController extends DoingBaseController {
   @httpPost("/")
   public async save(req: express.Request<{}, {}, Assignment[]>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
+      const replaced = new Map<Assignment, Assignment>();
       for (const assignment of req.body) {
         if (!await PlanAuth.canEditPosition(au, assignment.positionId)) return this.json({}, 401);
         if (assignment.id) {
           const existing = (await this.repos.assignment.load(au.churchId, assignment.id)) as Assignment;
           if (existing && !await PlanAuth.canEditPosition(au, existing.positionId)) return this.json({}, 401);
+          if (existing && assignment.personId && existing.personId !== assignment.personId) replaced.set(assignment, existing);
         }
       }
       const promises: Promise<Assignment>[] = [];
       req.body.forEach((assignment) => {
         assignment.churchId = au.churchId;
+        const existing = replaced.get(assignment);
+        if (existing) {
+          promises.push(this.repos.assignment.replacePerson(existing, assignment));
+          return;
+        }
         if (!assignment.status) assignment.status = "Unconfirmed";
         // JSON bodies carry notified as an ISO string, which MySQL rejects for DATETIME.
         if (assignment.notified) assignment.notified = new Date(assignment.notified);
         promises.push(this.repos.assignment.save(assignment));
       });
       const result = await Promise.all(promises);
+      for (const old of replaced.values()) await InternalEventBus.publish(au.churchId, "assignment.destroyed", { id: old.id });
       for (const saved of result) await InternalEventBus.publish(au.churchId, "assignment.updated", saved);
       return result;
     });

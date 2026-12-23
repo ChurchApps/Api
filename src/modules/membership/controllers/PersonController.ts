@@ -439,6 +439,21 @@ export class PersonController extends MembershipBaseController {
     });
   }
 
+  // The family listed on a directory profile. Only people the directory itself lists: opted-out people and statuses
+  // the church keeps out of it are left off, and someone who isn't listed has no family here either.
+  @httpGet("/:id/household")
+  public async getDirectoryHousehold(@requestParam("id") id: string, req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
+    return this.actionWrapper(req, res, async (au) => {
+      if (!au.checkAccess(Permissions.people.view) && !(await this.canViewDirectory(au))) return this.json({}, 401);
+      const person = await this.repos.person.load(au.churchId, id);
+      if (!person?.householdId) return [];
+      const rows = await this.repos.person.loadByHousehold(au.churchId, person.householdId);
+      const listed = await this.filterPeople(this.repos.person.convertAllToModelWithPermissions(au.churchId, rows, false), au);
+      if (!listed.some((p) => p.id === id)) return [];
+      return listed.map((p) => ({ id: p.id, name: { display: p.name?.display }, photo: p.photo, photoUpdated: p.photoUpdated, membershipStatus: p.membershipStatus, householdRole: p.householdRole }));
+    });
+  }
+
   @httpGet("/:id")
   public async get(@requestParam("id") id: string, req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
@@ -449,7 +464,10 @@ export class PersonController extends MembershipBaseController {
       if (!data) return null;
       if (!isSelf && !canView) {
         const limited = this.repos.person.convertToModelWithPermissions(au.churchId, data, false);
-        return this.repos.person.convertToPreferenceModel(au.churchId, await ContactVisibilityHelper.redact(au, limited, this.repos));
+        const profile = this.repos.person.convertToPreferenceModel(au.churchId, await ContactVisibilityHelper.redact(au, limited, this.repos));
+        // The profile's Message button reads this; without it the button opens a conversation that can't be used.
+        await this.appendAllowDirectMessages([profile], [limited], au);
+        return profile;
       }
       const result = this.repos.person.convertToModelWithPermissions(au.churchId, data, au.checkAccess(Permissions.people.edit));
       await this.appendFormSubmissions(au.churchId, result, this.repos);

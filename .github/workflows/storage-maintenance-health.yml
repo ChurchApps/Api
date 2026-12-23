@@ -1,4 +1,4 @@
-name: Check automatic church upgrades
+name: Check church upgrades and scheduled jobs
 on:
   workflow_dispatch:
   schedule:
@@ -44,3 +44,9 @@ jobs:
           aws-region: us-east-2
       - name: Check all production schedulers and outstanding failures
         run: STAGE=Prod node deploy/sqlite/worker-health.mjs watch
+      # A failed run of this workflow is the alert. Both checks always run.
+      - name: Check that scheduled jobs run on time and succeed
+        if: ${{ !cancelled() }}
+        run: |
+          python3 -B -m unittest discover -s deploy/prod-directory -p test_job_health.py
+          python3 -B deploy/prod-directory/job_health.py

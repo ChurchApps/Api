@@ -20,6 +20,11 @@ const HEADINGS: Record<number, string> = {
 
 export class DunningHelper {
 
+  // Stripe stores a one-time gift under its PaymentIntent; recurring ones are stored under an invoice.
+  static isOneTime(donation: { transactionId?: string | null }): boolean {
+    return !!donation?.transactionId?.startsWith("pi_");
+  }
+
   static async notify(churchId: string, donation: Donation, day: number, repos: DunningRepos): Promise<boolean> {
     if (!donation?.id || !donation.personId) return false;
 
@@ -81,6 +86,8 @@ export class DunningHelper {
     for (const day of DUNNING_DAYS) {
       const donations = (await repos.donation.loadFailedByAge(day)) as Donation[];
       for (const donation of donations) {
+        // A one-time gift has no schedule to rescue, so the first notice is the only one.
+        if (this.isOneTime(donation)) continue;
         try {
           if (await this.notify(donation.churchId as string, donation, day, repos)) sent++;
         } catch (e) {
@@ -95,7 +102,15 @@ export class DunningHelper {
     const domain = this.domain(church);
     const amount = CurrencyHelper.formatCurrencyWithLocale(donation.amount || 0, (donation.currency || "USD").toUpperCase());
     const attemptedOn = dayjs(donation.donationDate).format("MMM D, YYYY");
-    const contents = `
+    const oneTime = this.isOneTime(donation);
+    const contents = oneTime ? `
+      <h3 style="font-size: 20px;">We couldn't process your gift</h3>
+      <p style="font-size: 15px;">Your bank did not complete the payment for your donation of ${amount} to ${this.escapeHtml(church.name)}, given on ${attemptedOn}. It has not been counted as a gift.</p>
+      <p style="font-size: 15px;">If you'd still like to give, you can make the gift again with the same or another payment method.</p>
+      <h4 style="font-size: 14px;">
+        <a href="https://${domain}/mobile/donate" target="_blank" rel="noreferrer noopener">Give again</a>
+      </h4>
+    ` : `
       <h3 style="font-size: 20px;">${HEADINGS[day]}</h3>
       <p style="font-size: 15px;">Your recurring donation of ${amount} to ${this.escapeHtml(church.name)} could not be processed on ${attemptedOn}. Your bank or card issuer declined the payment.</p>
       <p style="font-size: 15px;">Updating your payment method takes a minute and your giving picks up where it left off.</p>
@@ -104,7 +119,7 @@ export class DunningHelper {
       </h4>
     `;
 
-    await TransactionalEmailHelper.sendTransactional(TransactionalEmailHelper.fromAddress(church.name), to, church.name, `https://${domain}`, "Your Recurring Donation Needs Attention", contents, "ChurchEmailTemplate.html");
+    await TransactionalEmailHelper.sendTransactional(TransactionalEmailHelper.fromAddress(church.name), to, church.name, `https://${domain}`, oneTime ? "Your Donation Could Not Be Processed" : "Your Recurring Donation Needs Attention", contents, "ChurchEmailTemplate.html");
   }
 
   // Church names are set by the church, so they're escaped before going into the HTML body.

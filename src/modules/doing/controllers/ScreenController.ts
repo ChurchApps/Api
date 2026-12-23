@@ -10,6 +10,10 @@ import { ScreenScheduleHelper } from "../helpers/ScreenScheduleHelper.js";
 import { ScreenDevice } from "./types.js";
 
 const SCREEN_CONTENT_TYPE = "freeplayScreen";
+// A manifest is good for WINDOW_DAYS; stop holding an older TV on it a day before it runs out.
+const HOLD_MS = (ScreenScheduleHelper.WINDOW_DAYS - 1) * 24 * 60 * 60 * 1000;
+// Fields the server keeps inside the status JSON that each TV report replaces.
+const SERVER_STATUS_FIELDS = ["syncRequestedAt", "served"];
 
 @controller("/doing/screens")
 export class ScreenController extends DoingBaseController {
@@ -29,7 +33,10 @@ export class ScreenController extends DoingBaseController {
       const device = await this.loadDevice(deviceId, req);
       if (!device) return this.json({}, 401);
       if (device.contentType !== SCREEN_CONTENT_TYPE || !device.contentId) return this.json({ error: "Device is not a scheduled screen" }, 404);
-      const manifest = await ScreenManifestHelper.buildCached(this.repos, device.id, device.churchId, device.contentId, true);
+      // TVs that send ?unresolved=1 keep their own files for the entries marked `unresolved`.
+      const handlesUnresolved = req.query?.unresolved === "1";
+      const manifest = await ScreenManifestHelper.buildCached(this.repos, device.id, device.churchId, device.contentId, true, handlesUnresolved);
+      if (manifest && !handlesUnresolved && !(await this.canServeOlderTv(device, !!manifest.incomplete))) return this.json({ error: "A content provider could not be reached" }, 503);
       if (!manifest) {
         const now = new Date();
         const timeZone = await ScreenManifestHelper.churchTimeZone(device.churchId);
@@ -46,6 +53,19 @@ export class ScreenController extends DoingBaseController {
       }
       return manifest;
     });
+  }
+
+  // An older TV deletes whatever a manifest leaves out, but keeps everything when the request fails. So while a provider
+  // is down, answer with an error if the TV already has the complete schedule for this exact setup.
+  private async canServeOlderTv(device: ScreenDevice, incomplete: boolean): Promise<boolean> {
+    const status = ScreenController.parseStatus(device.status);
+    const { configHash } = await ScreenManifestHelper.configState(this.repos, device.churchId, device.contentId);
+    if (incomplete) {
+      const served = status.served as { configHash?: string; at?: string } | undefined;
+      return served?.configHash !== configHash || Date.now() - Date.parse(served.at) > HOLD_MS;
+    }
+    await getMessagingModuleGateway().saveDeviceStatus(device.churchId, device.id, { ...status, served: { configHash, at: new Date().toISOString() } }, device.ipAddress);
+    return true;
   }
 
   private static parseStatus(value: unknown): Record<string, unknown> {
@@ -71,7 +91,8 @@ export class ScreenController extends DoingBaseController {
       const prevStatus = ScreenController.parseStatus(device.status);
       const syncRequestedAt = typeof prevStatus.syncRequestedAt === "string" ? prevStatus.syncRequestedAt : null;
       const incoming = req.body && typeof req.body === "object" && !Array.isArray(req.body) ? (req.body as Record<string, unknown>) : null;
-      const statusToSave = incoming && syncRequestedAt ? { ...incoming, syncRequestedAt } : (req.body ?? null);
+      const kept = Object.fromEntries(SERVER_STATUS_FIELDS.filter((f) => prevStatus[f]).map((f) => [f, prevStatus[f]]));
+      const statusToSave = incoming ? { ...incoming, ...kept } : (req.body ?? null);
       await getMessagingModuleGateway().saveDeviceStatus(device.churchId, device.id, statusToSave, ipAddress);
       let configHash: string | null = null;
       let hasProviderFolder = false;

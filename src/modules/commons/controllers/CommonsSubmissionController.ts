@@ -68,6 +68,10 @@ export class CommonsSubmissionController extends CommonsBaseController {
       if (error) return error;
       const payload = req.body.payload || sub.payload;
       await this.repos.submission.update(sub.id || "", { payload, type: SubmissionHelper.typeOf(payload, asset), note: req.body.note?.slice(0, 500) ?? sub.note });
+      await this.repos.submission.touchDraft(sub.id || "");
+      // Lists and mails read the asset's name, which a translation starts with its original's title. A published song keeps its own.
+      const name = payload?.name?.trim().slice(0, 255);
+      if (name && name !== asset.name && !asset.publishedSubmissionId && asset.status === "pending") await this.repos.asset.update(asset.id || "", { name });
       return this.json({}, 204);
     });
   }
@@ -100,6 +104,7 @@ export class CommonsSubmissionController extends CommonsBaseController {
       const buffer: Buffer = file.data?.length ? file.data : fs.readFileSync(file.tempFilePath);
       const result = await SubmissionHelper.storeInline(this.repos, sub, asset, String(req.params.name), file.mimetype, buffer, au.id);
       if (result.ok === false) return this.json({ errors: result.errors || [result.error] }, result.status);
+      await this.repos.submission.touchDraft(sub.id || "");
       return result.value;
     });
   }
@@ -120,6 +125,7 @@ export class CommonsSubmissionController extends CommonsBaseController {
         result = await SubmissionHelper.recordFile(this.repos, sub, asset, { name: String(b.name || ""), sizeBytes: Number(b.sizeBytes) || undefined, contentHash: b.contentHash, action: b.action }, au.id);
       }
       if (result.ok === false) return this.json({ errors: result.errors || [result.error] }, result.status);
+      await this.repos.submission.touchDraft(sub.id || "");
       return result.value;
     });
   }
@@ -131,6 +137,7 @@ export class CommonsSubmissionController extends CommonsBaseController {
       const { sub, asset, error } = await this.own(au, String(req.params.id), "draft");
       if (error) return error;
       await SubmissionHelper.removeFile(this.repos, sub, asset, String(req.params.name));
+      await this.repos.submission.touchDraft(sub.id || "");
       return this.json({}, 204);
     });
   }
@@ -163,6 +170,7 @@ export class CommonsSubmissionController extends CommonsBaseController {
       const { sub, error } = await this.own(au, String(req.params.id), "pending");
       if (error) return error;
       await this.repos.submission.update(sub.id || "", { status: "draft" });
+      await this.repos.submission.touchDraft(sub.id || "");
       return { status: "draft" };
     });
   }

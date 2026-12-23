@@ -93,6 +93,8 @@ export interface ChargeRequest extends GatewayPaymentData {
   funds?: DonationFundInput[];
   anonymous?: boolean;
   captchaPass?: string;
+  // Made by the donation form for one press of Give and sent again if the donor has to press twice.
+  idempotencyKey?: string;
 }
 
 // POST /giving/donate/subscribe

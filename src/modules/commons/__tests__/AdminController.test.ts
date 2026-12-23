@@ -6,7 +6,7 @@ import { anything, arrayContaining, asMock, assertCalledWithArgs, assertMatches,
 import type express from "express";
 import type { AuthenticatedUser } from "@churchapps/apihelper";
 import type { AssetDetailField } from "@churchapps/helpers";
-import type { Asset, AssetFile, Contributor, Report, Song, SongView, Submission } from "../models/index.js";
+import type { Asset, AssetFile, Author, Contributor, Report, Song, SongView, Submission } from "../models/index.js";
 import type { QueueRow } from "../repositories/SubmissionRepo.js";
 
 mock.module("@churchapps/helpers", { exports: { ...(await import("../__mocks__/churchappsHelpers.js")) } });
@@ -531,6 +531,49 @@ describe("admin reports and assets", () => {
     const { controller: visitor } = adminController({}, false);
     assert.deepEqual(await visitor.setPublishers(req({ userIds: [] }, "asset000001"), res), { obj: {}, status: 401 });
     assert.equal(repos.asset.setPublishers.mock.callCount(), 0);
+  });
+
+  describe("linking an account to a writer", () => {
+    const link = (rows: Author[], body: Record<string, unknown>, isAdmin = true) => {
+      const { controller } = adminController({}, isAdmin);
+      const author = {
+        loadByName: mock.fn(async (name: string) => rows.find((r) => r.name === name)),
+        loadByUserId: mock.fn(async (id: string) => rows.find((r) => r.userId === id)),
+        findOrCreate: mock.fn(async (_name: string) => "author00009"),
+        update: mock.fn(async (_id: string, _values: { userId?: string | null }) => {})
+      };
+      Object.assign((controller as unknown as { repos: object }).repos, { author });
+      return { author, out: controller.linkAuthor(req(body), res) as Promise<JsonOut & { userName?: string }> };
+    };
+    const ELTON: Author = { id: "author00001", name: "Elton Smith" };
+
+    it("links a co-writer, creating the writer when the library has only shared credits", async () => {
+      const known = link([ELTON], { name: "Elton Smith", userId: "user0000001" });
+      assert.equal((await known.out).userName, "Sub Mitter");
+      assertCalledWith(known.author.update, "author00001", { userId: "user0000001" });
+      const created = link([], { name: "New Writer", userId: "user0000001" });
+      await created.out;
+      assertCalledWith(created.author.update, "author00009", { userId: "user0000001" });
+    });
+
+    it("never moves a page between accounts or gives an account a second page", async () => {
+      const taken = link([{ ...ELTON, userId: "owner000001" }], { name: "Elton Smith", userId: "user0000001" });
+      assert.equal((await taken.out).status, 409);
+      const second = link([ELTON, { id: "author00002", name: "Ada", userId: "user0000001" }], { name: "Elton Smith", userId: "user0000001" });
+      assert.equal((await second.out).status, 409);
+      assert.equal(taken.author.update.mock.callCount() + second.author.update.mock.callCount(), 0);
+    });
+
+    it("unlinks, and refuses bad input and non-admins", async () => {
+      const off = link([{ ...ELTON, userId: "user0000001" }], { name: "Elton Smith", userId: null });
+      await off.out;
+      assertCalledWith(off.author.update, "author00001", { userId: null });
+      assert.equal((await link([ELTON], { name: "", userId: "user0000001" }).out).status, 400);
+      assert.equal((await link([ELTON], { name: "Elton Smith", userId: "x" }).out).status, 400);
+      const visitor = link([ELTON], { name: "Elton Smith", userId: "user0000001" }, false);
+      assert.equal((await visitor.out).status, 401);
+      assert.equal(visitor.author.update.mock.callCount(), 0);
+    });
   });
 
   it("does not badge a co-publisher's edit as third-party", async () => {

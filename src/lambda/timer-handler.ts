@@ -33,6 +33,12 @@ export const jobClock = (context: Context | undefined, scans: number, reserveMs:
   };
 };
 
+// Friday 10:00 UTC to Sunday 12:00 UTC covers Saturday in every time zone.
+export const isSaturdaySomewhere = (now = new Date()): boolean => {
+  const day = now.getUTCDay();
+  return day === 6 || (day === 5 && now.getUTCHours() >= 10) || (day === 0 && now.getUTCHours() < 12);
+};
+
 const initEnv = async () => {
   console.debug("[initEnv] Starting environment initialization...");
   if (!Environment.currentEnvironment) {
@@ -66,8 +72,10 @@ export const handle30MinTimer = async (_event: ScheduledEvent, _context: Context
     return MaintenanceHelper.syncRecentOutput(commonsRepos);
   });
 
-  // Seven church scans below; keep two minutes for the global jobs after them.
-  const timed = jobClock(_context, 7, 120000);
+  const checkScreens = isSaturdaySomewhere();
+
+  // Seven church scans below (eight around Saturday); keep two minutes for the global jobs after them.
+  const timed = jobClock(_context, checkScreens ? 8 : 7, 120000);
   await timed(() => runChurchJob("escalateDelivery", () => NotificationHelper.escalateDelivery()));
   await timed(() => runChurchJob("individualEmails", () => NotificationHelper.sendEmailNotifications("individual")));
 
@@ -101,6 +109,14 @@ export const handle30MinTimer = async (_event: ScheduledEvent, _context: Context
     const messagingRepos = await RepoManager.getRepos<MessagingRepos>("messaging");
     return scanReminders(messagingRepos);
   }));
+
+  // Opt-in Saturday email about FreePlay screens that aren't ready for Sunday.
+  if (checkScreens) {
+    await timed(() => runChurchJob("screenReadiness", async () => {
+      const { ScreenReadinessHelper } = await import("../modules/doing/helpers/ScreenReadinessHelper.js");
+      return ScreenReadinessHelper.run(await RepoManager.getRepos<DoingRepos>("doing"));
+    }));
+  }
 
   await JobRunHelper.run("reapStaleConnections", async () => {
     const { SocketHelper } = await import("../modules/messaging/helpers/SocketHelper.js");

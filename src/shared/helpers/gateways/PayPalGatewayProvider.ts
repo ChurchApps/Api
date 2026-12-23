@@ -6,7 +6,7 @@ import type { Customer } from "../../../modules/giving/models/index.js";
 import {
   IGatewayProvider, WebhookResult, ChargeResult, SubscriptionResult, GatewayConfig, ProviderCapabilities, WebhookEventClassification, GivingRepos,
   GatewayAttachBody, LocalMethodRecord, GatewayPaymentRequest, GatewaySubscriptionUpdate, GatewayOrderRequest, GatewayObject, NormalizedPaymentMethod,
-  GatewayAttachOptions, GatewayPlanRequest, GatewayRegistrationPayment
+  GatewayAttachOptions, GatewayPlanRequest, GatewayRegistrationPayment, GatewayRefund
 } from "./IGatewayProvider.js";
 
 export class PayPalGatewayProvider implements IGatewayProvider {
@@ -41,8 +41,17 @@ export class PayPalGatewayProvider implements IGatewayProvider {
 
   classifyWebhookEvent(eventType: string): WebhookEventClassification {
     if (eventType === "PAYMENT.CAPTURE.COMPLETED") return { action: "donation", status: "complete" };
+    if (eventType === "PAYMENT.CAPTURE.REFUNDED" || eventType === "PAYMENT.CAPTURE.REVERSED") return { action: "donation", status: "refunded" };
     if (eventType === "BILLING.SUBSCRIPTION.CANCELLED") return { action: "cancel-subscription" };
     return { action: "ignore" };
+  }
+
+  // The resource of a refund event is the refund. Its amount is what this refund sent back; the breakdown has the total so far.
+  getRefund(eventData: PayPalEventData): GatewayRefund | null {
+    const amount = Number((eventData.amount as PayPalMoney)?.value);
+    const total = Number(eventData.seller_payable_breakdown?.total_refunded_amount?.value);
+    if (!(amount > 0) && !(total > 0)) throw new Error(`PayPal refund ${eventData.id} has no amount`);
+    return { id: eventData.id || "", amount: amount > 0 ? amount : undefined, total: total > 0 ? total : undefined };
   }
 
   // Orders made for a registration carry an empty fund list. Checkout captures the order and credits the registration.
@@ -86,12 +95,18 @@ export class PayPalGatewayProvider implements IGatewayProvider {
   async verifyWebhookSignature(config: GatewayConfig, headers: express.Request["headers"], body: PayPalWebhookBody): Promise<WebhookResult> {
     try {
       await PayPalHelper.verifySignature(config.publicKey, config.privateKey, config.webhookKey, headers, body);
+      const eventData = body.resource;
+      // A refund names the capture it came from, the id the gift is stored under, only in its "up" link.
+      if (eventData && this.classifyWebhookEvent(body.event_type || "").status === "refunded") {
+        const capture = eventData.links?.find((l) => l.rel === "up")?.href?.match(/\/captures\/([^/?]+)/)?.[1];
+        if (capture) eventData.charge = capture;
+      }
 
       return {
         success: true,
         shouldProcess: true,
         eventType: body.event_type,
-        eventData: body.resource,
+        eventData,
         eventId: body.id
       };
     } catch {

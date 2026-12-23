@@ -157,8 +157,25 @@ export class SubmissionRepo {
     await getDb().deleteFrom("submissions").where("id", "=", id).execute();
   }
 
-  public async loadStaleDrafts(days: number): Promise<Submission[]> {
+  /** Restarts a draft's retention clock. One statement on the stored JSON, so it cannot overwrite a save landing at the same time. */
+  public async touchDraft(id: string): Promise<void> {
+    await getDb().updateTable("submissions")
+      .set({ payload: sql<string>`json_remove(json_set(payload, '$.draftEditedAt', ${new Date().toISOString()}), '$.deletionWarnedAt')` })
+      .where("id", "=", id).where("status", "=", "draft").execute();
+  }
+
+  /** Records that the writer was told. Skipped when the draft was edited or sent since it was loaded. */
+  public async markDeletionWarned(sub: Submission): Promise<void> {
+    await getDb().updateTable("submissions")
+      .set({ payload: sql<string>`json_set(payload, '$.deletionWarnedAt', ${new Date().toISOString()})` })
+      .where("id", "=", sub.id || "").where("status", "=", "draft")
+      .where(sql<boolean>`coalesce(json_unquote(json_extract(payload, '$.draftEditedAt')), '') = ${sub.payload?.draftEditedAt || ""}`).execute();
+  }
+
+  /** Drafts at least `days` old that no reviewer sent back; MaintenanceHelper reads their real last activity. */
+  public async loadOldDrafts(days: number): Promise<Submission[]> {
     return (await getDb().selectFrom("submissions").selectAll().where("status", "=", "draft")
+      .where((eb) => eb.or([eb("reviewReason", "is", null), eb("reviewReason", "!=", "changes")]))
       .where("createdAt", "<", sql<Date>`date_sub(now(), interval ${days} day)`).execute()).map((r) => fromRow(r));
   }
 

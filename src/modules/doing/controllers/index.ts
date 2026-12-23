@@ -16,6 +16,7 @@ export { PositionController } from "./PositionController.js";
 export { ScheduleEntryController } from "./ScheduleEntryController.js";
 export { SchedulingPreferenceController } from "./SchedulingPreferenceController.js";
 export { ScreenController } from "./ScreenController.js";
+export { ScreenReadinessController } from "./ScreenReadinessController.js";
 export { ScreenGroupController } from "./ScreenGroupController.js";
 export { TaskController } from "./TaskController.js";
 export { TimeController } from "./TimeController.js";

@@ -24,6 +24,7 @@ const { StripeGatewayProvider } = await import("../../../../shared/helpers/gatew
 const GatewayService = {
   getProviderFromGateway: mock.fn(() => ({ capabilities: { supportsWebhooks: true } })),
   getRegistrationPayment: (): null => null,
+  getRefund: (_gateway: unknown, eventData: unknown) => new StripeGatewayProvider().getRefund(eventData as never),
   verifyWebhook: mock.fn<(...args: unknown[]) => Promise<unknown>>(),
   classifyWebhookEvent: (_gateway: unknown, eventType: string) => new StripeGatewayProvider().classifyWebhookEvent(eventType),
   logEvent: mock.fn<(...args: unknown[]) => Promise<void>>(),

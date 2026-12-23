@@ -3,7 +3,7 @@ import type {
   ProviderCapabilities, WebhookEventClassification, ReplayEvent, RetryDonation, SubscriptionResult, GatewayObject, GatewayPaymentRequest, GatewayPerson,
   GatewaySubscriptionUpdate, GatewayAttachBody, GatewayAttachOptions, LocalMethodRecord, NormalizedPaymentMethod, NormalizedSubscription,
   GatewayPaymentMethodList, GatewaySubscriptionList, GatewayBankAccountOptions, GatewayErrorMapping, GatewayDonationLogResult, GatewayOrderRequest, GatewayPlanRequest, RefundOptions,
-  GatewayRegistrationPayment
+  GatewayRegistrationPayment, GatewayRefund
 } from "./gateways/index.js";
 import type Stripe from "stripe";
 import type express from "express";
@@ -105,6 +105,10 @@ export class GatewayService {
     }
   }
 
+  static isAlreadyPaid(gateway: Gateway, donationData: GatewayPaymentRequest): boolean {
+    return !!this.getProviderFromGateway(gateway).isAlreadyPaid?.(donationData);
+  }
+
   static async processCharge(gateway: Gateway, donationData: GatewayPaymentRequest) {
     const provider = this.getProviderFromGateway(gateway);
     const config = this.getGatewayConfig(gateway);
@@ -176,6 +180,10 @@ export class GatewayService {
   static async logEvent(gateway: Gateway, churchId: string, event: unknown, eventData: GatewayObject, repos: Repos): Promise<void> {
     const provider = this.getProviderFromGateway(gateway);
     await provider.logEvent(churchId, event, eventData, repos);
+  }
+
+  static getRefund(gateway: Gateway, eventData: GatewayObject): GatewayRefund | null {
+    return this.getProviderFromGateway(gateway).getRefund?.(eventData) ?? null;
   }
 
   static async logDonation(gateway: Gateway, churchId: string, eventData: GatewayObject, repos: Repos, status: "pending" | "complete" | "failed" = "complete"): Promise<GatewayDonationLogResult> {

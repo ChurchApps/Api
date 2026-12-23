@@ -3,6 +3,8 @@ import { createHash } from "crypto";
 import { Environment } from "../../../shared/helpers/Environment.js";
 
 export const WEB_PUSH_PREFIX = "webpush:";
+// appName the installed B1Admin subscribes with; everything else is a member app.
+export const B1_ADMIN_PUSH_APP = "B1AdminPwa";
 
 // What a failed webpush.sendNotification throws (web-push's WebPushError), or any other error.
 type PushSendError = { statusCode?: number; headers?: Record<string, string>; body?: string; message?: string } | null | undefined;

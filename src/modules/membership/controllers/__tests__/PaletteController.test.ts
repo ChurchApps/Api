@@ -13,7 +13,7 @@ mock.module("@churchapps/apihelper", { exports: {} });
 const { staticItems } = await import("../PaletteController.js");
 
 const keys = [
-  "people", "peopleEdit", "groupsEdit", "giving", "givingView", "givingEdit", "attendance", "content", "sermons", "settings", "roles", "forms", "plans", "serverAdmin"
+  "people", "peopleEdit", "groupsEdit", "giving", "givingView", "givingEdit", "attendance", "content", "approvals", "registrations", "sermons", "settings", "roles", "forms", "plans", "serverAdmin"
 ] as const;
 const flags = (v: boolean) => Object.fromEntries(keys.map((k) => [k, v])) as Record<typeof keys[number], boolean>;
 const none = flags(false);
@@ -45,6 +45,14 @@ describe("palette static items", () => {
       "/site/pages", "/site/blog", "/site/blocks", "/site/appearance", "/site/files", "/calendars/rooms", "/registrations", "/mobile/navigation"
     ]) assertContainsEqual(urls, v);
     assert.ok(staticItems({ ...none, content: true }).find((i) => i.u === "/site/blog")?.a.includes("blogs"));
+  });
+
+  it("approvals and registrations also follow their own permissions", () => {
+    const urls = (c: Partial<typeof none>) => staticItems({ ...none, ...c }).map((i) => i.u);
+    assert.ok(urls({ approvals: true }).includes("/calendars/approvals"));
+    assert.ok(!urls({ approvals: true }).includes("/registrations"));
+    assert.ok(urls({ registrations: true }).includes("/registrations"));
+    assert.ok(!urls({ registrations: true }).includes("/calendars"));
   });
 
   it("failed donations and stripe import follow view/edit, not viewSummary", () => {

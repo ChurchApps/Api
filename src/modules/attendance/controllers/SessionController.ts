@@ -26,7 +26,12 @@ export class SessionController extends AttendanceBaseController {
       if (!au.checkAccess(Permissions.attendance.view) && !isGroupMember) return this.json({}, 401);
       else {
         let result: Session[];
-        if (groupId === undefined) result = await this.repos.session.loadAll(au.churchId);
+        const serviceTimeId = req.query.serviceTimeId?.toString();
+        const date = req.query.date?.toString();
+        if (groupId === undefined && serviceTimeId && date) {
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return this.json({ error: "date must be YYYY-MM-DD" }, 400);
+          result = await this.repos.session.loadByServiceTimeDate(au.churchId, serviceTimeId, date);
+        } else if (groupId === undefined) result = await this.repos.session.loadAll(au.churchId);
         else {
           result = await this.repos.session.loadByGroupIdWithNames(au.churchId, groupId);
         }

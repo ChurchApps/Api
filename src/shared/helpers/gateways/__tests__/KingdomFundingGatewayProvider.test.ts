@@ -93,6 +93,17 @@ describe("KingdomFundingGatewayProvider.verifyWebhookSignature (NMI)", () => {
     assert.equal(result.shouldProcess, false);
   });
 
+  it("treats a void as the sale being refunded, but not a refund, which names no sale", async () => {
+    const raw = (type: string) => JSON.stringify({ event_id: "evt_5", event_type: type, event_body: { transaction_id: "8584341675", action: { amount: "11.00" } } });
+    const verify = (type: string) => provider.verifyWebhookSignature(config, { "webhook-signature": sigHeader(raw(type)) }, raw(type));
+    const voided = await verify("transaction.void.success");
+    assert.equal(voided.shouldProcess, true);
+    assert.equal(voided.eventData.id, "8584341675");
+    assert.deepEqual(provider.classifyWebhookEvent(voided.eventType!), { action: "donation", status: "refunded" });
+    assert.equal((await verify("transaction.refund.success")).shouldProcess, false);
+    assert.equal((await verify("transaction.void.failure")).shouldProcess, false);
+  });
+
   it("rejects when no webhook secret is configured", async () => {
     const result = await provider.verifyWebhookSignature({ webhookKey: "" } as GatewayConfig, { "webhook-signature": sigHeader(rawBody) }, rawBody);
     assert.deepEqual(result, { success: false, shouldProcess: false });

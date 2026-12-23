@@ -2,6 +2,7 @@ import { injectable } from "inversify";
 import { getDb } from "../db/index.js";
 import { Subscription, SubscriptionFund } from "../models/index.js";
 import { SubscriptionFundsRepo } from "./SubscriptionFundsRepo.js";
+import { withChurchTransaction } from "../../../shared/infrastructure/ChurchTransaction.js";
 import { WebhookDispatcher } from "../../../shared/webhooks/index.js";
 
 @injectable()
@@ -10,16 +11,20 @@ export class SubscriptionRepo {
   // Subscriptions are typically immutable - save always creates, so subscription.created fires once
   // per new subscription. Changes to an existing one go to the gateway, never through here.
   public async save(subscription: Subscription, subscriptionFunds?: SubscriptionFund[]) {
-    const saved = await this.create(subscription);
-    // Fund rows are written before the emit, as with donation.created, so trigger conditions see them.
-    if (subscriptionFunds?.length) {
-      const fundsRepo = new SubscriptionFundsRepo();
-      for (const sf of subscriptionFunds) {
-        sf.churchId = saved.churchId;
-        sf.subscriptionId = saved.id;
-        await fundsRepo.save(sf);
+    // Together, so a failed save leaves nothing behind and can be tried again.
+    const saved = await withChurchTransaction(async () => {
+      const row = await this.create(subscription);
+      if (subscriptionFunds?.length) {
+        const fundsRepo = new SubscriptionFundsRepo();
+        for (const sf of subscriptionFunds) {
+          sf.churchId = row.churchId;
+          sf.subscriptionId = row.id;
+          await fundsRepo.save(sf);
+        }
       }
-    }
+      return row;
+    });
+    // Fund rows are written before the emit, as with donation.created, so trigger conditions see them.
     await WebhookDispatcher.emit(saved.churchId, "subscription.created", { ...saved, subscriptionFunds: subscriptionFunds || [] });
     return saved;
   }

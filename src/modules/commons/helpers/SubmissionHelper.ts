@@ -85,6 +85,8 @@ export class SubmissionHelper {
     const payload: SubmissionPayload = { ...(sub.payload || {}), detail: { ...(sub.payload?.detail || {}) } };
     const type = this.typeOf(payload, asset);
     payload.type = type;
+    delete payload.draftEditedAt; // retention stamps belong to the draft, not the record
+    delete payload.deletionWarnedAt;
     const detail = payload.detail || {};
     if (type === "translation" && !detail.relationLabel) detail.relationLabel = `Translation (${payload.language || "English"})`;
     if (type === "arrangement" && !detail.relationLabel) detail.relationLabel = "Arrangement";

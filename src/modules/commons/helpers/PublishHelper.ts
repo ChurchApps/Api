@@ -201,9 +201,13 @@ export class PublishHelper {
         const raw = await ContentLibraryHelper.readKey(ContentLibraryHelper.liveKey({ assetType: "song", id }, `${dir}/output/composition/duration.json`));
         const duration = SongPackageHelper.parseJson<{ seconds?: number; basis?: string }>(raw?.buffer.toString("utf8"));
         const seconds = Math.round(Number(duration?.seconds));
-        // an estimate only fills a gap; a measured length (the recording, its timing.json) replaces an earlier estimate
-        const measured = !String(duration?.basis || "").startsWith("estimate");
-        if (seconds > 0 && seconds !== song.singTimeSeconds && (!song.singTimeSeconds || measured)) fields.singTimeSeconds = seconds;
+        // an estimate fills a gap, or follows an edit of the words (added verses make a longer song); a measured length
+        // (the recording, its timing.json) replaces an earlier estimate and is never replaced by one
+        if (seconds > 0 && seconds !== song.singTimeSeconds) {
+          const measured = !String(duration?.basis || "").startsWith("estimate");
+          const wasMeasured = listed.includes(timing) || files.some((f) => baseName(f.name).startsWith("master."));
+          if (!song.singTimeSeconds || measured || (!wasMeasured && await this.lastEditChangedLyrics(repos, id))) fields.singTimeSeconds = seconds;
+        }
       }
       // a tempo or key the pack read off the recording (tools/pack/build.py stamps song.json) fills a blank one
       if (!song.bpm || !song.songKey) {
@@ -215,6 +219,11 @@ export class PublishHelper {
       if (Object.keys(fields).length) await repos.song.update(id, fields);
     }
     return { added: add.length, removed: gone.length };
+  }
+
+  private static async lastEditChangedLyrics(repos: Repos, id: string): Promise<boolean> {
+    const [before, last] = (await repos.submission.loadHistory(id)).slice(-2);
+    return !!last && this.diffFields(before.payload, last.payload).some((d) => d.key === "detail.chordPro");
   }
 
   /** The approval email approve deferred: the latest approved submission, with the files the reviewer declined. */

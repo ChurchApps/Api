@@ -62,7 +62,7 @@ export class FormSubmissionController extends MembershipBaseController {
   public async getForGroup(@requestParam("groupId") groupId: string, req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
       if (!this.leadsGroup(au, groupId)) return this.json([], 401);
-      const result: { form: Form; event?: { id: string; title: string; start: Date }; questions: Question[]; submissions: (FormSubmission & { personName?: string })[] }[] = [];
+      const result: { form: Form; event?: { id: string; title: string; start: Date }; questions: Question[]; submissions: FormSubmission[] }[] = [];
       const forms: Form[] = this.repos.form.convertAllToModel(au.churchId, await this.repos.form.loadForGroup(au.churchId, groupId));
       for (const form of forms) {
         const submissions = this.repos.formSubmission.convertAllToModel(au.churchId, await this.repos.formSubmission.loadByFormId(au.churchId, form.id));
@@ -78,15 +78,11 @@ export class FormSubmissionController extends MembershipBaseController {
       }
       const allSubmissions = result.flatMap((r) => r.submissions);
       const answers: Answer[] = allSubmissions.length === 0 ? [] : this.repos.answer.convertAllToModel(au.churchId, await this.repos.answer.loadForFormSubmissions(au.churchId, allSubmissions.map((s) => s.id)));
-      // Leaders can't list people, so name each submitter here.
-      const personIdOf = (s: FormSubmission) => (s.contentType === "person" ? s.contentId : s.submittedBy);
-      const personIds = Array.from(new Set(allSubmissions.map(personIdOf).filter(Boolean)));
-      const people = personIds.length === 0 ? [] : (await this.repos.person.loadByIds(au.churchId, personIds));
+      await this.appendPersonNames(au.churchId, allSubmissions);
       for (const r of result) {
         r.questions = this.repos.question.convertAllToModel(au.churchId, await this.repos.question.loadForForm(au.churchId, r.form.id));
         r.submissions.forEach((s) => {
           s.answers = answers.filter((a) => a.formSubmissionId === s.id);
-          s.personName = people.find((p) => p.id === personIdOf(s) && !p.removed)?.displayName || null;
         });
       }
       return result;
@@ -122,6 +118,7 @@ export class FormSubmissionController extends MembershipBaseController {
           formSubmission.questions = questions;
           formSubmission.answers = answers.filter((a) => a.formSubmissionId === formSubmission.id);
         });
+        await this.appendPersonNames(au.churchId, formSubmissions);
         return formSubmissions;
       }
     });
@@ -380,6 +377,15 @@ export class FormSubmissionController extends MembershipBaseController {
       if (isEdit) await getContentModuleGateway().deleteFormFiles(churchId, submissionId, upload.questionId);
       await getContentModuleGateway().saveFormFile(churchId, submissionId, upload.key, upload.fileName, upload.verified);
     }
+  }
+
+  // Form managers and leaders often can't list people, so name who each submission is about or from.
+  private async appendPersonNames(churchId: string, submissions: FormSubmission[]) {
+    const personIdOf = (s: FormSubmission) => (s.contentType === "person" ? s.contentId : s.submittedBy);
+    const personIds = Array.from(new Set(submissions.map(personIdOf).filter(Boolean)));
+    const people = personIds.length === 0 ? [] : await this.repos.person.loadByIds(churchId, personIds);
+    const names = new Map(people.filter((p) => !p.removed).map((p) => [p.id, p.displayName]));
+    submissions.forEach((s) => { s.personName = names.get(personIdOf(s)) || null; });
   }
 
   private isWithinAccessWindow(form: Form) {

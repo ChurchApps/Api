@@ -6,7 +6,7 @@ import type { NotificationPreference } from "../../models/index.js";
 // getReposMock and axiosPost are recreated in beforeEach (mockReset); the module mocks read them at call time.
 let getReposMock = mock.fn<(name: string) => Promise<unknown>>();
 mock.module("../../../../shared/infrastructure/RepoManager.js", { exports: { RepoManager: { getRepos: (...a: [string]) => getReposMock(...a) } } });
-mock.module("../WebPushHelper.js", { exports: { WebPushHelper: {} } });
+mock.module("../WebPushHelper.js", { exports: { B1_ADMIN_PUSH_APP: "B1AdminPwa", WebPushHelper: {} } });
 mock.module("../ExpoPushHelper.js", { exports: { ExpoPushHelper: {} } });
 mock.module("../DeliveryHelper.js", { exports: { DeliveryHelper: {} } });
 // Other names the loaded files import from apihelper; Jest's factory left them undefined.

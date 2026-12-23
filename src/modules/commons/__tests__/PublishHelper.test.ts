@@ -418,13 +418,15 @@ describe("PublishHelper.approve — sources manifest", () => {
   it("keeps the frozen package folder, preserves harvested and earlier rows, replaces a re-uploaded file's row, and backfills an upload with no row", async () => {
     const previous: SourceRow = { file: "demoAudio.mp3", url: null, acquired: "2026-01-02", sha256: "oldhash", licenseBasis: "contributor", original: true, submittedBy: "owner000001", submission: "sub00000000", note: "first demo" };
     const harvested: SourceRow = { file: "hymnary.json", url: null, acquired: null, sha256: "h", licenseBasis: "hymnary", original: false, submittedBy: null, note: "Harvested hymnal counts" };
-    const seeded = { files: [previous, { ...previous, file: "sheetPdf.pdf", sha256: "stale" }, harvested] };
+    const harvestedTune: SourceRow = { ...harvested, file: "tune.abc", sha256: "before the correction" };
+    const seeded = { files: [previous, { ...previous, file: "sheetPdf.pdf", sha256: "stale" }, harvested, harvestedTune] };
     asMock(ContentLibraryHelper.readKey).mock.mockImplementation(async (key: string) => (key === `commons/${FROZEN}/sources/manifest.json` ? { buffer: Buffer.from(JSON.stringify(seeded)), contentType: "application/json" } : null));
     const live: AssetFile[] = [
       { id: "lf1", name: `${FROZEN}/sources/demoAudio.mp3`, contentHash: "oldhash", uploadedBy: "owner000001", createdAt: new Date("2026-01-02") },
       { id: "lf2", name: `${FROZEN}/sources/sheetPdf.pdf`, contentHash: "pdfhash", uploadedBy: "owner000001", createdAt: new Date("2026-02-03") },
       { id: "lf3", name: `${FROZEN}/masters/art.png`, contentHash: "arthash", uploadedBy: "owner000001", createdAt: new Date("2026-03-04T12:00:00Z") },
       { id: "lf4", name: `${FROZEN}/masters/song.json`, contentHash: "gen", uploadedBy: null },
+      { id: "lf6", name: `${FROZEN}/sources/tune.abc`, contentHash: "after the correction", uploadedBy: null },
       { id: "lf5", name: "works/abide/sources/tune.mid", contentHash: "w", uploadedBy: null }
     ];
     const proposed = [{ id: "pf2", name: "sheetPdf.pdf", action: "replace", contentHash: "pdfhash", uploadedBy: "stranger0001" }];
@@ -436,6 +438,8 @@ describe("PublishHelper.approve — sources manifest", () => {
     const rows = manifestWritten().files;
     assert.deepEqual(rows.find((s) => s.file === "demoAudio.mp3"), previous);
     assert.deepEqual(rows.find((s) => s.file === "hymnary.json"), harvested);
+    // a harvested file rewritten since keeps its provenance and takes the live hash, or the publish job refuses it
+    assert.deepEqual(rows.find((s) => s.file === "tune.abc"), { ...harvestedTune, sha256: "after the correction" });
     assertObjectContains(rows.find((s) => s.file === "sheetPdf.pdf"), { sha256: "pdfhash", submission: "sub00000001", submittedBy: "stranger0001", note: "cleaner scan" });
     assert.deepEqual(rows.find((s) => s.file === "masters/art.png"), { file: "masters/art.png", url: null, acquired: "2026-03-04", sha256: "arthash", licenseBasis: "contributor", original: true, submittedBy: "owner000001", submission: null, note: null });
     assert.equal(rows.some((s) => s.file.endsWith("song.json") || s.file.endsWith("tune.mid")), false);
@@ -594,6 +598,7 @@ describe("PublishHelper.syncOutput", () => {
       asMock(ContentLibraryHelper.readKey).mock.mockImplementationOnce(async () => ({ buffer: Buffer.from(JSON.stringify(duration)), contentType: "application/json" }));
       const r = syncRepos({
         assetFile: { loadLive: mock.fn(async () => [{ id: "lf1", name: `${DIR6}/song.json` }, { id: "lf2", name: `${DIR6}/output/composition/duration.json` }]), create: mock.fn(), delete: mock.fn() },
+        submission: { loadHistory: mock.fn(async (): Promise<Submission[]> => []) },
         song: { loadSatellite: mock.fn(async () => ({ assetId: "asset000001", scoreSource: "abc", singTimeSeconds })), update: mock.fn(async () => {}) }
       });
       await PublishHelper.syncOutput(r, "asset000001");
@@ -601,6 +606,24 @@ describe("PublishHelper.syncOutput", () => {
     };
     assertCalledWith(await run({ seconds: 272.064, basis: "timing.json" }, 61), "asset000001", { singTimeSeconds: 272 });
     assert.equal((await run({ seconds: 70, basis: "estimate: 28 lines × 4 beats @ 96 bpm" }, 61)).mock.callCount(), 0);
+  });
+
+  it("re-estimates the sing time after an edit of the words, unless the length was measured", async () => {
+    const DIR8 = "songs/en/new-song-asset000001";
+    const run = async (words: string[], extra: AssetFile[] = []) => {
+      asMock(ContentLibraryHelper.listLiveKeys).mock.mockImplementationOnce(async () => ([`commons/${DIR8}/output/composition/duration.json`]));
+      asMock(ContentLibraryHelper.readKey).mock.mockImplementationOnce(async () => ({ buffer: Buffer.from(JSON.stringify({ seconds: 137, basis: "estimate: 4 stanzas" })), contentType: "application/json" }));
+      const r = syncRepos({
+        assetFile: { loadLive: mock.fn(async () => [{ id: "lf1", name: `${DIR8}/song.json` }, { id: "lf2", name: `${DIR8}/output/composition/duration.json` }, ...extra]), create: mock.fn(), delete: mock.fn() },
+        submission: { loadHistory: mock.fn(async (): Promise<Submission[]> => words.map((chordPro) => ({ payload: { detail: { chordPro } } }))) },
+        song: { loadSatellite: mock.fn(async () => ({ assetId: "asset000001", scoreSource: "abc", singTimeSeconds: 9, bpm: 84, songKey: "G" })), update: mock.fn(async () => {}) }
+      });
+      await PublishHelper.syncOutput(r, "asset000001");
+      return r.song.update;
+    };
+    assertCalledWith(await run(["one verse", "four verses"]), "asset000001", { singTimeSeconds: 137 });
+    assert.equal((await run(["same", "same"])).mock.callCount(), 0);
+    assert.equal((await run(["one verse", "four verses"], [{ id: "lf3", name: `${DIR8}/sources/master/master.mp3` }])).mock.callCount(), 0);
   });
 
   it("fills a blank bpm from the tempo the pack read off the recording, and never overwrites one", async () => {

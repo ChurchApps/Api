@@ -232,6 +232,15 @@ describe("SubmissionHelper.submit", () => {
   });
 });
 
+describe("SubmissionHelper.submit retention stamps", () => {
+  it("drops the draft's retention stamps from the record", async () => {
+    const r = repos();
+    const sub: Submission = { id: "sub00000001", status: "draft", submittedBy: "user0000001", payload: { ...payload, draftEditedAt: "2026-01-01T00:00:00.000Z", deletionWarnedAt: "2026-01-02T00:00:00.000Z" } };
+    assert.equal(res(await SubmissionHelper.submit(r, sub, { id: "asset000001", assetType: "song", status: "pending" })).ok, true);
+    assert.ok(!("draftEditedAt" in sub.payload) && !("deletionWarnedAt" in sub.payload));
+  });
+});
+
 describe("SubmissionHelper key checks", () => {
   beforeEach(() => clearAllMocks());
   const asset: Asset = { id: "asset000001", assetType: "song", publisherUserId: "user0000001" };
