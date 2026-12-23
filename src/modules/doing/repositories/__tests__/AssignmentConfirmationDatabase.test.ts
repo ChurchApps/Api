@@ -63,6 +63,14 @@ describe("assignment confirmation repositories (SQLite)", () => {
     assert.equal((await assignments.loadIssuedConfirmations()).length, 1);
   });
 
+  it("replaces a person with a fresh request in the same slot", async () => {
+    const old = await assignments.save({ churchId: "c1", personId: "p1", positionId: "pos1", status: "Accepted", notified: new Date(), autofillRunId: "run1" });
+    const saved = await assignments.replacePerson(await assignments.load("c1", old.id), { ...old, personId: "p2" });
+    assert.equal(await assignments.load("c1", old.id), null);
+    const row = await assignments.load("c1", saved.id);
+    assert.deepEqual([row.personId, row.positionId, row.status, row.notified, row.autofillRunId, row.confirmationWorkflowId], ["p2", "pos1", "Unconfirmed", null, null, null]);
+  });
+
   it("serializes request execution across connections and releases the lock after failure", async () => {
     let unlock: () => void;
     let entered: () => void;

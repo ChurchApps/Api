@@ -28,7 +28,7 @@ const calledWithEventContaining = (event: string, expected: object) => publish.m
 function fixture() {
   const assignment = { id: "a1", churchId: "c1", personId: "p1", positionId: "pos1", status: "Unconfirmed" };
   const plan = { id: "plan1", churchId: "c1", serviceDate: new Date(2030, 3, 7), prepared: false };
-  const repos = { assignment: { reacceptIfOpen: mock.fn(async () => false), load: mock.fn(async () => assignment), save: mock.fn(async (a: Assignment) => a), delete: mock.fn() }, position: { load: async () => ({ id: "pos1", planId: "plan1" }) }, plan: { load: async () => plan } };
+  const repos = { assignment: { reacceptIfOpen: mock.fn(async () => false), load: mock.fn(async () => assignment), save: mock.fn(async (a: Assignment) => a), replacePerson: mock.fn(async (_old: Assignment, a: Assignment) => ({ ...a, id: "new1", status: "Unconfirmed", notified: undefined })), delete: mock.fn() }, position: { load: async () => ({ id: "pos1", planId: "plan1" }) }, plan: { load: async () => plan } };
   // respond() loads repos itself via the protected getRepos.
   class TestController extends AssignmentController {
     protected async getRepos<T>(): Promise<T> { return repos as T; }
@@ -151,4 +151,15 @@ it("publishes a successful reacceptance without a second write", async () => {
   await f.controller.accept("a1", req({}), res);
   assert.equal(f.repos.assignment.save.mock.callCount(), 0);
   assert.ok(calledWithEventContaining("assignment.updated", { id: "a1", status: "Accepted" }));
+});
+it("starts over when a different person is put in the slot, and only then", async () => {
+  const f = fixture(); f.assignment.status = "Accepted";
+  await f.controller.save(req({ body: [{ ...f.assignment, notified: "2030-04-01T00:00:00Z" }] }), res);
+  assert.equal(f.repos.assignment.replacePerson.mock.callCount(), 0);
+  assert.equal(f.repos.assignment.save.mock.callCount(), 1);
+  const result = await f.controller.save(req({ body: [{ ...f.assignment, personId: "p2" }] }), res);
+  assert.equal(f.repos.assignment.save.mock.callCount(), 1);
+  assert.ok(objectContains((result as object[])[0], { id: "new1", personId: "p2", status: "Unconfirmed" }));
+  assert.ok(calledWithEventContaining("assignment.destroyed", { id: "a1" }));
+  assert.ok(calledWithEventContaining("assignment.updated", { id: "new1", personId: "p2" }));
 });

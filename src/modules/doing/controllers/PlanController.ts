@@ -200,14 +200,11 @@ export class PlanController extends DoingBaseController {
     if (copyAssignments) {
       const assignments = await this.repos.assignment.loadByPlanId(churchId, sourcePlanId);
       for (const assignment of assignments) {
+        // Someone who declined the old date leaves an opening on the new one.
+        if (assignment.status === "Declined") continue;
         const newPositionId = positionIdMap.get(assignment.positionId || "");
-        if (newPositionId) {
-          assignment.id = null;
-          assignment.planId = targetPlan.id;
-          assignment.positionId = newPositionId;
-          assignment.status = "Unconfirmed";
-          promises.push(this.repos.assignment.save(assignment));
-        }
+        // A fresh request: the old plan's answer, notified date and auto-assign run stay behind.
+        if (newPositionId) promises.push(this.repos.assignment.save({ churchId, positionId: newPositionId, personId: assignment.personId, status: "Unconfirmed" }));
       }
     }
 

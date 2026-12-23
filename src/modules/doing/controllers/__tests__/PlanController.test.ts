@@ -120,6 +120,21 @@ describe("PlanController.copy", () => {
     assert.deepEqual(result, { obj: {}, status: 404 });
     assert.equal(repos.plan.save.mock.callCount(), 0);
   });
+
+  it("copies people as new requests and leaves declined people behind", async () => {
+    repos.assignment.loadByPlanId = mock.fn(async () => [
+      { id: "a1", churchId: "c1", positionId: "pos1", personId: "per1", status: "Accepted", notified: new Date("2026-09-10"), autofillRunId: "run1", confirmationWorkflowId: "wf1" },
+      { id: "a2", churchId: "c1", positionId: "pos1", personId: "per2", status: "Declined", notified: new Date("2026-09-10"), declineReason: "Away" }
+    ]);
+    const body = { name: "Next Sunday", ministryId: "m1", serviceDate: "2026-09-27", copyMode: "all" };
+    await makeController(repos).copy("old", req({ body }), res);
+    const saved = repos.assignment.save.mock.calls.map((c) => c.arguments[0]);
+    assert.equal(saved.length, 1);
+    const [copy] = saved as Record<string, unknown>[];
+    assertObjectContains(copy, { churchId: "c1", personId: "per1", status: "Unconfirmed" });
+    assert.notEqual(copy.positionId, "pos1");
+    for (const key of ["id", "notified", "autofillRunId", "confirmationWorkflowId", "declineReason"]) assert.equal(copy[key], undefined, key);
+  });
 });
 
 // Issue #1201: "Show volunteer names on signup page" was saved on the plan but the
