@@ -1,4 +1,5 @@
 import { TokenHelper, ContentProviderAuthData, ContentProviderConfig, setProviderSecret } from "@churchapps/content-providers";
+import { getMembershipModuleGateway } from "../../../shared/modules/index.js";
 import { ContentProviderAuth } from "../models/index.js";
 import { Repos } from "../repositories/index.js";
 import { CustomProviderResolver } from "./CustomProviderResolver.js";
@@ -7,6 +8,9 @@ setProviderSecret("gocurriculum", process.env.GOCURRICULUM_CLIENT_SECRET || "");
 setProviderSecret("gocurriculumFeeds", process.env.GOCURRICULUM_FEEDS || "");
 setProviderSecret("googledrive", process.env.GOOGLE_DRIVE_CLIENT_SECRET || "");
 setProviderSecret("onedrive", process.env.ONEDRIVE_CLIENT_SECRET || "");
+
+// Connections whose last refresh failed, as { [contentProviderAuth id]: when it first failed }.
+const FAILURES_SETTING_KEY = "contentProviderAuthFailures";
 
 export class ProviderAuthHelper {
   // Single-flight de-dup for token refreshes. If two requests race past the expiry check,
@@ -33,6 +37,33 @@ export class ProviderAuthHelper {
       expires_in: Math.max(0, expiresAt - now),
       scope: authRecord.scope || ""
     };
+  }
+
+  private static async loadFailures(churchId: string): Promise<Record<string, string>> {
+    try {
+      return JSON.parse(await getMembershipModuleGateway().loadSetting(churchId, FAILURES_SETTING_KEY)) || {};
+    } catch {
+      return {};
+    }
+  }
+
+  // Notes whether a connection can still be refreshed. Never throws: playback matters more than the note.
+  static async markRefresh(churchId: string, authId: string, failed: boolean): Promise<void> {
+    try {
+      const failures = await this.loadFailures(churchId);
+      if (failed === !!failures[authId]) return;
+      if (failed) failures[authId] = new Date().toISOString();
+      else delete failures[authId];
+      await getMembershipModuleGateway().saveSetting(churchId, FAILURES_SETTING_KEY, JSON.stringify(failures));
+    } catch (e) {
+      console.error("Could not record the provider refresh result", e);
+    }
+  }
+
+  /** Connections that need someone to sign in again. */
+  static async loadFailed(repos: Repos, churchId: string): Promise<ContentProviderAuth[]> {
+    const [auths, failures] = await Promise.all([repos.contentProviderAuth.loadAll(churchId), this.loadFailures(churchId)]);
+    return auths.filter((a) => failures[a.id] || (!a.refreshToken && a.expiresAt && a.expiresAt.getTime() < Date.now()));
   }
 
   // No ministryId, or no row for that ministry, falls back to the church-level connection (ministryId NULL).
@@ -66,12 +97,16 @@ export class ProviderAuthHelper {
           const config = (await CustomProviderResolver.resolveProviderConfig(churchId, providerId)) as ContentProviderConfig | null;
           if (!config) return null;
           const refreshedAuth = await tokenHelper.refreshToken(config, expiredAuth);
-          if (!refreshedAuth) return null;
+          if (!refreshedAuth) {
+            await this.markRefresh(churchId, authRecord.id, true);
+            return null;
+          }
 
           authRecord.accessToken = refreshedAuth.access_token;
           authRecord.refreshToken = refreshedAuth.refresh_token;
           authRecord.expiresAt = new Date((refreshedAuth.created_at + refreshedAuth.expires_in) * 1000);
           await repos.contentProviderAuth.save(authRecord);
+          await this.markRefresh(churchId, authRecord.id, false);
           return refreshedAuth;
         })().finally(() => {
           this.refreshInflight.delete(key);

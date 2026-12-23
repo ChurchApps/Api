@@ -4,6 +4,7 @@ import { DoingBaseController } from "./DoingBaseController.js";
 import { ContentProviderAuth } from "../models/index.js";
 import { Permissions } from "../../../shared/helpers/index.js";
 import { TokenHelper, ContentProviderAuthData, ContentProviderConfig } from "@churchapps/content-providers";
+import { ProviderAuthHelper } from "../helpers/ProviderAuthHelper.js";
 import { CustomProviderResolver } from "../helpers/CustomProviderResolver.js";
 
 @controller("/doing/contentProviderAuths")
@@ -50,7 +51,9 @@ export class ContentProviderAuthController extends DoingBaseController {
   public async getChurchLevel(req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
       if (!au.checkAccess(Permissions.plans.edit)) return this.json({}, 401);
-      return ContentProviderAuthController.redact(this.repos.contentProviderAuth.convertAllToModel(au.churchId, await this.repos.contentProviderAuth.loadChurchLevel(au.churchId)));
+      const failed = new Set((await ProviderAuthHelper.loadFailed(this.repos, au.churchId)).map((a) => a.id));
+      const rows = this.repos.contentProviderAuth.convertAllToModel(au.churchId, await this.repos.contentProviderAuth.loadChurchLevel(au.churchId));
+      return ContentProviderAuthController.redact(rows.map((row) => ({ ...row, refreshFailed: failed.has(row.id) })));
     });
   }
 
@@ -81,6 +84,7 @@ export class ContentProviderAuthController extends DoingBaseController {
         scope: req.body.scope || ""
       };
       const saved = await this.repos.contentProviderAuth.save(record);
+      await ProviderAuthHelper.markRefresh(au.churchId, saved.id, false);
       return ContentProviderAuthController.redact(this.repos.contentProviderAuth.convertToModel(au.churchId, saved));
     });
   }
@@ -110,6 +114,7 @@ export class ContentProviderAuthController extends DoingBaseController {
       const promises: Promise<ContentProviderAuth>[] = [];
       req.body.forEach((item) => { item.churchId = au.churchId; promises.push(this.repos.contentProviderAuth.save(item)); });
       const result = await Promise.all(promises);
+      for (const saved of result) await ProviderAuthHelper.markRefresh(au.churchId, saved.id, false);
       return ContentProviderAuthController.redact(this.repos.contentProviderAuth.convertAllToModel(au.churchId, result));
     });
   }
@@ -144,6 +149,7 @@ export class ContentProviderAuthController extends DoingBaseController {
         scope: tokens.scope || ""
       };
       const saved = await this.repos.contentProviderAuth.save(record);
+      await ProviderAuthHelper.markRefresh(au.churchId, saved.id, false);
       return ContentProviderAuthController.redact(this.repos.contentProviderAuth.convertToModel(au.churchId, saved));
     });
   }
@@ -173,11 +179,15 @@ export class ContentProviderAuthController extends DoingBaseController {
       const config = (await CustomProviderResolver.resolveProviderConfig(au.churchId, providerId)) as ContentProviderConfig | null;
       if (!config || !auth.refresh_token) return this.json({ error: "Cannot refresh" }, 400);
       const refreshed = await tokenHelper.refreshToken(config, auth);
-      if (!refreshed) return this.json({ error: "Refresh failed" }, 400);
+      if (!refreshed) {
+        await ProviderAuthHelper.markRefresh(au.churchId, authRecord.id, true);
+        return this.json({ error: "Refresh failed" }, 400);
+      }
       authRecord.accessToken = refreshed.access_token;
       authRecord.refreshToken = refreshed.refresh_token;
       authRecord.expiresAt = new Date((refreshed.created_at + refreshed.expires_in) * 1000);
       const saved = await this.repos.contentProviderAuth.save(authRecord);
+      await ProviderAuthHelper.markRefresh(au.churchId, saved.id, false);
       return ContentProviderAuthController.redact(this.repos.contentProviderAuth.convertToModel(au.churchId, saved));
     });
   }
