@@ -44,7 +44,7 @@ type SongRow = Omit<SongView, "hasChords" | "featured"> & { hasChords?: number; 
 type Row = Record<string, unknown>;
 type SongPageOut = { song: Row & { rightsMatrix: Record<string, unknown> }; history: unknown[]; family: Row[]; similar: Row[] };
 const req = (r: Partial<express.Request>) => r as express.Request;
-const res = {} as express.Response;
+const res = { set: mock.fn() } as unknown as express.Response;
 
 const base = { language: "English", license: "PD", status: "published", writer: "John Newton", year: 1779, themes: "Grace,Salvation", meter: "CM", scripture: "Eph 2:8", songKey: "G", hasChords: 1, confidence: "score", featured: 0, rank: 50, saveCount: 3, downloadCount: 12 };
 const SONG: SongRow = { ...base, id: "song0000001", title: "Amazing Grace", parentSongId: null, chordPro: "[G]x", qualityScore: 88, qualityDetail: "{}", proAnswer: "no", submittedBy: "u1", portraitKey: "commons/writers/n.jpg", scoreSource: "abc", publishedKeys: JSON.stringify(["G"]), rights: JSON.stringify({ text: { license: "PD" } }), form: null, listenedKeys: null, contributors: JSON.stringify([{ name: "Ada", what: "correction", submissionId: "sub00000009" }]) };
@@ -141,6 +141,7 @@ describe("GET /commons/songs query params", () => {
     assertLastCalledWith(repos.song.loadPublishedSummaries, { sundayReady: false, confidence: undefined, language: undefined, q: "x".repeat(100) });
     await controller.getAll(req({}), res);
     assertLastCalledWith(repos.song.loadPublishedSummaries, { sundayReady: false, confidence: undefined, language: undefined, q: undefined });
+    assertLastCalledWith(res.set as unknown as typeof repos.song.loadPublishedSummaries, "Cache-Control", "public, max-age=60");
   });
 
   it("every list row carries the library fields and not the package files", async () => {
