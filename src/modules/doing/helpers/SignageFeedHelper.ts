@@ -53,13 +53,18 @@ const ACTION_TYPES = new Set(["lessonAction", "action", "lessonAddOn", "addon"])
 const LINK_TYPES = new Set(["providerFile", "providerPresentation"]);
 
 export class SignageFeedHelper {
-  static async fetchVenueFeed(venueId: string): Promise<FeedVenue | null> {
+  // `onFailure` runs when the feed could not be read, as opposed to the venue not existing.
+  static async fetchVenueFeed(venueId: string, onFailure?: () => void): Promise<FeedVenue | null> {
     try {
       const url = `${LESSONS_API_BASE}/venues/public/feed/${venueId}`;
       const response = await fetch(url, { method: "GET", headers: { Accept: "application/json" } });
-      if (!response.ok) return null;
+      if (!response.ok) {
+        if (response.status !== 404) onFailure?.();
+        return null;
+      }
       return await response.json();
     } catch {
+      onFailure?.();
       return null;
     }
   }
@@ -161,12 +166,13 @@ export class SignageFeedHelper {
     return result;
   }
 
-  static async buildPlanFeed(plan: Plan, planItems: PlanItem[], resolved?: Map<PlanItem, SignageFile[]>): Promise<{ messages: SignageMessage[]; venueFeed: FeedVenue | null }> {
+  static async buildPlanFeed(plan: Plan, planItems: PlanItem[], resolved?: Map<PlanItem, SignageFile[]>): Promise<{ messages: SignageMessage[]; venueFeed: FeedVenue | null; venueFailed: boolean }> {
     const venueId = this.getVenueId(plan, planItems);
-    const venueFeed = venueId ? await this.fetchVenueFeed(venueId) : null;
+    let venueFailed = false;
+    const venueFeed = venueId ? await this.fetchVenueFeed(venueId, () => { venueFailed = true; }) : null;
     const tree = this.buildTree(planItems, null);
     const messages = tree.length > 0 ? this.buildMessages(tree, venueFeed, resolved) : this.buildDefaultMessages(venueFeed);
-    return { messages, venueFeed };
+    return { messages, venueFeed, venueFailed };
   }
 
   static getVenueId(plan: Plan, planItems: PlanItem[]): string | null {

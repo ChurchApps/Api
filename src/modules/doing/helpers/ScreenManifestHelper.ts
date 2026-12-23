@@ -12,6 +12,8 @@ import { SignageFeedHelper, SignageFile } from "./SignageFeedHelper.js";
 
 export interface ManifestItem {
   cacheKey: string;
+  // Changes when the file behind an unchanged address is replaced. cacheKey stays the same, so older TVs are unaffected.
+  version?: string;
   title: string;
   mediaType: "video" | "image" | "audio";
   seconds: number;
@@ -33,6 +35,10 @@ export interface ManifestOccurrence {
   end: string;
   endBehavior: string;
   items: ManifestItem[];
+  // What the entry points at, so a TV only reuses its saved files for the same content.
+  source?: string;
+  // Some or all of the content could not be looked up; the TV keeps what it already has.
+  unresolved?: boolean;
 }
 
 export interface ScreenManifest {
@@ -44,11 +50,17 @@ export interface ScreenManifest {
   fallbackTitle: string | null;
   fallback: ManifestItem[] | null;
   occurrences: ManifestOccurrence[];
+  // Set when a provider could not be reached. TVs that don't handle `unresolved` need this to know not to drop files.
+  incomplete?: boolean;
 }
 
 interface EntryContent {
   title: string;
   items: ManifestItem[];
+  // A lookup failed, as opposed to the content being empty.
+  failed?: boolean;
+  // The plan currently behind a plan type, which changes every week.
+  planId?: string;
 }
 
 interface ProviderFile {
@@ -76,7 +88,7 @@ interface BuildContext {
   providers: Map<string, Promise<Provider | null>>;
   files: Map<string, Promise<ProviderFile[] | null>>;
   instructions: Map<string, Promise<Instructions | null>>;
-  folderTitles: Map<string, Promise<string>>;
+  folderTitles: Map<string, Promise<{ title: string; listed: boolean }>>;
   auth: Map<string, Promise<ContentProviderAuthData | null>>;
   timings: Map<string, StepTiming>;
   counts: { entries: number; occurrences: number; items: number };
@@ -98,13 +110,13 @@ export class ScreenManifestHelper {
   static linkTimeoutMs = 8000;
 
   // A slow build logs `SLOW_MANIFEST <ms>ms ...` with per-step call counts and the slowest call, keyed by step and provider id only.
-  static async build(repos: Repos, churchId: string, screenGroupId: string, now = new Date()): Promise<ScreenManifest | null> {
+  static async build(repos: Repos, churchId: string, screenGroupId: string, now = new Date(), includeUnresolved = false): Promise<ScreenManifest | null> {
     const ctx: BuildContext = { repos, churchId, providers: new Map(), files: new Map(), instructions: new Map(), folderTitles: new Map(), auth: new Map(), timings: new Map(), counts: { entries: 0, occurrences: 0, items: 0 } };
     const start = Date.now();
     const pending = setTimeout(() => console.log(`SLOW_MANIFEST_PENDING ${Date.now() - start}ms waiting=${this.describeWaiting(ctx)} done=${this.describeSteps(ctx)}`), this.pendingLogMs);
     pending.unref?.();
     try {
-      const manifest = await this.buildManifest(ctx, screenGroupId, now);
+      const manifest = await this.buildManifest(ctx, screenGroupId, now, includeUnresolved);
       const ms = Date.now() - start;
       if (ms >= slowRequestThreshold()) {
         const { entries, occurrences, items } = ctx.counts;
@@ -139,7 +151,7 @@ export class ScreenManifestHelper {
     return waiting.join(",") || "none";
   }
 
-  private static async buildManifest(ctx: BuildContext, screenGroupId: string, now: Date): Promise<ScreenManifest | null> {
+  private static async buildManifest(ctx: BuildContext, screenGroupId: string, now: Date, includeUnresolved: boolean): Promise<ScreenManifest | null> {
     const { repos, churchId } = ctx;
     const group: ScreenGroup = await this.timed(ctx, "db:group", null, async () => repos.screenGroup.convertToModel(churchId, await repos.screenGroup.load(churchId, screenGroupId)));
     if (!group) return null;
@@ -154,7 +166,10 @@ export class ScreenManifestHelper {
     const uniqueEntries = [...new Set(expanded.map((o) => o.entry))];
     const contents = await Promise.all(uniqueEntries.map((entry) => this.entryContent(ctx, entry)));
     const contentByEntry = new Map<string, EntryContent>(uniqueEntries.map((entry, i) => [entry.id, contents[i]]));
-    const segments = ScreenScheduleHelper.buildTimeline(expanded.filter((o) => contentByEntry.get(o.entry.id)?.items.length));
+    const segments = ScreenScheduleHelper.buildTimeline(expanded.filter((o) => {
+      const content = contentByEntry.get(o.entry.id);
+      return content?.items.length || (includeUnresolved && content?.failed);
+    }));
 
     const occurrences: ManifestOccurrence[] = segments.map((s) => ({
       id: s.id,
@@ -162,7 +177,9 @@ export class ScreenManifestHelper {
       start: s.start.toISOString(),
       end: s.end.toISOString(),
       endBehavior: ScreenScheduleHelper.playbackEndBehavior(s.entry.endBehavior),
-      items: contentByEntry.get(s.entry.id).items
+      items: contentByEntry.get(s.entry.id).items,
+      source: this.sourceOf(s.entry, contentByEntry.get(s.entry.id)),
+      ...(contentByEntry.get(s.entry.id).failed ? { unresolved: true } : {})
     }));
     ctx.counts = { entries: uniqueEntries.length, occurrences: occurrences.length, items: new Set([...(fallback || []), ...occurrences.flatMap((o) => o.items)]).size };
     const rev = crypto.createHash("sha1").update(JSON.stringify({ timeZone, screenGroupName: group.name, fallbackTitle, fallback, occurrences })).digest("hex");
@@ -174,8 +191,13 @@ export class ScreenManifestHelper {
       validUntil: new Date(now.getTime() + ScreenScheduleHelper.WINDOW_DAYS * 24 * 60 * 60 * 1000).toISOString(),
       fallbackTitle,
       fallback,
-      occurrences
+      occurrences,
+      ...(contents.some((c) => c.failed) ? { incomplete: true } : {})
     };
+  }
+
+  private static sourceOf(entry: ScheduleEntry, content: EntryContent): string {
+    return [entry.targetType, entry.targetId || entry.providerId, entry.targetType === "providerFolder" ? entry.providerPath : content.planId].filter(Boolean).join(":");
   }
 
   // Churches created after the timeZone backfill have none set, so fall back to the campus zone before New York.
@@ -283,11 +305,11 @@ export class ScreenManifestHelper {
   }
 
   // Warm-instance cache so the media route can find an item without re-querying providers per file.
-  static async buildCached(repos: Repos, deviceKey: string, churchId: string, screenGroupId: string, forceFresh = false): Promise<ScreenManifest | null> {
+  static async buildCached(repos: Repos, deviceKey: string, churchId: string, screenGroupId: string, forceFresh = false, includeUnresolved = false): Promise<ScreenManifest | null> {
     const now = Date.now();
     const cached = this.cache.get(deviceKey);
     if (!forceFresh && cached && cached.expires > now) return cached.manifest;
-    const manifest = await this.build(repos, churchId, screenGroupId);
+    const manifest = await this.build(repos, churchId, screenGroupId, new Date(), includeUnresolved);
     for (const [key, value] of this.cache) if (value.expires <= now) this.cache.delete(key);
     if (manifest) this.cache.set(deviceKey, { expires: now + CACHE_MS, manifest });
     return manifest;
@@ -338,8 +360,8 @@ export class ScreenManifestHelper {
       const needsAuth = this.requiresAuth(provider);
       const auth = needsAuth ? await this.providerAuth(ctx, providerId, ministryId) : null;
       if (needsAuth && !auth) return null;
-      if (provider.getPlaylist) return ((await provider.getPlaylist(path, auth)) || []) as ProviderFile[];
-      if (provider.getPresentations) return ((await provider.getPresentations(path, auth))?.allFiles || []) as ProviderFile[];
+      if (provider.getPlaylist) return (await provider.getPlaylist(path, auth)) as ProviderFile[] | null;
+      if (provider.getPresentations) return ((await provider.getPresentations(path, auth))?.allFiles || null) as ProviderFile[] | null;
       return null;
     } catch (e) {
       console.error(`Screen manifest: ${providerId} playlist lookup failed`, e);
@@ -369,11 +391,13 @@ export class ScreenManifestHelper {
 
   // Customizing a GO plan copies the lesson into plan items that point back at the provider (providerPath + providerContentPath)
   // with no link, since GO media needs the church's login. Look each one up here so it plays alongside items the user added.
-  private static async providerItemFiles(ctx: BuildContext, planItems: PlanItem[], ministryId: string | null): Promise<Map<PlanItem, SignageFile[]>> {
+  private static async providerItemFiles(ctx: BuildContext, planItems: PlanItem[], ministryId: string | null): Promise<{ resolved: Map<PlanItem, SignageFile[]>; failed: boolean }> {
     const resolved = new Map<PlanItem, SignageFile[]>();
+    let failed = false;
     const linked = planItems.filter((pi) => !pi.link && pi.providerId && pi.providerId !== "lessonschurch" && pi.providerPath && pi.providerContentPath && ScreenScheduleHelper.resolveType(pi.providerId) === "url");
     await Promise.all(linked.map(async (pi) => {
       const instructions = await this.providerInstructions(ctx, pi.providerId, pi.providerPath, ministryId);
+      if (!instructions) failed = true;
       const node = instructions ? navigateToPath(instructions, pi.providerContentPath) : null;
       if (!node) return;
       const files: SignageFile[] = [];
@@ -386,7 +410,7 @@ export class ScreenManifestHelper {
       walk(node);
       if (files.length > 0) resolved.set(pi, files);
     }));
-    return resolved;
+    return { resolved, failed };
   }
 
   // Auth-provider urls are short-lived links, so only stable urls take part in the cache key.
@@ -397,6 +421,7 @@ export class ScreenManifestHelper {
     const direct = providerId && fileId && ProviderDirectLink.supports(providerId) ? await this.directDownload(ctx, providerId, fileId, ministryId) : null;
     return {
       cacheKey: ScreenScheduleHelper.cacheKey(providerId, fileId, ephemeralUrl ? undefined : keyUrl),
+      version: ephemeralUrl ? undefined : ScreenScheduleHelper.fileVersion(keyUrl),
       title: file.title || "",
       mediaType,
       seconds: file.seconds || (mediaType === "image" ? 10 : 0),
@@ -442,27 +467,29 @@ export class ScreenManifestHelper {
     });
     const ministryId = planType?.ministryId || null;
     if (!plan || plan.churchId !== ctx.churchId) return { title, items: [] };
-    const providerFiles = await this.providerItemFiles(ctx, planItems, ministryId);
-    const { messages } = await this.timed(ctx, "planFeed", null, () => SignageFeedHelper.buildPlanFeed(plan, planItems, providerFiles));
+    const planId = plan.id;
+    const { resolved: providerFiles, failed: itemsFailed } = await this.providerItemFiles(ctx, planItems, ministryId);
+    const { messages, venueFailed } = await this.timed(ctx, "planFeed", null, () => SignageFeedHelper.buildPlanFeed(plan, planItems, providerFiles));
     // A linked non-Lessons plan (GO Curriculum) has no items and no venue feed, so play the provider's lesson with the ministry's login.
     // Only this authenticated path does it; the anonymous signage feed must not hand out licensed media urls.
-    if (messages.length === 0 && plan.providerId && plan.providerPlanId && plan.providerId !== "lessonschurch") return { title, items: await this.folderItems(ctx, plan.providerId, plan.providerPlanId, ministryId) };
+    if (messages.length === 0 && plan.providerId && plan.providerPlanId && plan.providerId !== "lessonschurch") return { title, planId, ...(await this.folderItems(ctx, plan.providerId, plan.providerPlanId, ministryId)) };
     const items = await Promise.all(messages.flatMap((m) => m.files.map((f) => {
       const file: ProviderFile = { title: f.name || m.name, url: f.url, seconds: f.seconds, loopVideo: f.loopVideo, mediaType: f.mediaType };
       return this.toItem(ctx, file, f.providerId, f.providerPath, f.fileId, f.url, ministryId);
     })));
-    return { title, items };
+    return { title, items, planId, failed: itemsFailed || venueFailed };
   }
 
   // A schedule entry stores only the folder's path, so look its name up from the parent listing.
   // Falls back to "provider › last segment", the label FreePlayAdmin's calendar shows; LAN providers can't be browsed from the cloud.
-  private static folderTitle(ctx: BuildContext, providerId: string, path: string): Promise<string> {
+  private static folderTitle(ctx: BuildContext, providerId: string, path: string): Promise<{ title: string; listed: boolean }> {
     const key = `${providerId}|${path}`;
     if (!ctx.folderTitles.has(key)) ctx.folderTitles.set(key, this.timed(ctx, "title", providerId, () => this.loadFolderTitle(ctx, providerId, path)));
     return ctx.folderTitles.get(key);
   }
 
-  private static async loadFolderTitle(ctx: BuildContext, providerId: string, path: string): Promise<string> {
+  // `listed` is true when the provider answered and still has the folder.
+  private static async loadFolderTitle(ctx: BuildContext, providerId: string, path: string): Promise<{ title: string; listed: boolean }> {
     const provider = await this.resolveProvider(ctx, providerId);
     const segments = path.split("/").filter(Boolean);
     const last = segments[segments.length - 1];
@@ -474,36 +501,40 @@ export class ScreenManifestHelper {
         fallback = `${fallback} › ${last}`;
       }
     }
-    if (!provider?.browse || !last || ScreenScheduleHelper.resolveType(providerId) === "lan") return fallback;
+    if (!provider?.browse || !last || ScreenScheduleHelper.resolveType(providerId) === "lan") return { title: fallback, listed: false };
     try {
       const needsAuth = this.requiresAuth(provider);
       const auth = needsAuth ? await this.providerAuth(ctx, providerId, null) : null;
-      if (needsAuth && !auth) return fallback;
+      if (needsAuth && !auth) return { title: fallback, listed: false };
       const parentPath = segments.length > 1 ? "/" + segments.slice(0, -1).join("/") : null;
       const normalized = "/" + segments.join("/");
       const folder = ((await provider.browse(parentPath, auth)) || []).find((f) => f.type === "folder" && "/" + (f.path || "").split("/").filter(Boolean).join("/") === normalized);
-      return folder?.title || fallback;
+      return { title: folder?.title || fallback, listed: !!folder };
     } catch (e) {
       console.error(`Screen manifest: ${providerId} folder name lookup failed`, e);
-      return fallback;
+      return { title: fallback, listed: false };
     }
   }
 
   // The cloud can't reach a LAN provider, so its folder ships as one reference item (no fileId) the TV expands locally.
-  private static async folderItems(ctx: BuildContext, providerId: string, path: string, ministryId: string | null = null): Promise<ManifestItem[]> {
+  private static async folderItems(ctx: BuildContext, providerId: string, path: string, ministryId: string | null = null): Promise<{ items: ManifestItem[]; failed: boolean }> {
     if (ScreenScheduleHelper.resolveType(providerId) === "lan") {
-      return [{ cacheKey: ScreenScheduleHelper.cacheKey(providerId, path, ""), title: path, mediaType: "video", seconds: 0, loopVideo: false, resolve: "lan", providerId, providerPath: path }];
+      return { items: [{ cacheKey: ScreenScheduleHelper.cacheKey(providerId, path, ""), title: path, mediaType: "video", seconds: 0, loopVideo: false, resolve: "lan", providerId, providerPath: path }], failed: false };
     }
-    const files = (await this.providerFiles(ctx, providerId, path, ministryId)) || [];
-    return Promise.all(files.filter((f) => f.url).map((f) => this.toItem(ctx, f, providerId, path, f.id, f.url, ministryId)));
+    const files = await this.providerFiles(ctx, providerId, path, ministryId);
+    const items = await Promise.all((files || []).filter((f) => f.url).map((f) => this.toItem(ctx, f, providerId, path, f.id, f.url, ministryId)));
+    return { items, failed: !files };
   }
 
   private static async entryContent(ctx: BuildContext, entry: ScheduleEntry): Promise<EntryContent> {
     if (entry.targetType === "playlist" && entry.targetId) return (await this.playlistContent(ctx, entry.targetId)) || { title: "", items: [] };
     if (entry.targetType === "planType" && entry.targetId) return this.planTypeContent(ctx, entry.targetId);
     if (entry.targetType === "providerFolder" && entry.providerId && entry.providerPath) {
-      const [title, items] = await Promise.all([this.folderTitle(ctx, entry.providerId, entry.providerPath), this.folderItems(ctx, entry.providerId, entry.providerPath)]);
-      return { title, items };
+      const [{ title, listed }, { items, failed }] = await Promise.all([this.folderTitle(ctx, entry.providerId, entry.providerPath), this.folderItems(ctx, entry.providerId, entry.providerPath)]);
+      // Providers answer null both for an emptied folder and for a failed request. Seeing the folder in its parent
+      // listing, plus a second empty answer, means the church really emptied it.
+      const emptied = failed && listed && !(await this.loadProviderFiles(ctx, entry.providerId, entry.providerPath, null))?.length;
+      return { title, items, failed: failed && !emptied };
     }
     return { title: "", items: [] };
   }

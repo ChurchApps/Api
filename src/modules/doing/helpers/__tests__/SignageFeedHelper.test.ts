@@ -1,7 +1,6 @@
 /** Tests SignPresenter-format signage feed mapping from plan items + a lessons.church venue feed. */
 import assert from "node:assert/strict";
 import { afterEach, describe, it, mock } from "node:test";
-import { assertCalledWith } from "../../../../__tests__/assertHelpers.js";
 import { FeedVenue, SignageFeedHelper } from "../SignageFeedHelper.js";
 
 const venueFeed: FeedVenue = {
@@ -177,7 +176,7 @@ describe("SignageFeedHelper.buildPlanFeed", () => {
       { id: "PI4", parentId: null, itemType: "providerFile", label: "Alive.mp4", link: "https://dl.dropbox.com/alive.mp4", seconds: 200 }
     ];
     const { messages } = await SignageFeedHelper.buildPlanFeed(plan, planItems);
-    assertCalledWith(fetchSpy, "VEN1");
+    assert.equal(fetchSpy.mock.calls[0].arguments[0], "VEN1");
     assert.deepEqual(messages.map((m) => m.name), ["Countdown", "Lesson", "Alive.mp4"]);
   });
 });

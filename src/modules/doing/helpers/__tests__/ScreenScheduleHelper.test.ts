@@ -93,3 +93,13 @@ describe("ScreenScheduleHelper.mediaTypeFromUrl extensionless video hosts (#1412
     assert.equal(ScreenScheduleHelper.mediaTypeFromUrl("https://content.lessons.church/slide.jpg"), "image");
   });
 });
+
+describe("ScreenScheduleHelper.fileVersion", () => {
+  it("reads the upload time only from hosts whose addresses are stable", () => {
+    assert.equal(ScreenScheduleHelper.fileVersion("https://content.lessons.church/files/a.mp4?dt=1700000000000"), "1700000000000");
+    assert.equal(ScreenScheduleHelper.fileVersion("https://content.churchapps.org/c1/a.png?dt=17"), "17");
+    assert.equal(ScreenScheduleHelper.fileVersion("https://content.lessons.church/files/a.mp4"), undefined);
+    assert.equal(ScreenScheduleHelper.fileVersion("https://dl.dropboxusercontent.com/a.mp4?dt=17"), undefined);
+    assert.equal(ScreenScheduleHelper.fileVersion(undefined), undefined);
+  });
+});
