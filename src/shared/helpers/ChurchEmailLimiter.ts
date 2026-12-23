@@ -33,11 +33,12 @@ export class ChurchEmailLimiter {
 
   // Rows go in before the send and the allowance is re-checked with them counted, so concurrent
   // requests can't each pass a stale check; if the recheck overshoots, this request backs out.
-  static async reserve(churchId: string, contentType: string, recipients: EmailReservation[]): Promise<string[] | null> {
+  // waiting: the rows are the queue of a group send, still to be sent.
+  static async reserve(churchId: string, contentType: string, recipients: EmailReservation[], waiting = false): Promise<string[] | null> {
     if (recipients.length === 0) return [];
     if (recipients.length > await this.remaining(churchId)) return null;
     const messaging = await RepoManager.getRepos<MessagingRepos>("messaging");
-    const rows = await messaging.deliveryLog.createMany(recipients.map((r) => ({ churchId, personId: r.personId, contentType, contentId: r.contentId, deliveryMethod: "email", deliveryAddress: r.address, success: true })));
+    const rows = await messaging.deliveryLog.createMany(recipients.map((r) => ({ churchId, personId: r.personId, contentType, contentId: r.contentId, deliveryMethod: "email", deliveryAddress: r.address, success: waiting ? null : true })));
     const ids: string[] = rows.map((r) => r.id);
     if ((await this.check(churchId)).remaining < 0) {
       await messaging.deliveryLog.deleteIds(churchId, ids);

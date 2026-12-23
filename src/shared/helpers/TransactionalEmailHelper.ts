@@ -26,8 +26,12 @@ export class TransactionalEmailHelper {
     contents: string,
     template?: "EmailTemplate.html" | "ChurchEmailTemplate.html",
     replyTo?: string,
-    logoUrl?: string
+    logoUrl?: string,
+    headers?: Record<string, string>
   ): Promise<void> {
-    return EmailHelper.sendTemplatedEmail(from, to, appName, appUrl, subject, contents, template, replyTo, logoUrl);
+    if (!headers) return EmailHelper.sendTemplatedEmail(from, to, appName, appUrl, subject, contents, template, replyTo, logoUrl);
+    // apihelper before 1.3 takes no headers and ignores them.
+    const send = EmailHelper.sendTemplatedEmail as (...args: unknown[]) => Promise<void>;
+    return send.call(EmailHelper, from, to, appName, appUrl, subject, contents, template, replyTo, logoUrl, headers);
   }
 }

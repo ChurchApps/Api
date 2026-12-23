@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { beforeEach, describe, it, mock } from "node:test";
 import type express from "express";
 import { assertCalledWith } from "../../../../__tests__/assertHelpers.js";
+import { fakeSendRepos } from "./fakeSendRepos.js";
 const axios = { get: mock.fn() };
 const getRepos = mock.fn(async (): Promise<unknown> => undefined);
 mock.module("../MessagingBaseController.js", { exports: { MessagingBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } } });
@@ -10,7 +11,7 @@ mock.module("../../../../shared/helpers/Permissions.js", { exports: { Permission
 mock.module("../../../../shared/helpers/Environment.js", { exports: { Environment: { membershipApi: "http://membership" } } });
 mock.module("../../../../shared/infrastructure/RepoManager.js", { exports: { RepoManager: { getRepos } } });
 mock.module("../../helpers/TextingConfigHelper.js", { exports: { TextingConfigHelper: { load: mock.fn(async () => ({ providerName: "clearstream" })) } } });
-mock.module("@churchapps/apihelper", { exports: { EncryptionHelper: { encrypt: (x: string) => x, decrypt: (x: string) => x } } });
+mock.module("@churchapps/apihelper", { exports: { UniqueIdHelper: { shortId: () => "job1" }, EmailHelper: {}, EncryptionHelper: { encrypt: (x: string) => x, decrypt: (x: string) => x } } });
 mock.module("axios", { exports: { default: axios } });
 
 // beforeEach puts fresh mocks on these shared objects (jest mockReset).
@@ -19,8 +20,7 @@ mock.module("@churchapps/texting", { exports: { getProvider: () => provider } })
 
 const { TextingController } = await import("../TextingController.js");
 
-type SendBody = { groupId?: string; personIds?: string[]; message: string };
-type Saved = { id?: string; groupId?: string; personId?: string };
+type SendBody = { groupId?: string; personIds?: string[]; message: string; sendKey?: string };
 type StatusResult = { status?: number };
 const res = {} as express.Response;
 const sendReq = (body: SendBody) => ({ body }) as express.Request<{}, {}, SendBody>;
@@ -35,15 +35,13 @@ const people = [
 
 function makeController(granted = true) {
   const loadByIds = mock.fn(async () => people);
-  const repos = {
-    sentText: { save: mock.fn(async (m: Saved) => ({ ...m, id: "st1" })) },
-    deliveryLog: { save: mock.fn(async (m: Saved) => m) }
-  };
+  const store = fakeSendRepos();
+  const { repos } = store;
   getRepos.mock.mockImplementation(async () => ({ person: { loadByIds } }));
   const controller = new TextingController();
   const au = { churchId: "c1", personId: "sender", jwt: "jwt", checkAccess: () => granted };
   Object.assign(controller, { repos, actionWrapper: (_req: express.Request, _res: express.Response, action: (user: typeof au) => unknown) => action(au) });
-  return { controller, repos, loadByIds };
+  return { controller, repos, logs: store.logs, loadByIds };
 }
 
 beforeEach(() => {
@@ -61,14 +59,23 @@ describe("TextingController people sends", () => {
   });
 
   it("texts the selected people, skipping opted-out, missing and repeated numbers", async () => {
-    const { controller, repos, loadByIds } = makeController();
+    const { controller, repos, logs, loadByIds } = makeController();
     provider.sendBulk.mock.mockImplementation(async () => [{ success: true }]);
     const result = await controller.sendToGroup(sendReq({ personIds: ["p1", "p2", "p3", "p4", "p1"], message: "Practice is at 7" }), res);
     assertCalledWith(loadByIds, "c1", ["p1", "p2", "p3", "p4"]);
     assert.deepEqual(provider.sendBulk.mock.calls[0].arguments[1], ["+15550001"]);
-    assert.deepEqual(result, { totalMembers: 4, recipientCount: 1, successCount: 1, failCount: 0, optedOutCount: 1, noPhoneCount: 1 });
+    assert.deepEqual(result, { jobId: "job1", finished: true, totalMembers: 4, recipientCount: 1, successCount: 1, failCount: 0, pendingCount: 0, optedOutCount: 1, noPhoneCount: 1 });
     assert.equal(repos.sentText.save.mock.calls[0].arguments[0].groupId, undefined);
-    assert.deepEqual(repos.deliveryLog.save.mock.calls.map((c) => c.arguments[0].personId), ["p1", "p3"]);
+    assert.deepEqual(logs.map((l) => l.personId), ["p1", "p3"]);
+  });
+
+  it("can send the same message again once the account has credit", async () => {
+    const { controller } = makeController();
+    const body = { personIds: ["p1"], message: "Practice is at 7", sendKey: "0123456789abcdef" };
+    provider.sendBulk.mock.mockImplementation(async () => [{ success: false, error: "insufficient_credits" }]);
+    assert.equal(((await controller.sendToGroup(sendReq(body), res)) as StatusResult).status, 400);
+    provider.sendBulk.mock.mockImplementation(async () => [{ success: true }]);
+    assert.equal(((await controller.sendToGroup(sendReq(body), res)) as { successCount?: number }).successCount, 1);
   });
 
   it("requires a group or people", async () => {

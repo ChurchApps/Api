@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { beforeEach, describe, it, mock } from "node:test";
 import { isDeepStrictEqual } from "node:util";
 import type express from "express";
-import type { DeliveryLog, SentText } from "../../models/index.js";
 import { callArgs } from "../../../../__tests__/assertHelpers.js";
+import { fakeSendRepos } from "./fakeSendRepos.js";
 const axios = { get: mock.fn() };
 const getRepos = mock.fn(async (): Promise<unknown> => undefined);
 mock.module("../MessagingBaseController.js", { exports: { MessagingBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } } });
@@ -12,7 +12,7 @@ mock.module("../../../../shared/helpers/Permissions.js", { exports: { Permission
 mock.module("../../../../shared/helpers/Environment.js", { exports: { Environment: { membershipApi: "http://membership" } } });
 mock.module("../../../../shared/infrastructure/RepoManager.js", { exports: { RepoManager: { getRepos } } });
 mock.module("../../helpers/TextingConfigHelper.js", { exports: { TextingConfigHelper: { load: mock.fn(async () => ({ providerName: "clearstream" })) } } });
-mock.module("@churchapps/apihelper", { exports: { EncryptionHelper: { encrypt: (x: string) => x, decrypt: (x: string) => x } } });
+mock.module("@churchapps/apihelper", { exports: { UniqueIdHelper: { shortId: () => "job1" }, EmailHelper: {}, EncryptionHelper: { encrypt: (x: string) => x, decrypt: (x: string) => x } } });
 mock.module("axios", { exports: { default: axios } });
 
 // beforeEach puts fresh mocks on these shared objects (jest mockReset).
@@ -25,13 +25,11 @@ type GroupReq = express.Request<{}, {}, { groupId: string; message: string }>;
 type PersonReq = express.Request<{}, {}, { personId: string; phoneNumber: string; message: string; personName?: string }>;
 
 function makeController() {
-  const repos = {
-    sentText: { save: mock.fn(async (m: SentText) => ({ ...m, id: "st1" })) },
-    deliveryLog: { save: mock.fn(async (m: DeliveryLog) => m) }
-  };
+  const store = fakeSendRepos();
+  const repos = { ...store.repos, deliveryLog: { ...store.repos.deliveryLog, save: mock.fn(async (m: unknown) => m) } };
   getRepos.mock.mockImplementation(async () => ({
     church: { load: mock.fn(async () => ({ id: "c1", name: "Grace Community" })) },
-    person: { loadByIds: mock.fn(async () => [{ id: "p1", firstName: "Donald", lastName: "Clark", displayName: "Donald Clark", mobilePhone: "+15550001" }]) }
+    person: { loadByIds: mock.fn(async () => [{ id: "p1", firstName: "Donald", lastName: "Clark", displayName: "Donald Clark", mobilePhone: "+15550001" }, { id: "p2", firstName: "Carol", lastName: "Clark", displayName: "Carol Clark", mobilePhone: "+15550002" }]) }
   }));
   const controller = new TextingController();
   const au = { churchId: "c1", personId: "sender", jwt: "jwt", checkAccess: () => true };

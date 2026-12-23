@@ -9,6 +9,7 @@ import { Environment } from "../../../shared/helpers/Environment.js";
 import { Permissions } from "../../../shared/helpers/Permissions.js";
 import { TextingConfigHelper } from "../helpers/TextingConfigHelper.js";
 import { MergeFieldHelper } from "../helpers/MergeFieldHelper.js";
+import { GroupSendHelper } from "../helpers/GroupSendHelper.js";
 import { SmsOptOutHelper } from "../helpers/SmsOptOutHelper.js";
 import { RepoManager } from "../../../shared/infrastructure/RepoManager.js";
 import type { MembershipRepos } from "../helpers/ForeignRepos.js";
@@ -174,11 +175,15 @@ export class TextingController extends MessagingBaseController {
   }
 
   @httpPost("/send")
-  public async sendToGroup(req: express.Request<{}, {}, { groupId?: string; personIds?: string[]; message: string }>, res: express.Response): Promise<unknown> {
+  public async sendToGroup(req: express.Request<{}, {}, { groupId?: string; personIds?: string[]; message: string; sendKey?: string }>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
       if (!au.checkAccess(Permissions.texting.send)) return this.json({}, 401);
-      const { groupId, personIds, message } = req.body;
+      const { groupId, personIds, message, sendKey } = req.body;
       if ((!groupId && !personIds?.length) || !message) return this.json({ error: "groupId or personIds, and message are required" }, 400);
+
+      // The same press of Send again: answer with the first one, whatever has changed since.
+      const earlier = sendKey ? await GroupSendHelper.progress(this.repos, au.churchId, GroupSendHelper.jobId(au.churchId, sendKey)) : null;
+      if (earlier) return earlier;
 
       const config = await this.getProviderConfig(au.churchId);
       if (!config) return this.json({ error: "No texting provider configured" }, 400);
@@ -188,82 +193,32 @@ export class TextingController extends MessagingBaseController {
 
       if (eligible.length === 0) return this.json({ error: "No eligible recipients" }, 400);
 
-      const provider = getProvider(config.providerName);
-
-      // Auto-subscribe eligible numbers if provider supports it
-      if (provider.capabilities.addSubscriber) {
-        await Promise.allSettled(
-          eligible.map(m => provider.addSubscriber(config, m.mobilePhone, { firstName: m.firstName, lastName: m.lastName }))
-        );
-      }
-
-      // Send to eligible recipients. Placeholders need one resolved text per person; otherwise a single bulk send.
-      let results: { success: boolean; error?: string }[];
-      if (message.includes("{{")) {
-        const church = { name: await this.loadChurchName(au.churchId) };
-        results = await Promise.all(eligible.map(m => provider.sendMessage(config, m.mobilePhone, MergeFieldHelper.resolve(message, m, church).slice(0, 1600))));
-      } else {
-        results = await provider.sendBulk(config, eligible.map(m => m.mobilePhone), message);
-      }
-
-      const successCount = results.filter(r => r.success).length;
-      const failCount = results.filter(r => !r.success).length;
-      if (successCount === 0 && results.length > 0 && results.every(r => r.error?.includes("insufficient_credits"))) {
+      const toRecipient = (m: GroupMemberDetail) => ({ personId: m.personId, address: m.mobilePhone });
+      const sent = await GroupSendHelper.queueText(this.repos, {
+        churchId: au.churchId,
+        senderPersonId: au.personId,
+        groupId,
+        sendKey,
+        message,
+        recipients: eligible.map(toRecipient),
+        optedOut: optedOut.map(toRecipient),
+        skipped: { totalMembers: members.length, noAddressCount: noPhone.length, optedOutCount: optedOut.length }
+      });
+      if (sent.finished && sent.successCount === 0 && (await GroupSendHelper.outOfCredits(this.repos, au.churchId, sent.jobId))) {
+        // Forget the job, so the same message can be sent once there is credit.
+        await this.repos.groupSend.delete(au.churchId, sent.jobId);
         return this.json({ error: "insufficient_credits" }, 400);
       }
+      return sent;
+    });
+  }
 
-      const sentText: SentText = {
-        churchId: au.churchId,
-        groupId,
-        senderPersonId: au.personId,
-        message,
-        recipientCount: eligible.length,
-        successCount,
-        failCount
-      };
-      const savedSentText = await this.repos.sentText.save(sentText);
-
-      // Save per-recipient delivery logs
-      const deliveryPromises: Promise<DeliveryLog>[] = [];
-
-      eligible.forEach((m, i) => {
-        const log: DeliveryLog = {
-          churchId: au.churchId,
-          personId: m.personId,
-          contentType: "sentText",
-          contentId: savedSentText.id,
-          deliveryMethod: "sms",
-          deliveryAddress: m.mobilePhone,
-          success: results[i]?.success ?? false,
-          errorMessage: results[i]?.error
-        };
-        deliveryPromises.push(this.repos.deliveryLog.save(log));
-      });
-
-      optedOut.forEach(m => {
-        const log: DeliveryLog = {
-          churchId: au.churchId,
-          personId: m.personId,
-          contentType: "sentText",
-          contentId: savedSentText.id,
-          deliveryMethod: "sms",
-          deliveryAddress: m.mobilePhone,
-          success: false,
-          errorMessage: "Opted out of text messages"
-        };
-        deliveryPromises.push(this.repos.deliveryLog.save(log));
-      });
-
-      await Promise.allSettled(deliveryPromises);
-
-      return {
-        totalMembers: members.length,
-        recipientCount: eligible.length,
-        successCount,
-        failCount,
-        optedOutCount: optedOut.length,
-        noPhoneCount: noPhone.length
-      };
+  // Where a send that went on in the background has got to.
+  @httpGet("/send/:jobId")
+  public async sendProgress(@requestParam("jobId") jobId: string, req: express.Request, res: express.Response): Promise<unknown> {
+    return this.actionWrapper(req, res, async (au) => {
+      if (!au.checkAccess(Permissions.texting.send)) return this.json({}, 401);
+      return (await GroupSendHelper.progress(this.repos, au.churchId, jobId)) || this.json({ error: "Not found" }, 404);
     });
   }
 

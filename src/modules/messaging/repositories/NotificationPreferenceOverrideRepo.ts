@@ -39,6 +39,13 @@ export class NotificationPreferenceOverrideRepo {
       .execute();
   }
 
+  public async loadOptedOutPersonIds(churchId: string, categoryKey: string, channel: string): Promise<Set<string>> {
+    const rows = await getDb().selectFrom("notificationPreferenceOverrides").select("personId")
+      .where("churchId", "=", churchId).where("channel", "=", channel).where("categoryKey", "=", categoryKey)
+      .where("optedIn", "=", false).execute();
+    return new Set(rows.map((r) => r.personId));
+  }
+
   public async loadByPersonIds(personIds: string[]) {
     if (!personIds || personIds.length === 0) return [];
     return getDb().selectFrom("notificationPreferenceOverrides").selectAll()

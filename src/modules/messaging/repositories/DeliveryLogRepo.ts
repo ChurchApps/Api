@@ -10,6 +10,8 @@ import { mysqlDate } from "./MysqlDate.js";
 // Mail whose wording the church writes. Role and group invites are a fixed template and are not counted.
 const CHURCH_AUTHORED = ["email", "formFollowUp", "workflowEmail"];
 
+const SENDING = "sending:";
+
 @injectable()
 export class DeliveryLogRepo {
   public async save(model: DeliveryLog) {
@@ -52,7 +54,7 @@ export class DeliveryLogRepo {
       contentId: m.contentId,
       deliveryMethod: m.deliveryMethod,
       success: m.success,
-      errorMessage: m.errorMessage,
+      errorMessage: m.errorMessage ?? null,
       deliveryAddress: m.deliveryAddress,
       attemptTime: sql`NOW()`
     }))).execute();
@@ -63,6 +65,52 @@ export class DeliveryLogRepo {
   public async markAttempt(churchId: string, id: string, success: boolean, errorMessage?: string) {
     await getDb().updateTable("deliveryLogs").set({ success, errorMessage: errorMessage?.slice(0, 500), attemptTime: sql`NOW()` })
       .where("id", "=", id).where("churchId", "=", churchId).execute();
+  }
+
+  // Takes the next few waiting recipients of a group send. The mark goes on before anything is sent, so a person
+  // whose attempt was cut off is never picked up a second time.
+  public async claimWaiting(churchId: string, contentType: string, contentId: string, limit: number): Promise<DeliveryLog[]> {
+    const mark = SENDING + UniqueIdHelper.shortId();
+    const waiting = await getDb().selectFrom("deliveryLogs").select("id")
+      .where("churchId", "=", churchId).where("contentType", "=", contentType).where("contentId", "=", contentId)
+      .where("success", "is", null).where("errorMessage", "is", null)
+      .orderBy("id").limit(limit).execute();
+    if (!waiting.length) return [];
+    const ids = waiting.map((r) => r.id);
+    await getDb().updateTable("deliveryLogs").set({ errorMessage: mark, attemptTime: sql`NOW()` })
+      .where("churchId", "=", churchId).where("id", "in", ids)
+      .where("success", "is", null).where("errorMessage", "is", null).execute();
+    return getDb().selectFrom("deliveryLogs").selectAll()
+      .where("churchId", "=", churchId).where("id", "in", ids).where("errorMessage", "=", mark).orderBy("id").execute();
+  }
+
+  // Closes recipients a dead worker had started on: they may have been reached, so they are not tried again.
+  public async failInterrupted(churchId: string, contentType: string, contentId: string, errorMessage: string) {
+    await getDb().updateTable("deliveryLogs").set({ success: false, errorMessage })
+      .where("churchId", "=", churchId).where("contentType", "=", contentType).where("contentId", "=", contentId)
+      .where("success", "is", null).where("errorMessage", "like", SENDING + "%").execute();
+  }
+
+  public async failWaiting(churchId: string, contentType: string, contentId: string, errorMessage: string) {
+    await getDb().updateTable("deliveryLogs").set({ success: false, errorMessage })
+      .where("churchId", "=", churchId).where("contentType", "=", contentType).where("contentId", "=", contentId)
+      .where("success", "is", null).where("errorMessage", "is", null).execute();
+  }
+
+  public async deleteByContent(churchId: string, contentType: string, contentId: string) {
+    await getDb().deleteFrom("deliveryLogs")
+      .where("churchId", "=", churchId).where("contentType", "=", contentType).where("contentId", "=", contentId).execute();
+  }
+
+  public async countOutcomes(churchId: string, contentType: string, contentId: string, optedOutMessage: string) {
+    const row = await getDb().selectFrom("deliveryLogs").select([
+      sql<number>`SUM(CASE WHEN success=1 THEN 1 ELSE 0 END)`.as("sent"),
+      sql<number>`SUM(CASE WHEN success IS NULL THEN 1 ELSE 0 END)`.as("waiting"),
+      sql<number>`SUM(CASE WHEN success=0 AND errorMessage=${optedOutMessage} THEN 1 ELSE 0 END)`.as("optedOut"),
+      sql<number>`COUNT(*)`.as("total")
+    ]).where("churchId", "=", churchId).where("contentType", "=", contentType).where("contentId", "=", contentId).executeTakeFirst();
+    const [sent, waiting, optedOut, total] = [row?.sent, row?.waiting, row?.optedOut, row?.total].map((n) => Number(n ?? 0));
+    return { sent, waiting, optedOut, failed: total - sent - waiting - optedOut };
   }
 
   public async deleteIds(churchId: string, ids: string[]) {

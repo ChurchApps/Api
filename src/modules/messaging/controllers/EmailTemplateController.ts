@@ -1,6 +1,5 @@
 import { controller, httpGet, httpPost, httpDelete, requestParam } from "inversify-express-utils";
 import express from "express";
-import type { AuthenticatedUser } from "@churchapps/apihelper";
 import { MessagingBaseController } from "./MessagingBaseController.js";
 import { EmailTemplate } from "../models/index.js";
 import { MergeFieldHelper } from "../helpers/MergeFieldHelper.js";
@@ -9,7 +8,8 @@ import { TransactionalEmailHelper } from "../../../shared/helpers/TransactionalE
 import { ChurchEmailLimiter } from "../../../shared/helpers/ChurchEmailLimiter.js";
 import { Permissions } from "../../../shared/helpers/Permissions.js";
 import { RepoManager } from "../../../shared/infrastructure/RepoManager.js";
-import { AppUrlHelper } from "../../../shared/helpers/AppUrlHelper.js";
+import { GroupEmailOptOutHelper } from "../helpers/GroupEmailOptOutHelper.js";
+import { GroupSendHelper } from "../helpers/GroupSendHelper.js";
 import type { MembershipRepos } from "../helpers/ForeignRepos.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -78,13 +78,7 @@ export class EmailTemplateController extends MessagingBaseController {
     return this.actionWrapper(req, res, async (au) => {
       if (!au.checkAccess(Permissions.groupMembers.edit)) return this.json({}, 401);
       const members = await this.getGroupMemberEmailDetails(au.churchId, groupId);
-      const eligible = members.filter(m => m.email && m.email.trim() !== "");
-      const noEmail = members.filter(m => !m.email || m.email.trim() === "");
-      return {
-        totalMembers: members.length,
-        eligibleCount: eligible.length,
-        noEmailCount: noEmail.length
-      };
+      return this.countRecipients(au.churchId, members);
     });
   }
 
@@ -94,8 +88,16 @@ export class EmailTemplateController extends MessagingBaseController {
       if (!au.checkAccess(Permissions.groupMembers.edit)) return this.json({}, 401);
       const personIds = req.body?.personIds || [];
       const members = personIds.length ? await this.getPersonEmailDetails(au.churchId, personIds) : [];
-      const eligibleCount = members.filter(m => m.email && m.email.trim() !== "").length;
-      return { totalMembers: members.length, eligibleCount, noEmailCount: members.length - eligibleCount };
+      return this.countRecipients(au.churchId, members);
+    });
+  }
+
+  // Where a send that went on in the background has got to.
+  @httpGet("/send/:jobId")
+  public async sendProgress(@requestParam("jobId") jobId: string, req: express.Request, res: express.Response): Promise<unknown> {
+    return this.actionWrapper(req, res, async (au) => {
+      if (!au.checkAccess(Permissions.groupMembers.edit)) return this.json({}, 401);
+      return (await GroupSendHelper.progress(this.repos, au.churchId, jobId)) || this.json({ error: "Not found" }, 404);
     });
   }
 
@@ -124,73 +126,37 @@ export class EmailTemplateController extends MessagingBaseController {
   }
 
   @httpPost("/send")
-  public async send(req: express.Request<{}, {}, { subject: string; htmlContent: string; groupId?: string; personIds?: string[]; sendCopy?: boolean }>, res: express.Response): Promise<unknown> {
+  public async send(req: express.Request<{}, {}, { subject: string; htmlContent: string; groupId?: string; personIds?: string[]; sendCopy?: boolean; sendKey?: string }>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
       if (!au.checkAccess(Permissions.groupMembers.edit)) return this.json({}, 401);
-      const { subject, htmlContent, groupId, personIds, sendCopy } = req.body;
+      const { subject, htmlContent, groupId, personIds, sendCopy, sendKey } = req.body;
       if (!subject || !htmlContent) return this.json({ error: "subject and htmlContent are required" }, 400);
       if (!groupId && (!personIds || personIds.length === 0)) return this.json({ error: "groupId or personIds is required" }, 400);
 
-      let churchName = "";
-      let appUrl = "";
-      let logoUrl: string | undefined;
-      try {
-        const membershipRepos = await RepoManager.getRepos<MembershipRepos>("membership");
-        const churchRow = await membershipRepos.church.load(au.churchId, au.churchId);
-        churchName = churchRow?.name || "";
-        if (churchRow?.subDomain) appUrl = AppUrlHelper.b1AppUrl(churchRow.subDomain);
-        const settings: { value?: string }[] = await membershipRepos.setting.loadMulipleChurches(["logoLight"], [au.churchId]);
-        logoUrl = TransactionalEmailHelper.logoUrl(settings?.[0]?.value);
-      } catch { /* church name, site and logo are optional */ }
-      const church = { name: churchName };
+      // The same press of Send again: answer with the first one, whatever has changed since.
+      const earlier = sendKey ? await GroupSendHelper.progress(this.repos, au.churchId, GroupSendHelper.jobId(au.churchId, sendKey)) : null;
+      if (earlier) return earlier;
 
-      let members: GroupMemberEmailDetail[];
-      if (groupId) {
-        members = await this.getGroupMemberEmailDetails(au.churchId, groupId);
-      } else {
-        members = await this.getPersonEmailDetails(au.churchId, personIds);
-      }
-
-      const eligible = members.filter(m => m.email && m.email.trim() !== "");
-      if (eligible.length === 0) return this.json({ error: "No eligible recipients with email addresses" }, 400);
+      const members = groupId ? await this.getGroupMemberEmailDetails(au.churchId, groupId) : await this.getPersonEmailDetails(au.churchId, personIds);
+      const { eligible, optedOut, noEmail } = await this.categorizeRecipients(au.churchId, members);
+      if (eligible.length === 0) return this.json({ error: optedOut.length ? "Everyone with an email address has unsubscribed from group email" : "No eligible recipients with email addresses" }, 400);
       const status = await ChurchEmailLimiter.status(au.churchId);
       if (!status.approved) return this.json({ error: "Group email hasn't been turned on for this church yet.", code: "emailNotApproved" }, 403);
       if (status.paused) return this.json({ error: "Group email is paused for this church because recent messages bounced or were reported as spam. Contact support.", code: "emailPaused" }, 429);
-      const reserved = await ChurchEmailLimiter.reserve(au.churchId, "email", eligible.map((m) => ({ address: m.email, personId: m.personId })));
-      if (!reserved) return this.json({ error: "This church can't send that many emails right now. Sending limits grow as your church builds a sending history. Contact support if you need more." }, 429);
 
-      let successCount = 0;
-      let failCount = 0;
-      const from = TransactionalEmailHelper.fromAddress(churchName);
-      const replyTo = au.email || undefined;
-
-      for (let i = 0; i < eligible.length; i++) {
-        const member = eligible[i];
-        const person = { firstName: member.firstName, lastName: member.lastName, displayName: member.displayName, email: member.email };
-        const resolvedSubject = MergeFieldHelper.resolve(subject, person, church);
-        const resolvedBody = MergeFieldHelper.resolve(htmlContent, person, church, undefined, { html: true });
-
-        try {
-          await TransactionalEmailHelper.sendTransactional(from, member.email, churchName || "B1", appUrl, resolvedSubject, resolvedBody, "ChurchEmailTemplate.html", replyTo, logoUrl);
-          successCount++;
-          await ChurchEmailLimiter.settle(au.churchId, reserved[i], true);
-        } catch (err) {
-          failCount++;
-          await ChurchEmailLimiter.settle(au.churchId, reserved[i], false, (err as Error)?.message || "Send failed");
-        }
-      }
-
-      const copySent = sendCopy && successCount > 0 ? await this.sendCopyToSender(au, subject, htmlContent, church, from, logoUrl) : undefined;
-
-      const noEmailCount = members.length - eligible.length;
-      return {
-        totalMembers: members.length,
-        recipientCount: eligible.length,
-        successCount,
-        failCount,
-        noEmailCount,
-        copySent
-      };
+      const sent = await GroupSendHelper.queueEmail(this.repos, {
+        churchId: au.churchId,
+        senderPersonId: au.personId,
+        groupId,
+        sendKey,
+        subject,
+        html: htmlContent,
+        replyTo: au.email || undefined,
+        copyTo: sendCopy && au.email ? { personId: au.personId, email: au.email, firstName: au.firstName, lastName: au.lastName } : undefined,
+        recipients: eligible.map((m) => ({ personId: m.personId, address: m.email })),
+        skipped: { totalMembers: members.length, noAddressCount: noEmail.length, optedOutCount: optedOut.length }
+      });
+      return sent || this.json({ error: "This church can't send that many emails right now. Sending limits grow as your church builds a sending history. Contact support if you need more." }, 429);
     });
   }
 
@@ -203,20 +169,19 @@ export class EmailTemplateController extends MessagingBaseController {
     });
   }
 
-  // The copy goes through the same limiter as the send, with merge fields filled in for the sender.
-  private async sendCopyToSender(au: AuthenticatedUser, subject: string, htmlContent: string, church: { name: string }, from: string, logoUrl?: string): Promise<boolean> {
-    if (!au.email) return false;
-    const reserved = await ChurchEmailLimiter.reserve(au.churchId, "email", [{ address: au.email, personId: au.personId }]);
-    if (!reserved) return false;
-    const sender = { firstName: au.firstName || "", lastName: au.lastName || "", displayName: [au.firstName, au.lastName].filter(Boolean).join(" "), email: au.email };
-    try {
-      await TransactionalEmailHelper.sendTransactional(from, au.email, church.name || "B1", "", MergeFieldHelper.resolve(subject, sender, church), MergeFieldHelper.resolve(htmlContent, sender, church, undefined, { html: true }), "ChurchEmailTemplate.html", undefined, logoUrl);
-      await ChurchEmailLimiter.settle(au.churchId, reserved[0], true);
-      return true;
-    } catch (err) {
-      await ChurchEmailLimiter.settle(au.churchId, reserved[0], false, (err as Error)?.message || "Send failed");
-      return false;
-    }
+  private async categorizeRecipients(churchId: string, members: GroupMemberEmailDetail[]) {
+    const optedOutIds = await GroupEmailOptOutHelper.loadOptedOut(this.repos, churchId);
+    const withEmail = members.filter((m) => m.email.trim() !== "");
+    return {
+      eligible: withEmail.filter((m) => !optedOutIds.has(m.personId)),
+      optedOut: withEmail.filter((m) => optedOutIds.has(m.personId)),
+      noEmail: members.filter((m) => m.email.trim() === "")
+    };
+  }
+
+  private async countRecipients(churchId: string, members: GroupMemberEmailDetail[]) {
+    const { eligible, optedOut, noEmail } = await this.categorizeRecipients(churchId, members);
+    return { totalMembers: members.length, eligibleCount: eligible.length, optedOutCount: optedOut.length, noEmailCount: noEmail.length };
   }
 
   private async getGroupMemberEmailDetails(churchId: string, groupId: string): Promise<GroupMemberEmailDetail[]> {

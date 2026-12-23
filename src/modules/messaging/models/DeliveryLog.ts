@@ -5,7 +5,7 @@ export class DeliveryLog {
   public contentType?: string;
   public contentId?: string;
   public deliveryMethod?: string;
-  public success?: boolean;
+  public success?: boolean | null; // null while a group send still has to reach this person
   public errorMessage?: string;
   public deliveryAddress?: string;
   public attemptTime?: Date;
