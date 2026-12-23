@@ -84,3 +84,21 @@ describe("DeviceController.enrollAnon on a known device", () => {
     assertCalledWithMatching(repo.save, { churchId: null, personId: null, contentType: null, contentId: null });
   });
 });
+
+describe("DeviceController.save", () => {
+  const lastSeen = new Date("2026-10-01T00:00:00Z");
+  const saveExisting = async (existing: Device) => {
+    const { controller, repo } = makeController(ADMIN);
+    Object.assign(repo, { loadById: mock.fn(async () => existing), convertAllToModel: (_c: string, d: Device[]) => d });
+    await controller.save({ body: [{ id: "d1", label: "Lobby" }] } as express.Request<{}, {}, Device[]>, res);
+    return repo.save.mock.calls[0].arguments[0];
+  };
+
+  it("doesn't make a screen look online when someone edits it", async () => {
+    assert.equal((await saveExisting({ ...liveDevice(), lastActiveDate: lastSeen })).lastActiveDate, lastSeen);
+  });
+
+  it("still marks a phone active when it registers again", async () => {
+    assert.ok((await saveExisting({ id: "d1", appName: "B1Mobile", lastActiveDate: lastSeen })).lastActiveDate > lastSeen);
+  });
+});
