@@ -229,7 +229,10 @@ export const handleWebhookTimer = async (_event: ScheduledEvent, _context: Conte
     await timed(() => runChurchJob("scheduledNotifications", async () => {
       const { ScheduledNotificationHelper } = await import("../modules/messaging/helpers/ScheduledNotificationHelper.js");
       const messagingRepos = await RepoManager.getRepos<MessagingRepos>("messaging");
-      return ScheduledNotificationHelper.dispatchDue(messagingRepos);
+      const pushes = await ScheduledNotificationHelper.dispatchDue(messagingRepos);
+      // The rest of any large group email or text shares the clock and the job row.
+      const { GroupSendHelper } = await import("../modules/messaging/helpers/GroupSendHelper.js");
+      return { ...pushes, ...(await GroupSendHelper.processDue(messagingRepos)) };
     }));
   });
 };

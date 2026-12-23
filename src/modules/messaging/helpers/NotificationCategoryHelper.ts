@@ -21,7 +21,9 @@ const CATEGORIES: NotificationCategory[] = [
   { categoryKey: "tasks", displayName: "Tasks & Follow-Ups", tier: 1, mandatory: false, transactional: true, defaultChannels: ["push", "email", "in_app", "sms"], allowedChannels: ["push", "email", "in_app", "sms"], sortOrder: 3 },
   { categoryKey: "group_messages", displayName: "Group Chat", tier: 1, mandatory: false, transactional: false, defaultChannels: ["push", "email", "in_app"], allowedChannels: ["push", "email", "in_app"], sortOrder: 4 },
   { categoryKey: "announcements", displayName: "Church Announcements", tier: 1, mandatory: false, transactional: false, defaultChannels: ["push", "email", "in_app"], allowedChannels: ["push", "email", "in_app", "sms"], sortOrder: 5 },
-  { categoryKey: "group_activity", displayName: "Group Activity", tier: 1, mandatory: false, transactional: false, defaultChannels: ["push", "email", "in_app"], allowedChannels: ["push", "email", "in_app"], sortOrder: 6 }
+  { categoryKey: "group_activity", displayName: "Group Activity", tier: 1, mandatory: false, transactional: false, defaultChannels: ["push", "email", "in_app"], allowedChannels: ["push", "email", "in_app"], sortOrder: 6 },
+  // Email staff write to a group or list. Not in TYPE_MAP: GroupSendHelper sends it, and its Unsubscribe link sets the same switch.
+  { categoryKey: "group_email", displayName: "Group Email", tier: 1, mandatory: false, transactional: false, defaultChannels: ["email"], allowedChannels: ["email"], sortOrder: 7 }
 ];
 
 const BY_KEY = new Map(CATEGORIES.map((c) => [c.categoryKey, c]));

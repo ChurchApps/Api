@@ -44,6 +44,7 @@ export interface MembershipRepos {
   setting: { loadMulipleChurches(keyNames: string[], churchIds: string[]): Promise<{ keyName?: string; value?: string }[]> };
   person: {
     loadByIds(churchId: string, ids: string[]): Promise<ForeignPersonRow[]>;
+    searchEmail(churchId: string, email: string): Promise<ForeignPersonRow[]>;
     loadByIdsOnly(ids: string[]): Promise<ForeignPersonRow[]>;
     loadIdsByMobileDigits(churchId: string, digits: string): Promise<string[]>;
     updateSmsOptedOut(churchId: string, personId: string, smsOptedOut: boolean): Promise<unknown>;

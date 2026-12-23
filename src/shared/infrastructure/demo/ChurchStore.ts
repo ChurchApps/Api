@@ -269,7 +269,7 @@ export class ChurchStore {
         return !(await sql`SELECT 1 FROM reminderDefinitions UNION ALL SELECT 1 FROM reminderOccurrences LIMIT 1`.execute(this.database("messaging"))).rows.length;
       }
       if (scan === "scheduledNotifications") {
-        return !(await sql`SELECT 1 FROM scheduledNotifications WHERE status IN ('pending','processing') LIMIT 1`.execute(this.database("messaging"))).rows.length;
+        return !(await sql`SELECT 1 FROM scheduledNotifications WHERE status IN ('pending','processing','preparing','queued','sending') LIMIT 1`.execute(this.database("messaging"))).rows.length;
       }
       // Mirrors NotificationRepo.loadPendingEscalation and loadUndelivered.
       if (scan === "escalateDelivery") {

@@ -3,17 +3,21 @@ import assert from "node:assert/strict";
 import { beforeEach, describe, it, mock } from "node:test";
 import type express from "express";
 import { assertObjectContains } from "../../../../__tests__/assertHelpers.js";
+import { fakeSendRepos } from "./fakeSendRepos.js";
 
-const reserve = mock.fn(async (_c: string, _t: string, recipients: { address: string }[]) => recipients.map((_r, i: number) => "r" + i));
+type Recipient = { address: string; personId?: string; contentId?: string };
+let store = fakeSendRepos();
+const reserve = mock.fn(async (churchId: string, contentType: string, recipients: Recipient[], waiting?: boolean) =>
+  store.addLogs(recipients.map((r) => ({ churchId, contentType, contentId: r.contentId, personId: r.personId, deliveryAddress: r.address, success: waiting ? null : true }))).map((r) => r.id));
 mock.module("../MessagingBaseController.js", { exports: { MessagingBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } } });
 mock.module("../../../../shared/helpers/Permissions.js", { exports: { Permissions: { groupMembers: { edit: "groupMembersEdit" } } } });
-mock.module("../../../../shared/helpers/Environment.js", { exports: { Environment: { supportEmail: "support@test.org", b1AdminRoot: "" } } });
+mock.module("../../../../shared/helpers/Environment.js", { exports: { Environment: { supportEmail: "support@test.org", b1AdminRoot: "", jwtSecret: "s", messagingApi: "https://api.test/messaging" } } });
 mock.module("../../../../shared/helpers/ChurchEmailLimiter.js", {
   exports: {
     ChurchEmailLimiter: {
       status: mock.fn(async () => ({ approved: true, paused: false, remaining: 100 })),
       reserve,
-      settle: mock.fn(async () => undefined)
+      settle: (_c: string, id: string, success: boolean, error?: string) => store.settle(id, success, error)
     }
   }
 });
@@ -43,7 +47,8 @@ const people = [
   { id: "p2", firstName: "Carol", lastName: "Clark", displayName: "Carol Clark", email: "" }
 ];
 
-function makeController(logo = "https://cdn.x.org/logo.png") {
+function makeController(logo = "https://cdn.x.org/logo.png", optedOut: string[] = []) {
+  store = fakeSendRepos(optedOut);
   getRepos.mock.mockImplementation(async () => ({
     church: { load: mock.fn(async () => ({ id: "c1", name: "Grace" })) },
     setting: { loadMulipleChurches: mock.fn(async () => [{ value: logo }]) },
@@ -51,7 +56,7 @@ function makeController(logo = "https://cdn.x.org/logo.png") {
   }));
   const controller = new EmailTemplateController();
   const au = { churchId: "c1", personId: "sender", email: "pastor@x.org", firstName: "Pat", lastName: "Smith", checkAccess: (p: string) => p === "groupMembersEdit" };
-  Object.assign(controller, { actionWrapper: (_req: express.Request, _res: express.Response, action: (user: typeof au) => unknown) => action(au) });
+  Object.assign(controller, { repos: store.repos, actionWrapper: (_req: express.Request, _res: express.Response, action: (user: typeof au) => unknown) => action(au) });
   return controller;
 }
 
@@ -64,8 +69,9 @@ describe("EmailTemplateController.send", () => {
   it("puts the church logo on each email", async () => {
     await makeController().send(sendReq({ subject: "Hi {{firstName}}", htmlContent: "<p>Hello</p>", personIds: ["p1", "p2"] }), res);
     assert.equal(sendTransactional.mock.callCount(), 1);
-    assert.deepEqual(sendTransactional.mock.calls[0].arguments, [
-      '"Grace" <support@test.org>', "donald@x.org", "Grace", "", "Hi Donald", "<p>Hello</p>", "ChurchEmailTemplate.html", "pastor@x.org", "https://cdn.x.org/logo.png"
+    const args = sendTransactional.mock.calls[0].arguments;
+    assert.deepEqual([...args.slice(0, 5), ...args.slice(6, 9)], [
+      '"Grace" <support@test.org>', "donald@x.org", "Grace", "", "Hi Donald", "ChurchEmailTemplate.html", "pastor@x.org", "https://cdn.x.org/logo.png"
     ]);
   });
 
@@ -77,7 +83,7 @@ describe("EmailTemplateController.send", () => {
       people[0].firstName = "Donald";
     }
     assert.equal(sendTransactional.mock.calls[0].arguments[4], "Hi <b>Donald</b>");
-    assert.equal(sendTransactional.mock.calls[0].arguments[5], "<p>Hello &lt;b&gt;Donald&lt;/b&gt;</p>");
+    assert.ok(String(sendTransactional.mock.calls[0].arguments[5]).startsWith("<p>Hello &lt;b&gt;Donald&lt;/b&gt;</p>"));
     assert.equal(sendTransactional.mock.calls[1].arguments[5], "<p>Hello Pat</p>");
   });
 
@@ -98,6 +104,24 @@ describe("EmailTemplateController.send", () => {
 
   it("previews how many of the selected people have an email", async () => {
     const result = await makeController().previewPeople(previewReq({ personIds: ["p1", "p2"] }), res);
-    assert.deepEqual(result, { totalMembers: 2, eligibleCount: 1, noEmailCount: 1 });
+    assert.deepEqual(result, { totalMembers: 2, eligibleCount: 1, optedOutCount: 0, noEmailCount: 1 });
+  });
+
+  it("puts a working unsubscribe link in the message and its headers, but not in the sender's copy", async () => {
+    await makeController().send(sendReq({ subject: "Hi", htmlContent: "<p>Hello</p>", personIds: ["p1"], sendCopy: true }), res);
+    const [toMember, copy] = sendTransactional.mock.calls.map((c) => c.arguments);
+    const url = String(toMember[5]).match(/href="([^"]+)"/)[1];
+    assert.match(url, /^https:\/\/api\.test\/messaging\/unsubscribe\/c1\/p1\/[\w-]{43}$/);
+    assert.deepEqual(toMember[9], { "List-Unsubscribe": `<${url}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" });
+    assert.equal(copy[5], "<p>Hello</p>");
+    assert.equal(copy[9], undefined);
+  });
+
+  it("skips people who unsubscribed and tells the sender how many", async () => {
+    const controller = makeController(undefined, ["p1"]);
+    assert.deepEqual(await controller.previewPeople(previewReq({ personIds: ["p1", "p2"] }), res), { totalMembers: 2, eligibleCount: 0, optedOutCount: 1, noEmailCount: 1 });
+    const result = (await controller.send(sendReq({ subject: "Hi", htmlContent: "<p>Hello</p>", personIds: ["p1", "p2"] }), res)) as SendResult;
+    assert.equal(result.status, 400);
+    assert.equal(sendTransactional.mock.callCount(), 0);
   });
 });
