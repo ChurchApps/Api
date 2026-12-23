@@ -18,6 +18,8 @@ const getMembershipModuleGateway = mock.fn();
 mock.module("../../../../shared/modules/index.js", { exports: { getMembershipModuleGateway, getMessagingModuleGateway: undefined } });
 mock.module("../../../../shared/events/InternalEventBus.js", { exports: { InternalEventBus: { publish: mock.fn() } } });
 mock.module("../../helpers/PlanHelper.js", { exports: { PlanHelper: {} } });
+const VolunteerRequestHelper = { send: mock.fn() };
+mock.module("../../helpers/VolunteerRequestHelper.js", { exports: { VolunteerRequestHelper } });
 mock.module("../../helpers/MatrixEmailHelper.js", { exports: { MatrixEmailHelper: {}, groupOverviewByPerson: undefined } });
 mock.module("@churchapps/apihelper", { exports: { UniqueIdHelper: {} } });
 
@@ -277,5 +279,21 @@ describe("PlanController confirmation workflow authorization", () => {
     const repos = {};
     assert.deepEqual(await makeController(repos).issueRequests("plan1", req({ body: { churchId: "forged" } }), res), { issued: 1 });
     assertCalledWith(AssignmentWorkflowHelper.issuePlan, "c1", "plan1", repos);
+  });
+});
+
+describe("PlanController volunteer requests", () => {
+  it("refuses someone who cannot edit the plan", async () => {
+    PlanAuth.canEditPlan.mock.mockImplementationOnce(async () => false);
+    assert.deepEqual(await makeController({}).sendRequests("otherPlan", req({ body: {} }), res), { obj: {}, status: 401 });
+    assert.equal(VolunteerRequestHelper.send.mock.callCount(), 0);
+  });
+
+  it("lets a plan editor send them, and passes on nothing from the request body", async () => {
+    VolunteerRequestHelper.send.mock.mockImplementationOnce(async () => ({ sent: 1, failed: [], unsaved: [] }));
+    const repos = {};
+    const body = { peopleIds: ["stranger"], message: "Anything", churchId: "forged" };
+    assert.deepEqual(await makeController(repos).sendRequests("plan1", req({ body }), res), { sent: 1, failed: [], unsaved: [] });
+    assertCalledWith(VolunteerRequestHelper.send, "c1", "plan1", "p1", repos);
   });
 });

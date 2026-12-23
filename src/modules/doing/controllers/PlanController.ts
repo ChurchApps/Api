@@ -3,6 +3,7 @@ import express from "express";
 import { controller, httpDelete, httpGet, httpPost, requestParam } from "inversify-express-utils";
 import { UniqueIdHelper } from "@churchapps/apihelper";
 import { AssignmentWorkflowHelper } from "../helpers/AssignmentWorkflowHelper.js";
+import { VolunteerRequestHelper } from "../helpers/VolunteerRequestHelper.js";
 import { AutofillContext, PlanHelper } from "../helpers/PlanHelper.js";
 import { PlanCopyDateHelper } from "../helpers/PlanCopyDateHelper.js";
 import { MatrixEmailHelper, OverviewEmailRow } from "../helpers/MatrixEmailHelper.js";
@@ -337,6 +338,15 @@ export class PlanController extends DoingBaseController {
     return this.actionWrapper(req, res, async (au) => {
       if (!await PlanAuth.canEditPlan(au, id)) return this.json({}, 401);
       return AssignmentWorkflowHelper.issuePlan(au.churchId, id, this.repos);
+    });
+  }
+
+  // Asks everyone on the plan who has not been notified yet. Plans with a confirmation workflow use issueRequests.
+  @httpPost("/:id/sendRequests")
+  public async sendRequests(@requestParam("id") id: string, req: express.Request, res: express.Response): Promise<unknown> {
+    return this.actionWrapper(req, res, async (au) => {
+      if (!await PlanAuth.canEditPlan(au, id)) return this.json({}, 401);
+      return (await VolunteerRequestHelper.send(au.churchId, id, au.personId, this.repos)) ?? this.json({}, 404);
     });
   }
 

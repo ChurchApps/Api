@@ -1,6 +1,7 @@
 import { ScheduledEvent, Context } from "aws-lambda";
 
-import { claimForRun, runTenantJob, runWebhookSweep, withScanDeadline, type ScanRun } from "../shared/infrastructure/demo/tenantJobs.js";
+import { claimForRun, runTenantJob, runWebhookSweep, scanDeadlineAt, withScanDeadline, type ScanRun } from "../shared/infrastructure/demo/tenantJobs.js";
+import { indexNightlyWork, nightlyScans } from "../shared/infrastructure/demo/nightlyIndex.js";
 import { Environment } from "../shared/helpers/Environment.js";
 import { JobRunHelper } from "../shared/helpers/JobRunHelper.js";
 
@@ -146,13 +147,16 @@ export const handleMidnightTimer = async (_event: ScheduledEvent, _context: Cont
   console.log("[handleMidnightTimer] Timestamp:", new Date().toISOString());
   await initEnv();
 
-  // A full pass over the churches takes several minutes per scan, more than one Lambda
-  // run in total. The scans stop in time and the two Lambda retries continue them; the
-  // event id is the same on a retry. Three minutes are kept for the global jobs.
+  // The scans stop in time and the two Lambda retries continue them; the event id is the
+  // same on a retry. Three minutes are kept for the global jobs.
   const reserveMs = 180000;
   const run: ScanRun | undefined = _event?.id ? { id: _event.id, unfinished: [] } : undefined;
   const runGlobalJob = (name: string, action: () => Promise<unknown>) =>
     JobRunHelper.run(name, async () => (await claimForRun(name, run)) ? action() : undefined);
+
+  // Find the churches with nothing to do first, so the scans below skip them. It gets at most half
+  // of the time: a scan still visits the churches this did not reach.
+  await jobClock(_context, 2, reserveMs)(() => JobRunHelper.run("indexNightlyWork", () => indexNightlyWork(nightlyScans, scanDeadlineAt() ?? Infinity, run)));
 
   // Tomorrow's reminders and yesterday's attendance depend on tonight, so these two go first with all the time they need.
   await jobClock(_context, 1, reserveMs, run)(() => runChurchJob("expandReminders", async () => {
@@ -257,13 +261,21 @@ export const handleScheduledTasks = async (_event: ScheduledEvent, _context: Con
   await initEnv();
   console.log("Scheduled tasks timer triggered");
 
+  // Same plan as the nightly timer: skip churches with nothing due, stop in time, and let the
+  // Lambda retries carry on where this attempt stopped, so nobody is reminded twice.
+  const reserveMs = 15000;
+  const run: ScanRun | undefined = _event?.id ? { id: _event.id, unfinished: [] } : undefined;
+  await jobClock(_context, 2, reserveMs)(() => JobRunHelper.run("indexOverdueWork", () => indexNightlyWork(["workflowOverdue"], scanDeadlineAt() ?? Infinity, run)));
+
   const doingRepos = await RepoManager.getRepos<DoingRepos>("doing");
 
   // Workflow card overdue reminders (the un-snooze sweep runs on the 30-minute timer).
-  await runChurchJob("workflowOverdue", async () => {
+  await jobClock(_context, 1, reserveMs, run)(() => runChurchJob("workflowOverdue", async () => {
     const { WorkflowHelper } = await import("../modules/doing/helpers/WorkflowHelper.js");
     return WorkflowHelper.processOverdue(doingRepos);
-  });
+  }));
+
+  if (run?.unfinished.length) throw new Error(`Overdue reminders need another run: ${run.unfinished.join(", ")}`);
 
   console.log("Scheduled tasks completed");
 };

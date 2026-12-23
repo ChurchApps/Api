@@ -1,6 +1,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import { UniqueIdHelper } from "@churchapps/apihelper";
+import { SongPackageHelper } from "../../src/modules/commons/helpers/SongPackageHelper.js";
 
 // The content repo (WorshipCommonsContent) is a tree of packages: songs/<lang>/<slug>-<id>/, each with
 // song.json (what a person asserted), sources/ (came from somewhere else) and output/ (the pipeline built
@@ -55,7 +56,6 @@ const WORK_INHERITED = new Set(["score.musicxml", "score.mid", "cover-thumb.webp
 const OUTPUT_BUNDLES = ["composition.zip", "audio.zip"];
 const PACKAGE_SUBDIR = /\/(sources|masters|derivatives|output)\/.*$/;
 const CHORD = /\[[A-G][#b]?[^\]]*\]/;
-const STANZA_LABEL = /^(verse|chorus|refrain|bridge|pre-?chorus|intro|outro|tag|ending|interlude|coda)\b/i;
 
 interface Package { dir: string | null; workDir: string | null; inheritDir: string | null; song: any; body: string | null; hymnary: any; video: any; }
 
@@ -136,16 +136,6 @@ export function chordproBody(text: string): string {
   while (i < lines.length && lines[i].startsWith("{")) i++;
   if (lines[i] === "") i++;
   return lines.slice(i).join("\n");
-}
-
-// mirrors DuplicateHelper.firstLine / SongPackageHelper.firstLine (tools/ cannot import src/)
-function firstLine(chordPro: string): string | null {
-  for (const raw of (chordPro || "").split(/\r?\n/)) {
-    const line = raw.replace(/\[[^\]]*\]/g, "").replace(/\s+/g, " ").trim();
-    if (!line || line.startsWith("{") || STANZA_LABEL.test(line)) continue;
-    return line.slice(0, 255);
-  }
-  return null;
 }
 
 /**
@@ -350,7 +340,7 @@ function packageColumns(repoDir: string, rec: any, pkg: Package, served: Record<
   const stored = rec.confidence ?? computed;
   return {
     confidence: stored === "proofread-score" || stored === "converted-from-abc" ? "score" : stored,
-    firstLine: firstLine(rec.chordPro || ""),
+    firstLine: SongPackageHelper.firstLine(rec.chordPro),
     hasChords,
     tune: null,
     meter: rec.meter ?? null,

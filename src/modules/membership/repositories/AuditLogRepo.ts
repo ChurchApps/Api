@@ -1,5 +1,6 @@
-import { sql } from "kysely";
+import { sql, type ExpressionBuilder } from "kysely";
 import { getDb } from "../db/index.js";
+import type { MembershipDatabase } from "../db/DatabaseTypes.js";
 import { UniqueIdHelper } from "@churchapps/apihelper";
 import { AuditLog } from "../models/index.js";
 import { REDACTED, sanitizeAuditValue } from "../helpers/AuditRedaction.js";
@@ -26,6 +27,20 @@ const CREDENTIAL_FIELDS = [
 ];
 const SCRUB_BATCH = 200;
 const SCRUB_MAX_BATCHES = 5;
+
+const holdsCredentials = (eb: ExpressionBuilder<MembershipDatabase, "auditLogs">) => eb.and([
+  eb("details", "is not", null),
+  eb.or([
+    eb("action", "in", CREDENTIAL_ACTIONS),
+    eb.and([
+      eb("entityType", "in", CREDENTIAL_ENTITIES),
+      eb.or(CREDENTIAL_FIELDS.map((field) => eb.and([
+        eb("details", "like", `%"${field}":"%`),
+        eb("details", "not like", `%"${field}":"${REDACTED}"%`)
+      ])))
+    ])
+  ])
+]);
 
 export class AuditLogRepo {
   public async save(model: AuditLog) {
@@ -150,23 +165,20 @@ export class AuditLogRepo {
     await getDb().deleteFrom("auditLogs").where("created", "<", sql<Date>`DATE_SUB(NOW(), INTERVAL ${days} DAY)`).execute();
   }
 
+  /** Whether deleteOld(days) or scrubCredentials has rows to clean. */
+  public async hasRowsToClean(days: number): Promise<boolean> {
+    return !!await getDb().selectFrom("auditLogs").select("id")
+      .where((eb) => eb.or([eb("created", "<", sql<Date>`DATE_SUB(NOW(), INTERVAL ${days} DAY)`), holdsCredentials(eb)]))
+      .limit(1).executeTakeFirst();
+  }
+
   // Removes credentials from old rows and keeps who did what and when. A cleaned row no longer matches, so this can
   // run every night; what is over the limit waits for the next one. Drop it once those rows pass the 365-day retention.
   public async scrubCredentials(): Promise<number> {
     let scrubbed = 0;
     for (let batch = 0; batch < SCRUB_MAX_BATCHES; batch++) {
       const rows = await getDb().selectFrom("auditLogs").select(["id", "churchId", "action", "details"])
-        .where("details", "is not", null)
-        .where((eb) => eb.or([
-          eb("action", "in", CREDENTIAL_ACTIONS),
-          eb.and([
-            eb("entityType", "in", CREDENTIAL_ENTITIES),
-            eb.or(CREDENTIAL_FIELDS.map((field) => eb.and([
-              eb("details", "like", `%"${field}":"%`),
-              eb("details", "not like", `%"${field}":"${REDACTED}"%`)
-            ])))
-          ])
-        ]))
+        .where((eb) => holdsCredentials(eb))
         .limit(SCRUB_BATCH).execute();
       for (const row of rows) {
         await getDb().updateTable("auditLogs").set({ details: AuditLogRepo.withoutCredentials(row.action, row.details) })

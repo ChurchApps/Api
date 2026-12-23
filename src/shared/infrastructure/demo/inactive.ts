@@ -37,7 +37,19 @@ export const emptyScanTables: Record<string, string[]> = {
   scheduledNotifications: ["messaging.scheduledNotifications"],
   escalateDelivery: ["messaging.notifications"],
   individualEmails: ["messaging.notifications"],
-  screenReadiness: ["membership.settings"]
+  screenReadiness: ["membership.settings"],
+  // The nightly scans, indexed by nightlyIndex.ts.
+  expandReminders: ["messaging.reminderDefinitions"],
+  remindGroupAttendance: ["membership.groups"],
+  advanceRecurringServices: ["content.streamingServices"],
+  refreshAutoLists: ["membership.lists"],
+  gradePromotions: ["membership.settings"],
+  dunningEmails: ["giving.donations"],
+  dailyEmails: ["messaging.notifications"],
+  workflowOverdue: ["doing.tasks"],
+  // A new row is far too young to purge, so writes never add work here.
+  purgeAutomationExecutions: [],
+  purgeAuditLogs: []
 };
 
 export const emptyScanCacheSeconds: Record<string, number> = {
