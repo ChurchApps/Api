@@ -1,4 +1,5 @@
 import { SongView } from "../models/index.js";
+import { isSectionName } from "./SectionNames.js";
 
 const LEADING_ARTICLE = /^(the|a|an)\s+/;
 // "Chorus3" counts too: the heading word may run straight into its number
@@ -11,7 +12,8 @@ const COMMENT_DIRECTIVE = /^\{\s*(?:c|ci|comment|comment_italic)\s*:\s*(.+?)\s*\
 const tidyLabel = (label: string) => label.replace(/:(?=\s|$)|,\s*$/g, "").replace(/\s+/g, " ").trim();
 
 /**
- * A stanza label, or null for a sung line: a known heading ("Verse 2", "Chorus3", "Verse 1:"), a ChordPro comment
+ * A stanza label, or null for a sung line: a known heading ("Verse 2", "Chorus3", "Verse 1:", or one
+ * in another language from section-names.json: "Strophe 1"), a ChordPro comment
  * ("{c: Intro}"), or, as writers often chart it, any chord-free line wholly in parentheses ("(Chorus x2)") — labelled
  * by the text inside, without a trailing colon. The content repo's tools/lib.mjs sectionLabelOf and the site's
  * chordpro.ts sectionLabel apply the same rule.
@@ -22,7 +24,7 @@ export function sectionLabel(line: string): string | null {
   const plain = line.replace(/\[[^\]]*\]/g, "").trim();
   const paren = !/\[[^\]]+\]/.test(line) && plain.match(/^\((.+)\)$/);
   if (paren) return tidyLabel(paren[1]);
-  return STANZA_LABEL.test(plain) ? tidyLabel(plain) : null;
+  return STANZA_LABEL.test(plain) || isSectionName(plain) ? tidyLabel(plain) : null;
 }
 
 export interface DuplicateQuery {

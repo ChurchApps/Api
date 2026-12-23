@@ -1,9 +1,16 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { describe, it } from "node:test";
 import { assertObjectContains } from "../../../__tests__/assertHelpers.js";
 import type { SongView } from "../models/index.js";
 import { SongPackageHelper } from "../helpers/SongPackageHelper.js";
 import { sectionLabel } from "../helpers/DuplicateHelper.js";
+import { sectionKind } from "../helpers/SectionNames.js";
+
+// the same examples the WorshipCommons site and the content repo test
+const EXAMPLES: { headings: Record<string, Record<string, string>>; lyrics: Record<string, string[]> } =
+  JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "section-names.examples.json"), "utf8"));
 
 const CHART = "{title: Amazing Grace}\n{key: G}\n\nVerse 1\n[G]Amazing   grace! how [C]sweet the [G]sound,\nthat saved a wretch like [D]me!\n\nChorus\nPraise [G]God";
 
@@ -52,6 +59,27 @@ describe("SongPackageHelper text readers", () => {
     assert.equal(sectionLabel("Verse 1,"), "Verse 1");
     assert.equal(SongPackageHelper.firstLine("{c: Intro}\n[F] [C]\n\n{c: Chorus}\nI’m gonna [F]pra[C]ise [F]You,"), "I’m gonna praise You,");
     assert.deepEqual(SongPackageHelper.draftForm("{c: Intro}\n[F] [C]\n\n{c: Chorus}\nI’m gonna praise\n\nChorus3:\nGod of peace")?.defaultOrder, ["Intro", "Chorus", "Chorus3"]);
+  });
+
+  it("reads section headings in every song language, and leaves lyrics that resemble one", () => {
+    for (const [language, headings] of Object.entries(EXAMPLES.headings)) {
+      for (const [line, kind] of Object.entries(headings)) {
+        assert.ok(sectionLabel(line), `${language}: ${line}`);
+        assert.equal(sectionKind(line), kind, `${language}: ${line}`);
+      }
+    }
+    for (const [language, lines] of Object.entries(EXAMPLES.lyrics)) {
+      for (const line of lines) {
+        assert.equal(sectionLabel(line), null, `${language}: ${line}`);
+      }
+    }
+  });
+
+  it("takes the first line and the form of a translated chart from its own headings", () => {
+    const chart = "Introducción\n[Dm] [G]\n\nVerso 1\n[Dm]En profetas Dios habló\n\nEstribillo 1\nCoro de ángeles cantó";
+    assert.equal(SongPackageHelper.firstLine(chart), "En profetas Dios habló");
+    assert.deepEqual(SongPackageHelper.draftForm(chart)?.defaultOrder, ["Introducción", "Verso 1", "Estribillo 1"]);
+    assert.equal(SongPackageHelper.tidyPaste("Strophe 1\nVon Propheten\nRefrén\nEr kam"), "Strophe 1\nVon Propheten\n\nRefrén\nEr kam");
   });
 
   it("splits a writer credit into the people it names", () => {
