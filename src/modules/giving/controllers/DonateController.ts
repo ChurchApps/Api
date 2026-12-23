@@ -13,6 +13,7 @@ import { DunningHelper } from "../helpers/DunningHelper.js";
 import { ReceiptHelper } from "../helpers/ReceiptHelper.js";
 import { DonationRequestGuard } from "../helpers/DonationRequestGuard.js";
 import { DonationRateLimiter } from "../helpers/DonationRateLimiter.js";
+import { paymentOutcomeUnknown } from "../../../shared/helpers/paymentOutcomeUnknown.js";
 import { CaptchaPass } from "../../../shared/helpers/CaptchaPass.js";
 import { isDuplicateKeyError } from "../repositories/EventLogRepo.js";
 import { getContentModuleGateway } from "../../../shared/modules/index.js";
@@ -24,6 +25,8 @@ import Axios from "axios";
 
 const TOO_MANY = "Too many requests. Please try again later.";
 const CAPTCHA_REQUIRED = "Captcha verification required";
+const UNCERTAIN = "We could not confirm whether this gift went through. Please check your email or bank account before trying again. To start over, reload the page.";
+const RECURRING_CANCELED = "We could not finish setting up your recurring gift, so it was canceled and nothing more will be charged. Your first payment may have gone through. Please check your email or bank account before trying again. To start over, reload the page.";
 
 @controller("/giving/donate")
 export class DonateController extends GivingBaseController {
@@ -553,16 +556,29 @@ export class DonateController extends GivingBaseController {
       const normalizedCurrency = rawCurrency.toLowerCase();
       donationData.currency = normalizedCurrency;
 
+      const attempt = await this.startAttempt(churchId, gateway, donationData, donationData.idempotencyKey);
+      if (attempt.response) return attempt.response;
+      donationData.idempotencyKey = attempt.gatewayKey;
+      let charging = false;
+
       try {
         // Provider-specific request prep (e.g. charge-time vaulting, saved-method id shaping).
         await GatewayService.prepareCharge(gateway, donationData, this.repos);
 
+        charging = true;
         const chargeResult = await GatewayService.processCharge(gateway, donationData);
 
         if (!chargeResult.success) {
+          if (chargeResult.outcomeUnknown) return this.uncertain();
+          await this.clearAttempt(churchId, attempt.key);
           if (!au.id) await DonationRateLimiter.recordDecline(req);
           return this.json({ error: chargeResult.data?.error || chargeResult.error || "Charge processing failed" }, 400);
         }
+
+        // A bank's extra check leaves the payment unfinished, so a lost answer may be asked for again.
+        let repeated = false;
+        if (chargeResult.data?.status === "requires_action") await this.clearAttempt(churchId, attempt.key);
+        else repeated = !(await this.finishAttempt(churchId, attempt.key, chargeResult.transactionId, chargeResult.data?.status));
 
         // Providers without a webhook confirmation flow log the donation immediately.
         if (GatewayService.logsDonationsImmediately(gateway) && !chargeResult.data?.alreadyRecorded) {
@@ -586,7 +602,7 @@ export class DonateController extends GivingBaseController {
 
         try {
           // A replayed reference (already recorded) must not become a way to mail receipts to arbitrary addresses.
-          const receipt = chargeResult.data?.alreadyRecorded ? null : await this.receiptContext(churchId, donationData.funds);
+          const receipt = chargeResult.data?.alreadyRecorded || repeated ? null : await this.receiptContext(churchId, donationData.funds);
           if (receipt) await this.sendEmails(donationData.person?.email, receipt.church, receipt.funds, donationData?.amount, donationData?.interval, donationData?.billing_cycle_anchor, "one-time", normalizedCurrency);
         } catch (emailErr) {
           console.warn("Charge: Failed to send confirmation email (non-fatal)", emailErr);
@@ -595,6 +611,8 @@ export class DonateController extends GivingBaseController {
         return { ...chargeResult.data, provider: gateway.provider };
       } catch (error) {
         console.error("Charge processing failed:", error);
+        if (charging && paymentOutcomeUnknown(error)) return this.uncertain();
+        await this.clearAttempt(churchId, attempt.key);
         return this.json({ error: "Charge processing failed" }, 500);
       }
     });
@@ -607,7 +625,7 @@ export class DonateController extends GivingBaseController {
       const {
         id, amount, customerId, type, billing_cycle_anchor, proration_behavior, interval, funds, person, notes,
         churchId: CHURCH_ID, provider, gatewayId, currency, expiry_month, expiry_year, routing_number,
-        account_number, account_type, sec_code, name: bankName
+        account_number, account_type, sec_code, name: bankName, idempotencyKey
       } = req.body;
       const churchId = au.churchId || CHURCH_ID;
 
@@ -631,6 +649,8 @@ export class DonateController extends GivingBaseController {
 
       const rawCurrency: string = currency || gateway?.currency || "USD";
       const normalizedCurrency = rawCurrency.toLowerCase();
+      let attemptKey: string | undefined;
+      let creating = false;
 
       try {
         const subscriptionData: GatewayPaymentData = {
@@ -662,30 +682,45 @@ export class DonateController extends GivingBaseController {
         // Provider-specific prep (e.g. reuse the person's existing vault customer). Never for guests: person.id is client-supplied.
         if (au.id) await GatewayService.prepareSubscription(gateway, subscriptionData, person, this.repos);
 
+        const attempt = await this.startAttempt(churchId, gateway, subscriptionData, idempotencyKey);
+        if (attempt.response) return attempt.response;
+        attemptKey = attempt.key;
+        subscriptionData.idempotencyKey = attempt.gatewayKey;
+
+        creating = true;
         const subscriptionResult = await GatewayService.createSubscription(gateway, subscriptionData);
 
         if (!subscriptionResult.success) {
+          if (subscriptionResult.outcomeUnknown) return this.uncertain();
+          await this.clearAttempt(churchId, attemptKey);
           if (!au.id) await DonationRateLimiter.recordDecline(req);
           return this.json({ error: "Subscription creation failed" }, 400);
         }
 
-        // Provider-specific persistence (e.g. store the gateway-created customer).
-        const providerCustomerId = await GatewayService.finalizeSubscription(gateway, subscriptionResult, subscriptionData, person, this.repos);
+        // The gift is live at the gateway from here on, so it is either saved or canceled, never left charging unseen.
+        const save = async () => {
+          // Provider-specific persistence (e.g. store the gateway-created customer).
+          const providerCustomerId = await GatewayService.finalizeSubscription(gateway, subscriptionResult, subscriptionData, person, this.repos);
 
-        const subscription: Subscription = {
-          id: subscriptionResult.subscriptionId,
-          churchId,
-          personId: person.id,
-          customerId: providerCustomerId || subscriptionData.customerId,
-          amount,
-          interval
+          const subscription: Subscription = {
+            id: subscriptionResult.subscriptionId,
+            churchId,
+            personId: person.id,
+            customerId: providerCustomerId || subscriptionData.customerId,
+            amount,
+            interval
+          };
+
+          const subscriptionFunds: SubscriptionFund[] = funds.map((fund: FundDonation) => ({ fundId: fund.id, amount: fund.amount }));
+          await this.repos.subscription.save(subscription, subscriptionFunds);
         };
-
-        const subscriptionFunds: SubscriptionFund[] = funds.map((fund: FundDonation) => ({ fundId: fund.id, amount: fund.amount }));
-        await this.repos.subscription.save(subscription, subscriptionFunds);
+        const outcome = await this.saveOrCancelSubscription(gateway, churchId, subscriptionResult.subscriptionId, person.id, save);
+        if (outcome === "canceled") return this.json({ error: RECURRING_CANCELED, uncertain: true }, 409);
+        if (outcome === "unsaved") return this.uncertain();
+        const repeated = !(await this.finishAttempt(churchId, attemptKey, subscriptionResult.subscriptionId, (subscriptionResult.data?.status || "active").toLowerCase()));
 
         try {
-          const receipt = await this.receiptContext(churchId, funds);
+          const receipt = repeated ? null : await this.receiptContext(churchId, funds);
           if (receipt) await this.sendEmails(person.email, receipt.church, receipt.funds, amount, interval, billing_cycle_anchor, "recurring", normalizedCurrency);
         } catch (emailErr) {
           console.warn("Subscribe: Failed to send confirmation email (non-fatal)", emailErr);
@@ -696,9 +731,69 @@ export class DonateController extends GivingBaseController {
         return { ...subscriptionResult.data, provider: gateway.provider, status: normalizedStatus };
       } catch (error) {
         console.error("Subscription creation failed:", error);
+        if (creating && paymentOutcomeUnknown(error)) return this.uncertain();
+        await this.clearAttempt(churchId, attemptKey);
         return this.json({ error: "Subscription creation failed" }, 500);
       }
     });
+  }
+
+  // Money may have moved. The form keeps the same key after this answer, so pressing Give again cannot charge twice.
+  private uncertain() {
+    return this.json({ error: UNCERTAIN, uncertain: true }, 409);
+  }
+
+  // Lets one request per press of Give reach the gateway. A repeat gets the first one's result, or is passed on with the same
+  // key where the gateway itself recognizes it. Forms that send no key work as before.
+  private async startAttempt(churchId: string, gateway: Gateway, donationData: GatewayPaymentData, key: unknown): Promise<{ key?: string; gatewayKey?: string; response?: unknown }> {
+    if (typeof key !== "string" || !/^[\w-]{16,64}$/.test(key) || GatewayService.isAlreadyPaid(gateway, donationData)) return {};
+    if (!(await this.repos.eventLog.startAttempt(churchId, key))) {
+      const result = await this.repos.eventLog.loadAttemptResult(churchId, key);
+      if (result) return { response: { ...result, provider: gateway.provider } };
+      if (!GatewayService.getProviderCapabilities(gateway)?.supportsIdempotencyKeys) return { response: this.uncertain() };
+    }
+    return { key, gatewayKey: `donate-${churchId}-${key}` };
+  }
+
+  // False only when another request already finished this attempt. The money has moved, so a failure here must not fail the gift.
+  private async finishAttempt(churchId: string, key: string | undefined, id: string, status?: string): Promise<boolean> {
+    if (!key) return true;
+    try {
+      return await this.repos.eventLog.finishAttempt(churchId, key, { id, status: status || "succeeded" });
+    } catch (e) {
+      console.error(`Could not record the result of donation attempt for ${id}:`, e);
+      return true;
+    }
+  }
+
+  private async clearAttempt(churchId: string, key: string | undefined): Promise<void> {
+    if (key) await this.repos.eventLog.clearAttempt(churchId, key).catch((e: unknown) => console.error("Could not clear a donation attempt:", e));
+  }
+
+  private async saveOrCancelSubscription(gateway: Gateway, churchId: string, subscriptionId: string, personId: string | undefined, save: () => Promise<void>): Promise<"saved" | "canceled" | "unsaved"> {
+    let failure: unknown;
+    for (let i = 0; i < 2; i++) {
+      try {
+        await save();
+        return "saved";
+      } catch (e) {
+        failure = e;
+        // A repeat of a gift that is already here. One that belongs to someone else must not be canceled from this request.
+        const existing = await this.repos.subscription.load(churchId, subscriptionId).catch((): null => null);
+        if (existing) {
+          if ((existing.personId || "") === (personId || "")) return "saved";
+          throw e;
+        }
+      }
+    }
+    console.error(`${gateway.provider} subscription ${subscriptionId} for church ${churchId} could not be saved; canceling it:`, failure);
+    try {
+      await GatewayService.cancelSubscription(gateway, subscriptionId);
+      return "canceled";
+    } catch (e) {
+      console.error(`${gateway.provider} subscription ${subscriptionId} for church ${churchId} is live but neither saved nor canceled:`, e);
+      return "unsaved";
+    }
   }
 
   @httpPost("/fee")

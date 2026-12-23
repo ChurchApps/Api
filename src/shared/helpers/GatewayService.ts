@@ -105,6 +105,10 @@ export class GatewayService {
     }
   }
 
+  static isAlreadyPaid(gateway: Gateway, donationData: GatewayPaymentRequest): boolean {
+    return !!this.getProviderFromGateway(gateway).isAlreadyPaid?.(donationData);
+  }
+
   static async processCharge(gateway: Gateway, donationData: GatewayPaymentRequest) {
     const provider = this.getProviderFromGateway(gateway);
     const config = this.getGatewayConfig(gateway);

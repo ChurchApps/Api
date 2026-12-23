@@ -331,6 +331,8 @@ export interface ProviderCapabilities {
   supportsInstantCapture: boolean;
   supportsManualCapture: boolean;
   supportsSCA: boolean;
+  // The gateway itself answers a repeated idempotencyKey with the first result, so asking again is safe.
+  supportsIdempotencyKeys?: boolean;
   requiresPlansForSubscriptions: boolean;
   requiresCustomerForSubscription: boolean;
   supportedPaymentMethods: string[];
@@ -367,12 +369,15 @@ export interface ChargeResult {
   transactionId: string;
   data: GatewayObject | null;
   error?: string;
+  // The gateway did not give a clear answer, so money may have moved.
+  outcomeUnknown?: boolean;
 }
 
 export interface SubscriptionResult {
   success: boolean;
   subscriptionId: string;
   data: GatewayObject;
+  outcomeUnknown?: boolean;
 }
 
 export interface GatewayConfig {
@@ -416,6 +421,8 @@ export interface IGatewayProvider {
   getRegistrationPayment?(eventData: GatewayObject): GatewayRegistrationPayment | null;
 
   // Payment processing
+  // The donor already paid in the gateway's own window; the request only reports it, under a reference that is unique.
+  isAlreadyPaid?(donationData: GatewayPaymentRequest): boolean;
   processCharge(config: GatewayConfig, donationData: GatewayPaymentRequest): Promise<ChargeResult>;
   // Provider-specific request massaging before processCharge/createSubscription
   // (e.g. saved-method vaulting, customer reuse). May mutate the passed data.

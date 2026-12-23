@@ -42,9 +42,9 @@ describe("registration charges at the gateway", () => {
     assert.deepEqual(stripe.getRegistrationPayment({ id: "pi_1", object: "payment_intent", amount: 4500, amount_received: 4500, currency: "usd", metadata: payment.metadata }), { registrationId: "REG1", kind: "balance", transactionId: "pi_1", amount: 45, currency: "usd" });
   });
 
-  it("Stripe: leaves a gift untagged and ignores a key from the client", async () => {
+  it("Stripe: leaves a gift untagged and uses the key the donate route made", async () => {
     await new StripeGatewayProvider().processCharge(config, request({ registration: undefined, funds: [{ id: "F1", amount: 45 }] }));
-    assert.equal(createIntent.mock.calls[0].arguments.length, 1);
+    assert.deepEqual(createIntent.mock.calls[0].arguments[1], { idempotencyKey: "key-1" });
     assert.equal("registrationId" in (createIntent.mock.calls[0].arguments[0] as { metadata: object }).metadata, false);
     assert.equal(new StripeGatewayProvider().getRegistrationPayment({ id: "pi_1", metadata: { funds: "[{\"id\":\"F1\",\"amount\":45}]" } }), null);
   });

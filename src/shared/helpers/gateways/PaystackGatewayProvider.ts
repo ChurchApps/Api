@@ -1,3 +1,4 @@
+import { paymentOutcomeUnknown } from "../paymentOutcomeUnknown.js";
 import express from "express";
 import Axios from "axios";
 import crypto from "crypto";
@@ -201,6 +202,10 @@ export class PaystackGatewayProvider implements IGatewayProvider {
     };
   }
 
+  isAlreadyPaid(donationData: GatewayPaymentRequest): boolean {
+    return !donationData.paymentMethodId && !!donationData.id && !this.ownsPaymentMethodId(String(donationData.id));
+  }
+
   // The popup already charged; the "token" is the transaction reference to verify.
   async processCharge(config: GatewayConfig, donationData: GatewayPaymentRequest): Promise<ChargeResult> {
     try {
@@ -229,7 +234,7 @@ export class PaystackGatewayProvider implements IGatewayProvider {
       };
     } catch (e) {
       console.error("Paystack processCharge error:", this.errorMessage(e));
-      return { success: false, transactionId: "", data: { error: this.errorMessage(e) } };
+      return { success: false, transactionId: "", data: { error: this.errorMessage(e) }, outcomeUnknown: paymentOutcomeUnknown(e) };
     }
   }
 
@@ -290,11 +295,11 @@ export class PaystackGatewayProvider implements IGatewayProvider {
 
   // Popup already took the first gift; verify it, then schedule the rest on a plan.
   async createSubscription(config: GatewayConfig, subscriptionData: GatewayPaymentRequest): Promise<SubscriptionResult> {
+    let initialTx: PaystackTx = null;
     try {
       const saved = subscriptionData.paymentMethodId || (this.ownsPaymentMethodId(String(subscriptionData.id || "")) ? subscriptionData.id : null);
       let authorization: PaystackAuthorization;
       let customerCode: string;
-      let initialTx: PaystackTx = null;
       if (saved) {
         authorization = { authorization_code: saved, reusable: true };
         customerCode = subscriptionData.customerId;
@@ -347,7 +352,7 @@ export class PaystackGatewayProvider implements IGatewayProvider {
       };
     } catch (e) {
       console.error("Paystack createSubscription error:", this.errorMessage(e));
-      return { success: false, subscriptionId: "", data: { error: this.errorMessage(e) } };
+      return { success: false, subscriptionId: "", data: { error: this.errorMessage(e) }, outcomeUnknown: initialTx?.status === "success" || paymentOutcomeUnknown(e) };
     }
   }
 
