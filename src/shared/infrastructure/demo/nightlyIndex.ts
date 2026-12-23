@@ -37,10 +37,12 @@ const probes: Record<string, Probe> = {
   purgeAutomationExecutions: { module: "doing", work: sql`select 1 from automationExecutions where status in ('success','failed') and dateCreated < DATE_SUB(NOW(), INTERVAL ${90 - hintDays} DAY)` },
   advanceRecurringServices: { module: "content", work: sql`select 1 from streamingServices where recurring=1` },
   // Follow-ups go out on days 3 and 7 after the gift.
-  dunningEmails: { module: "giving", work: sql`select 1 from donations where status='failed' and donationDate >= DATE_SUB(NOW(), INTERVAL 14 DAY)` }
+  dunningEmails: { module: "giving", work: sql`select 1 from donations where status='failed' and donationDate >= DATE_SUB(NOW(), INTERVAL 14 DAY)` },
+  workflowOverdue: { module: "doing", work: sql`select 1 from tasks where workflowId is not null and status='Open' and dueDate is not null` }
 };
 
-export const nightlyScans = Object.keys(probes);
+// workflowOverdue has a timer of its own.
+export const nightlyScans = Object.keys(probes).filter((scan) => scan !== "workflowOverdue");
 
 /** The scans that have nothing to do in the current church. */
 async function emptyScans(scans: string[]): Promise<string[]> {
