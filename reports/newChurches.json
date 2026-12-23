@@ -1,0 +1,58 @@
+{
+  "keyName": "newChurches",
+  "displayName": "New Churches",
+  "description": "How many churches that signed up each month kept logging in. The latest month always looks low, because those churches have had little time to return.",
+  "queries": [
+    {
+      "depth": 0,
+      "keyName": "main",
+      "db": "membership",
+      "sqlLines": [
+        "select n.signupMonth, count(*) as signedUp,",
+        "sum(case when n.lastDay > n.signupDay then 1 else 0 end) as cameBack,",
+        "sum(case when n.loginDays >= 5 then 1 else 0 end) as fiveDays,",
+        "sum(case when substr(n.lastDay, 1, 7) > n.signupMonth then 1 else 0 end) as laterMonth",
+        "from (",
+        "select c.id, substr(c.registrationDate, 1, 7) as signupMonth, substr(c.registrationDate, 1, 10) as signupDay,",
+        "max(substr(al.loginTime, 1, 10)) as lastDay, count(distinct substr(al.loginTime, 1, 10)) as loginDays",
+        "from churches c",
+        "inner join accessLogs al on al.churchId=c.id",
+        "where c.registrationDate>=:startDate and al.loginTime>=:startDate",
+        "and (al.appName=:appName OR (:appName IN ('Chums', 'B1Admin') AND al.appName IN ('Chums', 'B1Admin')))",
+        "group by c.id, substr(c.registrationDate, 1, 7), substr(c.registrationDate, 1, 10)",
+        ") n",
+        "group by n.signupMonth",
+        "order by n.signupMonth"
+      ]
+    }
+  ],
+  "parameters": [
+    { "keyName": "startDate", "displayName": "Start Date", "source": "date", "sourceKey": "date", "defaultValue": "lastYear" },
+    {
+      "keyName": "appName",
+      "displayName": "Application",
+      "source": "dropdown",
+      "sourceKey": "provided",
+      "options": [
+        { "text": "B1 Admin (formerly CHUMS)", "value": "Chums" },
+        { "text": "Lessons.church", "value": "Lessons.church" },
+        { "text": "B1", "value": "B1" }
+      ]
+    }
+  ],
+  "outputs": [
+    {
+      "outputType": "table",
+      "columns": [
+        { "header": "Month", "value": "signupMonth", "formatter": "string" },
+        { "header": "Signed Up", "value": "signedUp", "formatter": "number" },
+        { "header": "Came Back Another Day", "value": "cameBack", "formatter": "number" },
+        { "header": "Logged In On 5+ Days", "value": "fiveDays", "formatter": "number" },
+        { "header": "Logged In A Later Month", "value": "laterMonth", "formatter": "number" }
+      ]
+    }
+  ],
+  "permissions": [
+    { "requireOne": [{ "api": "MembershipApi", "contentType": "Server", "action": "Admin" }] }
+  ]
+}
