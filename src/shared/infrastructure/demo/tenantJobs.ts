@@ -38,12 +38,18 @@ async function reconciliationBatch(scan?: string): Promise<string[] | undefined>
 const scanDeadline = new AsyncLocalStorage<{ deadline: number; run?: ScanRun }>();
 export const withScanDeadline = <T>(deadline: number, action: () => Promise<T>, run?: ScanRun) => scanDeadline.run({ deadline, run }, action);
 
+export const scanDeadlineAt = () => scanDeadline.getStore()?.deadline;
+
 // One timer event and its Lambda retries. Each scan makes a single pass over the
 // churches for the event: a retry continues that pass and skips finished scans.
 export interface ScanRun { id: string; unfinished: string[] }
 interface ScanPass { id: string; start: string; last: string; done: boolean }
 
-/** The churches this attempt still has to visit, or undefined when the event's pass is finished. */
+/**
+ * The churches this attempt still has to visit, or undefined when the event's pass is finished.
+ * Churches must be in binary order. The list can change between attempts (a church with nothing
+ * left to do drops out), so the place is found by comparing IDs, never by looking one up.
+ */
 export function continuePass(churches: string[], saved: ScanPass | undefined, id: string): { pass: ScanPass; churches: string[] } | undefined {
   if (saved?.id !== id) {
     // A new event starts where an unfinished earlier pass stopped.
@@ -51,9 +57,19 @@ export function continuePass(churches: string[], saved: ScanPass | undefined, id
     return { pass: { id, start, last: "", done: false }, churches: resumeOrder(churches, start) };
   }
   if (saved.done) return undefined;
-  const order = resumeOrder(churches, saved.start);
-  // A last church that has since gone gives -1, which safely repeats the pass.
-  return { pass: saved, churches: saved.last ? order.slice(order.indexOf(saved.last) + 1) : order };
+  const { start, last } = saved;
+  if (!last) return { pass: saved, churches: resumeOrder(churches, start) };
+  const wrapped = churches.filter((church) => church <= start);
+  return {
+    pass: saved,
+    churches: last > start ? [...churches.filter((church) => church > last), ...wrapped] : wrapped.filter((church) => church > last)
+  };
+}
+
+/** True when this event already visited every church for the scan. */
+export async function passFinished(scan: string, run?: ScanRun): Promise<boolean> {
+  const pass = run && await loadPass(scan);
+  return pass?.id === run?.id && !!pass?.done;
 }
 
 async function loadPass(scan: string): Promise<ScanPass | undefined> {
@@ -164,6 +180,8 @@ async function scanChurches<T>(action: () => Promise<T>, ownedOnly: boolean, sca
   // Without a church list the pass did not happen; leave it for the retry.
   if (resumable && run && errors.length) run.unfinished.push(scan);
   else if (resumable) {
+    // The saved place is compared in JavaScript, so do not rely on the column's collation.
+    churches.sort();
     try {
       if (run) {
         const todo = continuePass(churches, await loadPass(scan), run.id);
@@ -213,6 +231,7 @@ async function scanChurches<T>(action: () => Promise<T>, ownedOnly: boolean, sca
   };
   await Promise.all(Array.from({ length: Math.min(sqliteConcurrency, churches.length) }, runChurches));
 
+  if (run) console.info(`[tenantJobs] ${scan} visited ${next} of ${churches.length} churches`);
   if (deadline && next < churches.length) {
     console.warn(`[tenantJobs] ${scan || "scan"} reached its time limit; ${churches.length - next} of ${churches.length} churches wait for the next run`);
     if (resumable) run?.unfinished.push(scan);

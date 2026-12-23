@@ -43,8 +43,14 @@ describe("continuePass", () => {
     assert.equal(continuePass(churches, { id: "mon", start: "c", last: "c", done: true }, "mon"), undefined);
   });
 
-  it("repeats the pass when the last visited church has gone", () => {
-    assert.deepEqual(continuePass(churches, { id: "mon", start: "", last: "bb", done: false }, "mon")?.churches, churches);
+  it("keeps its place when the last visited church has dropped out of the list", () => {
+    assert.deepEqual(continuePass(churches, { id: "mon", start: "", last: "bb", done: false }, "mon")?.churches, ["c", "d", "e", "f"]);
+    assert.deepEqual(continuePass(["a", "b", "f"], { id: "mon", start: "c", last: "e", done: false }, "mon")?.churches, ["f", "a", "b"]);
+  });
+
+  it("finishes the part after wrapping round", () => {
+    assert.deepEqual(continuePass(churches, { id: "mon", start: "c", last: "a", done: false }, "mon")?.churches, ["b", "c"]);
+    assert.deepEqual(continuePass(churches, { id: "mon", start: "c", last: "", done: false }, "mon")?.churches, ["d", "e", "f", "a", "b", "c"]);
   });
 });
 
