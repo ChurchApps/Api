@@ -1,5 +1,5 @@
 import { Device, NotificationPreference } from "../models/index.js";
-import { WebPushHelper } from "./WebPushHelper.js";
+import { B1_ADMIN_PUSH_APP, WebPushHelper } from "./WebPushHelper.js";
 import { RepoManager } from "../../../shared/infrastructure/RepoManager.js";
 import { Repos } from "../repositories/index.js";
 import { ForeignGroupMemberRow, MembershipRepos } from "./ForeignRepos.js";
@@ -33,6 +33,11 @@ export class PushAudienceHelper {
       }));
   }
 
+  // Group and church sends open member screens, which B1Admin subscriptions never receive.
+  private static isMemberPushDevice(device: Device): boolean {
+    return device.appName !== B1_ADMIN_PUSH_APP && WebPushHelper.isWebPushToken(device.fcmToken);
+  }
+
   static prefAllowsPush(pref: NotificationPreference | undefined): boolean {
     if (!pref) return true;
     const value: unknown = pref.allowPush;
@@ -49,7 +54,7 @@ export class PushAudienceHelper {
   // Everyone in the church with a web-push (PWA) device; the total is those people, not every attendee.
   static async getChurchPushPreview(repos: Repos, churchId: string, senderPersonId: string): Promise<PushPreview> {
     const devices: Device[] = await repos.device.loadByChurchId(churchId);
-    const personIds = [...new Set(devices.filter((d) => !!d.personId && WebPushHelper.isWebPushToken(d.fcmToken)).map((d) => d.personId as string))];
+    const personIds = [...new Set(devices.filter((d) => !!d.personId && this.isMemberPushDevice(d)).map((d) => d.personId as string))];
     return this.buildPreview(repos, churchId, personIds, senderPersonId, devices);
   }
 
@@ -60,7 +65,7 @@ export class PushAudienceHelper {
 
     const devices: Device[] = loadedDevices || (await repos.device.loadByChurchId(churchId));
     const webPushDevices = devices.filter((device) => {
-      return !!device.personId && candidateSet.has(device.personId) && WebPushHelper.isWebPushToken(device.fcmToken);
+      return !!device.personId && candidateSet.has(device.personId) && this.isMemberPushDevice(device);
     });
     const peopleWithWebPush = new Set(webPushDevices.map((device) => device.personId));
 

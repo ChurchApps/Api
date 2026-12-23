@@ -3,7 +3,7 @@ import { Conversation, DeliveryLog, Device, Message, PrivateMessage, Notificatio
 import { Repos } from "../repositories/index.js";
 import { DeliveryHelper } from "./DeliveryHelper.js";
 import { ExpoPushHelper } from "./ExpoPushHelper.js";
-import { WebPushHelper } from "./WebPushHelper.js";
+import { B1_ADMIN_PUSH_APP, WebPushHelper } from "./WebPushHelper.js";
 import { NotificationCategoryHelper } from "./NotificationCategoryHelper.js";
 import { PreferenceGateHelper } from "./PreferenceGateHelper.js";
 import { ForeignPersonRow, MembershipRepos } from "./ForeignRepos.js";
@@ -126,6 +126,20 @@ export class NotificationHelper {
     };
   };
 
+  // B1Admin has no member screens, so it only gets notifications that open there. On a phone or browser with both
+  // apps installed (same user agent) B1Admin takes those, so the person isn't alerted twice.
+  private static routeDevicesByApp = (devices: Device[], contentType: string, navData?: Record<string, unknown>): Device[] => {
+    const adminDevices = devices.filter((d) => d.appName === B1_ADMIN_PUSH_APP);
+    if (adminDevices.length === 0) return devices;
+    const link = typeof navData?.link === "string" ? navData.link : "";
+    const innerType = String(navData?.innerType || contentType);
+    const root = NotificationHelper.adminRoot();
+    const opensInAdmin = link ? link === root || link.startsWith(root + "/") : innerType === "task" || innerType === "form";
+    if (!opensInAdmin) return devices.filter((d) => d.appName !== B1_ADMIN_PUSH_APP);
+    const adminAgents = new Set(adminDevices.map((d) => d.deviceInfo).filter(Boolean));
+    return devices.filter((d) => d.appName === B1_ADMIN_PUSH_APP || !WebPushHelper.isWebPushToken(d.fcmToken) || !adminAgents.has(d.deviceInfo));
+  };
+
   private static summarizePushDeviceForDebug = (device: Device): Record<string, unknown> => {
     const token = device.fcmToken || "";
     const isExpo = token.startsWith("ExponentPushToken[");
@@ -245,7 +259,7 @@ export class NotificationHelper {
         this.addDebugStep(debugTrace, "delivery-push-gated", "warn", { reason: pushGate.reason, decision: pushGate.decision });
       }
       if (pushGate.allow) {
-        const devices: Device[] = await NotificationHelper.repos.device.loadForPerson(churchId, personId);
+        const devices: Device[] = this.routeDevicesByApp(await NotificationHelper.repos.device.loadForPerson(churchId, personId), contentType, navData);
         const allTokens = devices.map((device) => device.fcmToken).filter((token) => !!token) as string[];
         const expoPushTokens = [...new Set(allTokens.filter((token) => token.startsWith("ExponentPushToken[")))];
         const { activeTokens: webPushTokens, staleTokens: staleWebPushTokens, activeDevices: activeWebPushDevices } = this.prepareWebPushDevices(devices);
@@ -279,7 +293,7 @@ export class NotificationHelper {
 
         const badgeCountsRaw = await NotificationHelper.repos.notification.loadNewCounts(churchId, personId);
         const badgeCount = (Number(badgeCountsRaw?.notificationCount) || 0) + (Number(badgeCountsRaw?.pmCount) || 0);
-        const pushNavData = { ...(navData || {}), badgeCount };
+        const pushNavData = { ...(navData || {}), badgeCount, churchId };
 
         if (expoPushTokens.length > 0) {
           try {
@@ -452,7 +466,7 @@ export class NotificationHelper {
           notification.message,
           "notification",
           notification.id,
-          { innerType: notification.contentType, innerId: notification.contentId },
+          { innerType: notification.contentType, innerId: notification.contentId, ...(notification.link ? { link: notification.link } : {}) },
           notification.category || undefined
         );
 
