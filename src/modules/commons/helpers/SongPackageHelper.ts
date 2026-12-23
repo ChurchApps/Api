@@ -2,6 +2,7 @@ import { Confidence, Contributor, FormMap, RightsLayer, RightsMap, RightsMatrix,
 import { parseContributors } from "./ContributorsHelper.js";
 import { DuplicateHelper, sectionLabel } from "./DuplicateHelper.js";
 import { RightsHelper } from "./RightsHelper.js";
+import { isSectionName } from "./SectionNames.js";
 
 // The package model on the read side: how a songs row plus its served files becomes the summary and
 // detail payloads of the contract (confidence tier, has* flags, rights matrix, form map, similar
@@ -260,7 +261,7 @@ export class SongPackageHelper {
     }).reduce((out: string[], line) => {
       // a heading run straight on from the stanza above ("...my load" then "Chorus", a chord line then "{c: Verse:}")
       // starts its own stanza, as the site's chart reads it
-      const heading = (l: string) => split.has(l) || ((BARE_HEADING.test(l) || l.trim().startsWith("{")) && !!sectionLabel(l));
+      const heading = (l: string) => split.has(l) || ((BARE_HEADING.test(l) || isSectionName(l) || l.trim().startsWith("{")) && !!sectionLabel(l));
       const prev = out[out.length - 1];
       if (prev?.trim() && !prev.trim().startsWith("{") && !heading(prev) && heading(line)) out.push("");
       out.push(line);
