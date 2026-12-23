@@ -44,7 +44,7 @@ interface GroupSubmissions {
   form: Form;
   event?: { id: string; title: string; start: Date };
   questions: Question[];
-  submissions: (FormSubmission & { personName?: string })[];
+  submissions: FormSubmission[];
 }
 
 interface JsonOut { obj: unknown; status: number }
@@ -167,6 +167,17 @@ describe("GET /forms/group/:groupId", () => {
     const c = wire(new FormController(), au({ groupIds: ["g2"] }));
     const result = (await c.getForGroup("g1", req, res)) as JsonOut;
     assert.equal(result.status, 401);
+  });
+});
+
+describe("GET /formsubmissions/formId/:formId", () => {
+  it("names each submitter for a viewer who cannot list people", async () => {
+    const user = au({ leaderGroupIds: ["g1"] });
+    const c = wire(new FormSubmissionController(), user);
+    c.repos.formSubmission.loadByFormId = async () => [{ id: "s1", formId: "linked", submittedBy: "p2" }, { id: "s2", formId: "linked", contentType: "person", contentId: "p3", submittedBy: "p2" }, { id: "s3", formId: "linked" }];
+    c.repos.person.loadByIds = async () => [{ id: "p2", displayName: "Donald Clark" }, { id: "p3", displayName: "Emily Davis" }] as never;
+    const result = (await c.getByFormId("linked", req, res)) as FormSubmission[];
+    assert.deepEqual(result.map((s) => s.personName), ["Donald Clark", "Emily Davis", null]);
   });
 });
 

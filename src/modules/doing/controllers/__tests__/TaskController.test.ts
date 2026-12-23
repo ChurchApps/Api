@@ -564,3 +564,25 @@ describe("TaskController.getForPerson group tasks", () => {
     assertCalledWith(repos.task.loadForPerson, "c1", "p1", "Open", []);
   });
 });
+
+describe("TaskController.getOpen", () => {
+  const run = async (allowed: boolean) => {
+    const loadOpen = newMock(async () => [{ id: "t1" }]);
+    const controller = new TaskController();
+    controller.repos = Object.assign({} as Repos, { task: { loadOpen } });
+    controller.actionWrapper = async (_req, _res, action) => action({ churchId: "c1", personId: "p1", checkAccess: (p: IPermission) => allowed && String(p) === "tasksView" } as unknown as AuthenticatedUser);
+    return { result: await controller.getOpen(req({}), res), loadOpen };
+  };
+
+  it("lists every open task for people with Tasks View", async () => {
+    const { result, loadOpen } = await run(true);
+    assert.deepEqual(result, [{ id: "t1" }]);
+    assertCalledWith(loadOpen, "c1");
+  });
+
+  it("refuses everyone else", async () => {
+    const { result, loadOpen } = await run(false);
+    assert.equal((result as JsonOut).status, 401);
+    assert.equal(loadOpen.mock.callCount(), 0);
+  });
+});

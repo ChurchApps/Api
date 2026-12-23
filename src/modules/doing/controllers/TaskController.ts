@@ -30,6 +30,15 @@ export class TaskController extends DoingBaseController {
     });
   }
 
+  // Every open task in the church, whoever it is assigned to.
+  @httpGet("/open")
+  public async getOpen(req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
+    return this.actionWrapper(req, res, async (au) => {
+      if (!au.checkAccess(Permissions.tasks.view)) return this.json({}, 401);
+      return await this.repos.task.loadOpen(au.churchId);
+    });
+  }
+
   @httpGet("/directoryUpdate/:personId")
   public async getPersonDirectoryUpdate(@requestParam("personId") personId: string, req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {

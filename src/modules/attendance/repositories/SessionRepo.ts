@@ -61,6 +61,11 @@ export class SessionRepo {
     return row.rows.length > 0 ? this.rowToModel(row.rows[0]) : null;
   }
 
+  // Every group's session at one service time on one day.
+  public async loadByServiceTimeDate(churchId: string, serviceTimeId: string, date: string) {
+    return getDb().selectFrom("sessions").selectAll().where("churchId", "=", churchId).where("serviceTimeId", "=", serviceTimeId).where(CalendarDateSql.on("sessionDate", date)).execute();
+  }
+
   public async loadByGroupIdWithNames(churchId: string, groupId: string) {
     const label = sql`strftime('%m/%d/%Y', sessionDate)`;
     const rows = await sql<Session>`select s.id, s.groupId, s.serviceTimeId, s.sessionDate, s.notes, (SELECT COUNT(DISTINCT v.personId) FROM visitSessions vs INNER JOIN visits v ON v.id=vs.visitId AND v.churchId=vs.churchId WHERE vs.churchId=s.churchId AND vs.sessionId=s.id) AS visitCount, CASE WHEN st.name IS NULL THEN ${label} ELSE concat(${label}, ' - ', st.name) END AS displayName FROM sessions s LEFT OUTER JOIN serviceTimes st on st.id = s.serviceTimeId WHERE s.churchId=${churchId} AND s.groupId=${groupId} ORDER by s.sessionDate desc`.execute(getDb());

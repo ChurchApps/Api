@@ -215,6 +215,15 @@ export class TaskRepo {
       .execute();
   }
 
+  public async loadOpen(churchId: string) {
+    return getDb().selectFrom("tasks").selectAll()
+      .where("churchId", "=", churchId)
+      .where("workflowId", "is", null)
+      .where("status", "=", "Open")
+      .orderBy("taskNumber")
+      .execute();
+  }
+
   public async loadForGroups(churchId: string, groupIds: string[], status: string) {
     if (groupIds.length === 0) return [];
     return getDb().selectFrom("tasks").selectAll()
