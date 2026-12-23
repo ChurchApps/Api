@@ -106,11 +106,21 @@ export class CommonsMailHelper {
     return this.submitterMail(sub, `An update on ${what}`, paragraphs);
   }
 
+  /** One mail per writer listing the idle drafts about to be deleted. False when it did not go out, so the drafts are kept. */
+  static async notifyDraftsExpiring(userId: string, drafts: Submission[], days: number): Promise<boolean> {
+    const link = `${siteRoot()}/my-songs`;
+    const one = drafts.length === 1;
+    const subject = one ? `Your draft ${titleOf(drafts[0])} will be deleted in about ${days} days` : `${drafts.length} of your drafts will be deleted in about ${days} days`;
+    const list = `<ul>${drafts.map((d) => `<li><strong>${titleOf(d)}</strong></li>`).join("")}</ul>`;
+    const body = `<p>${one ? "This WorshipCommons draft has" : "These WorshipCommons drafts have"} not been changed in a while:</p>${list}<p>To keep ${one ? "it" : "them"}, open ${one ? "it" : "each one"} and make a change, or send it for review. Otherwise ${one ? "the draft and its" : "the drafts and their"} uploaded files will be deleted in about ${days} days.</p><p><a href="${link}">${link}</a></p><p>Questions? Email ${Environment.supportEmail}.</p>`;
+    return this.mailWriter(userId, subject, body);
+  }
+
   /** One shape for every decision mail: the decision, then where to track it and who to ask. */
-  private static submitterMail(sub: Submission, subject: string, paragraphs: string[]): Promise<void> {
+  private static async submitterMail(sub: Submission, subject: string, paragraphs: string[]): Promise<void> {
     const root = siteRoot();
     const body = [...paragraphs, `<p>Track it at <a href="${root}/my-songs">${root}/my-songs</a>.</p>`, `<p>Questions? Email ${Environment.supportEmail}.</p>`].join("");
-    return this.mailWriter(sub.submittedBy, subject, body);
+    await this.mailWriter(sub.submittedBy, subject, body);
   }
 
   static async notifyReviewerDigest(pending: number, stale = 0): Promise<void> {
@@ -127,16 +137,16 @@ export class CommonsMailHelper {
   }
 
   /** Reporters may be anonymous, so these go to the address on the report itself. */
-  static notifyReportReceived(report: Report): Promise<void> {
-    return this.mailTo(report.email, `We received your report (${report.id})`, `<p>We received your report about <strong>${reportedTitle(report)}</strong>.</p><p>Your reference is <strong>${report.id}</strong>. A reviewer will look at it and email you when it is resolved.</p><p>Questions? Email ${Environment.supportEmail}.</p>`);
+  static async notifyReportReceived(report: Report): Promise<void> {
+    await this.mailTo(report.email, `We received your report (${report.id})`, `<p>We received your report about <strong>${reportedTitle(report)}</strong>.</p><p>Your reference is <strong>${report.id}</strong>. A reviewer will look at it and email you when it is resolved.</p><p>Questions? Email ${Environment.supportEmail}.</p>`);
   }
 
-  static notifyReportResolved(report: Report, resolution: string): Promise<void> {
+  static async notifyReportResolved(report: Report, resolution: string): Promise<void> {
     const what = RESOLUTION_TEXT[resolution] || RESOLUTION_TEXT.dismissed;
     let body = `<p>Your report about <strong>${reportedTitle(report)}</strong> (reference <strong>${report.id}</strong>) is resolved.</p><p>${what}</p>`;
     if (report.resolutionNote?.trim()) body += `<p>${esc(report.resolutionNote.trim())}</p>`;
     body += `<p>Questions? Email ${Environment.supportEmail}.</p>`;
-    return this.mailTo(report.email, `Your report (${report.id}) is resolved`, body);
+    await this.mailTo(report.email, `Your report (${report.id}) is resolved`, body);
   }
 
   /** Every publisher of a song taken down by a report — reply-to-counter-notice is the appeal path. */
@@ -166,23 +176,27 @@ export class CommonsMailHelper {
     }
   }
 
-  private static async mailWriter(userId: string | undefined, subject: string, contents: string): Promise<void> {
+  /** True once the mail was handed off. */
+  private static async mailWriter(userId: string | undefined, subject: string, contents: string): Promise<boolean> {
     try {
-      if (!userId) return;
+      if (!userId) return false;
       const repos = await RepoManager.getRepos<MembershipRepos>("membership");
       const users: User[] = await repos.user.loadByIds([userId]);
-      await this.mailTo(users?.[0]?.email, subject, contents);
+      return await this.mailTo(users?.[0]?.email, subject, contents);
     } catch (e) {
       console.error("[CommonsMailHelper] writer email failed:", e);
+      return false;
     }
   }
 
-  private static async mailTo(email: string | undefined, subject: string, contents: string): Promise<void> {
+  private static async mailTo(email: string | undefined, subject: string, contents: string): Promise<boolean> {
     try {
-      if (!email) return;
+      if (!email) return false;
       await TransactionalEmailHelper.sendTransactional(Environment.supportEmail, email, APP, Environment.worshipCommonsRoot || "", subject, contents);
+      return true;
     } catch (e) {
       console.error("[CommonsMailHelper] email failed:", e);
+      return false;
     }
   }
 }

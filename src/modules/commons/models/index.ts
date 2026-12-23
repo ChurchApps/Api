@@ -209,6 +209,10 @@ export interface SubmissionPayload {
   licenseVersion?: string;
   attestationVersion?: string;
   attestedAt?: string;
+  /** Server-stamped while a draft: the last save, upload or withdrawal. The retention clock runs from here. */
+  draftEditedAt?: string;
+  /** Server-stamped when the writer was emailed that this draft will be deleted; any later edit clears it. */
+  deletionWarnedAt?: string;
   publisherChurchId?: string;
   detail?: SubmissionDetail;
   /** QualityHelper's breakdown: stored parsed, but older rows may hold the JSON string. */
