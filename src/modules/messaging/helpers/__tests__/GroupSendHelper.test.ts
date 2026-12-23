@@ -201,6 +201,15 @@ describe("group texts", () => {
     assert.equal(await GroupSendHelper.outOfCredits(new Repos(), church, result.jobId), true);
   }));
 
+  it("records people who had already opted out and still texts everyone else once", () => inChurch(async () => {
+    const [stopped, ...eligible] = recipients(3, "phone");
+    const result = await GroupSendHelper.queueText(new Repos(), { churchId: church, message: "Practice at 7", recipients: eligible, optedOut: [stopped], skipped, sendKey: KEY });
+    assert.deepEqual(texted().sort(), eligible.map((r) => r.address));
+    assert.deepEqual({ finished: result.finished, sent: result.successCount, optedOut: result.optedOutCount }, { finished: true, sent: 2, optedOut: 1 });
+    const row = await db("messaging").selectFrom("deliveryLogs").selectAll().where("personId", "=", stopped.personId).executeTakeFirst();
+    assert.deepEqual([row.success, row.errorMessage], [false, "Opted out of text messages"]);
+  }));
+
   it("skips someone who replied STOP while the send was waiting", () => inChurch(async () => {
     await db("membership").updateTable("people").set({ smsOptedOut: 1 }).where("id", "=", "PERSON00001").execute();
     const result = await queueText(3);

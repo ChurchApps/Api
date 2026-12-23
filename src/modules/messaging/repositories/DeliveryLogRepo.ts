@@ -54,7 +54,7 @@ export class DeliveryLogRepo {
       contentId: m.contentId,
       deliveryMethod: m.deliveryMethod,
       success: m.success,
-      errorMessage: m.errorMessage,
+      errorMessage: m.errorMessage ?? null,
       deliveryAddress: m.deliveryAddress,
       attemptTime: sql`NOW()`
     }))).execute();

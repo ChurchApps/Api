@@ -49,6 +49,7 @@ messaging/DeviceRepo.claim unscoped devices
 messaging/DeviceRepo.deleteByFcmToken unscoped devices
 messaging/DeviceRepo.loadByDeviceId unscoped devices
 messaging/DeviceRepo.loadByPairingCode unscoped devices
+messaging/GroupSendRepo.loadDue unscoped schedulednotifications
 messaging/NotificationPreferenceOverrideRepo.loadByPersonIds unscoped notificationpreferenceoverrides
 messaging/NotificationPreferenceRepo.loadByPersonIds unscoped notificationpreferences
 messaging/NotificationRepo.loadPendingEscalation unscoped notifications
