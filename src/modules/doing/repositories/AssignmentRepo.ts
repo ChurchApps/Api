@@ -60,6 +60,12 @@ export class AssignmentRepo {
     return Number(result.numUpdatedRows) > 0;
   }
 
+  // Only the date: a volunteer may answer while the request is going out.
+  public async markNotified(churchId: string, ids: string[]): Promise<void> {
+    await getDb().updateTable("assignments").set({ notified: new Date() })
+      .where("churchId", "=", churchId).where("id", "in", ids).where("notified", "is", null).execute();
+  }
+
   public async loadIssuedConfirmations(): Promise<Assignment[]> {
     return getDb().selectFrom("assignments as a").leftJoin("tasks as t", (j) =>
       j.onRef("t.churchId", "=", "a.churchId").onRef("t.followupKey", "=", "a.id"))
