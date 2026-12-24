@@ -33,7 +33,8 @@ process.env.API_SQLITE_HOME = home;
 const storage = await import("./storage.mjs");
 if (fixture || operation === "--seed" || operation === "--reset-demo") {
   const { seed } = await import("./seed.mjs");
-  await seed(storage, { fixture });
+  // Browser suites use reset-demo as well as disposable fixture servers.
+  await seed(storage, { fixture: fixture || operation === "--reset-demo" });
   // Demo sign-in has to carry church-0 server admin for migrations and MFA resets.
   if (fixture || operation === "--reset-demo") {
     const { execFileSync } = await import("node:child_process");
