@@ -7,6 +7,8 @@ import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, beforeEach, describe, it, mock } from "node:test";
 import { sql } from "kysely";
+// Loads .env on import; load it now so the MySQL strings deleted below stay deleted.
+import "@churchapps/apihelper";
 
 // The real directory and church stores, with only the relay between them and the API replaced.
 const temp = mkdtempSync(join(tmpdir(), "nightly-index-"));
