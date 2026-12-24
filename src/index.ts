@@ -17,6 +17,9 @@ export const startServer = async (host?: string) => {
     const server = app.listen(port, host, () => {
       console.warn(`API server started on port ${port} (${Environment.currentEnvironment})`);
     });
+    // Node drops idle connections after 5s, which resets a client or proxy that reuses one at that moment.
+    server.keepAliveTimeout = 65_000;
+    server.headersTimeout = 66_000;
 
     // Single-port hosts (Railway, Docker): attach WS to the same HTTP listener and run cron in-process.
     if (process.env.RAILWAY_ENVIRONMENT || process.env.SELF_HOSTED) {
