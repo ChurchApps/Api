@@ -68,7 +68,7 @@ interface FormSubmissionTestRepos {
     loadForFormSubmissions?: AnyMock;
     convertAllToModel?: (c: string, data: Answer[]) => Answer[];
   };
-  question: { loadForForm: AnyMock; convertAllToModel: (c: string, rows: Question[]) => Question[] };
+  question: { loadForForm: AnyMock; loadForForms?: AnyMock; convertAllToModel: (c: string, rows: Question[]) => Question[] };
   memberPermission: { loadByEmailNotification: AnyMock };
   church: { loadById: AnyMock };
   person: { loadByIds: AnyMock; load: AnyMock };
@@ -356,7 +356,7 @@ describe("FormSubmissionController.getMy", () => {
     const { controller, repos } = formSubmissionController({ au });
     repos.formSubmission.loadForSubmitter = mock.fn(async () => rows);
     repos.formSubmission.convertAllToModel = (_c: string, data: FormSubmission[]) => data.map((d) => ({ ...d }));
-    repos.question.loadForForm = mock.fn(async (_c: string, formId: string) => [{ id: "q-" + formId, formId }]);
+    repos.question.loadForForms = mock.fn(async (_c: string, ids: string[]) => ids.map((formId) => ({ id: "q-" + formId, formId })));
     repos.answer.loadForFormSubmissions = mock.fn(async () => [{ id: "a1", formSubmissionId: "s1", questionId: "q-f1", value: "Yes" }, { id: "a2", formSubmissionId: "s2", questionId: "q-f2", value: "Blue" }]);
     repos.answer.convertAllToModel = (_c: string, data: Answer[]) => data;
     Object.assign(controller, { include: (req: IncludeRequest, item: string) => (req.query?.include || "").split(",").includes(item) });
@@ -369,11 +369,15 @@ describe("FormSubmissionController.getMy", () => {
     assertCalledWith(repos.formSubmission.loadForSubmitter, "c1", "me");
     assert.deepEqual(result.map((s) => s.id), ["s2", "s1"]);
     assert.equal(result[0].answers, undefined);
+    assert.equal(repos.question.loadForForms.mock.callCount(), 0);
+    assert.equal(repos.answer.loadForFormSubmissions.mock.callCount(), 0);
   });
 
   it("attaches each submission's questions and answers when asked", async () => {
-    const { controller } = myController({ churchId: "c1", id: "u1", personId: "me", checkAccess: () => false });
+    const { controller, repos } = myController({ churchId: "c1", id: "u1", personId: "me", checkAccess: () => false });
     const result = (await controller.getMy(queryRequest({ query: { include: "questions,answers" } }), res)) as FormSubmission[];
+    assertCalledWith(repos.question.loadForForms, "c1", ["f2", "f1"]);
+    assertCalledWith(repos.answer.loadForFormSubmissions, "c1", ["s2", "s1"]);
     assert.deepEqual(result[1].questions, [{ id: "q-f1", formId: "f1" }]);
     assert.equal(result[1].answers.length, 1);
     assertObjectContains(result[1].answers[0], { id: "a1", value: "Yes" });
@@ -422,14 +426,14 @@ describe("FormSubmissionController.save captcha", () => {
 
   it("refuses a signed-out submission without a captcha pass", async () => {
     const { controller, repos } = formSubmissionController({ au: { checkAccess: () => false } });
-    const result = (await controller.save(saveRequest([{ formId: "f1" }]), res)) as SaveResult;
+    const result = (await controller.save(saveRequest([{ formId: "f1" }]), res)) as JsonResult;
     assert.equal(result.status, 403);
     assert.equal(repos.formSubmission.save.mock.callCount(), 0);
   });
 
   it("refuses a pass issued for another church", async () => {
     const { controller, repos } = formSubmissionController({ au: { checkAccess: () => false } });
-    const result = (await controller.save(saveRequest([{ formId: "f1", captchaPass: CaptchaPass.create("c2") } as FormSubmission]), res)) as SaveResult;
+    const result = (await controller.save(saveRequest([{ formId: "f1", captchaPass: CaptchaPass.create("c2") } as FormSubmission]), res)) as JsonResult;
     assert.equal(result.status, 403);
     assert.equal(repos.formSubmission.save.mock.callCount(), 0);
   });
@@ -438,7 +442,7 @@ describe("FormSubmissionController.save captcha", () => {
     const { controller, repos } = formSubmissionController({ au: { checkAccess: () => false } });
     await controller.save(saveRequest([{ formId: "f1", captchaPass: CaptchaPass.create("c1") } as FormSubmission]), res);
     assert.equal(repos.formSubmission.save.mock.callCount(), 1);
-    assert.equal(repos.formSubmission.save.mock.calls[0].arguments[0].captchaPass, undefined);
+    assert.equal("captchaPass" in repos.formSubmission.save.mock.calls[0].arguments[0], false);
   });
 
   it("doesn't ask signed-in submitters for a pass", async () => {

@@ -1,7 +1,7 @@
 import "reflect-metadata";
 import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
-import { CompiledQuery, DatabaseConnection, DummyDriver, Kysely, MysqlAdapter, MysqlIntrospector, MysqlQueryCompiler, QueryResult } from "kysely";
+import { capturingDb } from "../../../../__tests__/capturingDb.js";
 import { assertObjectContains } from "../../../../__tests__/assertHelpers.js";
 import type { MessagingDatabase } from "../../db/DatabaseTypes.js";
 import type { Conversation } from "../../models/index.js";
@@ -64,7 +64,7 @@ describe("ConversationRepo.updateStats", () => {
   const statsRow = { firstPostId: "MSG1", lastPostId: "MSG2", postCount: 2 };
 
   it("reads the stats with one SELECT, then writes them with one UPDATE that does not read messages", async () => {
-    const { db, queries } = capturingDb([statsRow]);
+    const { db, queries } = capturingDb<MessagingDatabase>([statsRow]);
     getDb.mock.mockImplementation(() => db);
     await new ConversationRepo().updateStats("C1", "CVS1");
     assert.equal(queries.length, 2);
@@ -81,7 +81,7 @@ describe("ConversationRepo.updateStats", () => {
   });
 
   it("scopes every messages subquery to the conversation's church so the composite index is used", async () => {
-    const { db, queries } = capturingDb([statsRow]);
+    const { db, queries } = capturingDb<MessagingDatabase>([statsRow]);
     getDb.mock.mockImplementation(() => db);
     await new ConversationRepo().updateStats("C1", "CVS1");
     const subqueries = queries[0].sql.match(/FROM messages WHERE [^)]*/g) || [];
@@ -91,7 +91,7 @@ describe("ConversationRepo.updateStats", () => {
 
   // ORDER BY timeSent ... LIMIT 1 otherwise lets MySQL walk idx_messages_timeSent over every church's messages.
   it("pins the first/last post lookups to the conversation index", async () => {
-    const { db, queries } = capturingDb([statsRow]);
+    const { db, queries } = capturingDb<MessagingDatabase>([statsRow]);
     getDb.mock.mockImplementation(() => db);
     await new ConversationRepo().updateStats("C1", "CVS1");
     const ordered = queries[0].sql.match(/SELECT \/\*\+[^*]*\*\/ id FROM messages WHERE[^)]*ORDER BY timeSent/g) || [];
@@ -103,14 +103,13 @@ describe("ConversationRepo.updateStats", () => {
   });
 });
 
-// A Kysely that compiles real MySQL but never connects; every statement it runs is recorded.
 // Production: a burst of ~100 POST /messaging/conversations finished one after another, up to 18 s each.
 // save() ran the global CALL cleanup() before every insert, and the saves queued behind it.
 // Cleanup now runs from the 30-minute timer, so a save is just its own INSERT or UPDATE.
 describe("ConversationRepo.save", () => {
 
   it("creates a conversation with one INSERT and no cleanup call", async () => {
-    const { db, queries } = capturingDb();
+    const { db, queries } = capturingDb<MessagingDatabase>();
     getDb.mock.mockImplementation(() => db);
     const input = { churchId: "C1", contentType: "group", contentId: "G1", title: "Chat", groupId: "G1", visibility: "public", allowAnonymousPosts: false };
     const result = await new ConversationRepo().save({ ...input });
@@ -121,7 +120,7 @@ describe("ConversationRepo.save", () => {
   });
 
   it("updates a conversation with one UPDATE and no cleanup call", async () => {
-    const { db, queries } = capturingDb();
+    const { db, queries } = capturingDb<MessagingDatabase>();
     getDb.mock.mockImplementation(() => db);
     const input = { id: "CVS1", churchId: "C1", title: "Chat", groupId: "G1", visibility: "hidden", allowAnonymousPosts: true };
     const result = await new ConversationRepo().save({ ...input });
@@ -132,7 +131,7 @@ describe("ConversationRepo.save", () => {
   });
 
   it("cleanup() still calls the stored procedure", async () => {
-    const { db, queries } = capturingDb();
+    const { db, queries } = capturingDb<MessagingDatabase>();
     getDb.mock.mockImplementation(() => db);
     await new ConversationRepo().cleanup();
     assert.equal(queries.length, 1);
@@ -150,7 +149,7 @@ describe("ConversationRepo.save", () => {
 describe("ConversationRepo.loadNotesFeed", () => {
 
   it("excludes subscription marker messages while keeping notes with no messageType", async () => {
-    const { db, queries } = capturingDb([]);
+    const { db, queries } = capturingDb<MessagingDatabase>([]);
     getDb.mock.mockImplementation(() => db);
     await new ConversationRepo().loadNotesFeed("CHU1", ["person"], null, null, 25);
     assert.equal(queries.length, 1);
@@ -158,24 +157,3 @@ describe("ConversationRepo.loadNotesFeed", () => {
     assert.ok(queries[0].parameters.includes("subscription"));
   });
 });
-
-function capturingDb(rows: Record<string, unknown>[] = []) {
-  const queries: { sql: string; parameters: readonly unknown[] }[] = [];
-  const driver = new DummyDriver();
-  driver.acquireConnection = async (): Promise<DatabaseConnection> => ({
-    executeQuery: async <R>(q: CompiledQuery): Promise<QueryResult<R>> => {
-      queries.push({ sql: q.sql, parameters: q.parameters });
-      return { rows: rows as R[] };
-    },
-    streamQuery: async function* () {}
-  });
-  const db = new Kysely<MessagingDatabase>({
-    dialect: {
-      createAdapter: () => new MysqlAdapter(),
-      createDriver: () => driver,
-      createIntrospector: (k) => new MysqlIntrospector(k),
-      createQueryCompiler: () => new MysqlQueryCompiler()
-    }
-  });
-  return { db, queries };
-}

@@ -35,11 +35,8 @@ const { AccountDeletionHelper } = await import("../AccountDeletionHelper.js");
 
 const au = { churchId: "c1", personId: "p1", firstName: "Donald", lastName: "Clark" };
 
-function daysAgo(n: number) {
-  const d = new Date();
-  d.setDate(d.getDate() - n);
-  return d;
-}
+const now = new Date("2026-03-31T12:00:00.000Z");
+const daysAgo = (days: number) => new Date(now.getTime() - days * 86400000);
 
 function openTask(overrides: Record<string, unknown> = {}) {
   return {
@@ -200,15 +197,15 @@ describe("AccountDeletionHelper.remindPending", () => {
   });
 
   it("does not remind a request filed fewer than 21 days ago", async () => {
-    repos.task.loadOpenAccountDeletions.mock.mockImplementation(async () => [openTask({ dateCreated: daysAgo(10) })]);
-    const result = await AccountDeletionHelper.remindPending(repos);
+    repos.task.loadOpenAccountDeletions.mock.mockImplementation(async () => [openTask({ dateCreated: new Date(daysAgo(21).getTime() + 1) })]);
+    const result = await AccountDeletionHelper.remindPending(repos, now);
     assert.equal(result.reminded, 0);
     assert.equal(notifyMock.mock.callCount(), 0);
   });
 
   it("reminds the approval group once a request is 21 days old", async () => {
     repos.task.loadOpenAccountDeletions.mock.mockImplementation(async () => [openTask({ dateCreated: daysAgo(21) })]);
-    const result = await AccountDeletionHelper.remindPending(repos);
+    const result = await AccountDeletionHelper.remindPending(repos, now);
     assert.equal(result.reminded, 1);
     assert.equal(notifyMock.mock.callCount(), 1);
     assert.deepEqual(notifyMock.mock.calls[0].arguments[0], ["s1"]);
@@ -220,10 +217,10 @@ describe("AccountDeletionHelper.remindPending", () => {
   it("does not remind again until 27 days, then sends a second reminder", async () => {
     const once = openTask({ dateCreated: daysAgo(22), data: JSON.stringify({ outcome: "pending", reminderCount: 1 }) });
     repos.task.loadOpenAccountDeletions.mock.mockImplementation(async () => [once]);
-    assert.equal((await AccountDeletionHelper.remindPending(repos)).reminded, 0);
+    assert.equal((await AccountDeletionHelper.remindPending(repos, now)).reminded, 0);
 
     repos.task.loadOpenAccountDeletions.mock.mockImplementation(async () => [openTask({ dateCreated: daysAgo(27), data: JSON.stringify({ outcome: "pending", reminderCount: 1 }) })]);
-    assert.equal((await AccountDeletionHelper.remindPending(repos)).reminded, 1);
+    assert.equal((await AccountDeletionHelper.remindPending(repos, now)).reminded, 1);
     assert.equal(JSON.parse(repos.task.save.mock.calls[0].arguments[0].data).reminderCount, 2);
   });
 });

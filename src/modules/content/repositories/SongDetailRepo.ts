@@ -10,13 +10,7 @@ import { loadSongDetailsByIds } from "./SongDetailLookup.js";
 @injectable()
 export class SongDetailRepo {
   public async save(model: SongDetail) {
-    return model.id ? this.update(model) : this.create(model);
-  }
-
-  private async create(model: SongDetail): Promise<SongDetail> {
-    model.id = UniqueIdHelper.shortId();
-    await getDb().insertInto("songDetails").values({
-      id: model.id,
+    const values = {
       praiseChartsId: model.praiseChartsId,
       title: model.title,
       artist: model.artist,
@@ -29,25 +23,13 @@ export class SongDetailRepo {
       seconds: model.seconds,
       meter: model.meter,
       tones: model.tones
-    }).execute();
-    return model;
-  }
-
-  private async update(model: SongDetail): Promise<SongDetail> {
-    await getDb().updateTable("songDetails").set({
-      praiseChartsId: model.praiseChartsId,
-      title: model.title,
-      artist: model.artist,
-      album: model.album,
-      language: model.language,
-      thumbnail: model.thumbnail,
-      releaseDate: model.releaseDate,
-      bpm: model.bpm,
-      keySignature: model.keySignature,
-      seconds: model.seconds,
-      meter: model.meter,
-      tones: model.tones
-    }).where("id", "=", model.id).execute();
+    };
+    if (model.id) {
+      await getDb().updateTable("songDetails").set(values).where("id", "=", model.id).execute();
+    } else {
+      model.id = UniqueIdHelper.shortId();
+      await getDb().insertInto("songDetails").values({ id: model.id, ...values }).execute();
+    }
     return model;
   }
 

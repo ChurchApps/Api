@@ -13,16 +13,13 @@ export class PlanRepo {
     return model.id ? this.update(model) : this.create(model);
   }
 
-  private async create(model: Plan): Promise<Plan> {
-    model.id = model.id || UniqueIdHelper.shortId();
-    await getDb().insertInto("plans").values({
-      id: model.id,
-      churchId: model.churchId,
+  private toRow(model: Plan) {
+    return {
       ministryId: model.ministryId,
       campusId: model.campusId,
       planTypeId: model.planTypeId,
       name: model.name,
-      serviceDate: mysqlValue<Date>(model.serviceDate?.toISOString().split("T")[0] || new Date().toISOString().split("T")[0]),
+      serviceDate: mysqlValue<Date>((model.serviceDate ?? new Date()).toISOString().split("T")[0]),
       notes: model.notes,
       serviceOrder: model.serviceOrder,
       contentType: model.contentType,
@@ -36,30 +33,22 @@ export class PlanRepo {
       autoReplaceOnDecline: model.autoReplaceOnDecline,
       confirmationWorkflowId: model.confirmationWorkflowId,
       lastAutofillRunId: model.lastAutofillRunId
+    };
+  }
+
+  private async create(model: Plan): Promise<Plan> {
+    model.id = UniqueIdHelper.shortId();
+    await getDb().insertInto("plans").values({
+      id: model.id,
+      churchId: model.churchId,
+      ...this.toRow(model)
     }).execute();
     return model;
   }
 
   private async update(model: Plan): Promise<Plan> {
     await getDb().updateTable("plans").set({
-      ministryId: model.ministryId,
-      campusId: model.campusId,
-      planTypeId: model.planTypeId,
-      name: model.name,
-      serviceDate: mysqlValue<Date>(model.serviceDate?.toISOString().split("T")[0] || new Date().toISOString().split("T")[0]),
-      notes: model.notes,
-      serviceOrder: model.serviceOrder,
-      contentType: model.contentType,
-      contentId: model.contentId,
-      providerId: model.providerId,
-      providerPlanId: model.providerPlanId,
-      providerPlanName: model.providerPlanName,
-      signupDeadlineHours: model.signupDeadlineHours,
-      showVolunteerNames: model.showVolunteerNames,
-      prepared: model.prepared,
-      autoReplaceOnDecline: model.autoReplaceOnDecline,
-      confirmationWorkflowId: model.confirmationWorkflowId,
-      lastAutofillRunId: model.lastAutofillRunId,
+      ...this.toRow(model),
       // Only the Api writes a lesson trim warning (updateLessonTrimWarning); a client save can only dismiss it.
       lessonTrimWarning: model.lessonTrimWarning === null ? null : undefined
     }).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();

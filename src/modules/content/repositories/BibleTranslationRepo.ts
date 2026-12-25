@@ -6,13 +6,7 @@ import { BibleTranslation } from "../models/index.js";
 @injectable()
 export class BibleTranslationRepo {
   public async save(model: BibleTranslation) {
-    return model.id ? this.update(model) : this.create(model);
-  }
-
-  private async create(model: BibleTranslation): Promise<BibleTranslation> {
-    model.id = UniqueIdHelper.shortId();
-    await getDb().insertInto("bibleTranslations").values({
-      id: model.id,
+    const values = {
       abbreviation: model.abbreviation,
       name: model.name,
       nameLocal: model.nameLocal,
@@ -24,24 +18,13 @@ export class BibleTranslationRepo {
       copyright: model.copyright,
       attributionRequired: model.attributionRequired,
       attributionString: model.attributionString
-    }).execute();
-    return model;
-  }
-
-  private async update(model: BibleTranslation): Promise<BibleTranslation> {
-    await getDb().updateTable("bibleTranslations").set({
-      abbreviation: model.abbreviation,
-      name: model.name,
-      nameLocal: model.nameLocal,
-      description: model.description,
-      source: model.source,
-      sourceKey: model.sourceKey,
-      language: model.language,
-      countries: model.countries,
-      copyright: model.copyright,
-      attributionRequired: model.attributionRequired,
-      attributionString: model.attributionString
-    }).where("id", "=", model.id).execute();
+    };
+    if (model.id) {
+      await getDb().updateTable("bibleTranslations").set(values).where("id", "=", model.id).execute();
+    } else {
+      model.id = UniqueIdHelper.shortId();
+      await getDb().insertInto("bibleTranslations").values({ id: model.id, ...values }).execute();
+    }
     return model;
   }
 
@@ -80,8 +63,7 @@ export class BibleTranslationRepo {
   }
 
   public async saveAll(models: BibleTranslation[]) {
-    const promises = models.map(m => this.save(m));
-    return Promise.all(promises);
+    return Promise.all(models.map(model => this.save(model)));
   }
 
   public convertToModel(data: BibleTranslation) { return data; }

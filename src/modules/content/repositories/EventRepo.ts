@@ -10,54 +10,13 @@ export class EventRepo {
     return model.id ? this.update(model) : this.create(model);
   }
 
-  private async create(model: Event): Promise<Event> {
-    model.id = UniqueIdHelper.shortId();
+  private toRow(model: Event) {
     const start = model.start ? DateHelper.toMysqlDate(model.start) : model.start;
     const end = model.end ? DateHelper.toMysqlDate(model.end) : model.end;
     const registrationOpenDate = model.registrationOpenDate ? DateHelper.toMysqlDate(model.registrationOpenDate) : model.registrationOpenDate;
     const registrationCloseDate = model.registrationCloseDate ? DateHelper.toMysqlDate(model.registrationCloseDate) : model.registrationCloseDate;
     const resolvedDate = model.resolvedDate ? DateHelper.toMysqlDate(model.resolvedDate) : model.resolvedDate;
-    await getDb().insertInto("events").values({
-      id: model.id,
-      churchId: model.churchId,
-      groupId: model.groupId,
-      allDay: model.allDay,
-      start,
-      end,
-      title: model.title,
-      description: model.description,
-      location: model.location || null,
-      visibility: model.visibility,
-      recurrenceRule: model.recurrenceRule,
-      registrationEnabled: model.registrationEnabled,
-      capacity: model.capacity,
-      waitlistEnabled: model.waitlistEnabled,
-      allowSelfCancel: model.allowSelfCancel ?? true,
-      allowPayLater: model.allowPayLater ?? false,
-      registrationOpenDate,
-      registrationCloseDate,
-      tags: model.tags,
-      formId: model.formId,
-      confirmationMessage: EventRepo.confirmationMessage(model) ?? null,
-      approvalStatus: model.approvalStatus,
-      requestedBy: model.requestedBy,
-      resolvedBy: model.resolvedBy,
-      resolvedDate,
-      rsvpDisabled: model.rsvpDisabled ?? false,
-      photoUrl: model.photoUrl,
-      notesViewRole: model.notesViewRole || null,
-      notesPostRole: model.notesPostRole || null
-    }).execute();
-    return model;
-  }
-
-  private async update(model: Event): Promise<Event> {
-    const start = model.start ? DateHelper.toMysqlDate(model.start) : model.start;
-    const end = model.end ? DateHelper.toMysqlDate(model.end) : model.end;
-    const registrationOpenDate = model.registrationOpenDate ? DateHelper.toMysqlDate(model.registrationOpenDate) : model.registrationOpenDate;
-    const registrationCloseDate = model.registrationCloseDate ? DateHelper.toMysqlDate(model.registrationCloseDate) : model.registrationCloseDate;
-    const resolvedDate = model.resolvedDate ? DateHelper.toMysqlDate(model.resolvedDate) : model.resolvedDate;
-    await getDb().updateTable("events").set({
+    return {
       groupId: model.groupId,
       allDay: model.allDay,
       start,
@@ -89,7 +48,26 @@ export class EventRepo {
       photoUrl: model.photoUrl,
       notesViewRole: model.notesViewRole || null,
       notesPostRole: model.notesPostRole || null
-    }).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    };
+  }
+
+  private async create(model: Event): Promise<Event> {
+    model.id = UniqueIdHelper.shortId();
+    const values = this.toRow(model);
+    await getDb().insertInto("events").values({
+      id: model.id,
+      churchId: model.churchId,
+      ...values,
+      location: values.location ?? null,
+      allowSelfCancel: values.allowSelfCancel ?? true,
+      allowPayLater: values.allowPayLater ?? false,
+      confirmationMessage: values.confirmationMessage ?? null
+    }).execute();
+    return model;
+  }
+
+  private async update(model: Event): Promise<Event> {
+    await getDb().updateTable("events").set(this.toRow(model)).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
     return model;
   }
 

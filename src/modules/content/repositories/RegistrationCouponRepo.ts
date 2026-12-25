@@ -10,14 +10,10 @@ export class RegistrationCouponRepo {
     return model.id ? this.update(model) : this.create(model);
   }
 
-  private async create(model: RegistrationCoupon): Promise<RegistrationCoupon> {
-    model.id = UniqueIdHelper.shortId();
+  private toRow(model: RegistrationCoupon) {
     const startDate = model.startDate ? DateHelper.toMysqlDate(model.startDate) : model.startDate;
     const endDate = model.endDate ? DateHelper.toMysqlDate(model.endDate) : model.endDate;
-    await getDb().insertInto("registrationCoupons").values({
-      id: model.id,
-      churchId: model.churchId,
-      eventId: model.eventId,
+    return {
       code: model.code,
       discountType: model.discountType ?? null,
       value: model.value ?? null,
@@ -26,23 +22,17 @@ export class RegistrationCouponRepo {
       minMembers: model.minMembers ?? null,
       maxUses: model.maxUses ?? null,
       active: model.active === false ? false : true
-    }).execute();
+    };
+  }
+
+  private async create(model: RegistrationCoupon): Promise<RegistrationCoupon> {
+    model.id = UniqueIdHelper.shortId();
+    await getDb().insertInto("registrationCoupons").values({ id: model.id, churchId: model.churchId, eventId: model.eventId, ...this.toRow(model) }).execute();
     return model;
   }
 
   private async update(model: RegistrationCoupon): Promise<RegistrationCoupon> {
-    const startDate = model.startDate ? DateHelper.toMysqlDate(model.startDate) : model.startDate;
-    const endDate = model.endDate ? DateHelper.toMysqlDate(model.endDate) : model.endDate;
-    await getDb().updateTable("registrationCoupons").set({
-      code: model.code,
-      discountType: model.discountType ?? null,
-      value: model.value ?? null,
-      startDate: startDate ?? null,
-      endDate: endDate ?? null,
-      minMembers: model.minMembers ?? null,
-      maxUses: model.maxUses ?? null,
-      active: model.active === false ? false : true
-    }).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    await getDb().updateTable("registrationCoupons").set(this.toRow(model)).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
     return model;
   }
 

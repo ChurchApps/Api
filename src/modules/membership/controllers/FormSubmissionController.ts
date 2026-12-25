@@ -1,10 +1,10 @@
 import { controller, httpPost, httpGet, requestParam, httpDelete } from "inversify-express-utils";
 import express from "express";
 import { MembershipBaseController } from "./MembershipBaseController.js";
-import { FormSubmission, Answer, Form, Church, Question } from "../models/index.js";
+import { FormSubmission, Answer, Form, Church, Question, MemberPermission, Person } from "../models/index.js";
 import { Permissions, Environment, ConversationalFormHelper, UserChurchHelper } from "../helpers/index.js";
 import type { FormContact } from "../helpers/index.js";
-import { MemberPermission, Person } from "../models/index.js";
+import { loadGrouped } from "../helpers/loadGrouped.js";
 import { WebhookDispatcher } from "../../../shared/webhooks/index.js";
 import { TransactionalEmailHelper } from "../../../shared/helpers/TransactionalEmailHelper.js";
 import { ChurchEmailLimiter } from "../../../shared/helpers/ChurchEmailLimiter.js";
@@ -15,6 +15,12 @@ import { getContentModuleGateway } from "../../../shared/modules/index.js";
 import type { VerifiedFormUpload } from "../../../shared/modules/index.js";
 import type { AuthenticatedUser } from "@churchapps/apihelper";
 import { withDemoChurch } from "../../../shared/infrastructure/demo/ChurchStore.js";
+
+interface GroupResponses {
+  form: Form;
+  event?: { id: string; title: string; start: Date };
+  submissions: FormSubmission[];
+}
 
 type FileAnswer = Answer & { uploadToken?: string };
 interface UploadUrlBody { formId: string; questionId: string; fileName: string; mimeType: string; size: number; captchaPass?: string }
@@ -30,16 +36,10 @@ export class FormSubmissionController extends MembershipBaseController {
       const result: FormSubmission[] = this.repos.formSubmission.convertAllToModel(au.churchId, await this.repos.formSubmission.loadForSubmitter(au.churchId, au.personId));
       if (result.length === 0) return result;
       if (this.include(req, "questions")) {
-        const questionsByForm: Record<string, Question[]> = {};
-        for (const formId of Array.from(new Set(result.map((s) => s.formId)))) {
-          questionsByForm[formId] = this.repos.question.convertAllToModel(au.churchId, await this.repos.question.loadForForm(au.churchId, formId));
-        }
-        result.forEach((s) => { s.questions = questionsByForm[s.formId]; });
+        const questions = await this.questionsByForm(au.churchId, result.map((s) => s.formId));
+        for (const submission of result) submission.questions = questions.get(submission.formId) || [];
       }
-      if (this.include(req, "answers")) {
-        const answers: Answer[] = this.repos.answer.convertAllToModel(au.churchId, await this.repos.answer.loadForFormSubmissions(au.churchId, result.map((s) => s.id)));
-        result.forEach((s) => { s.answers = answers.filter((a) => a.formSubmissionId === s.id); });
-      }
+      if (this.include(req, "answers")) await this.attachAnswers(au.churchId, result);
       return result;
     });
   }
@@ -62,30 +62,18 @@ export class FormSubmissionController extends MembershipBaseController {
   public async getForGroup(@requestParam("groupId") groupId: string, req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
       if (!this.leadsGroup(au, groupId)) return this.json([], 401);
-      const result: { form: Form; event?: { id: string; title: string; start: Date }; questions: Question[]; submissions: FormSubmission[] }[] = [];
-      const forms: Form[] = this.repos.form.convertAllToModel(au.churchId, await this.repos.form.loadForGroup(au.churchId, groupId));
-      for (const form of forms) {
-        const submissions = this.repos.formSubmission.convertAllToModel(au.churchId, await this.repos.formSubmission.loadByFormId(au.churchId, form.id));
-        result.push({ form, questions: [], submissions });
-      }
-      const events = await getContentModuleGateway().loadEventsForGroup(au.churchId, groupId);
-      for (const event of events) {
-        const form = this.repos.form.convertToModel(au.churchId, await this.repos.form.load(au.churchId, event.formId));
-        if (!form) continue;
-        const rows = await this.repos.formSubmission.loadForContent(au.churchId, "event", event.id);
-        const submissions = this.repos.formSubmission.convertAllToModel(au.churchId, rows.filter((r) => r.formId === form.id));
-        result.push({ form, event: { id: event.id, title: event.title, start: event.start }, questions: [], submissions });
-      }
-      const allSubmissions = result.flatMap((r) => r.submissions);
-      const answers: Answer[] = allSubmissions.length === 0 ? [] : this.repos.answer.convertAllToModel(au.churchId, await this.repos.answer.loadForFormSubmissions(au.churchId, allSubmissions.map((s) => s.id)));
-      await this.appendPersonNames(au.churchId, allSubmissions);
-      for (const r of result) {
-        r.questions = this.repos.question.convertAllToModel(au.churchId, await this.repos.question.loadForForm(au.churchId, r.form.id));
-        r.submissions.forEach((s) => {
-          s.answers = answers.filter((a) => a.formSubmissionId === s.id);
-        });
-      }
-      return result;
+      const [linked, registrations] = await Promise.all([
+        this.linkedFormResponses(au.churchId, groupId),
+        this.eventFormResponses(au.churchId, groupId)
+      ]);
+      const results = [...linked, ...registrations];
+      const submissions = results.flatMap((r) => r.submissions);
+      const [questions] = await Promise.all([
+        this.questionsByForm(au.churchId, results.map((r) => r.form.id)),
+        this.attachAnswers(au.churchId, submissions),
+        this.appendPersonNames(au.churchId, submissions)
+      ]);
+      return results.map((r) => ({ ...r, questions: questions.get(r.form.id) || [] }));
     });
   }
 
@@ -107,20 +95,23 @@ export class FormSubmissionController extends MembershipBaseController {
   public async getByFormId(@requestParam("formId") formId: string, req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
       if (!(await this.formAccess(au, formId, "view"))) return this.json([], 401);
-      else {
-        const formSubmissions: FormSubmission[] = await this.repos.formSubmission.convertAllToModel(au.churchId, await this.repos.formSubmission.loadByFormId(au.churchId, formId));
-        if (formSubmissions.length === 0) return formSubmissions;
-        const form = this.repos.form.convertToModel(au.churchId, await this.repos.form.load(au.churchId, formId));
-        const questions = this.repos.question.convertAllToModel(au.churchId, await this.repos.question.loadForForm(au.churchId, formId));
-        const answers = this.repos.answer.convertAllToModel(au.churchId, await this.repos.answer.loadForFormSubmissions(au.churchId, formSubmissions.map((fs) => fs.id)));
-        formSubmissions.forEach((formSubmission) => {
-          formSubmission.form = form;
-          formSubmission.questions = questions;
-          formSubmission.answers = answers.filter((a) => a.formSubmissionId === formSubmission.id);
-        });
-        await this.appendPersonNames(au.churchId, formSubmissions);
-        return formSubmissions;
+      const { churchId } = au;
+      const rows = await this.repos.formSubmission.loadByFormId(churchId, formId);
+      const submissions = this.repos.formSubmission.convertAllToModel(churchId, rows);
+      if (!submissions.length) return submissions;
+      const [formRow, questionRows] = await Promise.all([
+        this.repos.form.load(churchId, formId),
+        this.repos.question.loadForForm(churchId, formId),
+        this.attachAnswers(churchId, submissions),
+        this.appendPersonNames(churchId, submissions)
+      ]);
+      const form = this.repos.form.convertToModel(churchId, formRow);
+      const questions = this.repos.question.convertAllToModel(churchId, questionRows);
+      for (const submission of submissions) {
+        submission.form = form;
+        submission.questions = questions;
       }
+      return submissions;
     });
   }
 
@@ -380,6 +371,55 @@ export class FormSubmissionController extends MembershipBaseController {
   }
 
   // Form managers and leaders often can't list people, so name who each submission is about or from.
+  private async linkedFormResponses(churchId: string, groupId: string): Promise<GroupResponses[]> {
+    const { form, formSubmission } = this.repos;
+    const forms = form.convertAllToModel(churchId, await form.loadForGroup(churchId, groupId));
+    const submissions = await loadGrouped(
+      forms.map((f) => f.id),
+      async (ids) => formSubmission.convertAllToModel(churchId, await formSubmission.loadByFormIds(churchId, ids)),
+      (s) => s.formId
+    );
+    return forms.map((f) => ({ form: f, submissions: submissions.get(f.id) || [] }));
+  }
+
+  private async eventFormResponses(churchId: string, groupId: string): Promise<GroupResponses[]> {
+    const events = await getContentModuleGateway().loadEventsForGroup(churchId, groupId);
+    if (!events.length) return [];
+    const { form, formSubmission } = this.repos;
+    const formRows = await form.loadByIds(churchId, [...new Set(events.map((e) => e.formId))]);
+    const forms = new Map(form.convertAllToModel(churchId, formRows).map((f) => [f.id, f]));
+    const linked = events.filter((event) => forms.has(event.formId));
+    const submissions = await loadGrouped(
+      linked.map((e) => e.id),
+      async (ids) => formSubmission.convertAllToModel(churchId, await formSubmission.loadForContentIds(churchId, "event", ids)),
+      (s) => s.contentId
+    );
+    return linked.map(({ id, title, start, formId }) => ({
+      form: forms.get(formId),
+      event: { id, title, start },
+      submissions: (submissions.get(id) || []).filter((s) => s.formId === formId)
+    }));
+  }
+
+  private questionsByForm(churchId: string, formIds: string[]) {
+    const { question } = this.repos;
+    return loadGrouped(
+      formIds,
+      async (ids) => question.convertAllToModel(churchId, await question.loadForForms(churchId, ids)),
+      (q) => q.formId
+    );
+  }
+
+  private async attachAnswers(churchId: string, submissions: FormSubmission[]) {
+    const { answer } = this.repos;
+    const answers = await loadGrouped(
+      submissions.map((s) => s.id),
+      async (ids) => answer.convertAllToModel(churchId, await answer.loadForFormSubmissions(churchId, ids)),
+      (a) => a.formSubmissionId
+    );
+    for (const submission of submissions) submission.answers = answers.get(submission.id) || [];
+  }
+
   private async appendPersonNames(churchId: string, submissions: FormSubmission[]) {
     const personIdOf = (s: FormSubmission) => (s.contentType === "person" ? s.contentId : s.submittedBy);
     const personIds = Array.from(new Set(submissions.map(personIdOf).filter(Boolean)));

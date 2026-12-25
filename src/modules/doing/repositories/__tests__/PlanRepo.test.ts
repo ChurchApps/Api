@@ -14,8 +14,8 @@ function recordingDb() {
   const proxy = new Proxy<Record<string, unknown>>({}, {
     get(_t, prop) {
       if (typeof prop === "symbol" || prop === "then") return undefined;
-      if (prop === "execute") return async () => [];
-      if (prop === "executeTakeFirst") return async () => null;
+      if (prop === "execute") return async (): Promise<never[]> => [];
+      if (prop === "executeTakeFirst") return async (): Promise<null> => null;
       return (...args: unknown[]) => { calls.push({ method: prop as string, args }); return proxy; };
     }
   });
@@ -44,6 +44,25 @@ const evalWhere = (callback: WhereCallback) => {
   eb.or = (items: unknown[]) => ({ or: items });
   return callback(eb);
 };
+
+describe("PlanRepo.save", () => {
+  it("allows a lesson warning to be dismissed but never supplied by a client", async () => {
+    const { proxy, calls } = recordingDb();
+    getDb.mock.mockImplementation(() => proxy);
+    const repo = new PlanRepo();
+    const plan = await repo.save({ churchId: "c1", name: "Sunday", signupDeadlineHours: 0, lessonTrimWarning: "client" });
+    await repo.save(plan);
+    await repo.save({ ...plan, lessonTrimWarning: null });
+
+    const inserted = calls.find(c => c.method === "values").args[0] as Record<string, unknown>;
+    const updates = calls.filter(c => c.method === "set").map(c => c.args[0] as Record<string, unknown>);
+    assert.equal("lessonTrimWarning" in inserted, false);
+    assert.equal(updates[0].lessonTrimWarning, undefined);
+    assert.equal(updates[1].lessonTrimWarning, null);
+    assert.equal(updates[1].signupDeadlineHours, 0);
+    assert.equal("churchId" in updates[0], false);
+  });
+});
 
 // Issue #1324: plans of a deleted plan type kept showing under volunteer opportunities.
 describe("PlanRepo.loadSignupPlans", () => {

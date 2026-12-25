@@ -41,15 +41,6 @@ export class SubscriptionRepo {
     return model;
   }
 
-  private async update(model: Subscription): Promise<Subscription> {
-    await getDb().updateTable("subscriptions").set({
-      personId: model.personId,
-      customerId: model.customerId,
-      currency: model.currency
-    }).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
-    return model;
-  }
-
   // Called once the recurring gift has stopped at the gateway. A cancel here and the gateway's own webhook both arrive, so
   // only the call that removes the row announces it.
   public async delete(churchId: string, id: string) {

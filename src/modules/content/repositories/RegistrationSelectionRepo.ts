@@ -1,5 +1,6 @@
 import { UniqueIdHelper } from "@churchapps/apihelper";
 import { sql } from "kysely";
+import { selectionUsage } from "./registrationUsage.js";
 import { getDb } from "../db/index.js";
 import { RegistrationSelection } from "../models/index.js";
 import { injectable } from "inversify";
@@ -8,36 +9,21 @@ import type { WithUsage } from "./types.js";
 @injectable()
 export class RegistrationSelectionRepo {
   public async save(model: RegistrationSelection) {
-    return model.id ? this.update(model) : this.create(model);
-  }
-
-  private async create(model: RegistrationSelection): Promise<RegistrationSelection> {
-    model.id = UniqueIdHelper.shortId();
-    await getDb().insertInto("registrationSelections").values({
-      id: model.id,
-      churchId: model.churchId,
-      eventId: model.eventId,
+    const values = {
       name: model.name,
       description: model.description ?? null,
       price: model.price ?? null,
       capacity: model.capacity ?? null,
       maxQuantity: model.maxQuantity ?? null,
       sort: model.sort ?? null,
-      active: model.active === false ? false : true
-    }).execute();
-    return model;
-  }
-
-  private async update(model: RegistrationSelection): Promise<RegistrationSelection> {
-    await getDb().updateTable("registrationSelections").set({
-      name: model.name,
-      description: model.description ?? null,
-      price: model.price ?? null,
-      capacity: model.capacity ?? null,
-      maxQuantity: model.maxQuantity ?? null,
-      sort: model.sort ?? null,
-      active: model.active === false ? false : true
-    }).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+      active: model.active !== false
+    };
+    if (model.id) {
+      await getDb().updateTable("registrationSelections").set(values).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    } else {
+      model.id = UniqueIdHelper.shortId();
+      await getDb().insertInto("registrationSelections").values({ id: model.id, churchId: model.churchId, eventId: model.eventId, ...values }).execute();
+    }
     return model;
   }
 
@@ -58,10 +44,7 @@ export class RegistrationSelectionRepo {
 
   // Active selections plus a derived `used` quantity (SUM over choices on active registrations).
   public async loadActiveWithUsage(churchId: string, eventId: string): Promise<WithUsage<RegistrationSelection>[]> {
-    const result = await sql<WithUsage<RegistrationSelection>>`SELECT s.*, (
-        SELECT COALESCE(SUM(c.quantity),0) FROM registrationSelectionChoices c JOIN registrations r ON r.id=c.registrationId
-        WHERE c.selectionId=s.id AND r.status IN ('pending','confirmed')
-      ) AS used
+    const result = await sql<WithUsage<RegistrationSelection>>`SELECT s.*, ${selectionUsage(churchId, sql.ref<string>("s.id"))} AS used
       FROM registrationSelections s
       WHERE s.churchId=${churchId} AND s.eventId=${eventId} AND s.active=1
       ORDER BY s.sort`.execute(getDb());

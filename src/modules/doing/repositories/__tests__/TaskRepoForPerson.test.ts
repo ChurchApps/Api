@@ -1,38 +1,17 @@
 import "reflect-metadata";
 import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
-import { CompiledQuery, DummyDriver, Kysely, MysqlAdapter, MysqlIntrospector, MysqlQueryCompiler } from "kysely";
+import { capturingDb } from "../../../../__tests__/capturingDb.js";
 import type { DoingDatabase } from "../../db/DatabaseTypes.js";
 import { assertContainsEqual } from "../../../../__tests__/assertHelpers.js";
-const getDb = mock.fn();
+const getDb = mock.fn<typeof import("../../db/index.js").getDb>();
 mock.module("../../db/index.js", { exports: { getDb, withDoingConnection: mock.fn() } });
 mock.module("@churchapps/apihelper", { exports: { DateHelper: {}, UniqueIdHelper: { shortId: () => "gen_id" } } });
 
 const { TaskRepo } = await import("../TaskRepo.js");
 
-function capturingDb() {
-  const queries: { sql: string; parameters: readonly unknown[] }[] = [];
-  const driver = new DummyDriver();
-  driver.acquireConnection = async () => ({
-    executeQuery: async (q: CompiledQuery) => {
-      queries.push({ sql: q.sql, parameters: q.parameters });
-      return { rows: [] };
-    },
-    streamQuery: async function* () {}
-  });
-  const db = new Kysely<DoingDatabase>({
-    dialect: {
-      createAdapter: () => new MysqlAdapter(),
-      createDriver: () => driver,
-      createIntrospector: (k) => new MysqlIntrospector(k),
-      createQueryCompiler: () => new MysqlQueryCompiler()
-    }
-  });
-  return { db, queries };
-}
-
 const run = async (groupIds?: string[]) => {
-  const { db, queries } = capturingDb();
+  const { db, queries } = capturingDb<DoingDatabase>();
   getDb.mock.mockImplementation(() => db);
   await new TaskRepo().loadForPerson("C1", "P1", "Open", groupIds);
   assert.equal(queries.length, 1);

@@ -10,12 +10,9 @@ export class SermonRepo {
     return model.id ? this.update(model) : this.create(model);
   }
 
-  private async create(model: Sermon): Promise<Sermon> {
-    model.id = UniqueIdHelper.shortId();
+  private toRow(model: Sermon) {
     const publishDate = model.publishDate ? DateHelper.toMysqlDate(model.publishDate) : model.publishDate;
-    await getDb().insertInto("sermons").values({
-      id: model.id,
-      churchId: model.churchId,
+    return {
       playlistId: model.playlistId,
       videoType: model.videoType,
       videoData: model.videoData,
@@ -27,25 +24,17 @@ export class SermonRepo {
       duration: model.duration,
       permanentUrl: model.permanentUrl,
       audioUrl: model.audioUrl ?? null
-    }).execute();
+    };
+  }
+
+  private async create(model: Sermon): Promise<Sermon> {
+    model.id = UniqueIdHelper.shortId();
+    await getDb().insertInto("sermons").values({ id: model.id, churchId: model.churchId, ...this.toRow(model) }).execute();
     return model;
   }
 
   private async update(model: Sermon): Promise<Sermon> {
-    const publishDate = model.publishDate ? DateHelper.toMysqlDate(model.publishDate) : model.publishDate;
-    await getDb().updateTable("sermons").set({
-      playlistId: model.playlistId,
-      videoType: model.videoType,
-      videoData: model.videoData,
-      videoUrl: model.videoUrl,
-      title: model.title,
-      description: model.description,
-      publishDate,
-      thumbnail: model.thumbnail,
-      duration: model.duration,
-      permanentUrl: model.permanentUrl,
-      audioUrl: model.audioUrl ?? null
-    }).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    await getDb().updateTable("sermons").set(this.toRow(model)).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
     return model;
   }
 

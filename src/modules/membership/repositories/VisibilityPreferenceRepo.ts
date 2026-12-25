@@ -9,26 +9,23 @@ export class VisibilityPreferenceRepo {
     return model.id ? this.update(model) : this.create(model);
   }
 
-  private async create(model: VisibilityPreference): Promise<VisibilityPreference> {
-    model.id = UniqueIdHelper.shortId();
-    await getDb().insertInto("visibilityPreferences").values({
-      id: model.id,
-      churchId: model.churchId,
+  private toRow(model: VisibilityPreference) {
+    return {
       personId: model.personId,
       address: model.address,
       phoneNumber: model.phoneNumber,
       email: model.email
-    }).execute();
+    };
+  }
+
+  private async create(model: VisibilityPreference): Promise<VisibilityPreference> {
+    model.id = UniqueIdHelper.shortId();
+    await getDb().insertInto("visibilityPreferences").values({ id: model.id, churchId: model.churchId, ...this.toRow(model) }).execute();
     return model;
   }
 
   private async update(model: VisibilityPreference): Promise<VisibilityPreference> {
-    await getDb().updateTable("visibilityPreferences").set({
-      personId: model.personId,
-      address: model.address,
-      phoneNumber: model.phoneNumber,
-      email: model.email
-    }).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    await getDb().updateTable("visibilityPreferences").set(this.toRow(model)).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
     return model;
   }
 
@@ -54,9 +51,7 @@ export class VisibilityPreferenceRepo {
   }
 
   public saveAll(models: VisibilityPreference[]) {
-    const promises: Promise<VisibilityPreference>[] = [];
-    models.forEach((model) => { promises.push(this.save(model)); });
-    return Promise.all(promises);
+    return Promise.all(models.map(model => this.save(model)));
   }
 
   public insert(model: VisibilityPreference): Promise<VisibilityPreference> {

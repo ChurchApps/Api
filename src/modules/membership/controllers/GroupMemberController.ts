@@ -3,6 +3,7 @@ import express from "express";
 import { AuthenticatedUser } from "@churchapps/apihelper";
 import { MembershipBaseController } from "./MembershipBaseController.js";
 import { Permissions, UserChurchHelper } from "../helpers/index.js";
+import { personIdSet } from "../helpers/personIds.js";
 import { GroupMember } from "../models/index.js";
 import { BulkGroupMemberRequest } from "../models/requests.js";
 import { WebhookDispatcher } from "../../../shared/webhooks/index.js";
@@ -65,10 +66,13 @@ export class GroupMemberController extends MembershipBaseController {
       const canTakeAttendance = au.checkAccess(Permissions.attendance.view) || au.checkAccess(Permissions.attendance.edit);
       // The token's groupIds are fixed at sign-in, so a group joined since then is checked live.
       const inGroups = async (ids: string[]) => {
-        if (canViewAll || ids.every((id) => au.groupIds?.includes(id))) return true;
+        if (canViewAll) return true;
+        const memberships = new Set(au.groupIds);
+        if (ids.every((id) => memberships.has(id))) return true;
         if (!au.personId) return false;
-        const live = (await this.repos.groupMember.loadForPerson(au.churchId, au.personId)).map((gm) => gm.groupId);
-        return ids.every((id) => au.groupIds?.includes(id) || live.includes(id));
+        const live = await this.repos.groupMember.loadForPerson(au.churchId, au.personId);
+        for (const member of live) memberships.add(member.groupId);
+        return ids.every((id) => memberships.has(id));
       };
       let result = null;
       if (req.query.groupId !== undefined) {
@@ -83,7 +87,7 @@ export class GroupMemberController extends MembershipBaseController {
         const groupIds = req.query.groupIds.toString().split(",").filter(Boolean);
         if (!(await inGroups(groupIds))) return this.json({}, 401);
         const rows = await this.repos.groupMember.loadForGroups(au.churchId, groupIds);
-        result = rows.filter((r) => this.filterMinors([r], au, r.groupId).length > 0);
+        result = this.filterMinors(rows, au);
       } else if (req.query.personId !== undefined) {
         const personId = req.query.personId.toString();
         if (!canViewAll && personId !== au.personId) return this.json({}, 401);
@@ -102,8 +106,9 @@ export class GroupMemberController extends MembershipBaseController {
   private stripContactInfo(models: GroupMember[], au: AuthenticatedUser): GroupMember[] {
     if (!Array.isArray(models)) return models;
     if (au.checkAccess(Permissions.groupMembers.view)) return models;
+    const ledGroups = new Set(au.leaderGroupIds);
     models.forEach((gm) => {
-      if (!gm.person || au.leaderGroupIds?.includes(gm.groupId)) return;
+      if (!gm.person || ledGroups.has(gm.groupId)) return;
       delete gm.person.contactInfo;
       delete gm.person.householdId;
       delete gm.person.householdRole;
@@ -113,13 +118,14 @@ export class GroupMemberController extends MembershipBaseController {
 
   // Under-13 privacy: regular members see the roster without known minors;
   // staff and the group's leaders see everyone. Unknown birthDate stays visible.
-  private filterMinors<T extends { personId?: string; birthDate?: Date }>(rows: T[], au: AuthenticatedUser, groupId: string): T[] {
+  private filterMinors<T extends { groupId?: string; birthDate?: Date }>(rows: T[], au: AuthenticatedUser, groupId?: string): T[] {
     if (!Array.isArray(rows)) return rows;
-    if (au.checkAccess(Permissions.groupMembers.view) || au.leaderGroupIds?.includes(groupId)) return rows;
+    if (au.checkAccess(Permissions.groupMembers.view)) return rows;
     if (au.checkAccess(Permissions.attendance.view) || au.checkAccess(Permissions.attendance.edit)) return rows;
+    const ledGroups = new Set(au.leaderGroupIds);
     const cutoff = new Date();
     cutoff.setFullYear(cutoff.getFullYear() - 13);
-    return rows.filter((r) => !r.birthDate || new Date(r.birthDate) <= cutoff);
+    return rows.filter((r) => !r.birthDate || ledGroups.has(groupId ?? r.groupId) || new Date(r.birthDate) <= cutoff);
   }
 
   @httpPost("/")
@@ -133,19 +139,24 @@ export class GroupMemberController extends MembershipBaseController {
       if (members.some((gm) => !gm || (!gm.id && (!gm.groupId || !gm.personId)))) return this.json({ error: "groupId and personId are required" }, 400);
 
       const promises: Promise<GroupMember>[] = [];
-      const rosters = new Map<string, GroupMember[]>();
+      const rosters = new Map<string, Map<string, GroupMember>>();
       for (const gm of members) {
         gm.churchId = au.churchId;
         const isNew = !gm.id;
         if (isNew && gm.groupId && gm.personId) {
-          if (!rosters.has(gm.groupId)) rosters.set(gm.groupId, await this.repos.groupMember.loadForGroup(au.churchId, gm.groupId));
-          const roster = rosters.get(gm.groupId);
-          const existing = roster.find((m) => m.personId === gm.personId);
+          let roster = rosters.get(gm.groupId);
+          if (!roster) {
+            const rows = await this.repos.groupMember.loadForGroup(au.churchId, gm.groupId);
+            roster = new Map<string, GroupMember>();
+            for (const row of rows) if (!roster.has(row.personId)) roster.set(row.personId, row);
+            rosters.set(gm.groupId, roster);
+          }
+          const existing = roster.get(gm.personId);
           if (existing) {
             promises.push(Promise.resolve(existing));
             continue;
           }
-          roster.push(gm);
+          roster.set(gm.personId, gm);
         }
         promises.push(
           this.repos.groupMember.save(gm).then(async (saved) => {
@@ -175,26 +186,26 @@ export class GroupMemberController extends MembershipBaseController {
 
       const groupId = req.body?.groupId;
       if (!groupId) return this.json({ error: "groupId is required" }, 400);
-      const personIds = Array.isArray(req.body?.personIds) ? Array.from(new Set(req.body.personIds.filter((id) => typeof id === "string").map((id) => id.trim()).filter(Boolean))) : [];
-      if (personIds.length === 0) return this.json({ error: "personIds is required" }, 400);
+      const personIds = personIdSet(req.body?.personIds);
+      if (!personIds.size) return this.json({ error: "personIds is required" }, 400);
 
       const existing = await this.repos.groupMember.loadForGroup(au.churchId, groupId);
       const existingPersonIds = new Set(existing.map((gm) => gm.personId));
-      const newPersonIds = personIds.filter((id) => !existingPersonIds.has(id));
+      const newPersonIds = [...personIds].filter((id) => !existingPersonIds.has(id));
 
       const batch = await this.repos.batch.create({ churchId: au.churchId, userId: au.id, source: "bulk-add", label: `Add ${newPersonIds.length} group members`, status: "open" });
 
-      const added: GroupMember[] = [];
+      const addedIds: string[] = [];
       for (const personId of newPersonIds) {
         const saved = await this.repos.groupMember.save({ churchId: au.churchId, groupId, personId, leader: false });
         await UserChurchHelper.createForGroupMember(au.churchId, personId);
         await this.repos.groupMemberHistory.log(au.churchId, groupId, personId, "joined");
         await WebhookDispatcher.emit(au.churchId, "group.member.added", saved);
-        added.push(saved);
+        addedIds.push(saved.personId);
       }
 
-      await this.repos.batch.complete(au.churchId, batch.id, added.length);
-      return this.json({ success: true, addedIds: added.map((gm) => gm.personId), count: added.length, batchId: batch.id });
+      await this.repos.batch.complete(au.churchId, batch.id, addedIds.length);
+      return this.json({ success: true, addedIds, count: addedIds.length, batchId: batch.id });
     });
   }
 
@@ -205,22 +216,23 @@ export class GroupMemberController extends MembershipBaseController {
 
       const groupId = req.body?.groupId;
       if (!groupId) return this.json({ error: "groupId is required" }, 400);
-      const personIds = Array.isArray(req.body?.personIds) ? Array.from(new Set(req.body.personIds.filter((id) => typeof id === "string").map((id) => id.trim()).filter(Boolean))) : [];
-      if (personIds.length === 0) return this.json({ error: "personIds is required" }, 400);
+      const personIds = personIdSet(req.body?.personIds);
+      if (!personIds.size) return this.json({ error: "personIds is required" }, 400);
 
       const existing = await this.repos.groupMember.loadForGroup(au.churchId, groupId);
-      const toRemove = existing.filter((gm) => personIds.indexOf(gm.personId) !== -1);
+      const toRemove = existing.filter((gm) => personIds.has(gm.personId));
+      const removedIds = toRemove.map((gm) => gm.personId);
 
       const batch = await this.repos.batch.create({ churchId: au.churchId, userId: au.id, source: "bulk-remove", label: `Remove ${toRemove.length} group members`, status: "open" });
 
-      await this.repos.groupMember.deleteForGroupAndPeople(au.churchId, groupId, toRemove.map((gm) => gm.personId));
+      await this.repos.groupMember.deleteForGroupAndPeople(au.churchId, groupId, removedIds);
       for (const gm of toRemove) {
         await this.repos.groupMemberHistory.log(au.churchId, groupId, gm.personId, "left");
         await WebhookDispatcher.emit(au.churchId, "group.member.removed", gm);
       }
 
       await this.repos.batch.complete(au.churchId, batch.id, toRemove.length);
-      return this.json({ success: true, removedIds: toRemove.map((gm) => gm.personId), count: toRemove.length, batchId: batch.id });
+      return this.json({ success: true, removedIds, count: toRemove.length, batchId: batch.id });
     });
   }
 

@@ -1,5 +1,6 @@
 import { injectable } from "inversify";
 import { UniqueIdHelper } from "@churchapps/apihelper";
+import { saveSortOrder } from "./saveSortOrder.js";
 import { getDb } from "../db/index.js";
 import { Section } from "../models/index.js";
 
@@ -9,11 +10,8 @@ export class SectionRepo {
     return model.id ? this.update(model) : this.create(model);
   }
 
-  protected async create(model: Section): Promise<Section> {
-    model.id = UniqueIdHelper.shortId();
-    await getDb().insertInto("sections").values({
-      id: model.id,
-      churchId: model.churchId,
+  private toRow(model: Section) {
+    return {
       pageId: model.pageId,
       blockId: model.blockId,
       zone: model.zone,
@@ -26,25 +24,17 @@ export class SectionRepo {
       answersJSON: model.answersJSON,
       stylesJSON: model.stylesJSON,
       animationsJSON: model.animationsJSON
-    }).execute();
+    };
+  }
+
+  protected async create(model: Section): Promise<Section> {
+    model.id = UniqueIdHelper.shortId();
+    await getDb().insertInto("sections").values({ id: model.id, churchId: model.churchId, ...this.toRow(model) }).execute();
     return model;
   }
 
   private async update(model: Section): Promise<Section> {
-    await getDb().updateTable("sections").set({
-      pageId: model.pageId,
-      blockId: model.blockId,
-      zone: model.zone,
-      background: model.background,
-      textColor: model.textColor,
-      headingColor: model.headingColor,
-      linkColor: model.linkColor,
-      sort: model.sort,
-      targetBlockId: model.targetBlockId,
-      answersJSON: model.answersJSON,
-      stylesJSON: model.stylesJSON,
-      animationsJSON: model.animationsJSON
-    }).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    await getDb().updateTable("sections").set(this.toRow(model)).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
     return model;
   }
 
@@ -62,26 +52,12 @@ export class SectionRepo {
 
   public async updateSortForBlock(churchId: string, blockId: string) {
     const sections = await this.loadForBlock(churchId, blockId);
-    const promises: Promise<Section>[] = [];
-    for (let i = 0; i < sections.length; i++) {
-      if (sections[i].sort !== i + 1) {
-        sections[i].sort = i + 1;
-        promises.push(this.save(sections[i]));
-      }
-    }
-    if (promises.length > 0) await Promise.all(promises);
+    await saveSortOrder(sections, section => this.save(section));
   }
 
   public async updateSort(churchId: string, pageId: string, zone: string) {
     const sections = await this.loadForZone(churchId, pageId, zone);
-    const promises: Promise<Section>[] = [];
-    for (let i = 0; i < sections.length; i++) {
-      if (sections[i].sort !== i + 1) {
-        sections[i].sort = i + 1;
-        promises.push(this.save(sections[i]));
-      }
-    }
-    if (promises.length > 0) await Promise.all(promises);
+    await saveSortOrder(sections, section => this.save(section));
   }
 
   public async loadForBlock(churchId: string, blockId: string) {

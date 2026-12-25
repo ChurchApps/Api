@@ -6,14 +6,7 @@ import { NotificationPreference } from "../models/index.js";
 @injectable()
 export class NotificationPreferenceRepo {
   public async save(model: NotificationPreference) {
-    return model.id ? this.update(model) : this.create(model);
-  }
-
-  private async create(model: NotificationPreference): Promise<NotificationPreference> {
-    model.id = UniqueIdHelper.shortId();
-    await getDb().insertInto("notificationPreferences").values({
-      id: model.id,
-      churchId: model.churchId,
+    const values = {
       personId: model.personId,
       allowPush: model.allowPush,
       emailFrequency: model.emailFrequency,
@@ -23,22 +16,13 @@ export class NotificationPreferenceRepo {
       timeZone: model.timeZone,
       allowSms: model.allowSms,
       maxPushPerDay: model.maxPushPerDay
-    }).execute();
-    return model;
-  }
-
-  private async update(model: NotificationPreference): Promise<NotificationPreference> {
-    await getDb().updateTable("notificationPreferences").set({
-      personId: model.personId,
-      allowPush: model.allowPush,
-      emailFrequency: model.emailFrequency,
-      masterMute: model.masterMute,
-      quietHoursStart: model.quietHoursStart,
-      quietHoursEnd: model.quietHoursEnd,
-      timeZone: model.timeZone,
-      allowSms: model.allowSms,
-      maxPushPerDay: model.maxPushPerDay
-    }).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    };
+    if (model.id) {
+      await getDb().updateTable("notificationPreferences").set(values).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    } else {
+      model.id = UniqueIdHelper.shortId();
+      await getDb().insertInto("notificationPreferences").values({ id: model.id, churchId: model.churchId, ...values }).execute();
+    }
     return model;
   }
 

@@ -36,11 +36,7 @@ export class BibleLookupRepo {
   }
 
   public saveAll(lookups: BibleLookup[]) {
-    const promises: Promise<BibleLookup>[] = [];
-    lookups.forEach((b) => {
-      promises.push(this.save(b));
-    });
-    return Promise.all(promises);
+    return Promise.all(lookups.map(model => this.save(model)));
   }
 
   public async getStats(startDate: Date, endDate: Date) {

@@ -9,28 +9,24 @@ export class PlaylistRepo {
     return model.id ? this.update(model) : this.create(model);
   }
 
-  private async create(model: Playlist): Promise<Playlist> {
-    model.id = UniqueIdHelper.shortId();
+  private toRow(model: Playlist) {
     const publishDate = model.publishDate ? DateHelper.toMysqlDate(model.publishDate) : model.publishDate;
-    await getDb().insertInto("playlists").values({
-      id: model.id,
-      churchId: model.churchId,
+    return {
       title: model.title,
       description: model.description,
       publishDate,
       thumbnail: model.thumbnail
-    }).execute();
+    };
+  }
+
+  private async create(model: Playlist): Promise<Playlist> {
+    model.id = UniqueIdHelper.shortId();
+    await getDb().insertInto("playlists").values({ id: model.id, churchId: model.churchId, ...this.toRow(model) }).execute();
     return model;
   }
 
   private async update(model: Playlist): Promise<Playlist> {
-    const publishDate = model.publishDate ? DateHelper.toMysqlDate(model.publishDate) : model.publishDate;
-    await getDb().updateTable("playlists").set({
-      title: model.title,
-      description: model.description,
-      publishDate,
-      thumbnail: model.thumbnail
-    }).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    await getDb().updateTable("playlists").set(this.toRow(model)).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
     return model;
   }
 

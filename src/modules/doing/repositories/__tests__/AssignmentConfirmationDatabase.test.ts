@@ -22,11 +22,15 @@ mock.module("../../../../shared/modules/index.js", {
   exports: {
     getAttendanceModuleGateway: undefined,
     getGivingModuleGateway: undefined,
-    getMembershipModuleGateway: () => ({ loadPerson: async (_c: string, id: string) => ({ id, displayName: "Sample Volunteer", email: "volunteer@example.test" }), loadChurch: async () => ({ name: "Sample Church", timeZone: "UTC" }), loadGroupLeaderPersonIds: async () => [] }),
+    getMembershipModuleGateway: () => ({
+      loadPerson: async (_c: string, id: string) => ({ id, displayName: "Sample Volunteer", email: "volunteer@example.test" }),
+      loadChurch: async () => ({ name: "Sample Church", timeZone: "UTC" }),
+      loadGroupLeaderPersonIds: async (): Promise<string[]> => []
+    }),
     getMessagingModuleGateway: () => ({ sendServingWorkflowMessage: (...args: unknown[]) => send(...args) })
   }
 });
-mock.module("../../../../shared/helpers/NotificationService.js", { exports: { NotificationService: { createNotifications: async () => [] } } });
+mock.module("../../../../shared/helpers/NotificationService.js", { exports: { NotificationService: { createNotifications: async (): Promise<never[]> => [] } } });
 mock.module("../../../../shared/helpers/Environment.js", { exports: { Environment: { jwtSecret: "synthetic-test-secret", doingApi: "http://localhost/doing" } } });
 mock.module("../../helpers/ConjunctionHelper.js", { exports: { ConjunctionHelper: { personMatchesStepRoute: async () => false } } });
 const { AssignmentWorkflowHelper } = await import("../../helpers/AssignmentWorkflowHelper.js");
@@ -95,6 +99,18 @@ describe("assignment confirmation repositories (SQLite)", () => {
       return tasks.loadByFollowupKey("c1", id);
     });
     assert.deepEqual(await Promise.all([run("one"), run("two")]), [null, null]);
+  });
+
+  it("preserves the task number and creation time when rescheduling an assignment", async () => {
+    const task = await tasks.save({ churchId: "c1", title: "Contact volunteer", status: "Open", pinnedAssignment: true });
+    const created = await tasks.load("c1", task.id);
+    const dueDate = new Date("2030-04-08T09:00:00Z");
+    await tasks.save({ ...task, dateCreated: new Date(0), taskNumber: 99, dueDate, pinnedAssignment: false });
+    const updated = await tasks.load("c1", task.id);
+    assert.equal(updated.taskNumber, created.taskNumber);
+    assert.deepEqual(updated.dateCreated, created.dateCreated);
+    assert.equal(new Date(updated.dueDate).getTime(), dueDate.getTime());
+    assert.equal(!!updated.pinnedAssignment, false);
   });
 
   it("enforces one case key and prevents stale saves from reopening a closed card", async () => {

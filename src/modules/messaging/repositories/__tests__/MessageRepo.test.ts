@@ -2,7 +2,7 @@ import "reflect-metadata";
 import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
 import { DatabaseSync } from "node:sqlite";
-import { CompiledQuery, DatabaseConnection, DummyDriver, Kysely, MysqlAdapter, MysqlIntrospector, MysqlQueryCompiler, QueryResult } from "kysely";
+import { capturingDb } from "../../../../__tests__/capturingDb.js";
 import type { MessagingDatabase } from "../../db/DatabaseTypes.js";
 
 const getDb = mock.fn<(...a: unknown[]) => unknown>();
@@ -15,7 +15,7 @@ const { sqliteSql } = await import("../../../../shared/infrastructure/demo/sqlit
 
 describe("MessageRepo.loadForConversationsPaginated", () => {
   it("loads the page for every conversation in a single query", async () => {
-    const { db, queries } = capturingDb();
+    const { db, queries } = capturingDb<MessagingDatabase>();
     getDb.mock.mockImplementation(() => db);
     await new MessageRepo().loadForConversationsPaginated("C1", ["CV1", "CV2", "CV3"], 2, 20);
     assert.equal(queries.length, 1);
@@ -30,7 +30,7 @@ describe("MessageRepo.loadForConversationsPaginated", () => {
   });
 
   it("runs no query when there are no conversations", async () => {
-    const { db, queries } = capturingDb();
+    const { db, queries } = capturingDb<MessagingDatabase>();
     getDb.mock.mockImplementation(() => db);
     const result = await new MessageRepo().loadForConversationsPaginated("C1", []);
     assert.equal(queries.length, 0);
@@ -46,7 +46,7 @@ describe("MessageRepo.loadForConversationsPaginated", () => {
       { id: "a3", conversationId: "CV1", timeSent: t(3) },
       { id: "b2", conversationId: "CV2", timeSent: t(5) }
     ];
-    const { db } = capturingDb(rows);
+    const { db } = capturingDb<MessagingDatabase>(rows);
     getDb.mock.mockImplementation(() => db);
     const result = await new MessageRepo().loadForConversationsPaginated("C1", ["CV1", "CV2", "CV3"]);
     assert.deepEqual(result.get("CV1")!.map((r) => r.id), ["a3", "a2", "a1"]);
@@ -62,7 +62,7 @@ describe("MessageRepo.loadForConversationsPaginated", () => {
       const insert = sqlite.prepare("INSERT INTO messages VALUES (?, ?, ?, ?)");
       for (const [i, id] of ids.entries()) insert.run("m" + i, "C1", id, "2026-10-01 12:00:00");
       insert.run("other", "C2", "CV0", "2026-10-01 12:00:00");
-      const { db, queries } = capturingDb([], (q) => sqlite.prepare(sqliteSql(q.sql)).all(...(q.parameters as (string | number)[])));
+      const { db, queries } = capturingDb<MessagingDatabase>((q) => sqlite.prepare(sqliteSql(q.sql)).all(...(q.parameters as (string | number)[])));
       getDb.mock.mockImplementation(() => db);
       const result = await new MessageRepo().loadForConversationsPaginated("C1", ids);
       assert.ok(queries.length > 1);
@@ -74,25 +74,3 @@ describe("MessageRepo.loadForConversationsPaginated", () => {
     }
   });
 });
-
-// A Kysely that compiles real MySQL but never connects; every statement it runs is recorded.
-function capturingDb(rows: Record<string, unknown>[] = [], run?: (q: CompiledQuery) => unknown[]) {
-  const queries: { sql: string; parameters: readonly unknown[] }[] = [];
-  const driver = new DummyDriver();
-  driver.acquireConnection = async (): Promise<DatabaseConnection> => ({
-    executeQuery: async <R>(q: CompiledQuery): Promise<QueryResult<R>> => {
-      queries.push({ sql: q.sql, parameters: q.parameters });
-      return { rows: (run ? run(q) : rows) as R[] };
-    },
-    streamQuery: async function* () {}
-  });
-  const db = new Kysely<MessagingDatabase>({
-    dialect: {
-      createAdapter: () => new MysqlAdapter(),
-      createDriver: () => driver,
-      createIntrospector: (k) => new MysqlIntrospector(k),
-      createQueryCompiler: () => new MysqlQueryCompiler()
-    }
-  });
-  return { db, queries };
-}

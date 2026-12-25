@@ -6,14 +6,7 @@ import { Arrangement } from "../models/index.js";
 @injectable()
 export class ArrangementRepo {
   public async save(model: Arrangement) {
-    return model.id ? this.update(model) : this.create(model);
-  }
-
-  private async create(model: Arrangement): Promise<Arrangement> {
-    model.id = UniqueIdHelper.shortId();
-    await getDb().insertInto("arrangements").values({
-      id: model.id,
-      churchId: model.churchId,
+    const values = {
       songId: model.songId,
       songDetailId: model.songDetailId,
       name: model.name,
@@ -23,22 +16,13 @@ export class ArrangementRepo {
       meter: model.meter,
       sequence: model.sequence,
       freeShowId: model.freeShowId
-    }).execute();
-    return model;
-  }
-
-  private async update(model: Arrangement): Promise<Arrangement> {
-    await getDb().updateTable("arrangements").set({
-      songId: model.songId,
-      songDetailId: model.songDetailId,
-      name: model.name,
-      lyrics: model.lyrics,
-      bpm: model.bpm,
-      seconds: model.seconds,
-      meter: model.meter,
-      sequence: model.sequence,
-      freeShowId: model.freeShowId
-    }).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    };
+    if (model.id) {
+      await getDb().updateTable("arrangements").set(values).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    } else {
+      model.id = UniqueIdHelper.shortId();
+      await getDb().insertInto("arrangements").values({ id: model.id, churchId: model.churchId, ...values }).execute();
+    }
     return model;
   }
 

@@ -38,8 +38,10 @@ interface GmRepos {
     loadAll: AnyMock;
     convertAllToModel: (_c: string, r: GroupMember[]) => GroupMember[];
     save?: AnyMock;
+    deleteForGroupAndPeople?: AnyMock;
   };
   groupMemberHistory?: { log: AnyMock };
+  batch?: { create: AnyMock; complete: AnyMock };
 }
 
 interface JsonOut { obj: unknown; status: number }
@@ -184,6 +186,47 @@ describe("GroupMemberController.getAll roster contact privacy", () => {
   });
 });
 
+describe("multiple rosters", () => {
+  it("keeps children and contact details only in groups the caller leads", async () => {
+    const child = new Date();
+    const rows = [
+      { ...rosterRow("p1", "g1"), birthDate: child },
+      { ...rosterRow("p2", "g2"), birthDate: child },
+      rosterRow("p3", "g2")
+    ];
+    const { controller } = gmController({ rows, groupIds: ["g1", "g2"], leaderGroupIds: ["g1"] });
+    const members = await controller.getAll(makeReq({ query: { groupIds: "g1,g2" } }), res) as GroupMember[];
+    assert.deepEqual(members.map((member) => member.personId), ["p1", "p3"]);
+    assert.equal(members[0].person.contactInfo.email, "p1@x.org");
+    assert.equal(members[1].person.contactInfo, undefined);
+    assert.equal(members[1].person.householdId, undefined);
+  });
+
+  it("uses both token and live membership without admitting an unrelated group", async () => {
+    const { controller, repos } = gmController({ rows: [rosterRow("p1", "g2")], groupIds: ["g1"] });
+    await controller.getAll(makeReq({ query: { groupIds: "g1,g2" } }), res);
+    assertCalledWith(repos.groupMember.loadForGroups, "c1", ["g1", "g2"]);
+    const denied = await controller.getAll(makeReq({ query: { groupIds: "g1,g2,g3" } }), res) as JsonOut;
+    assert.equal(denied.status, 401);
+    assert.equal(repos.groupMember.loadForGroups.mock.callCount(), 1);
+  });
+
+  it("adds and removes only matching IDs once, keeping the original order", async () => {
+    const { controller, repos } = gmController({ access: ["gmEdit"], rows: [rosterRow("p3"), rosterRow("p1")] });
+    repos.batch = { create: mock.fn(async () => ({ id: "b1" })), complete: mock.fn() };
+    repos.groupMemberHistory = { log: mock.fn() };
+    repos.groupMember.save = mock.fn(async (member: GroupMember) => member);
+    repos.groupMember.deleteForGroupAndPeople = mock.fn();
+    const request = makeReq({ body: { groupId: "g1", personIds: [" p1", "p2", null, "p2 ", "p3", " ", "p4"] } });
+    const added = await controller.bulkAdd(request, res) as JsonOut;
+    assert.deepEqual(added.obj, { success: true, addedIds: ["p2", "p4"], count: 2, batchId: "b1" });
+    const removed = await controller.bulkRemove(request, res) as JsonOut;
+    assert.deepEqual(removed.obj, { success: true, removedIds: ["p3", "p1"], count: 2, batchId: "b1" });
+    assertCalledWith(repos.groupMember.deleteForGroupAndPeople, "c1", "g1", ["p3", "p1"]);
+    assert.equal(repos.groupMemberHistory.log.mock.callCount(), 4);
+  });
+});
+
 describe("GroupMemberController.save body shape (#1194)", () => {
   function saveController() {
     const { controller, repos } = gmController({ access: ["gmEdit"] });
@@ -204,6 +247,17 @@ describe("GroupMemberController.save body shape (#1194)", () => {
     const { controller } = saveController();
     const result = (await controller.save(makeReq({ body: [{ groupId: "g1", personId: "p2" }, { groupId: "g1", personId: "p3" }] }), res)) as GroupMember[];
     assert.equal(result.length, 2);
+  });
+
+  it("loads each group once and reuses existing and newly added members", async () => {
+    const { controller, repos } = saveController();
+    repos.groupMember.loadForGroup = mock.fn(async () => [rosterRow("p1")]);
+    const body = ["p1", "p2", "p1", "p2"].map((personId) => ({ groupId: "g1", personId }));
+    const result = await controller.save(makeReq({ body }), res) as GroupMember[];
+    assert.deepEqual(result.map((member) => member.personId), ["p1", "p2", "p1", "p2"]);
+    assert.equal(repos.groupMember.loadForGroup.mock.callCount(), 1);
+    assert.equal(repos.groupMember.save.mock.callCount(), 1);
+    assert.equal(repos.groupMemberHistory.log.mock.callCount(), 1);
   });
 
   it("returns 400 when a new member is missing groupId or personId", async () => {

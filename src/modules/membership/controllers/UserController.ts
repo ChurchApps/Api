@@ -412,24 +412,6 @@ export class UserController extends MembershipBaseController {
     });
   }
 
-  private async grantAdminAccess(userChurches: LoginUserChurch[], churchId: string) {
-    let universalChurch = null;
-    userChurches.forEach((uc) => {
-      if (uc.church.id === "") universalChurch = uc;
-    });
-
-    if (universalChurch !== null) {
-      let selectedChurch = null;
-      userChurches.forEach((uc) => {
-        if (uc.church.id === churchId) selectedChurch = uc;
-      });
-      if (selectedChurch === null) {
-        selectedChurch = await this.repos.rolePermission.loadForChurch(churchId, universalChurch);
-        userChurches.push(selectedChurch);
-      }
-    }
-  }
-
   // authz-exempt: open to any authenticated user — onboarding helper; provisions an inert user (random temp password, email-verification required) and returns no credentials (password nulled)
   @httpPost("/loadOrCreate", ...loadOrCreateValidation)
   public async loadOrCreate(req: express.Request<{}, {}, LoadCreateUserRequest>, res: express.Response): Promise<unknown> {

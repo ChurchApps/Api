@@ -1,3 +1,4 @@
+import type { ColumnType } from "kysely";
 import type {
   AccessLog, Answer, ApiKey, AssociatedGroup, AuditLog, Batch, Campus, Church, ClientError, Domain, Form,
   FormSubmission, Group, GroupJoinRequest, GroupMember, GroupMemberHistory, Household, JobRun, List, ListMember, LoginAttempt, MemberPermission,
@@ -7,6 +8,9 @@ import type {
   Question, Role, RoleMember, RolePermission, Setting, Site, User, UserChurch, UserMfa,
   VisibilityPreference, Webhook, WebhookDelivery
 } from "../models/index.js";
+
+type DateInput = Date | string | null;
+type PersonDate = ColumnType<Date, DateInput, DateInput>;
 
 /** people table flattens name/contact into columns; rowToModel() restores Person shape. */
 export interface PeopleTable {
@@ -19,10 +23,10 @@ export interface PeopleTable {
   nickName?: string;
   prefix?: string;
   suffix?: string;
-  birthDate?: Date;
+  birthDate?: PersonDate;
   gender?: string;
   maritalStatus?: string;
-  anniversary?: Date;
+  anniversary?: PersonDate;
   membershipStatus?: string;
   grade?: string;
   school?: string;
@@ -35,7 +39,7 @@ export interface PeopleTable {
   city?: string;
   state?: string;
   zip?: string;
-  photoUpdated?: Date;
+  photoUpdated?: PersonDate;
   dateAdded?: Date;
   householdId?: string;
   householdRole?: string;

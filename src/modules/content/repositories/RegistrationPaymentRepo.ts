@@ -5,7 +5,7 @@ import { RegistrationPayment } from "../models/index.js";
 import { injectable } from "inversify";
 import { deterministicId } from "../../../shared/helpers/DeterministicId.js";
 import { isDuplicateKeyError } from "../../../shared/helpers/isDuplicateKeyError.js";
-import type { MysqlWriteResult } from "./types.js";
+import { hasAffectedRows } from "./hasAffectedRows.js";
 
 // Not money: a short hold on the registration while its balance is being charged.
 const RESERVATION = "reservation";
@@ -94,19 +94,17 @@ export class RegistrationPaymentRepo {
     const id = UniqueIdHelper.shortId();
     const createdDate = DateHelper.toMysqlDate(new Date());
     const since = DateHelper.toMysqlDate(blockPendingSince);
-    const result: MysqlWriteResult = await sql`INSERT INTO registrationPayments (id, churchId, registrationId, gatewayId, provider, transactionId, method, amount, currency, kind, status, personId, createdDate)
+    const result = await sql`INSERT INTO registrationPayments (id, churchId, registrationId, gatewayId, provider, transactionId, method, amount, currency, kind, status, personId, createdDate)
       SELECT ${id}, ${model.churchId}, ${model.registrationId}, ${model.gatewayId ?? null}, ${model.provider}, ${model.transactionId}, ${model.method ?? null}, ${model.amount}, ${model.currency ?? null}, 'refund', 'pending', ${model.personId ?? null}, ${createdDate}
       FROM dual
       WHERE NOT EXISTS (SELECT 1 FROM registrationPayments WHERE churchId=${model.churchId} AND registrationId=${model.registrationId} AND kind='refund' AND status='pending' AND createdDate > ${since})
       AND (SELECT COALESCE(SUM(amount), 0) FROM registrationPayments WHERE churchId=${model.churchId} AND registrationId=${model.registrationId} AND kind='refund' AND provider IS NOT NULL AND transactionId=${model.transactionId} AND (status IS NULL OR status <> 'failed')) + ${model.amount} <= ${chargeAmount}`.execute(getDb());
-    if (result?.numAffectedRows > 0n || result?.affectedRows > 0) {
-      model.id = id;
-      model.kind = "refund";
-      model.status = "pending";
-      model.createdDate = new Date();
-      return true;
-    }
-    return false;
+    if (!hasAffectedRows(result)) return false;
+    model.id = id;
+    model.kind = "refund";
+    model.status = "pending";
+    model.createdDate = new Date();
+    return true;
   }
 
   public async load(churchId: string, id: string): Promise<RegistrationPayment | undefined> {

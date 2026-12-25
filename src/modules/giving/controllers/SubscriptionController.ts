@@ -3,7 +3,7 @@ import express from "express";
 import { GivingBaseController } from "./GivingBaseController.js";
 import { Permissions } from "../../../shared/helpers/Permissions.js";
 import { GatewayService } from "../../../shared/helpers/GatewayService.js";
-import { AuthenticatedUser, EncryptionHelper } from "@churchapps/apihelper";
+import { AuthenticatedUser } from "@churchapps/apihelper";
 import { Customer, Gateway, Subscription } from "../models/index.js";
 import { SubscriptionUpdateRequest } from "./types.js";
 
@@ -153,15 +153,4 @@ export class SubscriptionController extends GivingBaseController {
 
     return { subscription, gateway, permission: true };
   }
-
-  private loadPrivateKey = async (churchId: string) => {
-    const gateway = await GatewayService.getGatewayForChurch(churchId, {}, this.repos.gateway).catch((): null => null);
-    if (!gateway || !gateway.privateKey) return "";
-
-    try {
-      return EncryptionHelper.decrypt(gateway.privateKey);
-    } catch {
-      return "";
-    }
-  };
 }

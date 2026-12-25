@@ -16,14 +16,10 @@ export class ChurchRepo {
     return model.id ? this.update(model) : this.create(model, initializeDirectory);
   }
 
-  private async create(church: Church, initializeDirectory?: (churchId: string) => Promise<void>): Promise<Church> {
-    if (inPilot()) throw Error("Registration is disabled for the internal pilot account");
-    church.id = UniqueIdHelper.shortId();
-    const values = {
-      id: church.id,
+  private toRow(church: Church) {
+    return {
       name: church.name,
       subDomain: church.subDomain,
-      registrationDate: sql<Date>`NOW()`,
       address1: church.address1,
       address2: church.address2,
       city: church.city,
@@ -36,6 +32,12 @@ export class ChurchRepo {
       timeZone: church.timeZone,
       firstDayOfWeek: church.firstDayOfWeek
     };
+  }
+
+  private async create(church: Church, initializeDirectory?: (churchId: string) => Promise<void>): Promise<Church> {
+    if (inPilot()) throw Error("Registration is disabled for the internal pilot account");
+    church.id = UniqueIdHelper.shortId();
+    const values = { id: church.id, ...this.toRow(church), registrationDate: sql<Date>`NOW()` };
     const store = registrationStore();
     if (store) {
       const churchId = church.id;
@@ -66,21 +68,7 @@ export class ChurchRepo {
   }
 
   private async update(church: Church): Promise<Church> {
-    await getDb().updateTable("churches").set({
-      name: church.name,
-      subDomain: church.subDomain,
-      address1: church.address1,
-      address2: church.address2,
-      city: church.city,
-      state: church.state,
-      zip: church.zip,
-      country: church.country,
-      archivedDate: church.archivedDate,
-      latitude: church.latitude,
-      longitude: church.longitude,
-      timeZone: church.timeZone,
-      firstDayOfWeek: church.firstDayOfWeek
-    }).where("id", "=", church.id).execute();
+    await getDb().updateTable("churches").set(this.toRow(church)).where("id", "=", church.id).execute();
     return church;
   }
 

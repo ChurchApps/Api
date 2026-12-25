@@ -6,6 +6,7 @@
     "tools/**/*.spec.ts",
     "src/**/*.spec.ts",
     "src/**/*.test.ts",
+    "src/**/__tests__/**",
     "src/playground/**/*"
   ]
 }

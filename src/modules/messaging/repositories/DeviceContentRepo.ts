@@ -6,27 +6,17 @@ import { DeviceContent } from "../models/index.js";
 @injectable()
 export class DeviceContentRepo {
   public async save(model: DeviceContent) {
-    return model.id ? this.update(model) : this.create(model);
-  }
-
-  private async create(model: DeviceContent): Promise<DeviceContent> {
-    model.id = UniqueIdHelper.shortId();
-    await getDb().insertInto("deviceContents").values({
-      id: model.id,
-      churchId: model.churchId,
+    const values = {
       deviceId: model.deviceId,
       contentType: model.contentType,
       contentId: model.contentId
-    }).execute();
-    return model;
-  }
-
-  private async update(model: DeviceContent): Promise<DeviceContent> {
-    await getDb().updateTable("deviceContents").set({
-      deviceId: model.deviceId,
-      contentType: model.contentType,
-      contentId: model.contentId
-    }).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    };
+    if (model.id) {
+      await getDb().updateTable("deviceContents").set(values).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    } else {
+      model.id = UniqueIdHelper.shortId();
+      await getDb().insertInto("deviceContents").values({ id: model.id, churchId: model.churchId, ...values }).execute();
+    }
     return model;
   }
 

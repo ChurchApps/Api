@@ -1,53 +1,33 @@
 import { injectable } from "inversify";
 import { Link } from "../models/index.js";
 import { ArrayHelper, UniqueIdHelper } from "@churchapps/apihelper";
+import { saveSortOrder } from "./saveSortOrder.js";
 import { getDb } from "../db/index.js";
 import type { LinkRow } from "./types.js";
 
 @injectable()
 export class LinkRepo {
   public async save(model: Link) {
-    return model.id ? this.update(model) : this.create(model);
-  }
-
-  private async create(model: Link): Promise<Link> {
-    if (!model.id){
+    const values = {
+      siteId: model.siteId ?? "",
+      category: model.category,
+      url: model.url,
+      linkType: model.linkType,
+      linkData: model.linkData,
+      photo: model.photo,
+      icon: model.icon,
+      text: model.text,
+      sort: model.sort,
+      parentId: model.parentId,
+      visibility: model.visibility,
+      groupIds: model.groupIds
+    };
+    if (model.id) {
+      await getDb().updateTable("links").set(values).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    } else {
       model.id = UniqueIdHelper.shortId();
+      await getDb().insertInto("links").values({ id: model.id, churchId: model.churchId, ...values }).execute();
     }
-    await getDb().insertInto("links").values({
-      id: model.id,
-      churchId: model.churchId,
-      siteId: model.siteId ?? "",
-      category: model.category,
-      url: model.url,
-      linkType: model.linkType,
-      linkData: model.linkData,
-      photo: model.photo,
-      icon: model.icon,
-      text: model.text,
-      sort: model.sort,
-      parentId: model.parentId,
-      visibility: model.visibility,
-      groupIds: model.groupIds
-    }).execute();
-    return model;
-  }
-
-  private async update(model: Link): Promise<Link> {
-    await getDb().updateTable("links").set({
-      siteId: model.siteId ?? "",
-      category: model.category,
-      url: model.url,
-      linkType: model.linkType,
-      linkData: model.linkData,
-      photo: model.photo,
-      icon: model.icon,
-      text: model.text,
-      sort: model.sort,
-      parentId: model.parentId,
-      visibility: model.visibility,
-      groupIds: model.groupIds
-    }).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
     return model;
   }
 
@@ -83,16 +63,7 @@ export class LinkRepo {
   public async sort(churchId: string, category: string, parentId: string, siteId = "") {
     const existing = await this.loadByCategory(churchId, category, siteId);
     const filtered = ArrayHelper.getAll(existing, "parentId", parentId);
-    const toSave: Link[] = [];
-    filtered.forEach((link, index) => {
-      if (link.sort !== index) {
-        link.sort = index;
-        toSave.push(link);
-      }
-    });
-    const promises: Promise<Link>[] = [];
-    toSave.forEach((link) => promises.push(this.save(link)));
-    await Promise.all(promises);
+    await saveSortOrder(filtered, link => this.save(link), 0);
   }
 
   public async loadById(id: string, churchId: string): Promise<Link | undefined> {

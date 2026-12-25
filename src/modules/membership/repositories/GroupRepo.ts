@@ -15,54 +15,12 @@ interface GroupRow extends Omit<Group, "labelArray" | "memberCount" | "checkinCl
 @injectable()
 export class GroupRepo {
   public async save(group: Group) {
-    this.convertFromModel(group);
     return group.id ? this.update(group) : this.create(group);
   }
 
-  private async create(group: Group): Promise<Group> {
-    group.id = UniqueIdHelper.shortId();
+  private toRow(group: Group) {
     this.convertFromModel(group);
-    await getDb().insertInto("groups").values({
-      id: group.id,
-      churchId: group.churchId,
-      categoryName: group.categoryName,
-      name: group.name,
-      trackAttendance: group.trackAttendance,
-      attendanceReminders: group.attendanceReminders,
-      parentPickup: group.parentPickup,
-      printNametag: group.printNametag,
-      about: group.about,
-      photoUrl: group.photoUrl,
-      tags: group.tags,
-      meetingTime: group.meetingTime,
-      meetingLocation: group.meetingLocation,
-      labels: group.labels,
-      slug: group.slug,
-      campusId: group.campusId,
-      joinPolicy: group.joinPolicy ?? "open",
-      discussionsEnabled: group.discussionsEnabled ?? true,
-      announcementsEnabled: group.announcementsEnabled ?? true,
-      archived: group.archived ?? false,
-      publicRoster: group.publicRoster ?? false,
-      confidential: group.confidential ?? false,
-      minAgeMonths: group.minAgeMonths,
-      maxAgeMonths: group.maxAgeMonths,
-      minGrade: group.minGrade,
-      maxGrade: group.maxGrade,
-      capacity: group.capacity,
-      guestCapacity: group.guestCapacity,
-      checkinClosed: group.checkinClosed ?? false,
-      volunteerRatio: group.volunteerRatio,
-      minVolunteers: group.minVolunteers,
-      importKey: group.importKey,
-      removed: false
-    }).execute();
-    return group;
-  }
-
-  private async update(group: Group): Promise<Group> {
-    this.convertFromModel(group);
-    await getDb().updateTable("groups").set({
+    return {
       categoryName: group.categoryName,
       name: group.name,
       trackAttendance: group.trackAttendance,
@@ -88,13 +46,34 @@ export class GroupRepo {
       maxAgeMonths: group.maxAgeMonths,
       minGrade: group.minGrade,
       maxGrade: group.maxGrade,
+      checkinClosed: group.checkinClosed ?? false,
+      importKey: group.importKey
+    };
+  }
+
+  private async create(group: Group): Promise<Group> {
+    group.id = UniqueIdHelper.shortId();
+    await getDb().insertInto("groups").values({
+      id: group.id,
+      churchId: group.churchId,
+      ...this.toRow(group),
+      capacity: group.capacity,
+      guestCapacity: group.guestCapacity,
+      volunteerRatio: group.volunteerRatio,
+      minVolunteers: group.minVolunteers,
+      removed: false
+    }).execute();
+    return group;
+  }
+
+  private async update(group: Group): Promise<Group> {
+    await getDb().updateTable("groups").set({
+      ...this.toRow(group),
       // Explicit null so clearing a capacity/ratio persists (undefined is dropped from the UPDATE).
       capacity: group.capacity ?? null,
       guestCapacity: group.guestCapacity ?? null,
-      checkinClosed: group.checkinClosed ?? false,
       volunteerRatio: group.volunteerRatio ?? null,
-      minVolunteers: group.minVolunteers ?? null,
-      importKey: group.importKey
+      minVolunteers: group.minVolunteers ?? null
     }).where("id", "=", group.id).where("churchId", "=", group.churchId).execute();
     return group;
   }
@@ -226,14 +205,11 @@ export class GroupRepo {
   }
 
   public convertFromModel(group: Group) {
-    group.labels = null;
-    if (group.labelArray?.length > 0) group.labels = group.labelArray.join(",");
+    group.labels = group.labelArray?.length ? group.labelArray.join(",") : null;
   }
 
   public saveAll(models: Group[]) {
-    const promises: Promise<Group>[] = [];
-    models.forEach((model) => { promises.push(this.save(model)); });
-    return Promise.all(promises);
+    return Promise.all(models.map((model) => this.save(model)));
   }
 
   public insert(model: Group): Promise<Group> {

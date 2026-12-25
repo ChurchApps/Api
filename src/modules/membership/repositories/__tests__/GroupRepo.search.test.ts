@@ -10,7 +10,7 @@ import { sqliteFixture } from "../../../../__tests__/sqliteFixture.spec.js";
 
 const dbs = { membership: sqliteFixture("membership"), attendance: sqliteFixture("attendance") };
 
-mock.module("../../../../shared/infrastructure/KyselyPool.js", { exports: { KyselyPool: { getDb: (moduleName: string) => dbs[moduleName] } } });
+mock.module("../../../../shared/infrastructure/KyselyPool.js", { exports: { KyselyPool: { getDb: (moduleName: keyof typeof dbs) => dbs[moduleName] } } });
 mock.module("../../../../shared/infrastructure/RepoManager.js", { exports: { RepoManager: { getRepos: mock.fn() } } });
 mock.module("@churchapps/apihelper", { exports: { UniqueIdHelper: { shortId: () => "gen" } } });
 
@@ -27,6 +27,23 @@ it("matches MySQL for nullable SQLite group flags and leaves omitted flags unset
   }
   const partial = repo.convertToModel(CHURCH_ID, { id: "partial" });
   for (const field of fields) assert.equal(partial[field], undefined);
+});
+
+it("stores group labels on insert and clears omitted limits on update", async () => {
+  const repo = new GroupRepo();
+  const group = await repo.insert({ churchId: "other", name: "Choir", labelArray: ["Choir", "Music"], capacity: 4, volunteerRatio: 2 });
+  const created = await repo.load("other", group.id);
+  assert.equal(created.labels, "Choir,Music");
+  assert.equal(created.capacity, 4);
+  assert.equal(created.volunteerRatio, 2);
+
+  await repo.save({ id: group.id, churchId: "other", name: "Choir", guestCapacity: 0, discussionsEnabled: false });
+  const updated = await repo.load("other", group.id);
+  assert.equal(updated.labels, null);
+  assert.equal(updated.capacity, null);
+  assert.equal(updated.volunteerRatio, null);
+  assert.equal(updated.guestCapacity, 0);
+  assert.equal(!!updated.discussionsEnabled, false);
 });
 
 describe("GroupRepo.search", () => {

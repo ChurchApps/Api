@@ -217,9 +217,7 @@ export class FormRepo {
   }
 
   public saveAll(models: Form[]) {
-    const promises: Promise<Form>[] = [];
-    models.forEach((model) => { promises.push(this.save(model)); });
-    return Promise.all(promises);
+    return Promise.all(models.map(model => this.save(model)));
   }
 
   public insert(model: Form): Promise<Form> {

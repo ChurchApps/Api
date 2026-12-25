@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
-import { CompiledQuery, DummyDriver, Kysely, MysqlAdapter, MysqlIntrospector, MysqlQueryCompiler, QueryResult } from "kysely";
+import { capturingDb } from "../../../__tests__/capturingDb.js";
 import type { DynamicDatabase } from "../../infrastructure/KyselyPool.js";
 
 const getDbMock = mock.fn((..._args: unknown[]): unknown => undefined);
@@ -11,30 +11,9 @@ mock.module("../../../modules/membership/helpers/GdprErasureHelper.js", { export
 
 const { getMembershipModuleGateway } = await import("../MembershipModuleGateway.js");
 
-function capturingDb() {
-  const queries: { sql: string; parameters: readonly unknown[] }[] = [];
-  const driver = new DummyDriver();
-  driver.acquireConnection = async () => ({
-    executeQuery: async <R>(q: CompiledQuery): Promise<QueryResult<R>> => {
-      queries.push({ sql: q.sql, parameters: q.parameters });
-      return { rows: [{ id: "p1" }] as R[] };
-    },
-    streamQuery: async function* () {}
-  });
-  const db = new Kysely<DynamicDatabase>({
-    dialect: {
-      createAdapter: () => new MysqlAdapter(),
-      createDriver: () => driver,
-      createIntrospector: (k) => new MysqlIntrospector(k),
-      createQueryCompiler: () => new MysqlQueryCompiler()
-    }
-  });
-  return { db, queries };
-}
-
 describe("MembershipModuleGateway.loadIdsMatchingCondition text operators", () => {
   const run = async (operator: string, value: string) => {
-    const { db, queries } = capturingDb();
+    const { db, queries } = capturingDb<DynamicDatabase>([{ id: "p1" }]);
     getDbMock.mock.mockImplementation(() => db);
     const ids = await getMembershipModuleGateway().loadIdsMatchingCondition({ churchId: "c1", field: "email", operator, value });
     return { ids, sql: queries[0].sql, params: queries[0].parameters };
@@ -86,7 +65,7 @@ describe("MembershipModuleGateway.loadIdsMatchingCondition date parts on the per
   };
 
   const run = async (datePart: string, value: string) => {
-    const { db, queries } = capturingDb();
+    const { db, queries } = capturingDb<DynamicDatabase>([{ id: "p1" }]);
     getDbMock.mock.mockImplementation(() => db);
     await getMembershipModuleGateway().loadIdsMatchingCondition({ churchId: "c1", field: "anniversary", operator: "=", value, fieldData: JSON.stringify({ datePart }) });
     const store = openStore();
@@ -105,7 +84,7 @@ describe("MembershipModuleGateway.loadIdsMatchingCondition date parts on the per
   }
 
   it("a value that is not a number matches nobody", async () => {
-    const { db, queries } = capturingDb();
+    const { db, queries } = capturingDb<DynamicDatabase>([{ id: "p1" }]);
     getDbMock.mock.mockImplementation(() => db);
     const ids = await getMembershipModuleGateway().loadIdsMatchingCondition({ churchId: "c1", field: "anniversary", operator: "=", value: "abc", fieldData: JSON.stringify({ datePart: "month" }) });
     assert.deepEqual(ids, []);

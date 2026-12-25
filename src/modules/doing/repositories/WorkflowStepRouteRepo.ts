@@ -6,14 +6,7 @@ import { getDb } from "../db/index.js";
 @injectable()
 export class WorkflowStepRouteRepo {
   public async save(model: WorkflowStepRoute) {
-    return model.id ? this.update(model) : this.create(model);
-  }
-
-  private async create(model: WorkflowStepRoute): Promise<WorkflowStepRoute> {
-    model.id = UniqueIdHelper.shortId();
-    await getDb().insertInto("workflowStepRoutes").values({
-      id: model.id,
-      churchId: model.churchId,
+    const values = {
       workflowId: model.workflowId,
       stepId: model.stepId,
       sort: model.sort,
@@ -22,21 +15,13 @@ export class WorkflowStepRouteRepo {
       label: model.label,
       targetStepId: model.targetStepId,
       targetWorkflowId: model.targetWorkflowId
-    }).execute();
-    return model;
-  }
-
-  private async update(model: WorkflowStepRoute): Promise<WorkflowStepRoute> {
-    await getDb().updateTable("workflowStepRoutes").set({
-      workflowId: model.workflowId,
-      stepId: model.stepId,
-      sort: model.sort,
-      trigger: model.trigger,
-      kind: model.kind,
-      label: model.label,
-      targetStepId: model.targetStepId,
-      targetWorkflowId: model.targetWorkflowId
-    }).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    };
+    if (model.id) {
+      await getDb().updateTable("workflowStepRoutes").set(values).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    } else {
+      model.id = UniqueIdHelper.shortId();
+      await getDb().insertInto("workflowStepRoutes").values({ id: model.id, churchId: model.churchId, ...values }).execute();
+    }
     return model;
   }
 

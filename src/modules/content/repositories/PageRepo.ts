@@ -6,14 +6,7 @@ import { Page } from "../models/index.js";
 @injectable()
 export class PageRepo {
   public async save(model: Page) {
-    return model.id ? this.update(model) : this.create(model);
-  }
-
-  private async create(model: Page): Promise<Page> {
-    model.id = UniqueIdHelper.shortId();
-    await getDb().insertInto("pages").values({
-      id: model.id,
-      churchId: model.churchId,
+    const values = {
       siteId: model.siteId ?? "",
       url: model.url,
       title: model.title,
@@ -21,20 +14,13 @@ export class PageRepo {
       visibility: model.visibility,
       groupIds: model.groupIds,
       metaDescription: model.metaDescription
-    }).execute();
-    return model;
-  }
-
-  private async update(model: Page): Promise<Page> {
-    await getDb().updateTable("pages").set({
-      siteId: model.siteId ?? "",
-      url: model.url,
-      title: model.title,
-      layout: model.layout,
-      visibility: model.visibility,
-      groupIds: model.groupIds,
-      metaDescription: model.metaDescription
-    }).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    };
+    if (model.id) {
+      await getDb().updateTable("pages").set(values).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    } else {
+      model.id = UniqueIdHelper.shortId();
+      await getDb().insertInto("pages").values({ id: model.id, churchId: model.churchId, ...values }).execute();
+    }
     return model;
   }
 

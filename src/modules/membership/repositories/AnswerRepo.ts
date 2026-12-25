@@ -9,24 +9,22 @@ export class AnswerRepo {
     return model.id ? this.update(model) : this.create(model);
   }
 
-  private async create(model: Answer): Promise<Answer> {
-    model.id = UniqueIdHelper.shortId();
-    await getDb().insertInto("answers").values({
-      id: model.id,
-      churchId: model.churchId,
+  private toRow(model: Answer) {
+    return {
       formSubmissionId: model.formSubmissionId,
       questionId: model.questionId,
       value: model.value
-    }).execute();
+    };
+  }
+
+  private async create(model: Answer): Promise<Answer> {
+    model.id = UniqueIdHelper.shortId();
+    await getDb().insertInto("answers").values({ id: model.id, churchId: model.churchId, ...this.toRow(model) }).execute();
     return model;
   }
 
   private async update(model: Answer): Promise<Answer> {
-    await getDb().updateTable("answers").set({
-      formSubmissionId: model.formSubmissionId,
-      questionId: model.questionId,
-      value: model.value
-    }).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    await getDb().updateTable("answers").set(this.toRow(model)).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
     return model;
   }
 
@@ -68,9 +66,7 @@ export class AnswerRepo {
   }
 
   public saveAll(models: Answer[]) {
-    const promises: Promise<Answer>[] = [];
-    models.forEach((model) => { promises.push(this.save(model)); });
-    return Promise.all(promises);
+    return Promise.all(models.map(model => this.save(model)));
   }
 
   public insert(model: Answer): Promise<Answer> {

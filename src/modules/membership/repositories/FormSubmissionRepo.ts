@@ -63,18 +63,28 @@ export class FormSubmissionRepo {
     return getDb().selectFrom("formSubmissions").selectAll().where("churchId", "=", churchId).execute();
   }
 
-  public async loadForContent(churchId: string, contentType: string, contentId: string) {
+  public loadForContent(churchId: string, contentType: string, contentId: string) {
+    return this.loadForContentIds(churchId, contentType, [contentId]);
+  }
+
+  public async loadForContentIds(churchId: string, contentType: string, contentIds: string[]) {
+    if (!contentIds.length) return [];
     return getDb().selectFrom("formSubmissions").selectAll()
       .where("churchId", "=", churchId)
       .where("contentType", "=", contentType)
-      .where("contentId", "=", contentId)
+      .where("contentId", "in", contentIds)
       .execute();
   }
 
-  public async loadByFormId(churchId: string, formId: string) {
+  public loadByFormId(churchId: string, formId: string) {
+    return this.loadByFormIds(churchId, [formId]);
+  }
+
+  public async loadByFormIds(churchId: string, formIds: string[]) {
+    if (!formIds.length) return [];
     return getDb().selectFrom("formSubmissions").selectAll()
       .where("churchId", "=", churchId)
-      .where("formId", "=", formId)
+      .where("formId", "in", formIds)
       .orderBy("submissionDate", "desc")
       .execute();
   }
@@ -97,9 +107,7 @@ export class FormSubmissionRepo {
   }
 
   public saveAll(models: FormSubmission[]) {
-    const promises: Promise<FormSubmission>[] = [];
-    models.forEach((model) => { promises.push(this.save(model)); });
-    return Promise.all(promises);
+    return Promise.all(models.map(model => this.save(model)));
   }
 
   public insert(model: FormSubmission): Promise<FormSubmission> {

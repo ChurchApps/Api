@@ -10,11 +10,8 @@ export class ClientErrorRepo {
     return model.id ? this.update(model) : this.create(model);
   }
 
-  private async create(model: ClientError): Promise<ClientError> {
-    model.id = UniqueIdHelper.shortId();
-    await getDb().insertInto("clientErrors").values({
-      id: model.id,
-      churchId: model.churchId,
+  private toRow(model: ClientError) {
+    return {
       application: model.application,
       errorTime: model.errorTime,
       userId: model.userId,
@@ -22,20 +19,17 @@ export class ClientErrorRepo {
       errorType: model.errorType,
       message: model.message,
       details: model.details
-    }).execute();
+    };
+  }
+
+  private async create(model: ClientError): Promise<ClientError> {
+    model.id = UniqueIdHelper.shortId();
+    await getDb().insertInto("clientErrors").values({ id: model.id, churchId: model.churchId, ...this.toRow(model) }).execute();
     return model;
   }
 
   private async update(model: ClientError): Promise<ClientError> {
-    await getDb().updateTable("clientErrors").set({
-      application: model.application,
-      errorTime: model.errorTime,
-      userId: model.userId,
-      originUrl: model.originUrl,
-      errorType: model.errorType,
-      message: model.message,
-      details: model.details
-    }).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    await getDb().updateTable("clientErrors").set(this.toRow(model)).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
     return model;
   }
 
@@ -56,9 +50,7 @@ export class ClientErrorRepo {
   }
 
   public saveAll(models: ClientError[]) {
-    const promises: Promise<ClientError>[] = [];
-    models.forEach((model) => { promises.push(this.save(model)); });
-    return Promise.all(promises);
+    return Promise.all(models.map(model => this.save(model)));
   }
 
   public insert(model: ClientError): Promise<ClientError> {

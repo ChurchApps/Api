@@ -7,14 +7,7 @@ import { StorageProvider } from "../models/index.js";
 @injectable()
 export class StorageProviderRepo {
   public async save(model: StorageProvider) {
-    return model.id ? this.update(model) : this.create(model);
-  }
-
-  private async create(model: StorageProvider): Promise<StorageProvider> {
-    model.id = UniqueIdHelper.shortId();
-    await getDb().insertInto("storageProviders").values({
-      id: model.id,
-      churchId: model.churchId,
+    const values = {
       provider: model.provider,
       apiKey: model.apiKey,
       apiSecret: model.apiSecret,
@@ -23,21 +16,13 @@ export class StorageProviderRepo {
       refreshToken: model.refreshToken,
       tokenExpiresAt: model.tokenExpiresAt,
       settings: model.settings
-    }).execute();
-    return model;
-  }
-
-  private async update(model: StorageProvider): Promise<StorageProvider> {
-    await getDb().updateTable("storageProviders").set({
-      provider: model.provider,
-      apiKey: model.apiKey,
-      apiSecret: model.apiSecret,
-      enabled: model.enabled,
-      accessToken: model.accessToken,
-      refreshToken: model.refreshToken,
-      tokenExpiresAt: model.tokenExpiresAt,
-      settings: model.settings
-    }).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    };
+    if (model.id) {
+      await getDb().updateTable("storageProviders").set(values).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    } else {
+      model.id = UniqueIdHelper.shortId();
+      await getDb().insertInto("storageProviders").values({ id: model.id, churchId: model.churchId, ...values }).execute();
+    }
     return model;
   }
 

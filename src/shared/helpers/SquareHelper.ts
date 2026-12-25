@@ -78,12 +78,6 @@ export class SquareHelper {
     throw new Error("Square SDK not installed. Run: npm install squareup");
   }
 
-  private static getBaseUrl(environment: string): string {
-    return environment === "production"
-      ? "https://connect.squareup.com"
-      : "https://connect.squareupsandbox.com";
-  }
-
   // The gateway provider passes the email string here.
   static async createCustomer(_accessToken: string, _environment: string, _customerData: string | SquareCustomerInput): Promise<string> {
     SquareHelper.getClient(_accessToken, _environment);

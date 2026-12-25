@@ -48,9 +48,7 @@ export class HouseholdRepo {
   }
 
   public saveAll(models: Household[]) {
-    const promises: Promise<Household>[] = [];
-    models.forEach((model) => { promises.push(this.save(model)); });
-    return Promise.all(promises);
+    return Promise.all(models.map(model => this.save(model)));
   }
 
   public insert(model: Household): Promise<Household> {

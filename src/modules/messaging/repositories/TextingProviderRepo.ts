@@ -6,31 +6,19 @@ import { TextingProvider } from "../models/index.js";
 @injectable()
 export class TextingProviderRepo {
   public async save(model: TextingProvider) {
-    return model.id ? this.update(model) : this.create(model);
-  }
-
-  private async create(model: TextingProvider): Promise<TextingProvider> {
-    model.id = UniqueIdHelper.shortId();
-    await getDb().insertInto("textingProviders").values({
-      id: model.id,
-      churchId: model.churchId,
+    const values = {
       provider: model.provider,
       apiKey: model.apiKey,
       apiSecret: model.apiSecret,
       fromNumber: model.fromNumber,
       enabled: model.enabled
-    }).execute();
-    return model;
-  }
-
-  private async update(model: TextingProvider): Promise<TextingProvider> {
-    await getDb().updateTable("textingProviders").set({
-      provider: model.provider,
-      apiKey: model.apiKey,
-      apiSecret: model.apiSecret,
-      fromNumber: model.fromNumber,
-      enabled: model.enabled
-    }).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    };
+    if (model.id) {
+      await getDb().updateTable("textingProviders").set(values).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    } else {
+      model.id = UniqueIdHelper.shortId();
+      await getDb().insertInto("textingProviders").values({ id: model.id, churchId: model.churchId, ...values }).execute();
+    }
     return model;
   }
 

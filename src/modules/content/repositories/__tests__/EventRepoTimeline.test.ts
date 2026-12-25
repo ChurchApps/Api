@@ -1,7 +1,7 @@
 import "reflect-metadata";
 import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
-import { CompiledQuery, DummyDriver, Kysely, MysqlAdapter, MysqlIntrospector, MysqlQueryCompiler } from "kysely";
+import { capturingDb } from "../../../../__tests__/capturingDb.js";
 import type { ContentDatabase } from "../../db/DatabaseTypes.js";
 
 const getDb = mock.fn<(...args: unknown[]) => unknown>();
@@ -11,29 +11,8 @@ mock.module("@churchapps/apihelper", { exports: { DateHelper: {}, UniqueIdHelper
 const { EventRepo } = await import("../EventRepo.js");
 type EventRepo = InstanceType<typeof EventRepo>;
 
-function capturingDb() {
-  const queries: { sql: string; parameters: readonly unknown[] }[] = [];
-  const driver = new DummyDriver();
-  driver.acquireConnection = async () => ({
-    executeQuery: async (q: CompiledQuery) => {
-      queries.push({ sql: q.sql, parameters: q.parameters });
-      return { rows: [] };
-    },
-    streamQuery: async function* () {}
-  });
-  const db = new Kysely<ContentDatabase>({
-    dialect: {
-      createAdapter: () => new MysqlAdapter(),
-      createDriver: () => driver,
-      createIntrospector: (k) => new MysqlIntrospector(k),
-      createQueryCompiler: () => new MysqlQueryCompiler()
-    }
-  });
-  return { db, queries };
-}
-
 const run = async (fn: (repo: EventRepo) => Promise<unknown>) => {
-  const { db, queries } = capturingDb();
+  const { db, queries } = capturingDb<ContentDatabase>();
   getDb.mock.mockImplementation(() => db);
   await fn(new EventRepo());
   assert.equal(queries.length, 1);

@@ -109,7 +109,6 @@ async function handleMessage(event: APIGatewayProxyEvent, _context: Context): Pr
   if (!connectionId) {
     return { statusCode: 400, body: "Missing connection ID" };
   }
-  const _body = event.body || "";
 
   try {
     const payload = { churchId: "", conversationId: "", action: "socketId", data: connectionId };

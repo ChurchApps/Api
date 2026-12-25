@@ -10,12 +10,9 @@ export class StreamingServiceRepo {
     return model.id ? this.update(model) : this.create(model);
   }
 
-  private async create(model: StreamingService): Promise<StreamingService> {
-    model.id = UniqueIdHelper.shortId();
+  private toRow(model: StreamingService) {
     const serviceTime = DateHelper.toMysqlDate(model.serviceTime);
-    await getDb().insertInto("streamingServices").values({
-      id: model.id,
-      churchId: model.churchId,
+    return {
       serviceTime,
       earlyStart: model.earlyStart,
       chatBefore: model.chatBefore,
@@ -27,25 +24,17 @@ export class StreamingServiceRepo {
       recurring: model.recurring,
       label: model.label,
       sermonId: model.sermonId
-    }).execute();
+    };
+  }
+
+  private async create(model: StreamingService): Promise<StreamingService> {
+    model.id = UniqueIdHelper.shortId();
+    await getDb().insertInto("streamingServices").values({ id: model.id, churchId: model.churchId, ...this.toRow(model) }).execute();
     return model;
   }
 
   private async update(model: StreamingService): Promise<StreamingService> {
-    const serviceTime = DateHelper.toMysqlDate(model.serviceTime);
-    await getDb().updateTable("streamingServices").set({
-      serviceTime,
-      earlyStart: model.earlyStart,
-      chatBefore: model.chatBefore,
-      chatAfter: model.chatAfter,
-      provider: model.provider,
-      providerKey: model.providerKey,
-      videoUrl: model.videoUrl,
-      timezoneOffset: model.timezoneOffset,
-      recurring: model.recurring,
-      label: model.label,
-      sermonId: model.sermonId
-    }).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    await getDb().updateTable("streamingServices").set(this.toRow(model)).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
     return model;
   }
 

@@ -7,33 +7,20 @@ import { injectable } from "inversify";
 @injectable()
 export class PageHistoryRepo {
   public async save(model: PageHistory) {
-    return model.id ? this.update(model) : this.create(model);
-  }
-
-  private async create(model: PageHistory): Promise<PageHistory> {
-    model.id = UniqueIdHelper.shortId();
-    await getDb().insertInto("pageHistory").values({
-      id: model.id,
-      churchId: model.churchId,
+    const values = {
       pageId: model.pageId,
       blockId: model.blockId,
       snapshotJSON: model.snapshotJSON,
       description: model.description,
       userId: model.userId,
       createdDate: model.createdDate
-    }).execute();
-    return model;
-  }
-
-  private async update(model: PageHistory): Promise<PageHistory> {
-    await getDb().updateTable("pageHistory").set({
-      pageId: model.pageId,
-      blockId: model.blockId,
-      snapshotJSON: model.snapshotJSON,
-      description: model.description,
-      userId: model.userId,
-      createdDate: model.createdDate
-    }).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    };
+    if (model.id) {
+      await getDb().updateTable("pageHistory").set(values).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    } else {
+      model.id = UniqueIdHelper.shortId();
+      await getDb().insertInto("pageHistory").values({ id: model.id, churchId: model.churchId, ...values }).execute();
+    }
     return model;
   }
 

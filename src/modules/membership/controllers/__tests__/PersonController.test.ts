@@ -10,7 +10,7 @@ let sendTransactional = mock.fn((..._args: unknown[]): unknown => undefined);
 const throttleAllow = mock.fn(async (..._args: unknown[]) => true);
 const throttleRecord = mock.fn(async (..._args: unknown[]) => {});
 const getPerson = mock.fn(async (..._args: unknown[]): Promise<unknown> => undefined);
-const registerGuestHousehold = mock.fn(async (..._args: unknown[]): Promise<unknown> => undefined);
+const registerGuestHousehold = mock.fn(async (_churchId: string, _body: { comments?: string }, ..._args: unknown[]): Promise<unknown> => undefined);
 const rateLimitAllow = mock.fn((..._args: unknown[]) => true);
 const bindChurch = mock.fn((..._args: unknown[]) => ({ churchId: null as string, mismatch: false }));
 mock.module("../../helpers/index.js", {
@@ -30,7 +30,8 @@ mock.module("../../helpers/index.js", {
 });
 mock.module("../../../../shared/helpers/TransactionalEmailHelper.js", { exports: { TransactionalEmailHelper: { sendTransactional: (...args: unknown[]) => sendTransactional(...args) } } });
 mock.module("../../models/requests.js", { exports: {} });
-mock.module("../../../../shared/webhooks/index.js", { exports: { WebhookDispatcher: { emit: mock.fn() } } });
+const emit = mock.fn();
+mock.module("../../../../shared/webhooks/index.js", { exports: { WebhookDispatcher: { emit } } });
 mock.module("@churchapps/apihelper", { exports: { ArrayHelper: { getIds: (): string[] => [], getUnique: (a: unknown[]) => a }, FileStorageHelper: { store: mock.fn() } } });
 
 const { PersonController } = await import("../PersonController.js");
@@ -116,6 +117,7 @@ function personController(opts: ControllerOpts = {}) {
       load: mock.fn(async () => opts.person ?? null),
       delete: mock.fn(),
       deleteByIds: mock.fn(),
+      updateFieldsByIds: mock.fn(),
       findPossibleDuplicates: mock.fn(async () => opts.duplicates ?? []),
       findPossibleDuplicatePairs: mock.fn(async () => opts.duplicatePairs ?? []),
       loadByIds: mock.fn(async () => opts.rowsByIds ?? []),
@@ -131,6 +133,7 @@ function personController(opts: ControllerOpts = {}) {
     },
     groupMember: { isPublicGroupLeader: mock.fn(async () => opts.isPublicGroupLeader ?? false), loadForPeople: mock.fn(async (): Promise<unknown[]> => []), loadForPerson: mock.fn(async (): Promise<unknown[]> => []) },
     auditLog: { loadCount: mock.fn(async () => 0), create: mock.fn() },
+    batch: { create: mock.fn(async () => ({ id: "batch" })), complete: mock.fn() },
     household: { deleteUnused: mock.fn(), save: mock.fn(async (h: { id?: string }) => { h.id = "genH"; return h; }) },
     formSubmission: { convertAllToModel: mock.fn((_c: string, rows: unknown[]) => rows), loadForContent: mock.fn(async (): Promise<unknown[]> => []) },
     visibilityPreference: { loadForPerson: mock.fn(async (): Promise<unknown> => null), loadForPeople: mock.fn(async (): Promise<unknown[]> => []) },
@@ -308,6 +311,55 @@ describe("PersonController.apiEmails", () => {
   it("is not registered", () => {
     assert.ok(!Object.getOwnPropertyNames(PersonController.prototype).includes("apiEmails"));
     assert.equal(Reflect.get(new PersonController(), "apiEmails"), undefined);
+  });
+});
+
+describe("bulk person changes", () => {
+  const rowsByIds = [{ id: "p2", email: "two@example.org" }, { id: "p1" }];
+  const personIds = [" p1 ", "p2", "p1", 1, null, " "];
+
+  beforeEach(() => emit.mock.resetCalls());
+
+  it("validates all people before starting a batch and reports missing IDs in request order", async () => {
+    const { controller, repos } = personController({ access: ["peopleEdit"], rowsByIds });
+    const request = makeReq({ body: { personIds: ["p2", " p4 ", "p4", "p3"], updates: { optedOut: true } } });
+    const failure = { obj: { error: "Some people were not found", missingIds: ["p4", "p3"] }, status: 404 };
+    assert.deepEqual(await controller.bulkDelete(request, res), failure);
+    assert.deepEqual(await controller.bulkUpdate(request, res), failure);
+    assert.equal(repos.batch.create.mock.callCount(), 0);
+    assert.equal(emit.mock.callCount(), 0);
+  });
+
+  it("rejects invalid IDs and empty updates before reading people", async () => {
+    const { controller, repos } = personController({ access: ["peopleEdit"] });
+    const invalid = makeReq({ body: { personIds: [false, "", " ", {}] } });
+    assert.deepEqual(await controller.bulkDelete(invalid, res), { obj: { error: "personIds is required" }, status: 400 });
+    assert.deepEqual(await controller.bulkUpdate(makeReq({ body: { personIds, updates: { id: "p3" } } }), res), { obj: { error: "updates is required" }, status: 400 });
+    assert.equal(repos.person.loadByIds.mock.callCount(), 0);
+    assert.deepEqual(await controller.bulkDelete(makeReq({ body: { personIds } }), res), { obj: { error: "No matching people found" }, status: 404 });
+  });
+
+  it("deletes in repository order and keeps the original email for each webhook without reloading", async () => {
+    const { controller, repos } = personController({ access: ["peopleEdit"], rowsByIds });
+    const result = await controller.bulkDelete(makeReq({ body: { personIds } }), res);
+    assert.equal(repos.person.loadByIds.mock.callCount(), 1);
+    assertCalledWith(repos.person.loadByIds, "c1", ["p1", "p2"]);
+    assertCalledWith(repos.person.deleteByIds, "c1", ["p2", "p1"]);
+    assertCalledWith(emit, "c1", "person.destroyed", { id: "p2", churchId: "c1", email: "two@example.org" });
+    assertCalledWith(emit, "c1", "person.destroyed", { id: "p1", churchId: "c1", email: undefined });
+    assertCalledWith(repos.batch.complete, "c1", "batch", 2);
+    assert.deepEqual(result, { obj: { success: true, deletedIds: ["p2", "p1"], count: 2, batchId: "batch" }, status: undefined });
+  });
+
+  it("updates only allowed fields and includes false values in the event", async () => {
+    const { controller, repos } = personController({ access: ["peopleEdit"], rowsByIds });
+    const updates = { optedOut: false, membershipStatus: "Member" };
+    const body = { personIds, updates: { ...updates, churchId: "c2", email: "override@example.org" } };
+    const result = await controller.bulkUpdate(makeReq({ body }), res);
+    assertCalledWith(repos.person.updateFieldsByIds, "c1", ["p2", "p1"], updates);
+    assertCalledWith(emit, "c1", "person.updated", { ...rowsByIds[0], ...updates, churchId: "c1" });
+    assertCalledWith(repos.batch.complete, "c1", "batch", 2);
+    assert.deepEqual(result, { obj: { success: true, updatedIds: ["p2", "p1"], count: 2, batchId: "batch" }, status: undefined });
   });
 });
 
@@ -506,7 +558,7 @@ describe("PersonController.guestRegister group and comments", () => {
     await register([enabled, fields({ comments: "optional" })], { members: [{ firstName: "Pat", lastName: "Visitor" }], comments: "  Loved the picnic  " });
     assert.equal(registerGuestHousehold.mock.calls[1].arguments[1].comments, "Loved the picnic");
     await register([enabled, fields({ comments: "optional" })], { members: [{ firstName: "Pat", lastName: "Visitor" }], comments: "x".repeat(1200) });
-    assert.equal((registerGuestHousehold.mock.calls[2].arguments[1].comments).length, 1000);
+    assert.equal(registerGuestHousehold.mock.calls[2].arguments[1].comments?.length, 1000);
     const r = await register([enabled, fields({ comments: "required" })], { members: [{ firstName: "Pat", lastName: "Visitor" }] });
     assert.equal(r.status, 400);
   });
@@ -572,8 +624,8 @@ describe("PersonController.loadOrCreate", () => {
     const { controller } = personController();
     const result = (await controller.loadOrCreate(makeReq({ body: loadBody, headers: {} }), res)) as Person;
     assertCalledWith(getPerson, "c1", "pat@example.com", "Pat", "Guest", false, false);
-    assert.deepEqual(result, { id: "p1", name: { first: "Pat", last: "Guest", display: "Pat Guest" } });
     assert.equal(result.contactInfo, undefined);
+    assert.deepEqual(result, { id: "p1", name: { first: "Pat", last: "Guest", display: "Pat Guest" } });
   });
 
   it("echoes the submitted name, not an existing member's stored name", async () => {
@@ -1054,8 +1106,8 @@ describe("PersonController /ids names-only (issue 1308)", () => {
   it("returns id, name and photo for View Names, keeps visitors, and drops opted-out people", async () => {
     const { controller, repos } = idsController(["peopleViewNames"], "Member");
     const result = (await controller.getMultiple(makeReq({ query: { ids: "visitor,hidden" } }), res)) as Person[];
-    const passed = repos.person.convertAllToBasicModel.mock.calls[0].arguments[1];
-    assert.deepEqual(passed.map((p: PersonRow) => p.id), ["visitor"]);
+    const passed = repos.person.convertAllToBasicModel.mock.calls[0].arguments[1] as PersonRow[];
+    assert.deepEqual(passed.map((p) => p.id), ["visitor"]);
     assert.equal(repos.person.convertAllToModelWithPermissions.mock.callCount(), 0);
     assert.deepEqual(result, [{ id: "visitor", name: { display: "Zacchaeus Attendance" }, photo: "z.png" }]);
     assert.doesNotMatch(JSON.stringify(result), /email|birthDate|contactInfo|z@x.org/);

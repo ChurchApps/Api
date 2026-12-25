@@ -12,7 +12,8 @@ mock.module("../../repositories/index.js", { exports: { Repos: class {} } });
 mock.module("@churchapps/apihelper", { exports: { ArrayHelper: { getOne: mock.fn() }, EncryptionHelper: { decrypt: mock.fn() } } });
 const deliveryHelper = { sendConversationMessages: mock.fn(), sendAttendance: mock.fn(), sendBlockedIps: mock.fn() };
 mock.module("../../helpers/DeliveryHelper.js", { exports: { DeliveryHelper: deliveryHelper } });
-mock.module("../../helpers/NotificationHelper.js", { exports: { NotificationHelper: { checkShouldNotify: mock.fn() } } });
+const checkShouldNotify = mock.fn(async (_conversation: Conversation, _message: Message, _sender: string) => {});
+mock.module("../../helpers/NotificationHelper.js", { exports: { NotificationHelper: { checkShouldNotify } } });
 mock.module("../../../../shared/helpers/Permissions.js", { exports: { Permissions: { content: { edit: "contentEdit" }, tasks: { view: "tasksView" }, chat: { host: "chatHost" }, people: { edit: "peopleEdit", viewConfidentialNotes: "peopleViewConfidentialNotes" } } } });
 // The post gate reads the group's per-feed toggles through the membership gateway (lazy import in the controller).
 type GroupRow = { id: string; discussionsEnabled?: boolean; announcementsEnabled?: boolean };
@@ -95,6 +96,7 @@ const post = async (controller: MessageController, conversationId: string) => (a
 beforeEach(() => {
   // mockReset → fresh mock.fns (a reset Jest mock returns undefined until given an implementation).
   sendMock = deliveryHelper.sendConversationMessages = mock.fn();
+  checkShouldNotify.mock.resetCalls();
   mockLoadGroup = mock.fn<(...args: [string, string]) => Promise<GroupRow | null>>();
   mockLoadGroup.mock.mockImplementation(async () => ({ id: "g1" }));
   mockLoadTask = mock.fn<(...args: [string, string]) => Promise<TaskRow | null>>();
@@ -164,6 +166,38 @@ describe("MessageController.save participation gate", () => {
     });
     await controller.save({ body: [{ id: "m1", conversationId: "grp1", content: "edited" }] } as express.Request<{}, {}, Message[]>, emptyRes);
     assertCalledWithMatching(repos.message.save, { id: "m1", personId: "p1", content: "edited" });
+  });
+});
+
+describe("MessageController batch delivery", () => {
+  it("keeps the batch in order and only notifies for new posts", async () => {
+    const { controller, repos } = makeController({
+      conversation: groupConv,
+      groupIds: ["g1"],
+      message: { id: "m1", conversationId: "grp1", personId: "p1", displayName: "Original" }
+    });
+    const body = [
+      { conversationId: "grp1", content: "new" },
+      { conversationId: "grp1", id: "m1", content: "edit" },
+      { conversationId: "grp1", content: "follow", messageType: "subscription" }
+    ];
+    const result = await controller.save({ body } as express.Request<{}, {}, Message[]>, emptyRes) as Message[];
+    assert.deepEqual(result.map(message => message.content), ["new", "edit", "follow"]);
+    assert.equal(result[1].displayName, "Original");
+    assert.equal(repos.conversation.updateStats.mock.callCount(), 3);
+    assert.equal(sendMock.mock.callCount(), 6);
+    assert.equal(checkShouldNotify.mock.callCount(), 1);
+    assertCalledWith(checkShouldNotify, groupConv, result[0], "p1");
+  });
+
+  it("validates the entire batch before saving or delivering the first message", async () => {
+    const { controller, repos } = makeController({ conversation: groupConv, groupIds: ["g1"] });
+    const body = [{ conversationId: "grp1", content: "new" }, { conversationId: "grp1", id: "m1", content: "other author's post" }];
+    const result = await controller.save({ body } as express.Request<{}, {}, Message[]>, emptyRes) as JsonResult;
+    assert.equal(result.status, 401);
+    assert.equal(repos.message.save.mock.callCount(), 0);
+    assert.equal(sendMock.mock.callCount(), 0);
+    assert.equal(checkShouldNotify.mock.callCount(), 0);
   });
 });
 
