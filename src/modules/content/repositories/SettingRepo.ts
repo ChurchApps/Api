@@ -204,8 +204,7 @@ export class SettingRepo {
   }
 
   public async saveAll(models: Setting[]) {
-    const promises = models.map(m => this.save(m));
-    return Promise.all(promises);
+    return Promise.all(models.map(model => this.save(model)));
   }
 
   public convertToModel(_churchId: string, data: Setting) { return data; }

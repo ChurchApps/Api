@@ -3,7 +3,7 @@ import { sql } from "kysely";
 import { getDb } from "../db/index.js";
 import { Registration } from "../models/index.js";
 import { injectable } from "inversify";
-import type { MysqlWriteResult } from "./types.js";
+import { hasAffectedRows } from "./hasAffectedRows.js";
 
 // Event capacity counts people, not sign-ups. Places taken by the registration aliased r; see helpers/registrationPeople.ts.
 const peopleSql = sql<number>`(SELECT COUNT(*) + CASE WHEN COUNT(*)=0 OR (r.personId IS NOT NULL AND SUM(CASE WHEN m.personId IS NULL OR m.personId=r.personId THEN 1 ELSE 0 END)=0) THEN 1 ELSE 0 END FROM registrationMembers m WHERE m.registrationId=r.id AND m.churchId=r.churchId)`;
@@ -17,14 +17,11 @@ export class RegistrationRepo {
     return model.id ? this.update(model) : this.create(model);
   }
 
-  private async create(model: Registration): Promise<Registration> {
-    model.id = UniqueIdHelper.shortId();
+  private toRow(model: Registration) {
     const registeredDate = model.registeredDate ? DateHelper.toMysqlDate(model.registeredDate) : model.registeredDate;
     const cancelledDate = model.cancelledDate ? DateHelper.toMysqlDate(model.cancelledDate) : model.cancelledDate;
     const waitlistNotifiedDate = model.waitlistNotifiedDate ? DateHelper.toMysqlDate(model.waitlistNotifiedDate) : model.waitlistNotifiedDate;
-    await getDb().insertInto("registrations").values({
-      id: model.id,
-      churchId: model.churchId,
+    return {
       eventId: model.eventId,
       personId: model.personId,
       householdId: model.householdId,
@@ -37,28 +34,17 @@ export class RegistrationRepo {
       amountPaid: model.amountPaid ?? 0,
       couponId: model.couponId ?? null,
       waitlistNotifiedDate: waitlistNotifiedDate ?? null
-    }).execute();
+    };
+  }
+
+  private async create(model: Registration): Promise<Registration> {
+    model.id = UniqueIdHelper.shortId();
+    await getDb().insertInto("registrations").values({ id: model.id, churchId: model.churchId, ...this.toRow(model) }).execute();
     return model;
   }
 
   private async update(model: Registration): Promise<Registration> {
-    const registeredDate = model.registeredDate ? DateHelper.toMysqlDate(model.registeredDate) : model.registeredDate;
-    const cancelledDate = model.cancelledDate ? DateHelper.toMysqlDate(model.cancelledDate) : model.cancelledDate;
-    const waitlistNotifiedDate = model.waitlistNotifiedDate ? DateHelper.toMysqlDate(model.waitlistNotifiedDate) : model.waitlistNotifiedDate;
-    await getDb().updateTable("registrations").set({
-      eventId: model.eventId,
-      personId: model.personId,
-      householdId: model.householdId,
-      status: model.status,
-      formSubmissionId: model.formSubmissionId,
-      notes: model.notes,
-      registeredDate,
-      cancelledDate,
-      totalAmount: model.totalAmount ?? null,
-      amountPaid: model.amountPaid ?? 0,
-      couponId: model.couponId ?? null,
-      waitlistNotifiedDate: waitlistNotifiedDate ?? null
-    }).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    await getDb().updateTable("registrations").set(this.toRow(model)).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
     return model;
   }
 
@@ -98,23 +84,19 @@ export class RegistrationRepo {
   // Of the given people, those already on a non-cancelled registration for the event, as registrant or attendee.
   public async loadRegisteredPersonIds(churchId: string, eventId: string, personIds: string[], excludeRegistrationId?: string): Promise<string[]> {
     if (personIds.length === 0) return [];
-    let registrants = getDb().selectFrom("registrations").select("personId")
-      .where("churchId", "=", churchId)
-      .where("eventId", "=", eventId)
-      .where("status", "<>", "cancelled")
-      .where("personId", "in", personIds);
-    let attendees = getDb().selectFrom("registrationMembers as m")
-      .innerJoin("registrations as r", "r.id", "m.registrationId")
-      .select("m.personId")
+    let registrations = getDb().selectFrom("registrations as r")
       .where("r.churchId", "=", churchId)
       .where("r.eventId", "=", eventId)
-      .where("r.status", "<>", "cancelled")
+      .where("r.status", "<>", "cancelled");
+    if (excludeRegistrationId) registrations = registrations.where("r.id", "<>", excludeRegistrationId);
+
+    const registrants = registrations.select("r.personId").where("r.personId", "in", personIds);
+    const attendees = registrations.innerJoin("registrationMembers as m", (join) => join
+      .onRef("m.registrationId", "=", "r.id")
+      .onRef("m.churchId", "=", "r.churchId"))
+      .select("m.personId")
       .where("m.personId", "in", personIds);
-    if (excludeRegistrationId) {
-      registrants = registrants.where("id", "<>", excludeRegistrationId);
-      attendees = attendees.where("r.id", "<>", excludeRegistrationId);
-    }
-    const rows = [...await registrants.execute(), ...await attendees.execute()];
+    const rows = await registrants.unionAll(attendees).execute();
     return [...new Set(rows.map((r) => r.personId).filter((id): id is string => !!id))];
   }
 
@@ -162,30 +144,34 @@ export class RegistrationRepo {
       waitlistNotifiedDate: registration.waitlistNotifiedDate || null
     };
 
-    if (capacity === null || capacity === undefined) {
+    if (capacity == null) {
       await getDb().insertInto("registrations").values(values).execute();
       registration.id = id;
       return true;
     }
 
-    const result: MysqlWriteResult = await sql`INSERT INTO registrations (id, churchId, eventId, personId, householdId, status, formSubmissionId, notes, registeredDate, cancelledDate, totalAmount, amountPaid, couponId, waitlistNotifiedDate)
-      SELECT ${values.id}, ${values.churchId}, ${values.eventId}, ${values.personId}, ${values.householdId}, ${values.status}, ${values.formSubmissionId}, ${values.notes}, ${values.registeredDate}, ${values.cancelledDate}, ${values.totalAmount}, ${values.amountPaid}, ${values.couponId}, ${values.waitlistNotifiedDate}
+    const result = await sql`
+      INSERT INTO registrations (
+        id, churchId, eventId, personId, householdId, status, formSubmissionId, notes,
+        registeredDate, cancelledDate, totalAmount, amountPaid, couponId, waitlistNotifiedDate
+      )
+      SELECT
+        ${values.id}, ${values.churchId}, ${values.eventId}, ${values.personId}, ${values.householdId}, ${values.status}, ${values.formSubmissionId}, ${values.notes},
+        ${values.registeredDate}, ${values.cancelledDate}, ${values.totalAmount}, ${values.amountPaid}, ${values.couponId}, ${values.waitlistNotifiedDate}
       FROM dual
       WHERE ${takenSql(registration.churchId, registration.eventId)} + ${people} <= ${capacity}`.execute(getDb());
-    if (result?.numAffectedRows > 0n || result?.affectedRows > 0) {
-      registration.id = id;
-      return true;
-    }
-    return false;
+    if (!hasAffectedRows(result)) return false;
+    registration.id = id;
+    return true;
   }
 
   // Flips a cancelled registration back to active only while the event still has room for everyone on it.
   public async restoreWithCapacityCheck(churchId: string, id: string, eventId: string, status: string, capacity: number | null): Promise<boolean> {
-    const cap = capacity === null || capacity === undefined ? Number.MAX_SAFE_INTEGER : capacity;
-    const result: MysqlWriteResult = await sql`UPDATE registrations SET status=${status}, cancelledDate=NULL
+    const cap = capacity ?? Number.MAX_SAFE_INTEGER;
+    const result = await sql`UPDATE registrations SET status=${status}, cancelledDate=NULL
       WHERE id=${id} AND churchId=${churchId} AND status='cancelled'
       AND ${takenSql(churchId, eventId, id)} <= ${cap}`.execute(getDb());
-    return result?.numAffectedRows > 0n || result?.affectedRows > 0;
+    return hasAffectedRows(result);
   }
 
   // Compare-and-set so two payments or refunds recorded at once can't overwrite each other's amountPaid.
@@ -210,14 +196,14 @@ export class RegistrationRepo {
     const waiting = await query.orderBy("registeredDate").execute();
     if (waiting.length === 0) return null;
 
-    const cap = capacity === null || capacity === undefined ? Number.MAX_SAFE_INTEGER : capacity;
+    const cap = capacity ?? Number.MAX_SAFE_INTEGER;
     if (await this.countActiveForEvent(churchId, eventId) >= cap) return null;
     for (const candidate of waiting) {
       const status = Number(candidate.totalAmount || 0) - Number(candidate.amountPaid || 0) > 0 ? "pending" : "confirmed";
-      const result: MysqlWriteResult = await sql`UPDATE registrations SET status=${status}, waitlistNotifiedDate=NOW()
+      const result = await sql`UPDATE registrations SET status=${status}, waitlistNotifiedDate=NOW()
       WHERE id=${candidate.id} AND churchId=${churchId} AND status='waitlisted'
       AND ${takenSql(churchId, eventId, candidate.id)} <= ${cap}`.execute(getDb());
-      if (result?.numAffectedRows > 0n || result?.affectedRows > 0) return { ...candidate, status, waitlistNotifiedDate: new Date() };
+      if (hasAffectedRows(result)) return { ...candidate, status, waitlistNotifiedDate: new Date() };
     }
     return null;
   }

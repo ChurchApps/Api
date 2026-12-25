@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { beforeEach, describe, it, mock } from "node:test";
+import type { GdprExportOptions } from "../GdprExportHelper.js";
 import { assertCalledWith } from "../../../../__tests__/assertHelpers.js";
 
 const givingGateway = {
@@ -60,8 +61,13 @@ const buildRepos = () => ({
   },
   memberPermission: { loadFormsByPerson: mock.fn(async () => ([{ id: "mp1" }])) },
   formSubmission: { loadForContent: mock.fn(async () => ([{ id: "fs1" }])) },
-  answer: { loadForFormSubmission: mock.fn(async () => ([{ id: "ans1", value: "Yes" }])) }
+  answer: { loadForFormSubmissions: mock.fn(async () => ([{ id: "ans1", formSubmissionId: "fs1", value: "Yes" }])) }
 });
+
+function exportPerson(repos: ReturnType<typeof buildRepos>, options?: GdprExportOptions) {
+  type ExportRepos = Parameters<typeof GdprExportHelper.exportPersonData>[2];
+  return GdprExportHelper.exportPersonData("c1", "p1", repos as unknown as ExportRepos, options);
+}
 
 describe("GdprExportHelper.exportPersonData", () => {
   // jest.clearAllMocks(): reset the shared gateway mocks' call history.
@@ -73,7 +79,7 @@ describe("GdprExportHelper.exportPersonData", () => {
 
   it("includes every person-linked dataset the erasure path touches", async () => {
     const repos = buildRepos();
-    const result = await GdprExportHelper.exportPersonData("c1", "p1", repos);
+    const result = await exportPerson(repos);
 
     assert.equal(typeof result.exportedAt, "string");
     assert.deepEqual(result.person, { id: "p1", householdId: "h1" });
@@ -94,16 +100,38 @@ describe("GdprExportHelper.exportPersonData", () => {
     assert.deepEqual(result.documents, { files: [{ id: "pf1", fileName: "baptism.pdf" }], links: [{ id: "pl1", text: "Certificate" }] });
   });
 
-  it("nests form submission answers under each submission", async () => {
+  it("loads answers once, preserving submission order, answer order and empty forms", async () => {
     const repos = buildRepos();
-    const result = await GdprExportHelper.exportPersonData("c1", "p1", repos);
+    const submissions = [{ id: "fs1" }, { id: "fs2" }, { id: "fs3" }];
+    const answers = [
+      { id: "ans1", formSubmissionId: "fs3", value: "No" },
+      { id: "ans2", formSubmissionId: "fs1", value: "Yes" },
+      { id: "ans3", formSubmissionId: "fs3", value: "Blue" }
+    ];
+    repos.formSubmission.loadForContent.mock.mockImplementation(async () => submissions);
+    repos.answer.loadForFormSubmissions.mock.mockImplementation(async () => answers);
+    const result = await exportPerson(repos);
 
     assertCalledWith(repos.formSubmission.loadForContent, "c1", "person", "p1");
-    assert.deepEqual(result.formSubmissions, [{ id: "fs1", answers: [{ id: "ans1", value: "Yes" }] }]);
+    assertCalledWith(repos.answer.loadForFormSubmissions, "c1", ["fs1", "fs2", "fs3"]);
+    assert.equal(repos.answer.loadForFormSubmissions.mock.callCount(), 1);
+    assert.deepEqual(result.formSubmissions, [
+      { id: "fs1", answers: [answers[1]] },
+      { id: "fs2", answers: [] },
+      { id: "fs3", answers: [answers[0], answers[2]] }
+    ]);
+  });
+
+  it("skips the answer lookup when no forms have been submitted", async () => {
+    const repos = buildRepos();
+    repos.formSubmission.loadForContent.mock.mockImplementation(async () => []);
+    const result = await exportPerson(repos);
+    assert.deepEqual(result.formSubmissions, []);
+    assert.equal(repos.answer.loadForFormSubmissions.mock.callCount(), 0);
   });
 
   it("excludes confidential notes when the caller lacks the permission", async () => {
-    const result = await GdprExportHelper.exportPersonData("c1", "p1", buildRepos());
+    const result = await exportPerson(buildRepos());
 
     assertCalledWith(messagingGateway.loadPersonNotes, "c1", "p1", ["person"]);
     assert.equal(result.confidentialNotesIncluded, false);
@@ -111,7 +139,7 @@ describe("GdprExportHelper.exportPersonData", () => {
   });
 
   it("includes confidential notes when the caller has the permission", async () => {
-    const result = await GdprExportHelper.exportPersonData("c1", "p1", buildRepos(), { includeConfidentialNotes: true });
+    const result = await exportPerson(buildRepos(), { includeConfidentialNotes: true });
 
     assertCalledWith(messagingGateway.loadPersonNotes, "c1", "p1", ["person", "personConfidential"]);
     assert.equal(result.confidentialNotesIncluded, true);
@@ -120,16 +148,16 @@ describe("GdprExportHelper.exportPersonData", () => {
 
   it("exports a restricted custom field only to a caller who may view it", async () => {
     const user = (perms: string[]) => ({ permissions: perms, checkAccess: (p: { apiName?: string; contentType: string; action: string }) => perms.includes(`${p.apiName ? p.apiName + "_" : ""}${p.contentType}__${p.action}`) });
-    const plain = await GdprExportHelper.exportPersonData("c1", "p1", buildRepos(), { au: user(["People__Edit"]) as never });
+    const plain = await exportPerson(buildRepos(), { au: user(["People__Edit"]) as never });
     assert.deepEqual(plain.customFieldValues.map((v) => v.id), ["pfv1"]);
-    const confidential = await GdprExportHelper.exportPersonData("c1", "p1", buildRepos(), { au: user(["People__Edit", "People__View Confidential Notes"]) as never });
+    const confidential = await exportPerson(buildRepos(), { au: user(["People__Edit", "People__View Confidential Notes"]) as never });
     assert.deepEqual(confidential.customFieldValues.map((v) => v.id), ["pfv1", "pfv2"]);
   });
 
   it("skips the household lookup when the person has none", async () => {
     const repos = buildRepos();
     repos.person.load.mock.mockImplementation(async () => ({ id: "p1" }) as { id: string; householdId: string });
-    const result = await GdprExportHelper.exportPersonData("c1", "p1", repos);
+    const result = await exportPerson(repos);
 
     assert.equal(repos.household.load.mock.callCount(), 0);
     assert.equal(result.household, null);

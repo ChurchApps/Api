@@ -1,9 +1,10 @@
-import { ArrayHelper, EmailHelper } from "@churchapps/apihelper";
+import { EmailHelper } from "@churchapps/apihelper";
 import { Conversation, DeliveryLog, Device, Message, PrivateMessage, Notification, NotificationPreference, NotificationPreferenceOverride, NotificationEntityMute } from "../models/index.js";
 import { Repos } from "../repositories/index.js";
 import { DeliveryHelper } from "./DeliveryHelper.js";
 import { ExpoPushHelper } from "./ExpoPushHelper.js";
 import { B1_ADMIN_PUSH_APP, WebPushHelper } from "./WebPushHelper.js";
+import { firstBy, groupByPerson, partitionEmail } from "./NotificationBatch.js";
 import { NotificationCategoryHelper } from "./NotificationCategoryHelper.js";
 import { PreferenceGateHelper } from "./PreferenceGateHelper.js";
 import { ForeignPersonRow, MembershipRepos } from "./ForeignRepos.js";
@@ -263,27 +264,20 @@ export class NotificationHelper {
         const allTokens = devices.map((device) => device.fcmToken).filter((token) => !!token) as string[];
         const expoPushTokens = [...new Set(allTokens.filter((token) => token.startsWith("ExponentPushToken[")))];
         const { activeTokens: webPushTokens, staleTokens: staleWebPushTokens, activeDevices: activeWebPushDevices } = this.prepareWebPushDevices(devices);
-        const deviceTokenDebug = devices.map((device) => this.summarizePushDeviceForDebug(device));
-        console.debug("[chat-push] devices loaded", {
-          churchId,
-          personId,
-          contentType,
-          contentId,
+        const summary = {
           deviceCount: devices.length,
-          deviceIds: devices.map((device) => device.id),
+          deviceIds: devices.map(device => device.id),
           expoPushCount: expoPushTokens.length,
           webPushCount: webPushTokens.length,
-          staleWebPushCount: staleWebPushTokens.length,
-          allowPush: pref.allowPush
-        });
-        this.addDebugStep(debugTrace, "delivery-load-devices", devices.length > 0 ? "ok" : "warn", {
-          deviceCount: devices.length,
-          deviceIds: devices.map((device) => device.id),
-          expoPushCount: expoPushTokens.length,
-          webPushCount: webPushTokens.length,
-          staleWebPushCount: staleWebPushTokens.length,
-          deviceTokenDebug
-        });
+          staleWebPushCount: staleWebPushTokens.length
+        };
+        console.debug("[chat-push] devices loaded", { churchId, personId, contentType, contentId, ...summary, allowPush: pref.allowPush });
+        if (debugTrace) {
+          this.addDebugStep(debugTrace, "delivery-load-devices", devices.length > 0 ? "ok" : "warn", {
+            ...summary,
+            deviceTokenDebug: devices.map(this.summarizePushDeviceForDebug)
+          });
+        }
         if (staleWebPushTokens.length > 0) {
           await Promise.all(staleWebPushTokens.map((token) => this.deleteInvalidToken(token)));
           this.addDebugStep(debugTrace, "delivery-delete-stale-webpush-tokens", "warn", { staleWebPushCount: staleWebPushTokens.length });
@@ -479,6 +473,20 @@ export class NotificationHelper {
     return { notificationsEscalated: pendingNotifications.length };
   };
 
+  private static async logTargets(conversation: Conversation, senderPersonId: string, recipientPersonIds: string[], trace?: NotificationDebugTrace) {
+    const { churchId, id: conversationId, contentType } = conversation;
+    const targets = { churchId, conversationId, senderPersonId, recipientPersonIds, contentType };
+    if (!trace) {
+      console.debug("[chat-push] targets", targets);
+      return [];
+    }
+
+    const devices = await Promise.all(recipientPersonIds.map(id => this.repos.device.loadForPerson(churchId, id)));
+    const deviceIds = devices.flatMap(group => group.map(device => device.id));
+    console.debug("[chat-push] targets", { ...targets, deviceCount: deviceIds.length, deviceIds });
+    return deviceIds;
+  }
+
   static checkShouldNotify = async (conversation: Conversation, message: Message, senderPersonId: string, _title?: string, debugTrace?: NotificationDebugTrace) => {
     this.ensureInitialized();
     this.addDebugStep(debugTrace, "notify-start", "start", {
@@ -526,18 +534,7 @@ export class NotificationHelper {
         });
 
         pm.notifyPersonId = pm.fromPersonId === senderPersonId ? pm.toPersonId : pm.fromPersonId;
-        const recipientDevices = pm.notifyPersonId
-          ? await NotificationHelper.repos.device.loadForPerson(conversation.churchId, pm.notifyPersonId)
-          : [];
-        console.debug("[chat-push] targets", {
-          churchId: conversation.churchId,
-          conversationId: conversation.id,
-          senderPersonId,
-          recipientPersonIds: pm.notifyPersonId ? [pm.notifyPersonId] : [],
-          deviceCount: recipientDevices.length,
-          deviceIds: recipientDevices.map((device) => device.id),
-          contentType: conversation.contentType
-        });
+        const recipientDeviceIds = await this.logTargets(conversation, senderPersonId, pm.notifyPersonId ? [pm.notifyPersonId] : [], debugTrace);
         if (!pm.notifyPersonId) {
           this.addDebugStep(debugTrace, "notify-resolve-private-message-recipient", "error", {
             fromPersonId: pm.fromPersonId,
@@ -557,8 +554,8 @@ export class NotificationHelper {
         }
         this.addDebugStep(debugTrace, "notify-resolve-private-message-recipient", "ok", {
           notifyPersonId: pm.notifyPersonId,
-          recipientDeviceCount: recipientDevices.length,
-          recipientDeviceIds: recipientDevices.map((device) => device.id)
+          recipientDeviceCount: recipientDeviceIds.length,
+          recipientDeviceIds
         });
 
         // Persist notifyPersonId first so unread count query includes this new message.
@@ -620,18 +617,7 @@ export class NotificationHelper {
         const subscribers = (conversation.contentType === "task" || conversation.contentType === "workflowCard")
           ? await NotificationHelper.loadTaskNoteRecipients(conversation, senderPersonId)
           : await NotificationHelper.loadSubscribers(conversation, senderPersonId);
-        const recipientDevices = subscribers.length > 0
-          ? (await Promise.all(subscribers.map((personId) => NotificationHelper.repos.device.loadForPerson(conversation.churchId, personId)))).flat()
-          : [];
-        console.debug("[chat-push] targets", {
-          churchId: conversation.churchId,
-          conversationId: conversation.id,
-          senderPersonId,
-          recipientPersonIds: subscribers,
-          deviceCount: recipientDevices.length,
-          deviceIds: recipientDevices.map((device) => device.id),
-          contentType: conversation.contentType
-        });
+        await this.logTargets(conversation, senderPersonId, subscribers, debugTrace);
         if (subscribers.length > 0) {
           const title = await NotificationHelper.resolveConversationTitle(conversation);
           const link = await NotificationHelper.resolveNoteLink(conversation);
@@ -715,101 +701,83 @@ export class NotificationHelper {
   static createNotifications = async (peopleIds: string[], churchId: string, contentType: string, contentId: string, message: string, link?: string, triggeredByPersonId?: string, options?: CreateNotificationOptions) => {
     this.ensureInitialized();
     const category = options?.category ?? NotificationCategoryHelper.categoryFor(contentType);
-    const notifications: Notification[] = [];
-    // Callers pass request-supplied ids; never notify (or email) people outside this church.
     const inChurch = new Set(await this.peopleInChurch(churchId, peopleIds));
-    peopleIds.filter((personId) => inChurch.has(personId)).forEach((personId: string) => {
-      const notification: Notification = {
-        churchId,
-        personId,
-        contentType,
-        contentId,
-        timeSent: new Date(),
-        isNew: true,
-        message,
-        link,
-        triggeredByPersonId,
-        category
-      };
-      notifications.push(notification);
-    });
+    let notifications: Notification[] = peopleIds.filter(id => inChurch.has(id)).map(personId => ({
+      churchId,
+      personId,
+      contentType,
+      contentId,
+      timeSent: new Date(),
+      isNew: true,
+      message,
+      link,
+      triggeredByPersonId,
+      category
+    }));
 
     if (notifications.length === 0) return [];
 
     // Don't re-notify same event, except emailImmediate (reminders, staff "email all", workflow steps) where producers own dedup (ledger/intent).
     if (!options?.emailImmediate) {
-      let existing = (await NotificationHelper.repos.notification.loadExistingUnread(notifications[0].churchId, notifications[0].contentType, notifications[0].contentId)) || [];
+      let existing = (await this.repos.notification.loadExistingUnread(churchId, contentType, contentId)) || [];
       // A task's "new task" alert and its notes share contentType + id; each kind only folds into an unread row of the same kind (#1811).
       if (contentType === "task" || contentType === "workflowCard") {
         const isNote = (text?: string) => (text || "").startsWith("New message");
         existing = existing.filter((n) => isNote(n.message) === isNote(message));
       }
+      const unread = new Set(existing.map(n => n.personId));
       const suppressedPersonIds: string[] = [];
-      for (let i = notifications.length - 1; i >= 0; i--) {
-        if (existing.length > 0 && ArrayHelper.getAll(existing, "personId", notifications[i].personId).length > 0) {
-          suppressedPersonIds.push(notifications[i].personId);
-          notifications.splice(i, 1);
-        }
+      if (unread.size) {
+        notifications = notifications.filter(({ personId }) => {
+          if (!unread.has(personId)) return true;
+          suppressedPersonIds.push(personId);
+          return false;
+        });
       }
       if (suppressedPersonIds.length > 0) {
         console.debug("[chat-push] notification suppressed by unread existing", {
           churchId,
           contentType,
           contentId,
-          suppressedPersonIds
+          suppressedPersonIds: suppressedPersonIds.reverse()
         });
       }
     }
-    if (notifications.length > 0) {
-      const emailAddresses = new Map<string, string>();
-      if (options?.emailImmediate) {
-        const emailData = (await this.getEmailData(notifications.map((n) => ({ personId: n.personId }) as NotificationPreference))) || [];
-        emailData.forEach((e) => { if (e?.id && e?.email) emailAddresses.set(e.id, e.email); });
+
+    if (!notifications.length) return [];
+    const emailAddresses = new Map<string, string>();
+    if (options?.emailImmediate) {
+      const recipients = await this.getEmailData(notifications.map(({ personId }) => ({ personId })));
+      for (const person of recipients || []) {
+        if (person?.id && person.email) emailAddresses.set(person.id, person.email);
       }
+    }
 
-      const promises: Promise<Notification>[] = [];
-      notifications.forEach((n) => {
-        const promise = NotificationHelper.repos.notification.save(n).then(async (notification) => {
-          // Use escalation logic - start at level 0 (socket)
-          let title = "New Notification";
-          if (n.message.includes("Volunteer Requests:")) {
-            title = "New Plan Assignment";
-          } else if (n.message.startsWith("New message:")) {
-            title = n.message;
-          } else {
-            title = n.message;
-          }
-
-          // Forward content type/id so SW deep-links to actual conversation/group instead of notifications list.
-          const deliveryMethod = await NotificationHelper.attemptDeliveryWithEscalation(
-            n.churchId,
-            n.personId,
-            options?.appOnly ? 1 : (options?.deliveryStartLevel ?? 0),
-            options?.deliveryTitle || title,
-            n.message,
-            "notification",
-            notification.id,
-            { innerType: n.contentType, innerId: n.contentId, ...(n.link ? { link: n.link } : {}), ...(options?.navData || {}) },
-            n.category
-          );
-
-          notification.deliveryMethod = options?.appOnly ? "complete" : deliveryMethod;
-          // Muted rows parked: isNew=false keeps out of badge counts and stops escalation.
-          if (deliveryMethod === "muted") notification.isNew = false;
-          await NotificationHelper.repos.notification.save(notification);
-
-          if (options?.emailImmediate) {
-            await NotificationHelper.applyImmediateEmail(notification, emailAddresses.get(n.personId), options);
-          }
-
-          return notification;
-        });
-        promises.push(promise);
-      });
-      const result = await Promise.all(promises);
-      return result;
-    } else return [];
+    return Promise.all(notifications.map(n => this.saveAndDeliver(n, options, emailAddresses.get(n.personId))));
   };
+
+  private static async saveAndDeliver(entry: Notification, options?: CreateNotificationOptions, email?: string) {
+    const notification = await this.repos.notification.save(entry);
+    const { churchId, personId, message, contentType, contentId, link, category } = entry;
+    const title = message.includes("Volunteer Requests:") ? "New Plan Assignment" : message;
+    const method = await this.attemptDeliveryWithEscalation(
+      churchId,
+      personId,
+      options?.appOnly ? 1 : (options?.deliveryStartLevel ?? 0),
+      options?.deliveryTitle || title,
+      message,
+      "notification",
+      notification.id,
+      { innerType: contentType, innerId: contentId, ...(link ? { link } : {}), ...options?.navData },
+      category
+    );
+
+    notification.deliveryMethod = options?.appOnly ? "complete" : method;
+    if (method === "muted") notification.isNew = false;
+    await this.repos.notification.save(notification);
+    if (options?.emailImmediate) await this.applyImmediateEmail(notification, email, options);
+    return notification;
+  }
 
   // Post-escalation rich email (gated, immediate instead of digest). No address leaves row as escalation left it.
   private static applyImmediateEmail = async (notification: Notification, email: string | undefined, options: CreateNotificationOptions) => {
@@ -906,7 +874,6 @@ export class NotificationHelper {
   static notifyUser = async (churchId: string, personId: string, title: string = "New Notification") => {
     this.ensureInitialized();
     let method = "";
-    const _deliveryCount = 0;
 
     const connections = await NotificationHelper.repos.connection.loadForNotification(churchId, personId);
     if (connections.length > 0) {
@@ -969,11 +936,10 @@ export class NotificationHelper {
     this.ensureInitialized();
     console.debug("[NotificationHelper.sendEmailNotifications] Repos initialized check passed (" + (Date.now() - startTime) + "ms)");
 
-    let promises: Promise<unknown>[] = [];
+    const promises: Promise<unknown>[] = [];
 
     // DMs now flow as notification rows (contentType "privateMessage"); no separate PM escalation queue.
-    const rawNotifications = await NotificationHelper.repos.notification.loadUndelivered();
-    const allNotifications: Notification[] = rawNotifications || [];
+    const allNotifications: Notification[] = (await this.repos.notification.loadUndelivered()) || [];
     console.debug("[NotificationHelper.sendEmailNotifications] Found " + allNotifications.length + " undelivered notifications");
 
     if (allNotifications.length === 0) {
@@ -981,66 +947,41 @@ export class NotificationHelper {
       return;
     }
 
-    const peopleIds = ArrayHelper.getIds(allNotifications, "personId");
+    const byPerson = groupByPerson(allNotifications);
+    const peopleIds = [...byPerson.keys()];
     console.debug("[NotificationHelper.sendEmailNotifications] Processing " + peopleIds.length + " unique people");
 
-    const notificationPrefs = await NotificationHelper.repos.notificationPreference.loadByPersonIds(peopleIds);
-
+    const prefs = firstBy(await this.repos.notificationPreference.loadByPersonIds(peopleIds), pref => pref.personId);
     const todoPrefs: NotificationPreference[] = [];
-    for (const personId of peopleIds) {
-      const notifications: Notification[] = ArrayHelper.getAll(allNotifications, "personId", personId);
-      let pref = ArrayHelper.getOne(notificationPrefs, "personId", personId);
-      if (!pref) {
-        pref = await this.createNotificationPref(notifications[0]?.churchId, personId);
-      }
+    for (const [personId, notifications] of byPerson) {
+      const pref = prefs.get(personId) ?? await this.createNotificationPref(notifications[0].churchId, personId);
       if (pref.emailFrequency === "never") {
-        promises = promises.concat(this.markMethod(notifications, "complete"));
+        promises.push(...this.markMethod(notifications, "complete"));
       } else if (pref.emailFrequency === frequency) {
         todoPrefs.push(pref);
       }
-      // else: leave for the other timer (don't mark as "none")
     }
 
     console.debug("[NotificationHelper.sendEmailNotifications] " + todoPrefs.length + " people to process for '" + frequency + "' frequency");
 
     if (todoPrefs.length > 0) {
-      const allEmailData = await this.getEmailData(todoPrefs);
-
-      // Reply-to: the person who triggered each notification (DM sender, task
-      // assigner, etc.) is carried on triggeredByPersonId.
-      const triggerIds = [...new Set(allNotifications.map((n) => n.triggeredByPersonId).filter((id): id is string => !!id))];
-      let triggerEmailData: { id?: string; email?: string }[] = [];
-      if (triggerIds.length > 0) {
-        const triggerPrefs = triggerIds.map((personId) => ({ personId } as NotificationPreference));
-        triggerEmailData = await this.getEmailData(triggerPrefs);
-      }
-
-      // Batch-load every recipient's overrides once (mirrors the batched pref load above).
-      const allOverrides = (await NotificationHelper.repos.notificationPreferenceOverride.loadByPersonIds(ArrayHelper.getIds(todoPrefs, "personId"))) || [];
+      const recipients = firstBy(await this.getEmailData(todoPrefs), person => person.id);
+      const triggerIds = new Set(allNotifications.map(n => n.triggeredByPersonId).filter(Boolean));
+      const senders = triggerIds.size ? await this.getEmailData([...triggerIds].map(personId => ({ personId }))) : [];
+      const senderById = firstBy(senders, person => person.id);
+      const overrides = await this.repos.notificationPreferenceOverride.loadByPersonIds(todoPrefs.map(pref => pref.personId));
+      const overridesByPerson = groupByPerson(overrides || []);
 
       for (const pref of todoPrefs) {
-        const allPersonNotifs: Notification[] = ArrayHelper.getAll(allNotifications, "personId", pref.personId);
-        const emailData = ArrayHelper.getOne(allEmailData, "id", pref.personId);
+        const { personId } = pref;
+        const { allowed, suppressed } = partitionEmail(byPerson.get(personId) || [], pref, overridesByPerson.get(personId) || []);
+        if (suppressed.length) promises.push(...this.markMethod(suppressed, "complete"));
 
-        // Re-check preference gate per category; opted-out items marked complete (not emailed/re-queued).
-        const overrides = ArrayHelper.getAll(allOverrides, "personId", pref.personId);
-        const emailOk = (category: string) => PreferenceGateHelper.evaluate(pref.churchId, pref.personId, category, "email", { pref, overrides }).allow;
-        const notifications = allPersonNotifs.filter((n) => emailOk(n.category || NotificationCategoryHelper.categoryFor(n.contentType)));
-        const suppressedNotifs = allPersonNotifs.filter((n) => !notifications.includes(n));
-        if (suppressedNotifs.length > 0) {
-          promises.push(...this.markMethod(suppressedNotifs, "complete"));
-        }
-
-        // Reply-to = the trigger/sender of first item.
-        let senderEmail: string | undefined;
-        if (notifications.length > 0 && notifications[0].triggeredByPersonId) {
-          const triggerData = ArrayHelper.getOne(triggerEmailData, "id", notifications[0].triggeredByPersonId);
-          senderEmail = triggerData?.email;
-        }
-
-        if (emailData?.email && notifications.length > 0) {
-          promises.push(this.sendEmailNotification(emailData.email, notifications, senderEmail, emailData));
-        }
+        const recipient = recipients.get(personId);
+        if (!recipient?.email || !allowed.length) continue;
+        const senderId = allowed[0].triggeredByPersonId;
+        const senderEmail = senderId ? senderById.get(senderId)?.email : undefined;
+        promises.push(this.sendEmailNotification(recipient.email, allowed, senderEmail, recipient));
       }
     }
     await Promise.all(promises);
@@ -1050,14 +991,10 @@ export class NotificationHelper {
     return { frequency, notificationsProcessed: allNotifications.length, emailsSent: promises.length };
   };
 
-  static markMethod = (notifications: Notification[], method: string) => {
-    const promises: Promise<Notification>[] = [];
-    notifications.forEach((notification) => {
-      notification.deliveryMethod = method;
-      promises.push(NotificationHelper.repos.notification.save(notification));
-    });
-    return promises;
-  };
+  static markMethod = (notifications: Notification[], method: string) => notifications.map(notification => {
+    notification.deliveryMethod = method;
+    return this.repos.notification.save(notification);
+  });
 
   static createNotificationPref = async (churchId: string, personId: string) => {
     const pref: NotificationPreference = {
@@ -1066,8 +1003,7 @@ export class NotificationHelper {
       allowPush: true,
       emailFrequency: "daily"
     };
-    const result = await NotificationHelper.repos.notificationPreference.save(pref);
-    return result;
+    return this.repos.notificationPreference.save(pref);
   };
 
   // conversations.title is a snapshot from the first message; group renames never sync it, so resolve the live name (issue #973)
@@ -1122,7 +1058,7 @@ export class NotificationHelper {
   };
 
   static getEmailData = async (notificationPrefs: NotificationPreference[]) => {
-    const peopleIds = ArrayHelper.getIds(notificationPrefs, "personId");
+    const peopleIds = [...new Set(notificationPrefs.map(pref => pref.personId?.toString()).filter(Boolean))];
     if (!peopleIds.length) return [];
     const membershipRepos = await RepoManager.getRepos<MembershipRepos>("membership");
     const people: ForeignPersonRow[] = await membershipRepos.person.loadByIdsOnly(peopleIds);

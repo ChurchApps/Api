@@ -226,9 +226,7 @@ export class DomainRepo {
   }
 
   public saveAll(models: Domain[]) {
-    const promises: Promise<Domain>[] = [];
-    models.forEach((model) => { promises.push(this.save(model)); });
-    return Promise.all(promises);
+    return Promise.all(models.map(model => this.save(model)));
   }
 
   public insert(model: Domain): Promise<Domain> {

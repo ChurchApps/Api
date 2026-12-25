@@ -53,9 +53,7 @@ export class RoleRepo {
   }
 
   public saveAll(models: Role[]) {
-    const promises: Promise<Role>[] = [];
-    models.forEach((model) => { promises.push(this.save(model)); });
-    return Promise.all(promises);
+    return Promise.all(models.map(model => this.save(model)));
   }
 
   public insert(model: Role): Promise<Role> {

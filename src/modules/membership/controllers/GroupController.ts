@@ -6,14 +6,25 @@ import { Group } from "../models/index.js";
 import { Permissions } from "../helpers/index.js";
 import { ArrayHelper, SlugHelper } from "@churchapps/apihelper";
 import { KyselyPool } from "../../../shared/infrastructure/KyselyPool.js";
+import type { HealthSummaryRow } from "../repositories/GroupMemberRepo.js";
+import type { GroupActionCountRow, MonthlyStatRow } from "../repositories/GroupMemberHistoryRepo.js";
 import { WebhookDispatcher } from "../../../shared/webhooks/index.js";
 // Only the doing.plans columns this controller filters on; selectAll still returns every column.
 interface DoingPlansDb { plans: { id: string; churchId: string; planTypeId: string; serviceDate: Date } }
 
-// Raw SQL aggregate rows. MySQL may return SUM/AVG as strings, so the code wraps them in Number().
-interface HealthSummaryRow { groupId: string; memberCount: number | string; leaderCount: number | string; averageAge: number | string | null; femaleCount: number | string; maleCount: number | string }
-interface HistoryCountRow { groupId: string; action: string; count: number | string }
-interface MonthlyStatRow { month: string; action: string; count: number | string }
+interface MembershipChanges { joins: number; leaves: number }
+
+function indexChanges(rows: (GroupActionCountRow | MonthlyStatRow)[]) {
+  const result = new Map<string, MembershipChanges>();
+  for (const row of rows) {
+    const key = "groupId" in row ? row.groupId : row.month;
+    const changes = result.get(key) ?? { joins: 0, leaves: 0 };
+    if (row.action === "joined") changes.joins = Number(row.count || 0);
+    if (row.action === "left") changes.leaves = Number(row.count || 0);
+    result.set(key, changes);
+  }
+  return result;
+}
 
 @controller("/membership/groups")
 export class GroupController extends MembershipBaseController {
@@ -95,30 +106,19 @@ export class GroupController extends MembershipBaseController {
   public async healthSummary(req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
       if (!au.checkAccess(Permissions.groupMembers.view)) return this.json({}, 401);
-      const since = new Date();
-      since.setDate(since.getDate() - 90);
-      const [groups, members, history] = await Promise.all([
+      const [groups, { members, changes }] = await Promise.all([
         this.repos.group.loadByTag(au.churchId, "standard"),
-        this.repos.groupMember.loadHealthSummary(au.churchId),
-        this.repos.groupMemberHistory.loadCountsSince(au.churchId, since)
+        this.loadHealth(au.churchId)
       ]);
-      return groups.map((g) => {
-        const m = (members as HealthSummaryRow[]).find((r) => r.groupId === g.id);
-        const joins90 = Number((history as HistoryCountRow[]).find((h) => h.groupId === g.id && h.action === "joined")?.count || 0);
-        const leaves90 = Number((history as HistoryCountRow[]).find((h) => h.groupId === g.id && h.action === "left")?.count || 0);
-        const memberCount = Number(m?.memberCount || 0);
+      return groups.map((group) => {
+        const row = members.get(group.id);
         return {
-          groupId: g.id,
-          name: g.name,
-          categoryName: g.categoryName,
-          memberCount,
-          leaderCount: Number(m?.leaderCount || 0),
-          averageAge: m?.averageAge === null || m?.averageAge === undefined ? null : Math.round(Number(m.averageAge)),
-          femaleCount: Number(m?.femaleCount || 0),
-          maleCount: Number(m?.maleCount || 0),
-          joins90,
-          leaves90,
-          churnRate90: this.churnRate(memberCount, joins90, leaves90)
+          groupId: group.id,
+          name: group.name,
+          categoryName: group.categoryName,
+          ...this.healthStats(row, changes.get(group.id)),
+          femaleCount: Number(row?.femaleCount || 0),
+          maleCount: Number(row?.maleCount || 0)
         };
       });
     });
@@ -128,18 +128,12 @@ export class GroupController extends MembershipBaseController {
   public async health(@requestParam("id") id: string, req: express.Request, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
       if (!au.checkAccess(Permissions.groupMembers.view) && !au.leaderGroupIds?.includes(id)) return this.json({}, 401);
-      const since = new Date();
-      since.setDate(since.getDate() - 90);
-      const [summary, history, monthlyRows, demographics] = await Promise.all([
-        this.repos.groupMember.loadHealthSummary(au.churchId),
-        this.repos.groupMemberHistory.loadCountsSince(au.churchId, since),
+      const [{ members, changes }, monthlyRows, demographics] = await Promise.all([
+        this.loadHealth(au.churchId, id),
         this.repos.groupMemberHistory.loadMonthlyStats(au.churchId, id, 12),
         this.repos.groupMember.loadDemographicsForGroup(au.churchId, id)
       ]);
-      const m = (summary as HealthSummaryRow[]).find((r) => r.groupId === id);
-      const joins90 = Number((history as HistoryCountRow[]).find((h) => h.groupId === id && h.action === "joined")?.count || 0);
-      const leaves90 = Number((history as HistoryCountRow[]).find((h) => h.groupId === id && h.action === "left")?.count || 0);
-      const memberCount = Number(m?.memberCount || 0);
+      const byMonth = indexChanges(monthlyRows);
 
       // Fill the last 12 calendar months so charts get a continuous axis.
       const monthly: { month: string; joins: number; leaves: number }[] = [];
@@ -148,23 +142,37 @@ export class GroupController extends MembershipBaseController {
       cursor.setMonth(cursor.getMonth() - 11);
       for (let i = 0; i < 12; i++) {
         const key = `${cursor.getFullYear()}-${String(cursor.getMonth() + 1).padStart(2, "0")}`;
-        const joins = Number((monthlyRows as MonthlyStatRow[]).find((r) => r.month === key && r.action === "joined")?.count || 0);
-        const leaves = Number((monthlyRows as MonthlyStatRow[]).find((r) => r.month === key && r.action === "left")?.count || 0);
-        monthly.push({ month: key, joins, leaves });
+        const counts = byMonth.get(key);
+        monthly.push({ month: key, joins: counts?.joins ?? 0, leaves: counts?.leaves ?? 0 });
         cursor.setMonth(cursor.getMonth() + 1);
       }
 
-      return {
-        memberCount,
-        leaderCount: Number(m?.leaderCount || 0),
-        averageAge: m?.averageAge === null || m?.averageAge === undefined ? null : Math.round(Number(m.averageAge)),
-        joins90,
-        leaves90,
-        churnRate90: this.churnRate(memberCount, joins90, leaves90),
-        monthly,
-        demographics
-      };
+      return { ...this.healthStats(members.get(id), changes.get(id)), monthly, demographics };
     });
+  }
+
+  private async loadHealth(churchId: string, groupId?: string) {
+    const since = new Date();
+    since.setDate(since.getDate() - 90);
+    const [members, history] = await Promise.all([
+      this.repos.groupMember.loadHealthSummary(churchId, groupId),
+      this.repos.groupMemberHistory.loadCountsSince(churchId, since, groupId)
+    ]);
+    return { members: new Map(members.map((row) => [row.groupId, row])), changes: indexChanges(history) };
+  }
+
+  private healthStats(row: HealthSummaryRow | undefined, changes: MembershipChanges | undefined) {
+    const memberCount = Number(row?.memberCount || 0);
+    const joins90 = changes?.joins ?? 0;
+    const leaves90 = changes?.leaves ?? 0;
+    return {
+      memberCount,
+      leaderCount: Number(row?.leaderCount || 0),
+      averageAge: row?.averageAge == null ? null : Math.round(Number(row.averageAge)),
+      joins90,
+      leaves90,
+      churnRate90: this.churnRate(memberCount, joins90, leaves90)
+    };
   }
 
   // Leaves over the period as a percent of the period's starting size (one decimal).

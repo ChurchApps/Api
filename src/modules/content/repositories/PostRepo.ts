@@ -11,14 +11,7 @@ export class PostRepo {
     if (model.publishDate && !(model.publishDate instanceof Date)) model.publishDate = new Date(model.publishDate);
     // A stray space typed in the category box must not split one category into two.
     if (typeof model.category === "string") model.category = model.category.trim();
-    return model.id ? this.update(model) : this.create(model);
-  }
-
-  private async create(model: Post): Promise<Post> {
-    if (!model.id) model.id = UniqueIdHelper.shortId();
-    await getDb().insertInto("posts").values({
-      id: model.id,
-      churchId: model.churchId,
+    const values = {
       title: model.title,
       slug: model.slug,
       excerpt: model.excerpt,
@@ -28,22 +21,13 @@ export class PostRepo {
       publishDate: model.publishDate,
       category: model.category,
       tags: model.tags
-    }).execute();
-    return model;
-  }
-
-  private async update(model: Post): Promise<Post> {
-    await getDb().updateTable("posts").set({
-      title: model.title,
-      slug: model.slug,
-      excerpt: model.excerpt,
-      content: model.content,
-      authorId: model.authorId,
-      photoUrl: model.photoUrl,
-      publishDate: model.publishDate,
-      category: model.category,
-      tags: model.tags
-    }).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    };
+    if (model.id) {
+      await getDb().updateTable("posts").set(values).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    } else {
+      model.id = UniqueIdHelper.shortId();
+      await getDb().insertInto("posts").values({ id: model.id, churchId: model.churchId, ...values }).execute();
+    }
     return model;
   }
 

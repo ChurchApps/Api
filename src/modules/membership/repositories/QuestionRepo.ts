@@ -15,12 +15,8 @@ export class QuestionRepo {
     return model.id ? this.update(model) : this.create(model);
   }
 
-  private async create(question: Question): Promise<Question> {
-    question.id = UniqueIdHelper.shortId();
-    const choices = QuestionRepo.serializeChoices(question.choices);
-    await getDb().insertInto("questions").values({
-      id: question.id,
-      churchId: question.churchId,
+  private toRow(question: Question) {
+    return {
       formId: question.formId,
       parentId: question.parentId,
       title: question.title,
@@ -29,27 +25,24 @@ export class QuestionRepo {
       placeholder: question.placeholder,
       sort: question.sort,
       required: question.required,
-      choices,
-      showIf: QuestionRepo.serializeShowIf(question.showIf),
+      choices: QuestionRepo.serializeChoices(question.choices),
+      showIf: QuestionRepo.serializeShowIf(question.showIf)
+    };
+  }
+
+  private async create(question: Question): Promise<Question> {
+    question.id = UniqueIdHelper.shortId();
+    await getDb().insertInto("questions").values({
+      id: question.id,
+      churchId: question.churchId,
+      ...this.toRow(question),
       removed: false
     }).execute();
     return question;
   }
 
   private async update(question: Question): Promise<Question> {
-    const choices = QuestionRepo.serializeChoices(question.choices);
-    await getDb().updateTable("questions").set({
-      formId: question.formId,
-      parentId: question.parentId,
-      title: question.title,
-      description: question.description,
-      fieldType: question.fieldType,
-      placeholder: question.placeholder,
-      sort: question.sort,
-      required: question.required,
-      choices,
-      showIf: QuestionRepo.serializeShowIf(question.showIf)
-    }).where("id", "=", question.id).where("churchId", "=", question.churchId).execute();
+    await getDb().updateTable("questions").set(this.toRow(question)).where("id", "=", question.id).where("churchId", "=", question.churchId).execute();
     return question;
   }
 
@@ -69,13 +62,20 @@ export class QuestionRepo {
     return getDb().selectFrom("questions").selectAll().where("churchId", "=", churchId).where("removed", "=", false).orderBy("sort").execute();
   }
 
-  public async loadForForm(churchId: string, formId: string) {
+  private activeQuestions(churchId: string) {
     return getDb().selectFrom("questions").selectAll()
       .where("churchId", "=", churchId)
-      .where("formId", "=", formId)
       .where("removed", "=", false)
-      .orderBy("sort")
-      .execute();
+      .orderBy("sort");
+  }
+
+  public async loadForForm(churchId: string, formId: string) {
+    return this.activeQuestions(churchId).where("formId", "=", formId).execute();
+  }
+
+  public async loadForForms(churchId: string, formIds: string[]) {
+    if (!formIds.length) return [];
+    return this.activeQuestions(churchId).where("formId", "in", formIds).execute();
   }
 
   public async loadForUnrestrictedForm(formId: string) {
@@ -118,9 +118,7 @@ export class QuestionRepo {
   }
 
   public saveAll(models: Question[]) {
-    const promises: Promise<Question>[] = [];
-    models.forEach((model) => { promises.push(this.save(model)); });
-    return Promise.all(promises);
+    return Promise.all(models.map(model => this.save(model)));
   }
 
   public insert(model: Question): Promise<Question> {

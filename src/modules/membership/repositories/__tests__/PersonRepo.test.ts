@@ -225,9 +225,35 @@ describe("PersonRepo.findPossibleDuplicates", () => {
   });
 });
 
-describe("PersonRepo dateAdded stamp", () => {
+describe("PersonRepo save fields", () => {
   const person = (): Person => ({ churchId: "c1", name: { first: "Ann", last: "Lee" }, contactInfo: {} });
   const valuesOf = (calls: Call[], method: string) => calls.find((c) => c.method === method)?.args[0] as Record<string, unknown>;
+
+  it("writes the same profile fields on insert and update, keeping identity and creation fields insert-only", async () => {
+    const { proxy, calls } = recordingDb([]);
+    getDb.mock.mockImplementation(() => proxy);
+    const repo = new PersonRepo();
+    const profile = { ...person(), contactInfo: { email: "ann@example.org" }, optedOut: false, grade: "K" };
+    await repo.save({ ...profile });
+    await repo.save({ ...profile, id: "per1" });
+
+    const inserted = valuesOf(calls, "values");
+    const updated = valuesOf(calls, "set");
+    assertObjectContains(updated, { displayName: "Ann Lee", email: "ann@example.org", optedOut: false, grade: "K" });
+    for (const key of ["id", "churchId", "dateAdded", "removed"]) assert.equal(key in updated, false);
+    assert.deepEqual(inserted, { ...updated, id: "per_gen", churchId: "c1", dateAdded: inserted.dateAdded, removed: false });
+  });
+
+  it("returns the saved person with the same flattened name, contact and dates sent to the database", async () => {
+    const { proxy, calls } = recordingDb([]);
+    getDb.mock.mockImplementation(() => proxy);
+    const profile = { ...person(), id: "p1", contactInfo: { mobilePhone: "5550123", city: "Dallas" } };
+    const saved = await new PersonRepo().save(profile);
+    assert.equal(saved, profile);
+    const expected: Record<string, string | null> = { displayName: "Ann Lee", firstName: "Ann", lastName: "Lee", mobilePhone: "5550123", city: "Dallas", birthDate: null, anniversary: null, photoUpdated: null };
+    assertObjectContains(valuesOf(calls, "set"), expected);
+    assertObjectContains({ ...saved }, expected);
+  });
 
   it("stamps dateAdded on insert and ignores a client-supplied value", async () => {
     const { proxy, calls } = recordingDb([]);

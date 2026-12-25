@@ -6,14 +6,7 @@ import { GlobalStyle } from "../models/index.js";
 @injectable()
 export class GlobalStyleRepo {
   public async save(model: GlobalStyle) {
-    return model.id ? this.update(model) : this.create(model);
-  }
-
-  private async create(model: GlobalStyle): Promise<GlobalStyle> {
-    model.id = UniqueIdHelper.shortId();
-    await getDb().insertInto("globalStyles").values({
-      id: model.id,
-      churchId: model.churchId,
+    const values = {
       siteId: model.siteId ?? "",
       fonts: model.fonts,
       palette: model.palette,
@@ -23,22 +16,13 @@ export class GlobalStyleRepo {
       navStyles: model.navStyles,
       customCss: model.customCss,
       customJS: model.customJS
-    }).execute();
-    return model;
-  }
-
-  private async update(model: GlobalStyle): Promise<GlobalStyle> {
-    await getDb().updateTable("globalStyles").set({
-      siteId: model.siteId ?? "",
-      fonts: model.fonts,
-      palette: model.palette,
-      typography: model.typography,
-      spacing: model.spacing,
-      borderRadius: model.borderRadius,
-      navStyles: model.navStyles,
-      customCss: model.customCss,
-      customJS: model.customJS
-    }).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    };
+    if (model.id) {
+      await getDb().updateTable("globalStyles").set(values).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    } else {
+      model.id = UniqueIdHelper.shortId();
+      await getDb().insertInto("globalStyles").values({ id: model.id, churchId: model.churchId, ...values }).execute();
+    }
     return model;
   }
 

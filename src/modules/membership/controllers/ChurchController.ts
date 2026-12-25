@@ -78,7 +78,6 @@ export class ChurchController extends MembershipBaseController {
       try {
         let result: Church[] = [];
         if (req.query.name !== undefined) {
-          const _app = req.query.app === undefined ? "" : req.query.app.toString();
           const data = await this.repos.church.search(
             ChurchController.decodeSearchName(req.query.name.toString()),
             false

@@ -2,8 +2,7 @@ import { controller, httpPost, httpGet, requestParam, httpDelete } from "inversi
 import { RolePermission } from "../models/index.js";
 import express from "express";
 import { MembershipBaseController } from "./MembershipBaseController.js";
-import { AuthenticatedUser } from "../auth/index.js";
-import { Permissions, IPermission } from "../helpers/index.js";
+import { Permissions } from "../helpers/index.js";
 
 @controller("/membership/rolepermissions")
 export class RolePermissionController extends MembershipBaseController {
@@ -56,10 +55,5 @@ export class RolePermissionController extends MembershipBaseController {
         return this.json(rolePermissions, 200);
       }
     });
-  }
-
-  private async checkAccess(_permissions: RolePermission[], permission: IPermission, au: AuthenticatedUser) {
-    const hasAccess = au.checkAccess(permission);
-    return hasAccess;
   }
 }

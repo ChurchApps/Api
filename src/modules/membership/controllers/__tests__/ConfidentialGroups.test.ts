@@ -102,6 +102,57 @@ function grpController(opts: ControllerOpts = {}) {
   return { controller, repos };
 }
 
+describe("group health access and membership changes", () => {
+  function healthController(staff: boolean) {
+    const { controller } = grpController();
+    const now = new Date();
+    const month = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+    const loadHealthSummary = mock.fn(async (..._args: unknown[]) => [
+      { groupId: "other", memberCount: 20 },
+      { groupId: "g1", memberCount: 9, leaderCount: "2", femaleCount: "4", maleCount: "3", averageAge: "32.50" }
+    ]);
+    const loadCountsSince = mock.fn(async (..._args: unknown[]) => [
+      { groupId: "other", action: "joined", count: 42 },
+      { groupId: "g1", action: "left", count: "1" },
+      { groupId: "g1", action: "joined", count: "3" }
+    ]);
+    const user = { churchId: "c1", leaderGroupIds: ["g1"], checkAccess: (permission: string) => staff && permission === "gmView" };
+    Object.assign(controller, {
+      actionWrapper: (_req: express.Request, _res: express.Response, action: (user: FakeUser) => Promise<unknown>) => action({ ...user, personId: "p1" }),
+      repos: {
+        group: { loadByTag: async () => [{ id: "empty", name: "Empty" }, { id: "g1", name: "Group" }] },
+        groupMember: { loadHealthSummary, loadDemographicsForGroup: async () => ({ gender: [] as { name: string; count: number }[] }) },
+        groupMemberHistory: { loadCountsSince, loadMonthlyStats: async () => [{ month, action: "joined", count: 3 }] }
+      }
+    });
+    return { controller, loadHealthSummary, loadCountsSince, month };
+  }
+
+  it("preserves group order, defaults empty groups and computes churn from starting size", async () => {
+    const { controller } = healthController(true);
+    const result = await controller.healthSummary(req, res);
+    assert.deepEqual(result, [
+      { groupId: "empty", name: "Empty", categoryName: undefined, memberCount: 0, leaderCount: 0, averageAge: null, femaleCount: 0, maleCount: 0, joins90: 0, leaves90: 0, churnRate90: 0 },
+      { groupId: "g1", name: "Group", categoryName: undefined, memberCount: 9, leaderCount: 2, averageAge: 33, femaleCount: 4, maleCount: 3, joins90: 3, leaves90: 1, churnRate90: 14.3 }
+    ]);
+  });
+
+  it("limits leaders to their own group and fills missing months with zeros", async () => {
+    const { controller, loadHealthSummary, loadCountsSince, month } = healthController(false);
+    assert.equal((await controller.healthSummary(req, res) as JsonOut).status, 401);
+    assert.equal((await controller.health("other", req, res) as JsonOut).status, 401);
+    assert.equal(loadHealthSummary.mock.callCount(), 0);
+    const result = await controller.health("g1", req, res) as { monthly: { month: string; joins: number; leaves: number }[] };
+    assert.deepEqual(loadHealthSummary.mock.calls[0].arguments, ["c1", "g1"]);
+    assert.equal(loadCountsSince.mock.calls[0].arguments[2], "g1");
+    assert.equal(result.monthly.length, 12);
+    assert.deepEqual(result.monthly[11], { month, joins: 3, leaves: 0 });
+    assert.ok(result.monthly.slice(0, 11).every((row) => !row.joins && !row.leaves));
+    assertObjectContains(result, { memberCount: 9, averageAge: 33, joins90: 3, leaves90: 1, churnRate90: 14.3, demographics: { gender: [] } });
+    assert.ok(!("femaleCount" in result));
+  });
+});
+
 describe("Confidential group roster gating (getbasic)", () => {
   it("blocks a non-member non-staff caller (401)", async () => {
     const { controller, repos } = gmController({ group: { id: "g1", confidential: true }, groupIds: ["other"] });

@@ -6,6 +6,7 @@ import type { Mock } from "node:test";
 import { assertCalledWith, assertCalledWithMatching, assertObjectContains, callArgs, objectContains } from "../../../../__tests__/assertHelpers.js";
 import type { EmailHelper } from "@churchapps/apihelper";
 import type { WebPushHelper } from "../WebPushHelper.js";
+import type { NotificationDebugTrace } from "../NotificationHelper.js";
 import type { DeliveryHelper } from "../DeliveryHelper.js";
 import type { Repos } from "../../repositories/index.js";
 import type { Connection, Conversation, Device, Message, Notification, NotificationEntityMute, NotificationPreference, NotificationPreferenceOverride, PrivateMessage } from "../../models/index.js";
@@ -43,22 +44,8 @@ mock.module("../ExpoPushHelper.js", { exports: { ExpoPushHelper: { sendBulkTyped
 const sendMessagesMock = mock.fn<typeof DeliveryHelper.sendMessages>(async () => 0);
 mock.module("../DeliveryHelper.js", { exports: { DeliveryHelper: { sendMessages: sendMessagesMock } } });
 
-// @churchapps/apihelper: mock to avoid loading ArrayHelper/EmailHelper.
 const sendTemplatedEmailMock = mock.fn<typeof EmailHelper.sendTemplatedEmail>(async () => undefined);
-const arrayHelperMock = {
-  getIds: mock.fn<(arr: Row[], field: string) => unknown[]>((): unknown[] => []),
-  getAll: mock.fn<(arr: Row[], field: string, value: unknown) => unknown[]>((): unknown[] => []),
-  getOne: mock.fn<(arr: Row[], field: string, value: unknown) => unknown>((): unknown => null)
-};
-// Other names the loaded files import from apihelper; Jest's factory left them undefined.
-const apihelperStubs = Object.fromEntries([].map((k) => [k, undefined]));
-mock.module("@churchapps/apihelper", {
-  exports: {
-    ...apihelperStubs,
-    ArrayHelper: arrayHelperMock,
-    EmailHelper: { sendEmail: mock.fn(async () => undefined), sendTemplatedEmail: sendTemplatedEmailMock }
-  }
-});
+mock.module("@churchapps/apihelper", { exports: { EmailHelper: { sendEmail: mock.fn(async () => undefined), sendTemplatedEmail: sendTemplatedEmailMock } } });
 
 mock.module("../../../../shared/helpers/Environment.js", { exports: { Environment: { getEnvironmentName: () => "test", b1AdminRoot: "https://admin.example.org/" } } });
 
@@ -341,6 +328,25 @@ describe("NotificationHelper.checkShouldNotify privateMessage", () => {
     const saved = repos.privateMessage.save.mock.calls.at(-1)?.arguments[0];
     assert.equal(saved.notifyPersonId, "PER_B");
     assert.equal(sendBulkTypedMessagesMock.mock.callCount(), 1);
+    assert.equal(repos.device.loadForPerson.mock.callCount(), 1);
+  });
+
+  it("loads diagnostic device details on request even when push delivery is disabled", async () => {
+    const repos = buildPrivateMessageRepos(
+      { id: "PM1", churchId: "CHU1", conversationId: "CONV1", fromPersonId: "A", toPersonId: "B" },
+      { devices: [{ id: "DEV1" }], pref: { allowPush: false, emailFrequency: "daily" } }
+    );
+    NotificationHelper.init(asRepos(repos));
+    const conversation = { churchId: "CHU1", id: "CONV1", contentType: "privateMessage" };
+    const message = { id: "MSG1", churchId: "CHU1", conversationId: "CONV1", displayName: "A", content: "Hello" };
+
+    await NotificationHelper.checkShouldNotify(conversation, message, "A");
+    assert.equal(repos.device.loadForPerson.mock.callCount(), 0);
+
+    const trace: NotificationDebugTrace = { steps: [] };
+    await NotificationHelper.checkShouldNotify(conversation, message, "A", undefined, trace);
+    assert.equal(repos.device.loadForPerson.mock.callCount(), 1);
+    assert.deepEqual(trace.steps.find(step => step.step === "notify-resolve-private-message-recipient")?.data, { notifyPersonId: "B", recipientDeviceCount: 1, recipientDeviceIds: ["DEV1"] });
   });
 
   it("creates a privateMessage notification row for the recipient that stays escalatable", async () => {
@@ -507,26 +513,58 @@ describe("NotificationHelper.escalateDelivery direct messages", () => {
 });
 
 describe("NotificationHelper.sendEmailNotifications direct messages", () => {
-  // jest.requireMock("@churchapps/apihelper").ArrayHelper
-  const apihelper = { ArrayHelper: arrayHelperMock };
-
   beforeEach(() => {
     sendTemplatedEmailMock.mock.resetCalls();
     sendTemplatedEmailMock.mock.mockImplementation(async () => undefined);
     loadChurchMock.mock.resetCalls();
-    apihelper.ArrayHelper.getIds.mock.mockImplementation((arr: Row[], field: string) => [...new Set((arr || []).map((a) => a[field]).filter(Boolean))]);
-    apihelper.ArrayHelper.getAll.mock.mockImplementation((arr: Row[], field: string, value: unknown) => (arr || []).filter((a) => a[field] === value));
-    apihelper.ArrayHelper.getOne.mock.mockImplementation((arr: Row[], field: string, value: unknown) => (arr || []).find((a) => a[field] === value) || null);
   });
 
-  afterEach(() => {
-    // mockReset
-    apihelper.ArrayHelper.getIds.mock.resetCalls();
-    apihelper.ArrayHelper.getAll.mock.resetCalls();
-    apihelper.ArrayHelper.getOne.mock.resetCalls();
-    apihelper.ArrayHelper.getIds.mock.mockImplementation(() => []);
-    apihelper.ArrayHelper.getAll.mock.mockImplementation(() => []);
-    apihelper.ArrayHelper.getOne.mock.mockImplementation(() => null);
+  it("keeps each recipient's order, opt-outs, frequency and first allowed sender", async t => {
+    const row = (id: string, personId: string, category = "tasks", triggeredByPersonId?: string): Notification =>
+      ({ id, churchId: "CHU1", personId, category, triggeredByPersonId });
+    const rows = [
+      row("a1", "A", "tasks", "X"),
+      row("b1", "B"),
+      row("a2", "A", "direct_messages", "Y"),
+      row("c1", "C"),
+      row("d1", "D"),
+      row("a3", "A", "direct_messages", "X"),
+      row("e1", "E")
+    ];
+    const saved: Notification[] = [];
+    const pref = (personId: string, emailFrequency: string): NotificationPreference => ({ churchId: "CHU1", personId, emailFrequency });
+    const savePref = mock.fn(async (value: NotificationPreference) => value);
+    const loadPrefs = mock.fn(async () => [pref("B", "never"), pref("A", "daily"), pref("C", "individual"), pref("A", "never"), pref("E", "daily")]);
+    const loadOverrides = mock.fn(async () => [{ personId: "A", categoryKey: "tasks", channel: "email", optedIn: false }]);
+    NotificationHelper.init(asRepos({
+      notification: {
+        loadUndelivered: async () => rows,
+        save: async (n: Notification) => { saved.push(n); return n; }
+      },
+      notificationPreference: { loadByPersonIds: loadPrefs, save: savePref },
+      notificationPreferenceOverride: { loadByPersonIds: loadOverrides }
+    }));
+    t.mock.method(NotificationHelper, "getEmailData", async () => [
+      { id: "A", email: "a@example.com" },
+      { id: "D", email: "d@example.com" },
+      { id: "X", email: "x@example.com" },
+      { id: "Y", email: "y@example.com" }
+    ]);
+    const send = t.mock.method(NotificationHelper, "sendEmailNotification", async () => {});
+
+    const result = await NotificationHelper.sendEmailNotifications("daily");
+
+    assertCalledWith(loadPrefs, ["A", "B", "C", "D", "E"]);
+    assertCalledWith(loadOverrides, ["A", "D", "E"]);
+    assert.equal(savePref.mock.callCount(), 1);
+    assert.equal(savePref.mock.calls[0].arguments[0].personId, "D");
+    assert.deepEqual(saved.map(n => [n.id, n.deliveryMethod]), [["b1", "complete"], ["a1", "complete"]]);
+    assert.deepEqual(send.mock.calls.map(({ arguments: [email, notifications, replyTo] }) =>
+      [email, notifications.map(n => n.id), replyTo]), [
+      ["a@example.com", ["a2", "a3"], "y@example.com"],
+      ["d@example.com", ["d1"], undefined]
+    ]);
+    assert.equal(result.notificationsProcessed, rows.length);
   });
 
   it("renders a DM digest email from notification rows and never loads PM rows", async () => {
@@ -668,6 +706,7 @@ describe("NotificationHelper.createNotifications emailImmediate", () => {
     };
   }
 
+  const recipientEmail = async () => [{ id: "PER1", email: "per1@example.com", firstName: "Demo", displayName: "Demo User" }];
   let getEmailDataSpy: Mock<typeof NotificationHelper.getEmailData>;
   let peopleInChurchSpy: Mock<typeof NotificationHelper.peopleInChurch>;
 
@@ -702,7 +741,7 @@ describe("NotificationHelper.createNotifications emailImmediate", () => {
 
   it("keeps approval/rate-limited workflow emails out of the unread queue", async () => {
     const repos = buildRepos(); NotificationHelper.init(asRepos(repos));
-    const reserve = mock.method(ChurchEmailLimiter, "reserve", async () => null);
+    const reserve = mock.method(ChurchEmailLimiter, "reserve", async (): Promise<null> => null);
     try {
       assert.ok((await NotificationHelper.sendWorkflowEmail("CHU1", "PER1", "CARD1", "volunteer@example.test", "S", "<p>Body</p>")).includes("blocked"));
       assert.equal(sendTemplatedEmailMock.mock.callCount(), 0); assert.equal(repos.notification.save.mock.callCount(), 0);
@@ -712,7 +751,7 @@ describe("NotificationHelper.createNotifications emailImmediate", () => {
   it("settles a workflow email reservation after a successful or uncertain transport attempt", async () => {
     NotificationHelper.init(asRepos(buildRepos()));
     const reserve = mock.method(ChurchEmailLimiter, "reserve", async () => ["reserve1"]);
-    const settle = mock.method(ChurchEmailLimiter, "settle", async () => undefined);
+    const settle = mock.method(ChurchEmailLimiter, "settle", async () => {});
     try {
       assert.equal(await NotificationHelper.sendWorkflowEmail("CHU1", "PER1", "CARD1", "volunteer@example.test", "S", "<p>Body</p>"), "sent");
       assert.equal(sendTemplatedEmailMock.mock.calls[0].arguments[0], '"Grace Church" <support@churchapps.org>');
@@ -737,7 +776,7 @@ describe("NotificationHelper.createNotifications emailImmediate", () => {
   it("sends the per-recipient rich email, logs delivery, and marks the row complete when the gate allows", async () => {
     const repos = buildRepos();
     NotificationHelper.init(asRepos(repos));
-    getEmailDataSpy.mock.mockImplementation(async () => [{ id: "PER1", email: "per1@example.com" }]);
+    getEmailDataSpy.mock.mockImplementation(recipientEmail);
 
     const result = await NotificationHelper.createNotifications(
       ["PER1"],
@@ -764,11 +803,11 @@ describe("NotificationHelper.createNotifications emailImmediate", () => {
   it("draws church-authored email from the church's allowance and skips the send when it is exhausted", async () => {
     const repos = buildRepos();
     NotificationHelper.init(asRepos(repos));
-    getEmailDataSpy.mock.mockImplementation(async () => [{ id: "PER1", email: "per1@example.com" }]);
+    getEmailDataSpy.mock.mockImplementation(recipientEmail);
     const reserve = mock.method(ChurchEmailLimiter, "reserve");
     reserve.mock.mockImplementationOnce(async () => ["R1"], 0);
     reserve.mock.mockImplementationOnce(async () => null, 1);
-    const settle = mock.method(ChurchEmailLimiter, "settle", async () => undefined);
+    const settle = mock.method(ChurchEmailLimiter, "settle", async () => {});
     const opts = { emailImmediate: true, churchAuthored: true, emailByPerson: { PER1: { subject: "S", html: "<p>h</p>" } } };
 
     await NotificationHelper.createNotifications(["PER1"], "CHU1", "task", "TPL1", "S", undefined, undefined, opts);
@@ -787,7 +826,7 @@ describe("NotificationHelper.createNotifications emailImmediate", () => {
   it("bypasses the unread-dedup guard so an unread earlier row does not swallow an explicit send", async () => {
     const repos = buildRepos({ existing: [{ personId: "PER1" }] });
     NotificationHelper.init(asRepos(repos));
-    getEmailDataSpy.mock.mockImplementation(async () => [{ id: "PER1", email: "per1@example.com" }]);
+    getEmailDataSpy.mock.mockImplementation(recipientEmail);
 
     const result = await NotificationHelper.createNotifications(
       ["PER1"],
@@ -808,7 +847,7 @@ describe("NotificationHelper.createNotifications emailImmediate", () => {
   it("suppresses the send when the gate denies (masterMute) but still persists the row as complete", async () => {
     const repos = buildRepos({ pref: { allowPush: true, emailFrequency: "individual", masterMute: true } });
     NotificationHelper.init(asRepos(repos));
-    getEmailDataSpy.mock.mockImplementation(async () => [{ id: "PER1", email: "per1@example.com" }]);
+    getEmailDataSpy.mock.mockImplementation(recipientEmail);
 
     const result = await NotificationHelper.createNotifications(
       ["PER1"],
@@ -828,7 +867,7 @@ describe("NotificationHelper.createNotifications emailImmediate", () => {
   it("falls back to generic subject/body when emailByPerson has no entry for the recipient", async () => {
     const repos = buildRepos();
     NotificationHelper.init(asRepos(repos));
-    getEmailDataSpy.mock.mockImplementation(async () => [{ id: "PER1", email: "per1@example.com" }]);
+    getEmailDataSpy.mock.mockImplementation(recipientEmail);
 
     await NotificationHelper.createNotifications(
       ["PER1"],
@@ -911,7 +950,7 @@ describe("NotificationHelper.checkShouldNotify conversation message text", () =>
       },
       device: { loadForPerson: mock.fn(async (): Promise<Device[]> => []) }
     }));
-    createNotificationsSpy = mock.method(NotificationHelper, "createNotifications", async () => []);
+    createNotificationsSpy = mock.method(NotificationHelper, "createNotifications", async (): Promise<Notification[]> => []);
   });
 
   afterEach(() => {
@@ -964,7 +1003,7 @@ describe("NotificationHelper.checkShouldNotify note links (#1495)", () => {
       message: { loadLatestPerPerson: mock.fn(async () => [{ personId: "PER_B", messageType: "comment", timeSent: new Date("2026-10-31") }]) },
       device: { loadForPerson: mock.fn(async (): Promise<Device[]> => []) }
     }));
-    createNotificationsSpy = mock.method(NotificationHelper, "createNotifications", async () => []);
+    createNotificationsSpy = mock.method(NotificationHelper, "createNotifications", async (): Promise<Notification[]> => []);
     loadEventMock = mock.fn<(churchId: string, id: string) => Promise<unknown>>();
   });
 
@@ -1018,7 +1057,7 @@ describe("NotificationHelper.checkShouldNotify event request discussion", () => 
 
   beforeEach(() => {
     loadEventMock = mock.fn<(churchId: string, id: string) => Promise<unknown>>();
-    createNotificationsSpy = mock.method(NotificationHelper, "createNotifications", async () => []);
+    createNotificationsSpy = mock.method(NotificationHelper, "createNotifications", async (): Promise<Notification[]> => []);
   });
 
   afterEach(() => {
@@ -1079,7 +1118,7 @@ describe("NotificationHelper.checkShouldNotify task note recipients", () => {
   const people = () => createNotificationsSpy.mock.calls.map((c) => [...c.arguments[0]].sort());
 
   beforeEach(() => {
-    createNotificationsSpy = mock.method(NotificationHelper, "createNotifications", async () => []);
+    createNotificationsSpy = mock.method(NotificationHelper, "createNotifications", async (): Promise<Notification[]> => []);
     loadGroupMemberPersonIdsMock.mock.resetCalls();
     loadGroupMemberPersonIdsMock.mock.mockImplementation(async () => []);
   });
@@ -1146,13 +1185,29 @@ describe("NotificationHelper.createNotifications task unread rule", () => {
   beforeEach(() => {
     peopleInChurchSpy = mock.method(NotificationHelper, "peopleInChurch", async (_churchId: string, ids: string[]) => ids);
     attemptSpy = mock.method(NotificationHelper, "attemptDeliveryWithEscalation", async () => "socket");
-    arrayHelperMock.getAll.mock.mockImplementation((arr: Row[], field: string, value: unknown) => arr.filter((r) => r[field] === value));
   });
 
   afterEach(() => {
     peopleInChurchSpy.mock.restore();
     attemptSpy.mock.restore();
-    arrayHelperMock.getAll.mock.mockImplementation((): unknown[] => []);
+  });
+
+  it("only delivers new alerts to church members without an unread alert of the same kind", async () => {
+    peopleInChurchSpy.mock.mockImplementation(async () => ["PER1", "PER2", "PER3"]);
+    const existing = [unread("New Assignment: Greeter"), { ...unread("New message: Greeter"), personId: "PER2" }];
+    const save = mock.fn(async (n: Notification) => ({ ...n, id: n.personId }));
+    NotificationHelper.init(asRepos({ notification: { loadExistingUnread: async () => existing, save } }));
+
+    const result = await NotificationHelper.createNotifications(
+      ["PER3", "OUTSIDE", "PER1", "PER2"], "CHU1", "task", "TASK1", "Volunteer Requests: Greeter", "/task", "ADMIN1"
+    );
+
+    assert.deepEqual(result.map(n => n.personId), ["PER3", "PER2"]);
+    assert.equal(save.mock.callCount(), 4);
+    assert.deepEqual(attemptSpy.mock.calls.map(({ arguments: args }) => [args[1], args[3], args[7]]), [
+      ["PER3", "New Plan Assignment", { innerType: "task", innerId: "TASK1", link: "/task" }],
+      ["PER2", "New Plan Assignment", { innerType: "task", innerId: "TASK1", link: "/task" }]
+    ]);
   });
 
   it("lets a note through when the only unread row is the assignment alert", async () => {

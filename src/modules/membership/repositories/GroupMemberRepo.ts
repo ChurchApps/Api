@@ -1,6 +1,7 @@
 import { injectable } from "inversify";
 import { sql } from "kysely";
 import { getDb } from "../db/index.js";
+import { loadAgeGroups } from "./ageGroups.js";
 import { UniqueIdHelper } from "@churchapps/apihelper";
 import { GroupMember } from "../models/index.js";
 import { PersonHelper } from "../helpers/index.js";
@@ -45,7 +46,7 @@ interface PublicMember {
 }
 
 // SUM/AVG come back from MySQL as DECIMAL strings, COUNT as a number.
-interface HealthSummaryRow {
+export interface HealthSummaryRow {
   groupId: string;
   memberCount: number;
   leaderCount: number | string;
@@ -56,12 +57,6 @@ interface HealthSummaryRow {
 
 interface NameCountRow {
   name: string;
-  count: number;
-}
-
-interface AgeGenderCountRow {
-  ageGroup: string;
-  gender: string;
   count: number;
 }
 
@@ -211,7 +206,7 @@ export class GroupMemberRepo {
       .execute();
   }
 
-  public async loadHealthSummary(churchId: string) {
+  public async loadHealthSummary(churchId: string, groupId?: string) {
     const rows = await sql<HealthSummaryRow>`SELECT gm.groupId,
         COUNT(*) AS memberCount,
         SUM(CASE WHEN gm.leader = 1 THEN 1 ELSE 0 END) AS leaderCount,
@@ -220,7 +215,7 @@ export class GroupMemberRepo {
         SUM(CASE WHEN LOWER(TRIM(p.gender)) = 'male' THEN 1 ELSE 0 END) AS maleCount
       FROM groupMembers gm
       INNER JOIN people p ON p.id = gm.personId AND IFNULL(p.removed, 0) = 0
-      WHERE gm.churchId = ${churchId}
+      WHERE gm.churchId = ${churchId}${groupId === undefined ? sql`` : sql` AND gm.groupId = ${groupId}`}
       GROUP BY gm.groupId`.execute(getDb());
     return rows.rows;
   }
@@ -233,50 +228,21 @@ export class GroupMemberRepo {
       WHERE gm.churchId = ${churchId} AND gm.groupId = ${groupId}
       GROUP BY name ORDER BY count DESC`.execute(db);
 
-    const ageRows = await sql<AgeGenderCountRow>`SELECT
-        CASE
-          WHEN age BETWEEN 0 AND 3 THEN '0-3'
-          WHEN age BETWEEN 4 AND 11 THEN '4-11'
-          WHEN age BETWEEN 12 AND 18 THEN '12-18'
-          WHEN age BETWEEN 19 AND 25 THEN '19-25'
-          WHEN age BETWEEN 26 AND 35 THEN '26-35'
-          WHEN age BETWEEN 36 AND 50 THEN '36-50'
-          WHEN age BETWEEN 51 AND 64 THEN '51-64'
-          ELSE '65+'
-        END AS ageGroup,
-        COALESCE(NULLIF(TRIM(gender), ''), 'Unassigned') AS gender,
-        COUNT(*) AS count
-      FROM (
-        SELECT TIMESTAMPDIFF(YEAR, p.birthDate, CURDATE()) AS age, p.gender
-        FROM groupMembers gm
-        INNER JOIN people p ON p.id = gm.personId AND IFNULL(p.removed, 0) = 0
-        WHERE gm.churchId = ${churchId} AND gm.groupId = ${groupId} AND p.birthDate IS NOT NULL
-      ) sub
-      GROUP BY ageGroup, gender`.execute(db);
-
-    const order = [
-      "0-3", "4-11", "12-18", "19-25", "26-35", "36-50", "51-64", "65+"
-    ];
-    const ageMap: { [group: string]: { group: string; female: number; male: number; unassigned: number } } = {};
-    order.forEach((g) => (ageMap[g] = { group: g, female: 0, male: 0, unassigned: 0 }));
-    ageRows.rows.forEach((r) => {
-      const bucket = ageMap[r.ageGroup];
-      if (!bucket) return;
-      const g = String(r.gender).toLowerCase();
-      const key = g === "female" ? "female" : g === "male" ? "male" : "unassigned";
-      bucket[key] += Number(r.count);
-    });
+    const ageGroups = await loadAgeGroups(sql`
+      SELECT TIMESTAMPDIFF(YEAR, p.birthDate, CURDATE()) AS age, p.gender
+      FROM groupMembers gm
+      INNER JOIN people p ON p.id = gm.personId AND IFNULL(p.removed, 0) = 0
+      WHERE gm.churchId = ${churchId} AND gm.groupId = ${groupId} AND p.birthDate IS NOT NULL
+    `);
 
     return {
       gender: genderRows.rows.map((r) => ({ name: r.name, count: Number(r.count) })),
-      ageGroups: order.map((g) => ageMap[g])
+      ageGroups
     };
   }
 
   public saveAll(models: GroupMember[]) {
-    const promises: Promise<GroupMember>[] = [];
-    models.forEach((model) => { promises.push(this.save(model)); });
-    return Promise.all(promises);
+    return Promise.all(models.map(model => this.save(model)));
   }
 
   public insert(model: GroupMember): Promise<GroupMember> {

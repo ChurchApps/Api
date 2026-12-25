@@ -1,5 +1,6 @@
 import type { AuthenticatedUser } from "@churchapps/apihelper";
 import type { Repos } from "../repositories/index.js";
+import { loadGrouped } from "./loadGrouped.js";
 import { CustomFieldHelper } from "./CustomFieldHelper.js";
 import { CustomFieldPermissionHelper } from "./CustomFieldPermissionHelper.js";
 import {
@@ -27,7 +28,12 @@ interface MembershipRepos {
   customField: Pick<Repos["customField"], "loadByChurch" | "convertAllToModel">;
   memberPermission: Pick<Repos["memberPermission"], "loadFormsByPerson">;
   formSubmission: Pick<Repos["formSubmission"], "loadForContent">;
-  answer: Pick<Repos["answer"], "loadForFormSubmission">;
+  answer: Pick<Repos["answer"], "loadForFormSubmissions">;
+}
+
+async function resolveDatasets<T extends Record<string, Promise<unknown>>>(datasets: T) {
+  const entries = await Promise.all(Object.entries(datasets).map(async ([name, data]) => [name, await data] as const));
+  return Object.fromEntries(entries) as { [K in keyof T]: Awaited<T[K]> };
 }
 
 export class GdprExportHelper {
@@ -41,101 +47,43 @@ export class GdprExportHelper {
 
     const noteTypes = options.includeConfidentialNotes ? ["person", "personConfidential"] : ["person"];
 
-    const [
-      person,
-      groups,
-      groupJoinRequests,
-      visibilityPreferences,
-      customFieldValues,
-      memberPermissions,
-      formSubmissions,
-      donations,
-      customers,
-      subscriptions,
-      paymentMethods,
-      visits,
-      devices,
-      connections,
-      deliveryLogs,
-      notifications,
-      notificationPreferences,
-      privateMessages,
-      notes,
-      assignments,
-      blockoutDates,
-      tasks,
-      registrations,
-      registrationMembers,
-      eventRsvps,
-      eventBookings,
-      documents
-    ] = await Promise.all([
-      membershipRepos.person.load(churchId, personId),
-      membershipRepos.groupMember.loadForPerson(churchId, personId),
-      membershipRepos.groupJoinRequest.loadForPerson(churchId, personId),
-      membershipRepos.visibilityPreference.loadForPerson(churchId, personId),
-      this.loadVisibleFieldValues(churchId, personId, membershipRepos, options.au),
-      membershipRepos.memberPermission.loadFormsByPerson(churchId, personId),
-      this.loadFormSubmissions(churchId, personId, membershipRepos),
-      giving.loadDonationsByPerson(churchId, personId),
-      giving.loadCustomersByPerson(churchId, personId),
-      giving.loadSubscriptionsByPerson(churchId, personId),
-      giving.loadPaymentMethodsByPerson(churchId, personId),
-      attendance.loadVisitsByPerson(churchId, personId),
-      messaging.loadDevicesByPerson(churchId, personId),
-      messaging.loadConnectionsByPerson(churchId, personId),
-      messaging.loadDeliveryLogsByPerson(churchId, personId),
-      messaging.loadNotificationsByPerson(churchId, personId),
-      messaging.loadNotificationPreferencesByPerson(churchId, personId),
-      messaging.loadPrivateMessagesByPerson(churchId, personId),
-      messaging.loadPersonNotes(churchId, personId, noteTypes),
-      doing.loadAssignmentsByPerson(churchId, personId),
-      doing.loadBlockoutDatesByPerson(churchId, personId),
-      doing.loadTasksByPerson(churchId, personId),
-      content.loadRegistrationsByPerson(churchId, personId),
-      content.loadRegistrationMembersByPerson(churchId, personId),
-      content.loadEventRsvpsByPerson(churchId, personId),
-      content.loadEventBookingsByPerson(churchId, personId),
-      content.loadPersonDocuments(churchId, personId)
-    ]);
-
-    // Load household if person has one
-    let household = null;
-    if (person?.householdId) {
-      household = await membershipRepos.household.load(churchId, person.householdId);
-    }
+    const { person, ...datasets } = await resolveDatasets({
+      person: membershipRepos.person.load(churchId, personId),
+      groups: membershipRepos.groupMember.loadForPerson(churchId, personId),
+      groupJoinRequests: membershipRepos.groupJoinRequest.loadForPerson(churchId, personId),
+      visibilityPreferences: membershipRepos.visibilityPreference.loadForPerson(churchId, personId),
+      customFieldValues: this.loadVisibleFieldValues(churchId, personId, membershipRepos, options.au),
+      memberPermissions: membershipRepos.memberPermission.loadFormsByPerson(churchId, personId),
+      formSubmissions: this.loadFormSubmissions(churchId, personId, membershipRepos),
+      donations: giving.loadDonationsByPerson(churchId, personId),
+      customers: giving.loadCustomersByPerson(churchId, personId),
+      subscriptions: giving.loadSubscriptionsByPerson(churchId, personId),
+      paymentMethods: giving.loadPaymentMethodsByPerson(churchId, personId),
+      visits: attendance.loadVisitsByPerson(churchId, personId),
+      devices: messaging.loadDevicesByPerson(churchId, personId),
+      connections: messaging.loadConnectionsByPerson(churchId, personId),
+      deliveryLogs: messaging.loadDeliveryLogsByPerson(churchId, personId),
+      notifications: messaging.loadNotificationsByPerson(churchId, personId),
+      notificationPreferences: messaging.loadNotificationPreferencesByPerson(churchId, personId),
+      privateMessages: messaging.loadPrivateMessagesByPerson(churchId, personId),
+      notes: messaging.loadPersonNotes(churchId, personId, noteTypes),
+      assignments: doing.loadAssignmentsByPerson(churchId, personId),
+      blockoutDates: doing.loadBlockoutDatesByPerson(churchId, personId),
+      tasks: doing.loadTasksByPerson(churchId, personId),
+      registrations: content.loadRegistrationsByPerson(churchId, personId),
+      registrationMembers: content.loadRegistrationMembersByPerson(churchId, personId),
+      eventRsvps: content.loadEventRsvpsByPerson(churchId, personId),
+      eventBookings: content.loadEventBookingsByPerson(churchId, personId),
+      documents: content.loadPersonDocuments(churchId, personId)
+    });
+    const household = person?.householdId ? await membershipRepos.household.load(churchId, person.householdId) : null;
 
     return {
       exportedAt: new Date().toISOString(),
       confidentialNotesIncluded: !!options.includeConfidentialNotes,
       person,
       household,
-      groups,
-      groupJoinRequests,
-      visibilityPreferences,
-      customFieldValues,
-      memberPermissions,
-      formSubmissions,
-      donations,
-      customers,
-      subscriptions,
-      paymentMethods,
-      visits,
-      devices,
-      connections,
-      deliveryLogs,
-      notifications,
-      notificationPreferences,
-      privateMessages,
-      notes,
-      assignments,
-      blockoutDates,
-      tasks,
-      registrations,
-      registrationMembers,
-      eventRsvps,
-      eventBookings,
-      documents
+      ...datasets
     };
   }
 
@@ -151,11 +99,12 @@ export class GdprExportHelper {
   }
 
   private static async loadFormSubmissions(churchId: string, personId: string, membershipRepos: MembershipRepos) {
-    const submissions = await membershipRepos.formSubmission.loadForContent(churchId, "person", personId);
-    return Promise.all((submissions || []).map(async (submission) => ({
-      ...submission,
-      answers: await membershipRepos.answer.loadForFormSubmission(churchId, submission.id)
-    })));
+    const submissions = await membershipRepos.formSubmission.loadForContent(churchId, "person", personId) || [];
+    const answers = await loadGrouped(
+      submissions.map((s) => s.id),
+      (ids) => membershipRepos.answer.loadForFormSubmissions(churchId, ids),
+      (answer) => answer.formSubmissionId
+    );
+    return submissions.map((s) => ({ ...s, answers: answers.get(s.id) || [] }));
   }
-
 }

@@ -1,14 +1,13 @@
 import { controller, httpPost, httpGet, requestParam, httpDelete } from "inversify-express-utils";
 import express from "express";
 import { MembershipBaseController } from "./MembershipBaseController.js";
-import { Person, Household, SearchCondition, Group } from "../models/index.js";
+import { Person, Household, SearchCondition, Group, FormSubmission, Form } from "../models/index.js";
 import { Repos } from "../repositories/index.js";
-import { FormSubmission, Form } from "../models/index.js";
+import { personIdSet } from "../helpers/personIds.js";
 import { BulkPersonDeleteRequest, BulkPersonUpdateRequest, PersonMergeBody } from "../models/requests.js";
-import { ArrayHelper } from "@churchapps/apihelper";
+import { ArrayHelper, type AuthenticatedUser } from "@churchapps/apihelper";
 import { Environment, Permissions, PersonConditionHelper, PersonHelper, PublicChurchContext, PublicEmailThrottle, PublicPersonRateLimiter, LoginRateLimiter, UserChurchHelper, ListRuleHelper } from "../helpers/index.js";
 import { WebhookDispatcher } from "../../../shared/webhooks/index.js";
-import { AuthenticatedUser } from "@churchapps/apihelper";
 import { TransactionalEmailHelper } from "../../../shared/helpers/TransactionalEmailHelper.js";
 import { ContactVisibilityHelper } from "../helpers/ContactVisibilityHelper.js";
 import { MembershipStatusHelper, type MembershipStatusConfig } from "../helpers/MembershipStatusHelper.js";
@@ -660,9 +659,7 @@ export class PersonController extends MembershipBaseController {
   public async delete(@requestParam("id") id: string, req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
       if (!au.checkAccess(Permissions.people.edit)) return this.json({}, 401);
-      else {
-        return this.deletePeople(au.churchId, [id]);
-      }
+      return this.deletePeople(au.churchId, [id]);
     });
   }
 
@@ -698,18 +695,15 @@ export class PersonController extends MembershipBaseController {
     return this.actionWrapper(req, res, async (au) => {
       if (!au.checkAccess(Permissions.people.edit)) return this.json({}, 401);
 
-      const personIds = Array.isArray(req.body?.personIds) ? ArrayHelper.getUnique(req.body.personIds.filter((id) => typeof id === "string").map((id) => id.trim()).filter(Boolean)) : [];
+      const personIds = [...personIdSet(req.body?.personIds)];
       if (personIds.length === 0) return this.json({ error: "personIds is required" }, 400);
 
-      const existingPeople = await this.repos.person.loadByIds(au.churchId, personIds);
-      const existingIds = ArrayHelper.getIds(existingPeople, "id");
-      if (existingIds.length === 0) return this.json({ error: "No matching people found" }, 404);
-
-      const missingIds = personIds.filter((id) => existingIds.indexOf(id) === -1);
-      if (missingIds.length > 0) return this.json({ error: "Some people were not found", missingIds }, 404);
+      const selection = await this.loadBulkPeople(au.churchId, personIds);
+      if ("error" in selection) return this.json(selection, 404);
+      const { existingPeople, existingIds } = selection;
 
       const batch = await this.repos.batch.create({ churchId: au.churchId, userId: au.id, source: "bulk-delete", label: `Bulk delete ${existingIds.length} people`, status: "open" });
-      const resp = await this.deletePeople(au.churchId, existingIds, batch.id);
+      const resp = await this.deletePeople(au.churchId, existingIds, batch.id, existingPeople);
       await this.repos.batch.complete(au.churchId, batch.id, existingIds.length);
       return resp;
     });
@@ -736,7 +730,7 @@ export class PersonController extends MembershipBaseController {
     return this.actionWrapper(req, res, async (au) => {
       if (!au.checkAccess(Permissions.people.edit)) return this.json({}, 401);
 
-      const personIds = Array.isArray(req.body?.personIds) ? ArrayHelper.getUnique(req.body.personIds.filter((id) => typeof id === "string").map((id) => id.trim()).filter(Boolean)) : [];
+      const personIds = [...personIdSet(req.body?.personIds)];
       if (personIds.length === 0) return this.json({ error: "personIds is required" }, 400);
 
       const allowedFields = ["membershipStatus", "maritalStatus", "gender", "optedOut", "campusId", "grade", "school"];
@@ -747,12 +741,9 @@ export class PersonController extends MembershipBaseController {
       });
       if (Object.keys(updates).length === 0) return this.json({ error: "updates is required" }, 400);
 
-      const existingPeople = await this.repos.person.loadByIds(au.churchId, personIds);
-      const existingIds = ArrayHelper.getIds(existingPeople, "id");
-      if (existingIds.length === 0) return this.json({ error: "No matching people found" }, 404);
-
-      const missingIds = personIds.filter((id) => existingIds.indexOf(id) === -1);
-      if (missingIds.length > 0) return this.json({ error: "Some people were not found", missingIds }, 404);
+      const selection = await this.loadBulkPeople(au.churchId, personIds);
+      if ("error" in selection) return this.json(selection, 404);
+      const { existingPeople, existingIds } = selection;
 
       const batch = await this.repos.batch.create({ churchId: au.churchId, userId: au.id, source: "bulk-update", label: `Bulk update ${existingIds.length} people`, status: "open" });
 
@@ -767,11 +758,21 @@ export class PersonController extends MembershipBaseController {
     });
   }
 
-  private async deletePeople(churchId: string, personIds: string[], batchId?: string) {
+  private async loadBulkPeople(churchId: string, personIds: string[]) {
+    const existingPeople = await this.repos.person.loadByIds(churchId, personIds);
+    const found = new Set(existingPeople.map((person) => person.id).filter(Boolean));
+    if (!found.size) return { error: "No matching people found" };
+
+    const missingIds = personIds.filter((id) => !found.has(id));
+    if (missingIds.length) return { error: "Some people were not found", missingIds };
+    return { existingPeople, existingIds: [...found] };
+  }
+
+  private async deletePeople(churchId: string, personIds: string[], batchId?: string, people?: { id?: string; email?: string }[]) {
     // Emails captured pre-delete so sync connectors (Mailchimp) can locate the subscriber to archive.
     const emailById = new Map<string, string>();
     try {
-      const rows = await this.repos.person.loadByIds(churchId, personIds);
+      const rows = people ?? await this.repos.person.loadByIds(churchId, personIds);
       for (const row of rows ?? []) if (row?.email) emailById.set(row.id, row.email);
     } catch { /* delete proceeds; destroy events just go out without emails */ }
 

@@ -17,29 +17,18 @@ export interface PrivateMessageRow extends Omit<Conversation, "messages"> {
 @injectable()
 export class PrivateMessageRepo {
   public async save(model: PrivateMessage) {
-    return model.id ? this.update(model) : this.create(model);
-  }
-
-  private async create(model: PrivateMessage): Promise<PrivateMessage> {
-    model.id = UniqueIdHelper.shortId();
-    await getDb().insertInto("privateMessages").values({
-      id: model.id,
-      churchId: model.churchId,
+    const values = {
       fromPersonId: model.fromPersonId,
       toPersonId: model.toPersonId,
       conversationId: model.conversationId,
       notifyPersonId: model.notifyPersonId
-    }).execute();
-    return model;
-  }
-
-  private async update(model: PrivateMessage): Promise<PrivateMessage> {
-    await getDb().updateTable("privateMessages").set({
-      fromPersonId: model.fromPersonId,
-      toPersonId: model.toPersonId,
-      conversationId: model.conversationId,
-      notifyPersonId: model.notifyPersonId
-    }).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    };
+    if (model.id) {
+      await getDb().updateTable("privateMessages").set(values).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    } else {
+      model.id = UniqueIdHelper.shortId();
+      await getDb().insertInto("privateMessages").values({ id: model.id, churchId: model.churchId, ...values }).execute();
+    }
     return model;
   }
 

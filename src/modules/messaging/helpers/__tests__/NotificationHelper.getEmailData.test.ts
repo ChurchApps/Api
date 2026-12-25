@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { beforeEach, describe, it, mock } from "node:test";
 import { assertCalledWith } from "../../../../__tests__/assertHelpers.js";
-import type { NotificationPreference } from "../../models/index.js";
 
 // getReposMock and axiosPost are recreated in beforeEach (mockReset); the module mocks read them at call time.
 let getReposMock = mock.fn<(name: string) => Promise<unknown>>();
@@ -9,12 +8,10 @@ mock.module("../../../../shared/infrastructure/RepoManager.js", { exports: { Rep
 mock.module("../WebPushHelper.js", { exports: { B1_ADMIN_PUSH_APP: "B1AdminPwa", WebPushHelper: {} } });
 mock.module("../ExpoPushHelper.js", { exports: { ExpoPushHelper: {} } });
 mock.module("../DeliveryHelper.js", { exports: { DeliveryHelper: {} } });
-// Other names the loaded files import from apihelper; Jest's factory left them undefined.
-const apihelperStubs = Object.fromEntries(["FileStorageHelper", "PersonHelper"].map((k) => [k, undefined]));
 mock.module("@churchapps/apihelper", {
   exports: {
-    ...apihelperStubs,
-    ArrayHelper: { getIds: (arr: Record<string, unknown>[], field: string) => [...new Set((arr || []).map((a) => a[field]).filter(Boolean))] },
+    FileStorageHelper: undefined,
+    PersonHelper: undefined,
     EmailHelper: { sendEmail: mock.fn(), sendTemplatedEmail: mock.fn() }
   }
 });
@@ -35,7 +32,7 @@ describe("NotificationHelper.getEmailData", () => {
     const loadByIdsOnly = mock.fn(async () => [{ id: "p1", email: "a@b.com" }, { id: "p2", email: "c@d.com" }]);
     getReposMock.mock.mockImplementation(async () => ({ person: { loadByIdsOnly } }));
 
-    const result = await NotificationHelper.getEmailData([{ personId: "p1" }, { personId: "p2" }] as NotificationPreference[]);
+    const result = await NotificationHelper.getEmailData([{ personId: "p1" }, {}, { personId: "" }, { personId: "p2" }, { personId: "p1" }]);
 
     assertCalledWith(getReposMock, "membership");
     assertCalledWith(loadByIdsOnly, ["p1", "p2"]);

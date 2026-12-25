@@ -1,138 +1,31 @@
-import { Repos } from "../repositories/index.js";
 import { RepoManager } from "../../../shared/infrastructure/index.js";
-import { Role, RoleMember, RolePermission } from "../models/index.js";
+import type { Actions, ContentType } from "../../../shared/helpers/index.js";
+import { RolePermission } from "../models/index.js";
+import type { Repos } from "../repositories/index.js";
 
 export class RoleHelper {
-  private repos: Repos;
-
   constructor(
-    private churchId: string,
-    private userId: string
+    private readonly churchId: string,
+    private readonly userId: string
   ) {}
 
-  private async getRepos(): Promise<Repos> {
-    if (!this.repos) this.repos = await RepoManager.getRepos<Repos>("membership");
-    return this.repos;
-  }
-
   public async init() {
+    const { churchId, userId } = this;
+    const repos = await RepoManager.getRepos<Repos>("membership");
+
+    const grant = (roleId: string | null, contentType: ContentType, action: Actions) =>
+      repos.rolePermission.save(new RolePermission({ churchId, roleId, apiName: "MembershipApi", contentType, action }));
+
+    const createRole = async (name: string, contentType: ContentType, action: Actions) => {
+      const role = await repos.role.save({ churchId, name });
+      await grant(role.id, contentType, action);
+      await repos.roleMember.save({ churchId, roleId: role.id, userId, addedBy: userId });
+    };
+
     await Promise.all([
-      this.createDomainAdminRole(),
-      this.createAllMembersRole(),
-      this.createEveryoneRole()
+      createRole("Domain Admins", "Domain", "Admin"),
+      createRole("All Members", "People", "View Members"),
+      grant(null, "People", "Edit Self")
     ]);
-  }
-
-  private async createRole(name: string, permissions: RolePermission[]): Promise<string> {
-    const repos = await this.getRepos();
-    let role: Role = {};
-    if (name) {
-      role = await repos.role.save({ churchId: this.churchId, name });
-    }
-
-    const promises: Promise<RolePermission>[] = [];
-    permissions.forEach((p) => {
-      // roleId in p overrides, used by everyone-role (keep null).
-      const rp = new RolePermission({ churchId: this.churchId, roleId: role.id, ...p });
-      promises.push(repos.rolePermission.save(rp));
-    });
-    await Promise.all(promises);
-
-    return role.id;
-  }
-
-  private async createRoleMember(roleId: string) {
-    const roleMember: RoleMember = { churchId: this.churchId, roleId, userId: this.userId, addedBy: this.userId };
-    const repos = await this.getRepos();
-    await repos.roleMember.save(roleMember);
-  }
-
-  private async createDomainAdminRole() {
-    const roleId: string = await this.createRole("Domain Admins", [{ apiName: "MembershipApi", contentType: "Domain", action: "Admin" }]);
-
-    await this.createRoleMember(roleId);
-  }
-
-  private async createAllMembersRole() {
-    const roleId: string = await this.createRole("All Members", [{ apiName: "MembershipApi", contentType: "People", action: "View Members" }]);
-
-    await this.createRoleMember(roleId);
-  }
-
-  private async createEveryoneRole() {
-    await this.createRole("", [{ apiName: "MembershipApi", contentType: "People", action: "Edit Self", roleId: null }]);
-  }
-
-  private async createChumsRole() {
-    const roleId: string = await this.createRole("Chums Admins", [
-      { apiName: "AttendanceApi", contentType: "Attendance", action: "Checkin" },
-      { apiName: "AttendanceApi", contentType: "Attendance", action: "Edit" },
-      { apiName: "AttendanceApi", contentType: "Services", action: "Edit" },
-      { apiName: "AttendanceApi", contentType: "Settings", action: "Edit" },
-      { apiName: "AttendanceApi", contentType: "Attendance", action: "View" },
-      { apiName: "AttendanceApi", contentType: "Attendance", action: "View Summary" },
-      { apiName: "GivingApi", contentType: "Donations", action: "Edit" },
-      { apiName: "GivingApi", contentType: "Settings", action: "Edit" },
-      { apiName: "GivingApi", contentType: "Donations", action: "View Summary" },
-      { apiName: "GivingApi", contentType: "Donations", action: "View" },
-      { apiName: "GivingApi", contentType: "Settings", action: "View" },
-      { apiName: "MembershipApi", contentType: "Group Members", action: "Edit" },
-      { apiName: "MembershipApi", contentType: "Groups", action: "Edit" },
-      { apiName: "MembershipApi", contentType: "Group Members", action: "View" },
-      { apiName: "MembershipApi", contentType: "Forms", action: "Edit" },
-      { apiName: "MembershipApi", contentType: "Households", action: "Edit" },
-      { apiName: "MembershipApi", contentType: "People", action: "Edit" },
-      { apiName: "MembershipApi", contentType: "People", action: "Edit Self" },
-      { apiName: "MembershipApi", contentType: "People", action: "View Members" },
-      { apiName: "MembershipApi", contentType: "People", action: "View" }
-    ]);
-
-    await this.createRoleMember(roleId);
-  }
-
-  private async createB1Role() {
-    const roleId: string = await this.createRole("B1 Admins", [
-      { apiName: "AttendanceApi", contentType: "Attendance", action: "Checkin" },
-      { apiName: "AttendanceApi", contentType: "Attendance", action: "Edit" },
-      { apiName: "AttendanceApi", contentType: "Services", action: "Edit" },
-      { apiName: "AttendanceApi", contentType: "Settings", action: "Edit" },
-      { apiName: "AttendanceApi", contentType: "Attendance", action: "View" },
-      { apiName: "AttendanceApi", contentType: "Attendance", action: "View Summary" },
-      { apiName: "ContentApi", contentType: "Links", action: "Edit" },
-      { apiName: "ContentApi", contentType: "Pages", action: "Edit" },
-      { apiName: "ContentApi", contentType: "Settings", action: "Edit" },
-      { apiName: "ContentApi", contentType: "Settings", action: "Edit" },
-      { apiName: "ContentApi", contentType: "Chat", action: "Host" },
-      { apiName: "ContentApi", contentType: "Services", action: "Edit" },
-      { apiName: "ContentApi", contentType: "Settings", action: "Edit" },
-      { apiName: "GivingApi", contentType: "Donations", action: "Edit" },
-      { apiName: "GivingApi", contentType: "Settings", action: "Edit" },
-      { apiName: "GivingApi", contentType: "Donations", action: "View Summary" },
-      { apiName: "GivingApi", contentType: "Donations", action: "View" },
-      { apiName: "GivingApi", contentType: "Settings", action: "View" }
-    ]);
-
-    await this.createRoleMember(roleId);
-  }
-
-  private async createLessonsRole() {
-    const roleId: string = await this.createRole("Lessons Admins", []);
-
-    await this.createRoleMember(roleId);
-  }
-
-  private async createWebsiteAdminRole() {
-    const roleId: string = await this.createRole("Website Admins", [
-      { apiName: "ContentApi", contentType: "Links", action: "Edit" },
-      { apiName: "ContentApi", contentType: "Content", action: "Edit" }
-    ]);
-
-    await this.createRoleMember(roleId);
-  }
-
-  private async createStreamingHostRole() {
-    const roleId: string = await this.createRole("Streaming Hosts", [{ apiName: "ContentApi", contentType: "Chat", action: "Host" }]);
-
-    await this.createRoleMember(roleId);
   }
 }

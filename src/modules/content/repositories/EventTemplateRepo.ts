@@ -6,14 +6,7 @@ import { injectable } from "inversify";
 @injectable()
 export class EventTemplateRepo {
   public async save(model: EventTemplate) {
-    return model.id ? this.update(model) : this.create(model);
-  }
-
-  private async create(model: EventTemplate): Promise<EventTemplate> {
-    model.id = UniqueIdHelper.shortId();
-    await getDb().insertInto("eventTemplates").values({
-      id: model.id,
-      churchId: model.churchId,
+    const values = {
       name: model.name,
       title: model.title,
       description: model.description,
@@ -21,20 +14,13 @@ export class EventTemplateRepo {
       visibility: model.visibility,
       roomIds: model.roomIds,
       resourcesJson: model.resourcesJson
-    }).execute();
-    return model;
-  }
-
-  private async update(model: EventTemplate): Promise<EventTemplate> {
-    await getDb().updateTable("eventTemplates").set({
-      name: model.name,
-      title: model.title,
-      description: model.description,
-      durationMinutes: model.durationMinutes,
-      visibility: model.visibility,
-      roomIds: model.roomIds,
-      resourcesJson: model.resourcesJson
-    }).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    };
+    if (model.id) {
+      await getDb().updateTable("eventTemplates").set(values).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    } else {
+      model.id = UniqueIdHelper.shortId();
+      await getDb().insertInto("eventTemplates").values({ id: model.id, churchId: model.churchId, ...values }).execute();
+    }
     return model;
   }
 

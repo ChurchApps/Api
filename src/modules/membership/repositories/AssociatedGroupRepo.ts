@@ -6,29 +6,18 @@ import { getDb } from "../db/index.js";
 @injectable()
 export class AssociatedGroupRepo {
   public async save(model: AssociatedGroup) {
-    return model.id ? this.update(model) : this.create(model);
-  }
-
-  private async create(model: AssociatedGroup): Promise<AssociatedGroup> {
-    model.id = UniqueIdHelper.shortId();
-    await getDb().insertInto("associatedGroups").values({
-      id: model.id,
-      churchId: model.churchId,
+    const values = {
       contentType: model.contentType,
       contentId: model.contentId,
       groupId: model.groupId,
       settings: model.settings
-    }).execute();
-    return model;
-  }
-
-  private async update(model: AssociatedGroup): Promise<AssociatedGroup> {
-    await getDb().updateTable("associatedGroups").set({
-      contentType: model.contentType,
-      contentId: model.contentId,
-      groupId: model.groupId,
-      settings: model.settings
-    }).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    };
+    if (model.id) {
+      await getDb().updateTable("associatedGroups").set(values).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    } else {
+      model.id = UniqueIdHelper.shortId();
+      await getDb().insertInto("associatedGroups").values({ id: model.id, churchId: model.churchId, ...values }).execute();
+    }
     return model;
   }
 

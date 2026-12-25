@@ -19,7 +19,7 @@ export class S3CompatibleStorageProvider implements IStorageProvider {
   private settings: S3Settings;
   private client: S3Client;
 
-  constructor(private row: StorageProvider) {
+  constructor(row: StorageProvider) {
     this.settings = JSON.parse(row.settings || "{}");
     const credentials = { accessKeyId: row.apiKey || "", secretAccessKey: row.apiSecret ? EncryptionHelper.decrypt(row.apiSecret) : "" };
     const config: S3ClientConfig = { region: this.settings.region || "auto", credentials };

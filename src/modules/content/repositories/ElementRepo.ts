@@ -1,4 +1,5 @@
 import { ArrayHelper, UniqueIdHelper } from "@churchapps/apihelper";
+import { saveSortOrder } from "./saveSortOrder.js";
 import { getDb } from "../db/index.js";
 import { Element } from "../models/index.js";
 import { injectable } from "inversify";
@@ -9,11 +10,8 @@ export class ElementRepo {
     return model.id ? this.update(model) : this.create(model);
   }
 
-  protected async create(model: Element): Promise<Element> {
-    model.id = UniqueIdHelper.shortId();
-    await getDb().insertInto("elements").values({
-      id: model.id,
-      churchId: model.churchId,
+  private toRow(model: Element) {
+    return {
       sectionId: model.sectionId,
       blockId: model.blockId,
       elementType: model.elementType,
@@ -22,21 +20,17 @@ export class ElementRepo {
       answersJSON: model.answersJSON,
       stylesJSON: model.stylesJSON,
       animationsJSON: model.animationsJSON
-    }).execute();
+    };
+  }
+
+  protected async create(model: Element): Promise<Element> {
+    model.id = UniqueIdHelper.shortId();
+    await getDb().insertInto("elements").values({ id: model.id, churchId: model.churchId, ...this.toRow(model) }).execute();
     return model;
   }
 
   private async update(model: Element): Promise<Element> {
-    await getDb().updateTable("elements").set({
-      sectionId: model.sectionId,
-      blockId: model.blockId,
-      elementType: model.elementType,
-      sort: model.sort,
-      parentId: model.parentId,
-      answersJSON: model.answersJSON,
-      stylesJSON: model.stylesJSON,
-      animationsJSON: model.animationsJSON
-    }).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    await getDb().updateTable("elements").set(this.toRow(model)).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
     return model;
   }
 
@@ -54,37 +48,23 @@ export class ElementRepo {
 
   public async updateSortForBlock(churchId: string, blockId: string, parentId: string) {
     const elements = await this.loadForBlock(churchId, blockId);
-    const promises: Promise<Element>[] = [];
-    for (let i = 0; i < elements.length; i++) {
-      if (elements[i].parentId === parentId) {
-        if (elements[i].sort !== i + 1) {
-          elements[i].sort = i + 1;
-          promises.push(this.save(elements[i]));
-        }
-      }
+    const updates: Promise<Element>[] = [];
+    for (const [index, element] of elements.entries()) {
+      if (element.parentId !== parentId || element.sort === index + 1) continue;
+      element.sort = index + 1;
+      updates.push(this.save(element));
     }
-    if (promises.length > 0) await Promise.all(promises);
+    await Promise.all(updates);
   }
 
   public async updateSort(churchId: string, sectionId: string, parentId: string) {
     const elements = await this.loadForSection(churchId, sectionId);
-    const skipParentId = ArrayHelper.getAll(elements, "parentId", null);
-    const withParentId = ArrayHelper.getAll(elements, "parentId", parentId);
-    const promises: Promise<Element>[] = [];
-    for (let i = 0; i < skipParentId.length; i++) {
-      if (skipParentId[i].sort !== i + 1) {
-        skipParentId[i].sort = i + 1;
-        promises.push(this.save(skipParentId[i]));
-      }
-    }
-    // for elements inside a column/slide/box
-    for (let i = 0; i < withParentId.length; i++) {
-      if (withParentId[i].sort !== i + 1) {
-        withParentId[i].sort = i + 1;
-        promises.push(this.save(withParentId[i]));
-      }
-    }
-    if (promises.length > 0) await Promise.all(promises);
+    const roots = ArrayHelper.getAll(elements, "parentId", null);
+    const children = ArrayHelper.getAll(elements, "parentId", parentId);
+    await Promise.all([
+      saveSortOrder(roots, element => this.save(element)),
+      saveSortOrder(children, element => this.save(element))
+    ]);
   }
 
   public async loadForSection(churchId: string, sectionId: string) {

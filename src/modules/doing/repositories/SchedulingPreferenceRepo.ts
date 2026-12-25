@@ -9,29 +9,18 @@ export class SchedulingPreferenceRepo {
     // One preference row per person; ignore stale ids and upsert on personId.
     const existing = await this.loadForPerson(model.churchId, model.personId);
     if (existing) model.id = existing.id;
-    return model.id ? this.update(model) : this.create(model);
-  }
-
-  private async create(model: SchedulingPreference): Promise<SchedulingPreference> {
-    model.id = UniqueIdHelper.shortId();
-    await getDb().insertInto("schedulingPreferences").values({
-      id: model.id,
-      churchId: model.churchId,
+    const values = {
       personId: model.personId,
       maxPerMonth: model.maxPerMonth,
       preferredTimes: model.preferredTimes,
       householdScheduling: model.householdScheduling
-    }).execute();
-    return model;
-  }
-
-  private async update(model: SchedulingPreference): Promise<SchedulingPreference> {
-    await getDb().updateTable("schedulingPreferences").set({
-      personId: model.personId,
-      maxPerMonth: model.maxPerMonth,
-      preferredTimes: model.preferredTimes,
-      householdScheduling: model.householdScheduling
-    }).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    };
+    if (model.id) {
+      await getDb().updateTable("schedulingPreferences").set(values).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    } else {
+      model.id = UniqueIdHelper.shortId();
+      await getDb().insertInto("schedulingPreferences").values({ id: model.id, churchId: model.churchId, ...values }).execute();
+    }
     return model;
   }
 

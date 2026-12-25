@@ -1,3 +1,4 @@
+import type { RecurringEventSource } from "../helpers/RecurrenceHelper.js";
 import { RepoManager } from "../infrastructure/RepoManager.js";
 import { civilDate, civilISO, CivilOccurrence } from "../helpers/CivilDate.js";
 import { FormFileRules, FORM_FILE_CONTENT_TYPE, FORM_FILE_MAX_BYTES } from "../helpers/FormFileRules.js";
@@ -8,14 +9,6 @@ import type express from "express";
 import type { PresignedPostData } from "@churchapps/apihelper";
 import type { Event, EventBooking, EventRsvp, File, Link, Registration, RegistrationMember } from "../../modules/content/models/index.js";
 import type { PersonMerge, PersonMergeCounts } from "../infrastructure/PersonReferenceMover.js";
-
-// The fields the recurrence engine reads from an event.
-interface RecurringEventSource {
-  start: Date | string;
-  end: Date | string;
-  recurrenceRule?: string;
-  exceptionDates?: Array<Date | string>;
-}
 
 // Gateway: the only seam through which other modules read content data.
 export interface ContentModuleGateway {
@@ -29,7 +22,6 @@ export interface ContentModuleGateway {
   // Events of a group that collect registration answers through a form.
   loadEventsForGroup(churchId: string, groupId: string): Promise<{ id: string; title: string; start: Date; groupId: string; formId: string }[]>;
   // Expand a recurring event's occurrences in the window to civil-local dates.
-  // Lives here (not in messaging) so the recurrence engine stays inside content.
   expandEventOccurrences(event: RecurringEventSource, from: Date, to: Date): Promise<CivilOccurrence[]>;
   // Cascade-delete all content owned by a non-primary site (membership calls this on site delete).
   deleteSiteContent(churchId: string, siteId: string): Promise<void>;
@@ -117,9 +109,9 @@ class ContentModuleGatewayDb implements ContentModuleGateway {
   }
 
   public async expandEventOccurrences(event: RecurringEventSource, from: Date, to: Date): Promise<CivilOccurrence[]> {
-    const { RecurrenceHelper } = await import("../../modules/content/helpers/RecurrenceHelper.js");
-    const occ = RecurrenceHelper.getOccurrences(event, from, to, 200) as { start: Date }[];
-    return occ.map((o) => ({ startLocalDate: civilDate(o.start), startLocalISO: civilISO(o.start) }));
+    const { RecurrenceHelper } = await import("../helpers/RecurrenceHelper.js");
+    const occurrences = RecurrenceHelper.getOccurrences(event, from, to);
+    return occurrences.map(({ start }) => ({ startLocalDate: civilDate(start), startLocalISO: civilISO(start) }));
   }
 
   public async deleteSiteContent(churchId: string, siteId: string): Promise<void> {

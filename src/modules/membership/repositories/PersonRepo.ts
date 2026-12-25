@@ -1,7 +1,8 @@
 import { loginPersonQuery } from "./LoginQueries.js";
 import { injectable } from "inversify";
-import { sql, type Updateable } from "kysely";
+import { sql, type Selectable, type Updateable } from "kysely";
 import { getDb } from "../db/index.js";
+import { loadAgeGroups } from "./ageGroups.js";
 import { CalendarDateSql } from "../../../shared/helpers/CalendarDateSql.js";
 import type { MembershipDatabase } from "../db/DatabaseTypes.js";
 import { UniqueIdHelper } from "@churchapps/apihelper";
@@ -10,35 +11,13 @@ import { Person } from "../models/index.js";
 import { CollectionHelper } from "../../../shared/helpers/index.js";
 import { MembershipStatusHelper, type MembershipStatusConfig } from "../helpers/MembershipStatusHelper.js";
 
-type PeopleRow = MembershipDatabase["people"];
+type PeopleRow = Partial<Selectable<MembershipDatabase["people"]>>;
 
 /** people row (flat name/contact columns); photo is set when a caller has already resolved it. */
 interface PersonRow extends Omit<PeopleRow, "photoUpdated" | "dateAdded"> {
   photo?: string;
   photoUpdated?: Date | string;
   dateAdded?: Date | string;
-}
-
-/** A Person after save() has flattened name/contact onto it and formatted its dates for MySQL. */
-interface PreparedPerson extends Omit<Person, "birthDate" | "anniversary" | "photoUpdated"> {
-  birthDate?: Date | string | null;
-  anniversary?: Date | string | null;
-  photoUpdated?: Date | string | null;
-  displayName?: string;
-  firstName?: string;
-  middleName?: string;
-  lastName?: string;
-  nickName?: string;
-  prefix?: string;
-  suffix?: string;
-  homePhone?: string;
-  mobilePhone?: string;
-  workPhone?: string;
-  address1?: string;
-  address2?: string;
-  city?: string;
-  state?: string;
-  zip?: string;
 }
 
 interface AttendeeRow {
@@ -50,12 +29,6 @@ interface AttendeeRow {
   photoUpdated: Date;
 }
 
-interface AgeGenderCountRow {
-  ageGroup: string;
-  gender: string;
-  count: number;
-}
-
 @injectable()
 export class PersonRepo {
   public async save(person: Person) {
@@ -63,110 +36,46 @@ export class PersonRepo {
     return person.id ? this.update(person) : this.create(person);
   }
 
-  private prepareDateFields(person: PreparedPerson) {
-    person.birthDate = DateHelper.toMysqlDateOnly(person.birthDate);
-    person.anniversary = DateHelper.toMysqlDateOnly(person.anniversary);
-    person.photoUpdated = DateHelper.toMysqlDate(person.photoUpdated);
-  }
+  private toRow(person: Person) {
+    const { name, contactInfo } = person;
+    const dates = {
+      birthDate: DateHelper.toMysqlDateOnly(person.birthDate),
+      anniversary: DateHelper.toMysqlDateOnly(person.anniversary),
+      photoUpdated: DateHelper.toMysqlDate(person.photoUpdated)
+    };
+    const contact = {
+      homePhone: contactInfo?.homePhone,
+      mobilePhone: contactInfo?.mobilePhone,
+      workPhone: contactInfo?.workPhone,
+      email: contactInfo?.email,
+      address1: contactInfo?.address1,
+      address2: contactInfo?.address2,
+      city: contactInfo?.city,
+      state: contactInfo?.state,
+      zip: contactInfo?.zip
+    };
+    const names = {
+      displayName: name?.display,
+      firstName: name?.first,
+      middleName: name?.middle,
+      lastName: name?.last,
+      nickName: name?.nick,
+      prefix: name?.prefix,
+      suffix: name?.suffix
+    };
 
-  private prepareContactFields(person: PreparedPerson) {
-    person.homePhone = person.contactInfo?.homePhone;
-    person.mobilePhone = person.contactInfo?.mobilePhone;
-    person.workPhone = person.contactInfo?.workPhone;
-    person.email = person.contactInfo?.email;
-    person.address1 = person.contactInfo?.address1;
-    person.address2 = person.contactInfo?.address2;
-    person.city = person.contactInfo?.city;
-    person.state = person.contactInfo?.state;
-    person.zip = person.contactInfo?.zip;
-
-    person.displayName = person.name?.display;
-    person.firstName = person.name?.first;
-    person.middleName = person.name?.middle;
-    person.lastName = person.name?.last;
-    person.nickName = person.name?.nick;
-    person.prefix = person.name?.prefix;
-    person.suffix = person.name?.suffix;
-  }
-
-  private async create(person: Person): Promise<Person> {
-    person.id = UniqueIdHelper.shortId();
-    // Stamped by the server on insert only; any client-supplied value is ignored.
-    person.dateAdded = new Date();
-    this.prepareDateFields(person);
-    this.prepareContactFields(person);
-    const p: PreparedPerson = person;
-    await getDb().insertInto("people").values({
-      id: person.id,
-      churchId: person.churchId,
-      displayName: p.displayName,
-      firstName: p.firstName,
-      middleName: p.middleName,
-      lastName: p.lastName,
-      nickName: p.nickName,
-      prefix: p.prefix,
-      suffix: p.suffix,
-      birthDate: p.birthDate as Date,
+    Object.assign(person, dates, contact, names);
+    return {
+      ...names,
+      birthDate: dates.birthDate,
       gender: person.gender,
       maritalStatus: person.maritalStatus,
-      anniversary: p.anniversary as Date,
+      anniversary: dates.anniversary,
       membershipStatus: person.membershipStatus,
       grade: person.grade,
       school: person.school,
-      homePhone: p.homePhone,
-      mobilePhone: p.mobilePhone,
-      workPhone: p.workPhone,
-      email: p.email,
-      address1: p.address1,
-      address2: p.address2,
-      city: p.city,
-      state: p.state,
-      zip: p.zip,
-      photoUpdated: p.photoUpdated as Date,
-      householdId: person.householdId,
-      householdRole: person.householdRole,
-      campusId: person.campusId,
-      conversationId: person.conversationId,
-      optedOut: person.optedOut,
-      disablePrivateMessages: person.disablePrivateMessages,
-      nametagNotes: person.nametagNotes,
-      donorNumber: person.donorNumber,
-      importKey: person.importKey,
-      dateAdded: person.dateAdded,
-      removed: false
-    }).execute();
-    return person;
-  }
-
-  private async update(person: Person): Promise<Person> {
-    this.prepareDateFields(person);
-    this.prepareContactFields(person);
-    const p: PreparedPerson = person;
-    await getDb().updateTable("people").set({
-      displayName: p.displayName,
-      firstName: p.firstName,
-      middleName: p.middleName,
-      lastName: p.lastName,
-      nickName: p.nickName,
-      prefix: p.prefix,
-      suffix: p.suffix,
-      birthDate: p.birthDate as Date,
-      gender: person.gender,
-      maritalStatus: person.maritalStatus,
-      anniversary: p.anniversary as Date,
-      membershipStatus: person.membershipStatus,
-      grade: person.grade,
-      school: person.school,
-      homePhone: p.homePhone,
-      mobilePhone: p.mobilePhone,
-      workPhone: p.workPhone,
-      email: p.email,
-      address1: p.address1,
-      address2: p.address2,
-      city: p.city,
-      state: p.state,
-      zip: p.zip,
-      photoUpdated: p.photoUpdated as Date,
+      ...contact,
+      photoUpdated: dates.photoUpdated,
       householdId: person.householdId,
       householdRole: person.householdRole,
       campusId: person.campusId,
@@ -176,7 +85,26 @@ export class PersonRepo {
       nametagNotes: person.nametagNotes,
       donorNumber: person.donorNumber,
       importKey: person.importKey
-    }).where("id", "=", person.id).where("churchId", "=", person.churchId).execute();
+    };
+  }
+
+  private async create(person: Person): Promise<Person> {
+    person.id = UniqueIdHelper.shortId();
+    person.dateAdded = new Date();
+    const values = this.toRow(person);
+    await getDb().insertInto("people").values({
+      id: person.id,
+      churchId: person.churchId,
+      ...values,
+      dateAdded: person.dateAdded,
+      removed: false
+    }).execute();
+    return person;
+  }
+
+  private async update(person: Person): Promise<Person> {
+    const values = this.toRow(person);
+    await getDb().updateTable("people").set(values).where("id", "=", person.id).where("churchId", "=", person.churchId).execute();
     return person;
   }
 
@@ -491,37 +419,10 @@ export class PersonRepo {
 
     const [gender, membershipStatus, maritalStatus] = await Promise.all([countByColumn("gender"), countByColumn("membershipStatus"), countByColumn("maritalStatus")]);
 
-    const ageRows = await sql<AgeGenderCountRow>`SELECT
-        CASE
-          WHEN age BETWEEN 0 AND 3 THEN '0-3'
-          WHEN age BETWEEN 4 AND 11 THEN '4-11'
-          WHEN age BETWEEN 12 AND 18 THEN '12-18'
-          WHEN age BETWEEN 19 AND 25 THEN '19-25'
-          WHEN age BETWEEN 26 AND 35 THEN '26-35'
-          WHEN age BETWEEN 36 AND 50 THEN '36-50'
-          WHEN age BETWEEN 51 AND 64 THEN '51-64'
-          ELSE '65+'
-        END AS ageGroup,
-        COALESCE(NULLIF(TRIM(gender), ''), 'Unassigned') AS gender,
-        COUNT(*) AS count
-      FROM (
-        SELECT TIMESTAMPDIFF(YEAR, birthDate, CURDATE()) AS age, gender
-        FROM people WHERE churchId = ${churchId} AND removed = 0 AND birthDate IS NOT NULL
-      ) sub
-      GROUP BY ageGroup, gender`.execute(db);
-
-    const order = [
-      "0-3", "4-11", "12-18", "19-25", "26-35", "36-50", "51-64", "65+"
-    ];
-    const ageMap: { [group: string]: { group: string; female: number; male: number; unassigned: number } } = {};
-    order.forEach((g) => (ageMap[g] = { group: g, female: 0, male: 0, unassigned: 0 }));
-    ageRows.rows.forEach((r) => {
-      const bucket = ageMap[r.ageGroup];
-      if (!bucket) return;
-      const g = String(r.gender).toLowerCase();
-      const key = g === "female" ? "female" : g === "male" ? "male" : "unassigned";
-      bucket[key] += Number(r.count);
-    });
+    const ageGroups = await loadAgeGroups(sql`
+      SELECT TIMESTAMPDIFF(YEAR, birthDate, CURDATE()) AS age, gender
+      FROM people WHERE churchId = ${churchId} AND removed = 0 AND birthDate IS NOT NULL
+    `);
 
     const campusRows = await sql<{ name: string; id: string | null; count: number }>`
       SELECT COALESCE(c.name, 'Unassigned') AS name, p.campusId AS id, COUNT(*) AS count
@@ -534,7 +435,7 @@ export class PersonRepo {
 
     const total = gender.reduce((sum, r) => sum + r.count, 0);
 
-    return { total, ageGroups: order.map((g) => ageMap[g]), membershipStatus, gender, maritalStatus, campus };
+    return { total, ageGroups, membershipStatus, gender, maritalStatus, campus };
   }
 
   protected rowToModel(row: PersonRow): Person {
@@ -660,9 +561,7 @@ export class PersonRepo {
   }
 
   public saveAll(models: Person[]) {
-    const promises: Promise<Person>[] = [];
-    models.forEach((model) => { promises.push(this.save(model)); });
-    return Promise.all(promises);
+    return Promise.all(models.map((model) => this.save(model)));
   }
 
   public insert(model: Person): Promise<Person> {

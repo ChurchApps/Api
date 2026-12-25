@@ -7,28 +7,18 @@ import { SongDetailLink } from "../models/index.js";
 @injectable()
 export class SongDetailLinkRepo {
   public async save(model: SongDetailLink) {
-    return model.id ? this.update(model) : this.create(model);
-  }
-
-  private async create(model: SongDetailLink): Promise<SongDetailLink> {
-    model.id = UniqueIdHelper.shortId();
-    await getDb().insertInto("songDetailLinks").values({
-      id: model.id,
+    const values = {
       songDetailId: model.songDetailId,
       service: model.service,
       serviceKey: model.serviceKey,
       url: model.url
-    }).execute();
-    return model;
-  }
-
-  private async update(model: SongDetailLink): Promise<SongDetailLink> {
-    await getDb().updateTable("songDetailLinks").set({
-      songDetailId: model.songDetailId,
-      service: model.service,
-      serviceKey: model.serviceKey,
-      url: model.url
-    }).where("id", "=", model.id).execute();
+    };
+    if (model.id) {
+      await getDb().updateTable("songDetailLinks").set(values).where("id", "=", model.id).execute();
+    } else {
+      model.id = UniqueIdHelper.shortId();
+      await getDb().insertInto("songDetailLinks").values({ id: model.id, ...values }).execute();
+    }
     return model;
   }
 

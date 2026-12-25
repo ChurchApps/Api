@@ -7,7 +7,7 @@ export class MessagePostTimer {
   private steps = new Map<string, { calls: number; maxMs: number }>();
   private counts = new Map<string, number>();
 
-  constructor(private route: string) {}
+  constructor(readonly route: string) {}
 
   timed<T>(step: string, work: () => Promise<T>): Promise<T> {
     const started = Date.now();

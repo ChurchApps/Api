@@ -1,7 +1,7 @@
 import "reflect-metadata";
 import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
-import { CompiledQuery, DummyDriver, Kysely, MysqlAdapter, MysqlIntrospector, MysqlQueryCompiler, QueryResult } from "kysely";
+import { capturingDb } from "../../../../__tests__/capturingDb.js";
 import type { ContentDatabase } from "../../db/DatabaseTypes.js";
 import type { BibleVerseText } from "../../models/index.js";
 
@@ -31,7 +31,7 @@ describe("BibleVerseTextRepo.coversRange", () => {
 // cached verse of the translation and filtered by book afterwards. A verseKey prefix lets the index stop at the book.
 describe("BibleVerseTextRepo.loadRange", () => {
   it("bounds the read by the book's verseKey prefix and keeps the original filters", async () => {
-    const { db, queries } = capturingDb(verses(3, 14, 18));
+    const { db, queries } = capturingDb<ContentDatabase>(verses(3, 14, 18));
     getDb.mock.mockImplementation(() => db);
     const result = await new BibleVerseTextRepo().loadRange("ENGWEBP", "JHN.3.16", "JHN.3.17");
     assert.equal(queries.length, 1);
@@ -41,30 +41,9 @@ describe("BibleVerseTextRepo.loadRange", () => {
   });
 
   it("escapes LIKE wildcards in the book key", async () => {
-    const { db, queries } = capturingDb([]);
+    const { db, queries } = capturingDb<ContentDatabase>([]);
     getDb.mock.mockImplementation(() => db);
     await new BibleVerseTextRepo().loadRange("T1", "A_B.1.1", "A_B.2.3");
     assert.deepEqual(queries[0].parameters, ["T1", "A\\_B.%", "A_B", 1, 2]);
   });
 });
-
-function capturingDb(rows: unknown[]) {
-  const queries: { sql: string; parameters: readonly unknown[] }[] = [];
-  const driver = new DummyDriver();
-  driver.acquireConnection = async () => ({
-    executeQuery: async <R>(q: CompiledQuery): Promise<QueryResult<R>> => {
-      queries.push({ sql: q.sql, parameters: q.parameters });
-      return { rows: rows as R[] };
-    },
-    streamQuery: async function* () {}
-  });
-  const db = new Kysely<ContentDatabase>({
-    dialect: {
-      createAdapter: () => new MysqlAdapter(),
-      createDriver: () => driver,
-      createIntrospector: (k) => new MysqlIntrospector(k),
-      createQueryCompiler: () => new MysqlQueryCompiler()
-    }
-  });
-  return { db, queries };
-}

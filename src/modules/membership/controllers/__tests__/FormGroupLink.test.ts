@@ -72,6 +72,7 @@ function repos() {
   return {
     form: {
       load: mock.fn(async (_c: string, id: string) => forms[id] ?? null),
+      loadByIds: mock.fn(async (_c: string, ids: string[]) => ids.map((id) => forms[id]).filter(Boolean)),
       loadWithMemberPermissions: mock.fn(async (): Promise<unknown> => null),
       loadForGroup: mock.fn(async (_c: string, groupId: string) => Object.values(forms).filter((f) => f.groupId === groupId)),
       convertToModel: (_c: string, d: Form) => d,
@@ -79,13 +80,21 @@ function repos() {
     },
     formSubmission: {
       load: mock.fn(async (_c: string, id: string) => (id === "s1" ? { id: "s1", formId: "linked", contentType: "form", contentId: "linked" } : id === "s2" ? { id: "s2", formId: "camp", contentType: "event", contentId: "e1" } : null)),
-      loadByFormId: mock.fn(async (_c: string, formId: string) => (formId === "linked" ? [{ id: "s1", formId: "linked" }] : [])),
-      loadForContent: mock.fn(async (_c: string, type: string, id: string) => (type === "event" && id === "e1" ? [{ id: "s2", formId: "camp", contentType: "event", contentId: "e1", submittedBy: "p9" }] : [])),
+      loadByFormId: mock.fn(async (): Promise<FormSubmission[]> => []),
+      loadByFormIds: mock.fn(async (_c: string, ids: string[]) => ids.includes("linked") ? [{ id: "s1", formId: "linked" }] : []),
+      loadForContentIds: mock.fn(async (_c: string, type: string, ids: string[]) => type === "event" && ids.includes("e1") ? [
+        { id: "s2", formId: "camp", contentType: "event", contentId: "e1", submittedBy: "p9" },
+        { id: "old", formId: "other", contentType: "event", contentId: "e1", submittedBy: "p9" }
+      ] : []),
       convertToModel: (_c: string, d: FormSubmission) => d,
       convertAllToModel: (_c: string, d: FormSubmission[]) => d
     },
     person: { loadByIds: mock.fn(async () => [{ id: "p9", displayName: "Donald Clark" }]) },
-    question: { loadForForm: mock.fn(async () => [{ id: "q1", title: "How many people did you meet?" }]), convertAllToModel: (_c: string, d: Question[]) => d },
+    question: {
+      loadForForm: mock.fn(async () => [{ id: "q1", title: "How many people did you meet?" }]),
+      loadForForms: mock.fn(async (_c: string, ids: string[]) => ids.map((formId) => ({ id: "q-" + formId, formId }))),
+      convertAllToModel: (_c: string, d: Question[]) => d
+    },
     answer: {
       loadForFormSubmission: mock.fn(async () => [{ id: "a1", questionId: "q1", value: "12" }]),
       loadForFormSubmissions: mock.fn(async () => [{ id: "a1", formSubmissionId: "s1", questionId: "q1", value: "12" }, { id: "a2", formSubmissionId: "s2", questionId: "q1", value: "3" }]),
@@ -94,9 +103,9 @@ function repos() {
   };
 }
 
-function wire<T>(controller: T, user: FakeUser): T {
+function wire<T>(controller: T, user: FakeUser, data = repos()): T {
   Object.assign(controller, {
-    repos: repos(),
+    repos: data,
     actionWrapper: (_req: express.Request, _res: express.Response, action: (u: FakeUser) => Promise<unknown>) => action(user),
     json: (obj: unknown, status: number) => ({ obj, status }),
     include: () => true
@@ -173,10 +182,16 @@ describe("GET /forms/group/:groupId", () => {
 describe("GET /formsubmissions/formId/:formId", () => {
   it("names each submitter for a viewer who cannot list people", async () => {
     const user = au({ leaderGroupIds: ["g1"] });
-    const c = wire(new FormSubmissionController(), user);
-    c.repos.formSubmission.loadByFormId = async () => [{ id: "s1", formId: "linked", submittedBy: "p2" }, { id: "s2", formId: "linked", contentType: "person", contentId: "p3", submittedBy: "p2" }, { id: "s3", formId: "linked" }];
-    c.repos.person.loadByIds = async () => [{ id: "p2", displayName: "Donald Clark" }, { id: "p3", displayName: "Emily Davis" }] as never;
+    const data = repos();
+    const c = wire(new FormSubmissionController(), user, data);
+    data.formSubmission.loadByFormId.mock.mockImplementation(async () => [
+      { id: "s1", formId: "linked", submittedBy: "p2" },
+      { id: "s2", formId: "linked", contentType: "person", contentId: "p3", submittedBy: "p2" },
+      { id: "s3", formId: "linked" }
+    ]);
+    data.person.loadByIds.mock.mockImplementation(async () => [{ id: "p2", displayName: "Donald Clark" }, { id: "p3", displayName: "Emily Davis" }]);
     const result = (await c.getByFormId("linked", req, res)) as FormSubmission[];
+    assert.deepEqual(result.map((s) => s.answers.map((answer) => answer.id)), [["a1"], ["a2"], []]);
     assert.deepEqual(result.map((s) => s.personName), ["Donald Clark", "Emily Davis", null]);
   });
 });
@@ -191,6 +206,26 @@ describe("GET /formsubmissions/group/:groupId", () => {
     assert.deepEqual(result[2].event, { id: "e1", title: "Men's retreat", start: undefined });
     assert.deepEqual(result[2].submissions.map((s) => s.id), ["s2"]);
     assert.equal(result[2].submissions[0].personName, "Donald Clark");
+    assert.deepEqual(result[2].submissions[0].answers.map((a) => a.value), ["3"]);
+  });
+
+  it("batches repeated event forms and scopes submissions to the event and current form", async () => {
+    contentGateway.loadEventsForGroup.mock.mockImplementationOnce(async () => [
+      { id: "e2", title: "Summer", formId: "camp" },
+      { id: "e1", title: "Spring", formId: "camp" },
+      { id: "e3", title: "Winter", formId: "deleted" }
+    ]);
+    const data = repos();
+    const c = wire(new FormSubmissionController(), au({ leaderGroupIds: ["g1"] }), data);
+    const result = (await c.getForGroup("g1", req, res)) as GroupSubmissions[];
+    assert.deepEqual(result.map((r) => r.event?.id), [undefined, undefined, "e2", "e1"]);
+    assert.deepEqual(result.map((r) => r.submissions.map((s) => s.id)), [["s1"], [], [], ["s2"]]);
+    assert.deepEqual(result.map((r) => r.questions[0].formId), ["linked", "closed", "camp", "camp"]);
+    assert.deepEqual(data.form.loadByIds.mock.calls.map((c) => c.arguments), [["c1", ["camp", "deleted"]]]);
+    assert.deepEqual(data.formSubmission.loadForContentIds.mock.calls.map((c) => c.arguments), [["c1", "event", ["e2", "e1"]]]);
+    assert.deepEqual(data.formSubmission.loadByFormIds.mock.calls.map((c) => c.arguments), [["c1", ["linked", "closed"]]]);
+    assert.deepEqual(data.question.loadForForms.mock.calls.map((c) => c.arguments), [["c1", ["linked", "closed", "camp"]]]);
+    assert.deepEqual(data.answer.loadForFormSubmissions.mock.calls.map((c) => c.arguments), [["c1", ["s1", "s2"]]]);
   });
 
   it("refuses a plain member", async () => {

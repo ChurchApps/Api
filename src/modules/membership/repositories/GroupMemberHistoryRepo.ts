@@ -3,13 +3,13 @@ import { sql } from "kysely";
 import { getDb } from "../db/index.js";
 import { UniqueIdHelper } from "@churchapps/apihelper";
 
-interface MonthlyStatRow {
+export interface MonthlyStatRow {
   month: string;
   action: "joined" | "left";
   count: number;
 }
 
-interface GroupActionCountRow {
+export interface GroupActionCountRow {
   groupId: string;
   action: "joined" | "left";
   count: number;
@@ -37,10 +37,10 @@ export class GroupMemberHistoryRepo {
     return rows.rows;
   }
 
-  public async loadCountsSince(churchId: string, since: Date) {
+  public async loadCountsSince(churchId: string, since: Date, groupId?: string) {
     const rows = await sql<GroupActionCountRow>`SELECT groupId, action, COUNT(*) AS count
       FROM groupMemberHistory
-      WHERE churchId=${churchId} AND actionDate >= ${since}
+      WHERE churchId=${churchId} AND actionDate >= ${since}${groupId === undefined ? sql`` : sql` AND groupId = ${groupId}`}
       GROUP BY groupId, action`.execute(getDb());
     return rows.rows;
   }

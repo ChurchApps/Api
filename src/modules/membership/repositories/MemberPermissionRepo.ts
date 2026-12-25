@@ -11,28 +11,24 @@ export class MemberPermissionRepo {
     return model.id ? this.update(model) : this.create(model);
   }
 
-  private async create(model: MemberPermission): Promise<MemberPermission> {
-    model.id = UniqueIdHelper.shortId();
-    await getDb().insertInto("memberPermissions").values({
-      id: model.id,
-      churchId: model.churchId,
+  private toRow(model: MemberPermission) {
+    return {
       memberId: model.memberId,
       contentType: model.contentType,
       contentId: model.contentId,
       action: model.action,
       emailNotification: model.emailNotification
-    }).execute();
+    };
+  }
+
+  private async create(model: MemberPermission): Promise<MemberPermission> {
+    model.id = UniqueIdHelper.shortId();
+    await getDb().insertInto("memberPermissions").values({ id: model.id, churchId: model.churchId, ...this.toRow(model) }).execute();
     return model;
   }
 
   private async update(model: MemberPermission): Promise<MemberPermission> {
-    await getDb().updateTable("memberPermissions").set({
-      memberId: model.memberId,
-      contentType: model.contentType,
-      contentId: model.contentId,
-      action: model.action,
-      emailNotification: model.emailNotification
-    }).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    await getDb().updateTable("memberPermissions").set(this.toRow(model)).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
     return model;
   }
 
@@ -139,9 +135,7 @@ export class MemberPermissionRepo {
   }
 
   public saveAll(models: MemberPermission[]) {
-    const promises: Promise<MemberPermission>[] = [];
-    models.forEach((model) => { promises.push(this.save(model)); });
-    return Promise.all(promises);
+    return Promise.all(models.map(model => this.save(model)));
   }
 
   public insert(model: MemberPermission): Promise<MemberPermission> {

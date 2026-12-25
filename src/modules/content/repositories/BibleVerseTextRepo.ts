@@ -25,11 +25,7 @@ export class BibleVerseTextRepo {
   }
 
   public async saveAll(models: BibleVerseText[]) {
-    const promises: Promise<BibleVerseText>[] = [];
-    for (const model of models) {
-      promises.push(this.save(model));
-    }
-    return Promise.all(promises);
+    return Promise.all(models.map(model => this.save(model)));
   }
 
   public async delete(id: string) {

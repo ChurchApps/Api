@@ -7,27 +7,17 @@ import { CuratedEvent } from "../models/index.js";
 @injectable()
 export class CuratedEventRepo {
   public async save(model: CuratedEvent) {
-    return model.id ? this.update(model) : this.create(model);
-  }
-
-  private async create(model: CuratedEvent): Promise<CuratedEvent> {
-    model.id = UniqueIdHelper.shortId();
-    await getDb().insertInto("curatedEvents").values({
-      id: model.id,
-      churchId: model.churchId,
+    const values = {
       curatedCalendarId: model.curatedCalendarId,
       groupId: model.groupId,
       eventId: model.eventId
-    }).execute();
-    return model;
-  }
-
-  private async update(model: CuratedEvent): Promise<CuratedEvent> {
-    await getDb().updateTable("curatedEvents").set({
-      curatedCalendarId: model.curatedCalendarId,
-      groupId: model.groupId,
-      eventId: model.eventId
-    }).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    };
+    if (model.id) {
+      await getDb().updateTable("curatedEvents").set(values).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    } else {
+      model.id = UniqueIdHelper.shortId();
+      await getDb().insertInto("curatedEvents").values({ id: model.id, churchId: model.churchId, ...values }).execute();
+    }
     return model;
   }
 

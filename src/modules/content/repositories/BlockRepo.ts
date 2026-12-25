@@ -6,27 +6,17 @@ import { Block } from "../models/index.js";
 @injectable()
 export class BlockRepo {
   public async save(model: Block) {
-    return model.id ? this.update(model) : this.create(model);
-  }
-
-  private async create(model: Block): Promise<Block> {
-    model.id = UniqueIdHelper.shortId();
-    await getDb().insertInto("blocks").values({
-      id: model.id,
-      churchId: model.churchId,
+    const values = {
       siteId: model.siteId ?? "",
       blockType: model.blockType,
       name: model.name
-    }).execute();
-    return model;
-  }
-
-  private async update(model: Block): Promise<Block> {
-    await getDb().updateTable("blocks").set({
-      siteId: model.siteId ?? "",
-      blockType: model.blockType,
-      name: model.name
-    }).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    };
+    if (model.id) {
+      await getDb().updateTable("blocks").set(values).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    } else {
+      model.id = UniqueIdHelper.shortId();
+      await getDb().insertInto("blocks").values({ id: model.id, churchId: model.churchId, ...values }).execute();
+    }
     return model;
   }
 

@@ -6,29 +6,18 @@ import { getDb } from "../db/index.js";
 @injectable()
 export class WorkflowStepActionRepo {
   public async save(model: WorkflowStepAction) {
-    return model.id ? this.update(model) : this.create(model);
-  }
-
-  private async create(model: WorkflowStepAction): Promise<WorkflowStepAction> {
-    model.id = UniqueIdHelper.shortId();
-    await getDb().insertInto("workflowStepActions").values({
-      id: model.id,
-      churchId: model.churchId,
+    const values = {
       stepId: model.stepId,
       sort: model.sort,
       actionType: model.actionType,
       config: model.config
-    }).execute();
-    return model;
-  }
-
-  private async update(model: WorkflowStepAction): Promise<WorkflowStepAction> {
-    await getDb().updateTable("workflowStepActions").set({
-      stepId: model.stepId,
-      sort: model.sort,
-      actionType: model.actionType,
-      config: model.config
-    }).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    };
+    if (model.id) {
+      await getDb().updateTable("workflowStepActions").set(values).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    } else {
+      model.id = UniqueIdHelper.shortId();
+      await getDb().insertInto("workflowStepActions").values({ id: model.id, churchId: model.churchId, ...values }).execute();
+    }
     return model;
   }
 

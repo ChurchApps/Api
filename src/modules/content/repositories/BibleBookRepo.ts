@@ -6,30 +6,19 @@ import { BibleBook } from "../models/index.js";
 @injectable()
 export class BibleBookRepo {
   public async save(model: BibleBook) {
-    return model.id ? this.update(model) : this.create(model);
-  }
-
-  private async create(model: BibleBook): Promise<BibleBook> {
-    model.id = UniqueIdHelper.shortId();
-    await getDb().insertInto("bibleBooks").values({
-      id: model.id,
+    const values = {
       translationKey: model.translationKey,
       keyName: model.keyName,
       abbreviation: model.abbreviation,
       name: model.name,
       sort: model.sort
-    }).execute();
-    return model;
-  }
-
-  private async update(model: BibleBook): Promise<BibleBook> {
-    await getDb().updateTable("bibleBooks").set({
-      translationKey: model.translationKey,
-      keyName: model.keyName,
-      abbreviation: model.abbreviation,
-      name: model.name,
-      sort: model.sort
-    }).where("id", "=", model.id).execute();
+    };
+    if (model.id) {
+      await getDb().updateTable("bibleBooks").set(values).where("id", "=", model.id).execute();
+    } else {
+      model.id = UniqueIdHelper.shortId();
+      await getDb().insertInto("bibleBooks").values({ id: model.id, ...values }).execute();
+    }
     return model;
   }
 
@@ -46,8 +35,7 @@ export class BibleBookRepo {
   }
 
   public async saveAll(models: BibleBook[]) {
-    const promises = models.map(m => this.save(m));
-    return Promise.all(promises);
+    return Promise.all(models.map(model => this.save(model)));
   }
 
   public convertToModel(data: BibleBook) { return data; }

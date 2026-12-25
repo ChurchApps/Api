@@ -5,7 +5,6 @@ import { sql } from "kysely";
 import { getDb } from "../db/index.js";
 import { UniqueIdHelper } from "@churchapps/apihelper";
 import { RolePermission, Api, LoginUserChurch } from "../models/index.js";
-import { ArrayHelper } from "@churchapps/apihelper";
 import { demoStore } from "../../../shared/infrastructure/demo/ChurchStore.js";
 import { productionChurchStorageEnabled } from "../../../shared/infrastructure/demo/productionChurchStorage.js";
 import { inPilot, reservedPilot } from "../../../shared/infrastructure/demo/productionPilot.js";
@@ -30,34 +29,66 @@ interface PermissionRow {
   country: string;
 }
 
+function loginChurch(row: PermissionRow, person: LoginUserChurch["person"]): LoginUserChurch {
+  return {
+    church: {
+      id: row.churchId,
+      name: row.churchName,
+      subDomain: row.subDomain,
+      archivedDate: row.archivedDate,
+      address1: row.address1,
+      address2: row.address2,
+      city: row.city,
+      state: row.state,
+      zip: row.zip,
+      country: row.country
+    },
+    person,
+    apis: []
+  };
+}
+
+function appendPermission(apis: Api[], row: PermissionRow, universalChurch?: LoginUserChurch) {
+  let api = apis.at(-1);
+  if (!api || api.keyName !== row.apiName) {
+    const permissions = universalChurch?.apis.flatMap((grant) => grant.keyName === row.apiName ? grant.permissions : []) ?? [];
+    api = { keyName: row.apiName, permissions };
+    apis.push(api);
+  }
+  api.permissions.push({ action: row.action, contentId: row.contentId, contentType: row.contentType });
+}
+
+function churchPermissions(rows: PermissionRow[], universalChurch?: LoginUserChurch): LoginUserChurch | null {
+  if (!rows.length) return null;
+  const result = loginChurch(rows[0], { id: rows[0].personId || "", membershipStatus: "" });
+  for (const row of rows) appendPermission(result.apis, row, universalChurch);
+  return result;
+}
+
 @injectable()
 export class RolePermissionRepo {
   public async save(model: RolePermission) {
     return model.id ? this.update(model) : this.create(model);
   }
 
-  private async create(model: RolePermission): Promise<RolePermission> {
-    model.id = UniqueIdHelper.shortId();
-    await getDb().insertInto("rolePermissions").values({
-      id: model.id,
-      churchId: model.churchId,
+  private toRow(model: RolePermission) {
+    return {
       roleId: model.roleId,
       apiName: model.apiName,
       contentType: model.contentType,
       contentId: model.contentId,
       action: model.action
-    }).execute();
+    };
+  }
+
+  private async create(model: RolePermission): Promise<RolePermission> {
+    model.id = UniqueIdHelper.shortId();
+    await getDb().insertInto("rolePermissions").values({ id: model.id, churchId: model.churchId, ...this.toRow(model) }).execute();
     return model;
   }
 
   private async update(model: RolePermission): Promise<RolePermission> {
-    await getDb().updateTable("rolePermissions").set({
-      roleId: model.roleId,
-      apiName: model.apiName,
-      contentType: model.contentType,
-      contentId: model.contentId,
-      action: model.action
-    }).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
+    await getDb().updateTable("rolePermissions").set(this.toRow(model)).where("id", "=", model.id).where("churchId", "=", model.churchId).execute();
     return model;
   }
 
@@ -133,105 +164,27 @@ export class RolePermissionRepo {
     }
 
     const result: LoginUserChurch[] = [];
-    let currentUserChurch: LoginUserChurch = null;
-    let currentApi: Api = null;
-    let reportingApi: Api = null;
-    data.forEach((row) => {
-      if (reservedPilot(row.churchId) && !inPilot()) return;
-      if (currentUserChurch === null || row.churchId !== currentUserChurch.church.id) {
-        currentUserChurch = {
-          church: {
-            id: row.churchId,
-            name: row.churchName,
-            subDomain: row.subDomain,
-            archivedDate: row.archivedDate,
-            address1: row.address1,
-            address2: row.address2,
-            city: row.city,
-            state: row.state,
-            zip: row.zip,
-            country: row.country
-          },
-          person: {
-            id: row.personId,
-            membershipStatus: row.membershipStatus
-          },
-          apis: []
-        };
-        result.push(currentUserChurch);
-        currentApi = null;
-        reportingApi = { keyName: "ReportingApi", permissions: [] };
-        currentUserChurch.apis.push(reportingApi);
+    for (const row of data) {
+      if (reservedPilot(row.churchId) && !inPilot()) continue;
+      let current = result.at(-1);
+      if (!current || current.church.id !== row.churchId) {
+        current = loginChurch(row, { id: row.personId, membershipStatus: row.membershipStatus });
+        result.push(current);
       }
-      if (currentApi === null || row.apiName !== currentApi.keyName) {
-        currentApi = { keyName: row.apiName, permissions: [] };
-        currentUserChurch.apis.push(currentApi);
-      }
-
-      const permission: RolePermission = { action: row.action, contentId: row.contentId, contentType: row.contentType };
-      currentApi.permissions.push(permission);
-    });
-
-    if (result.length > 0 && this.applyUniversal(result) && removeUniversal) result.splice(0, 1);
-
-    for (let i = result.length - 1; i >= 0; i--) {
-      if (result[i].church.archivedDate) result.splice(i, 1);
+      appendPermission(current.apis, row);
     }
-
-    return result;
+    for (const entry of result) entry.apis.unshift({ keyName: "ReportingApi", permissions: [] });
+    if (result.length && this.applyUniversal(result) && removeUniversal) result.shift();
+    return result.filter((entry) => !entry.church.archivedDate);
   }
 
-  public async loadForChurch(churchId: string, univeralChurch: LoginUserChurch): Promise<LoginUserChurch> {
+  public async loadForChurch(churchId: string, universalChurch: LoginUserChurch | null): Promise<LoginUserChurch | null> {
     const loadDirectory = () => sql<PermissionRow>`SELECT c.name AS churchName, r.churchId, c.subDomain, rp.apiName, rp.contentType, rp.contentId, rp.action, c.archivedDate, c.address1, c.address2, c.city, c.state, c.zip, c.country FROM roles r INNER JOIN rolePermissions rp ON rp.roleId=r.id LEFT JOIN churches c ON c.id=r.churchId WHERE c.id=${churchId} AND (COALESCE(rp.contentType,'') <> 'Server' OR r.churchId='0') GROUP BY c.name, r.churchId, rp.apiName, rp.contentType, rp.contentId, rp.action ORDER BY c.name, r.churchId, rp.apiName, rp.contentType, rp.contentId, rp.action`.execute(getDb());
     const store = demoStore();
     const data = await store?.owns(churchId)
       ? await this.loadOwnedPermissions(churchId)
       : (await (store ? store.run("", loadDirectory) : loadDirectory())).rows;
-    let result: LoginUserChurch = null;
-    let currentApi: Api = null;
-    data.forEach((row) => {
-      if (result === null) {
-        result = {
-          church: {
-            id: row.churchId,
-            subDomain: row.subDomain,
-            name: row.churchName,
-            archivedDate: row.archivedDate,
-            address1: row.address1,
-            address2: row.address2,
-            city: row.city,
-            state: row.state,
-            zip: row.zip,
-            country: row.country
-          },
-          person: {
-            id: row.personId || "",
-            membershipStatus: ""
-          },
-          apis: []
-        };
-        currentApi = null;
-      }
-
-      if (currentApi === null || row.apiName !== currentApi.keyName) {
-        currentApi = { keyName: row.apiName, permissions: [] };
-        result.apis.push(currentApi);
-        // Apply universal permissions
-        if (univeralChurch !== null) {
-          univeralChurch.apis.forEach((universalApi) => {
-            if (universalApi.keyName === currentApi.keyName) {
-              universalApi.permissions.forEach((perm: RolePermission) => {
-                currentApi.permissions.push(perm);
-              });
-            }
-          });
-        }
-      }
-
-      const permission: RolePermission = { action: row.action, contentId: row.contentId, contentType: row.contentType };
-      currentApi.permissions.push(permission);
-    });
-    return result;
+    return churchPermissions(data, universalChurch);
   }
 
   public async loadUserPermissionInChurch(userId: string, churchId: string) {
@@ -240,44 +193,7 @@ export class RolePermissionRepo {
     const data = await store?.owns(churchId)
       ? await this.loadOwnedPermissions(churchId, userId)
       : (await (store ? store.run("", loadDirectory) : loadDirectory())).rows;
-
-    let result: LoginUserChurch = null;
-    let currentApi: Api = null;
-
-    data.forEach((row) => {
-      if (result === null) {
-        result = {
-          church: {
-            id: row.churchId,
-            subDomain: row.subDomain,
-            name: row.churchName,
-            archivedDate: row.archivedDate,
-            address1: row.address1,
-            address2: row.address2,
-            city: row.city,
-            state: row.state,
-            zip: row.zip,
-            country: row.country
-          },
-          person: {
-            id: row.personId || "",
-            membershipStatus: ""
-          },
-          apis: []
-        };
-        currentApi = null;
-      }
-
-      if (currentApi === null || row.apiName !== currentApi.keyName) {
-        currentApi = { keyName: row.apiName, permissions: [] };
-        result.apis.push(currentApi);
-      }
-
-      const permission: RolePermission = { action: row.action, contentId: row.contentId, contentType: row.contentType };
-      currentApi.permissions.push(permission);
-    });
-
-    return result;
+    return churchPermissions(data);
   }
 
   private async loadOwnedPermissions(churchId: string, userId?: string, login?: LoginChurchReader): Promise<PermissionRow[]> {
@@ -311,17 +227,12 @@ export class RolePermissionRepo {
   private applyUniversal(userChurches: LoginUserChurch[]) {
     if (userChurches[0].church.id !== "0") return false;
     for (let i = 1; i < userChurches.length; i++) {
-      const currentUserChurch = userChurches[i];
-
-      userChurches[0].apis.forEach((universalApi) => {
-        const api = ArrayHelper.getOne(currentUserChurch.apis, "keyName", universalApi.keyName);
-        if (api === null) currentUserChurch.apis.push({ ...universalApi });
-        else {
-          universalApi.permissions.forEach((perm: RolePermission) => {
-            api.permissions.push(perm);
-          });
-        }
-      });
+      const apis = userChurches[i].apis;
+      for (const universal of userChurches[0].apis) {
+        const api = apis.find((item) => item.keyName === universal.keyName);
+        if (api) api.permissions.push(...universal.permissions);
+        else apis.push({ ...universal });
+      }
     }
     return true;
   }
@@ -377,9 +288,7 @@ export class RolePermissionRepo {
   }
 
   public saveAll(models: RolePermission[]) {
-    const promises: Promise<RolePermission>[] = [];
-    models.forEach((model) => { promises.push(this.save(model)); });
-    return Promise.all(promises);
+    return Promise.all(models.map(model => this.save(model)));
   }
 
   public insert(model: RolePermission): Promise<RolePermission> {

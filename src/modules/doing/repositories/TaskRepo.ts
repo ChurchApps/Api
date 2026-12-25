@@ -13,16 +13,9 @@ export class TaskRepo {
     return model.id ? this.update(model) : this.create(model);
   }
 
-  private async create(task: Task): Promise<Task> {
-    task.id = task.id || UniqueIdHelper.shortId();
-    const taskNumber = await this.loadNextTaskNumber(task.churchId || ""); // NOTE - This is problematic if saving multiple records asyncronously.  Be sure to await each call
-
-    await getDb().insertInto("tasks").values({
-      id: task.id,
-      churchId: task.churchId,
-      taskNumber: taskNumber,
+  private toRow(task: Task) {
+    return {
       taskType: task.taskType,
-      dateCreated: sql<Date>`now()`,
       dateClosed: task.dateClosed ? mysqlValue<Date>(DateHelper.toMysqlDate(task.dateClosed)) : task.dateClosed,
       associatedWithType: task.associatedWithType,
       associatedWithId: task.associatedWithId,
@@ -47,39 +40,27 @@ export class TaskRepo {
       assignmentId: task.assignmentId,
       followupKey: task.followupKey,
       pinnedAssignment: task.pinnedAssignment ?? false
+    };
+  }
+
+  private async create(task: Task): Promise<Task> {
+    task.id = UniqueIdHelper.shortId();
+    const taskNumber = await this.loadNextTaskNumber(task.churchId || "");
+
+    await getDb().insertInto("tasks").values({
+      id: task.id,
+      churchId: task.churchId,
+      taskNumber,
+      dateCreated: sql<Date>`now()`,
+      ...this.toRow(task)
     }).execute();
     return task;
   }
 
   private async update(task: Task): Promise<Task> {
     // dateCreated is immutable; don't overwrite on update (client may send ISO string, MySQL DATETIME rejects it).
-    let query = getDb().updateTable("tasks").set({
-      taskType: task.taskType,
-      dateClosed: task.dateClosed ? mysqlValue<Date>(DateHelper.toMysqlDate(task.dateClosed)) : task.dateClosed,
-      associatedWithType: task.associatedWithType,
-      associatedWithId: task.associatedWithId,
-      associatedWithLabel: task.associatedWithLabel,
-      createdByType: task.createdByType,
-      createdById: task.createdById,
-      createdByLabel: task.createdByLabel,
-      assignedToType: task.assignedToType,
-      assignedToId: task.assignedToId,
-      assignedToLabel: task.assignedToLabel,
-      title: task.title,
-      status: task.status,
-      automationId: task.automationId,
-      triggerId: task.triggerId,
-      conversationId: task.conversationId,
-      data: task.data,
-      workflowId: task.workflowId,
-      stepId: task.stepId,
-      dueDate: task.dueDate ? mysqlValue<Date>(DateHelper.toMysqlDate(task.dueDate)) : task.dueDate,
-      snoozedUntil: task.snoozedUntil ? mysqlValue<Date>(DateHelper.toMysqlDate(task.snoozedUntil)) : task.snoozedUntil,
-      sort: task.sort,
-      assignmentId: task.assignmentId,
-      followupKey: task.followupKey,
-      pinnedAssignment: task.pinnedAssignment ?? false
-    }).where("id", "=", task.id).where("churchId", "=", task.churchId);
+    let query = getDb().updateTable("tasks").set(this.toRow(task))
+      .where("id", "=", task.id).where("churchId", "=", task.churchId);
     if (task.assignmentId && task.status === "Open") query = query.where("status", "=", "Open");
     await query.execute();
     return task;
