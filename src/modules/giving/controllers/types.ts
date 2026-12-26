@@ -97,6 +97,25 @@ export interface ChargeRequest extends GatewayPaymentData {
   idempotencyKey?: string;
 }
 
+// POST /giving/donate/mobile-money/start
+export interface MobilePaymentStart {
+  // A UUIDv4 made by the form.
+  id?: string;
+  churchId?: string;
+  gatewayId?: string;
+  purpose?: string;
+  amount?: number;
+  network?: string;
+  phone?: string;
+  code?: string;
+  funds?: DonationFundInput[];
+  person?: DonorInput;
+  notes?: string;
+  anonymous?: boolean;
+  returnUrl?: string;
+  captchaPass?: string;
+}
+
 // POST /giving/donate/subscribe
 export interface SubscribeRequest extends ChargeRequest {
   type?: string;

@@ -14,7 +14,7 @@ const deleteWebhooks = mock.fn(async (..._args: unknown[]): Promise<void> => und
 mock.module("../../../../shared/infrastructure/index.js", { exports: { BaseController: class {} } });
 mock.module("../../../../shared/infrastructure/RepoManager.js", { exports: { RepoManager: { getRepos: mock.fn(async () => ({ setting: { loadMulipleChurches: async (): Promise<unknown[]> => [] } })) } } });
 mock.module("../../../../shared/helpers/ExchangeRateHelper.js", { exports: { ExchangeRateHelper: { getRateTable: mock.fn() } } });
-mock.module("../../../../shared/helpers/GatewayService.js", { exports: { GatewayService: { createProduct: (...args: unknown[]) => createProduct(...args), deleteWebhooks: (...args: unknown[]) => deleteWebhooks(...args), createWebhook: (...args: unknown[]) => createWebhook(...args) } } });
+mock.module("../../../../shared/helpers/GatewayService.js", { exports: { GatewayService: { validateCredentials: async () => {}, createProduct: (...args: unknown[]) => createProduct(...args), deleteWebhooks: (...args: unknown[]) => deleteWebhooks(...args), createWebhook: (...args: unknown[]) => createWebhook(...args) } } });
 mock.module("@churchapps/apihelper", { exports: { EncryptionHelper: { encrypt: (v: string) => "enc:" + v } } });
 mock.module("../../../../shared/helpers/Permissions.js", { exports: { Permissions: { settings: { edit: "settingsEdit" } } } });
 mock.module("../../repositories/index.js", { exports: {} });
