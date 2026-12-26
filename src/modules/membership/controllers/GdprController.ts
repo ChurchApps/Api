@@ -12,7 +12,7 @@ export class GdprController extends MembershipBaseController {
   @httpGet("/people/:personId/export")
   public async exportPerson(req: express.Request, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
-      if (!au.checkAccess(Permissions.people.edit)) return this.denyAccess(["Access denied"]);
+      if (!au.checkAccess(Permissions.domain.admin)) return this.denyAccess(["Access denied"]);
       const personId = req.params.personId;
       const includeConfidentialNotes = au.checkAccess(Permissions.people.viewConfidentialNotes);
       return GdprExportHelper.exportPersonData(au.churchId, personId, this.repos, { includeConfidentialNotes, au });
@@ -22,7 +22,7 @@ export class GdprController extends MembershipBaseController {
   @httpDelete("/people/:personId/anonymize")
   public async anonymizePerson(req: express.Request, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
-      if (!au.checkAccess(Permissions.people.edit)) return this.denyAccess(["Access denied"]);
+      if (!au.checkAccess(Permissions.domain.admin)) return this.denyAccess(["Access denied"]);
       const personId = req.params.personId;
       const userChurch = await this.repos.userChurch.loadByPersonId(personId, au.churchId);
       const userId = userChurch?.userId || null;
