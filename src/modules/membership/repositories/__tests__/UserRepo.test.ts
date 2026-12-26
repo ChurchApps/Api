@@ -49,6 +49,13 @@ describe("UserRepo.loadByAuthGuid", () => {
     getDb.mock.mockImplementation(() => proxy);
     assert.equal(await new UserRepo().loadByAuthGuid(""), null);
   });
+
+  it("returns null without a query for a guid that is not text", async () => {
+    const { proxy, calls } = recordingDb([{ id: "u1" }]);
+    getDb.mock.mockImplementation(() => proxy);
+    for (const value of [1, true, [0], { authGuid: 1 }]) assert.equal(await new UserRepo().loadByAuthGuid(value as unknown as string), null);
+    assert.equal(calls.length, 0);
+  });
 });
 
 describe("UserRepo.consumeAuthGuid", () => {
