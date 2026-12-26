@@ -505,3 +505,38 @@ describe("OAuthController device authorization client check", () => {
     assert.ok(repos.oAuthDeviceCode.save.mock.callCount() > 0);
   });
 });
+
+describe("OAuthController credential types", () => {
+  const badValues: unknown[] = [1, true, [0], ["abc"], { refreshToken: 1 }];
+  function controllerWithoutRepos() {
+    // Any repository access throws, so a passing test proves the request never reached a lookup.
+    const repos = new Proxy({}, { get: (_t, name) => { throw new Error("unexpected lookup: " + String(name)); } });
+    const controller = new OAuthController();
+    Object.assign(controller, { repos, actionWrapperAnon: anon, actionWrapper: authed({ id: "u1", churchId: "c1" }), json: (obj: unknown, status: number) => ({ obj, status }) });
+    return controller;
+  }
+
+  for (const field of [
+    "grant_type", "code", "refresh_token", "device_code", "client_id", "client_secret", "redirect_uri", "code_verifier"
+  ]) {
+    it(`rejects a ${field} that is not text before any lookup`, async () => {
+      for (const value of badValues) {
+        const result = await controllerWithoutRepos().token(req({ body: { grant_type: "refresh_token", client_id: "c1", refresh_token: "r", [field]: value } }), res) as JsonOut;
+        assert.deepEqual(result, { obj: { error: "invalid_request" }, status: 400 });
+      }
+    });
+  }
+
+  it("rejects client ids and user codes that are not text on the other endpoints", async () => {
+    const controller = controllerWithoutRepos();
+    for (const value of badValues) {
+      const results = [
+        await controller.authorize(req({ body: { client_id: value } }), res),
+        await controller.deviceAuthorize(req({ body: { client_id: value } }), res),
+        await controller.approveDevice(req({ body: { user_code: "ABC234", church_id: value } }), res),
+        await controller.denyDevice(req({ body: { user_code: value } }), res)
+      ] as JsonOut[];
+      results.forEach((r) => assert.deepEqual(r, { obj: { error: "invalid_request" }, status: 400 }));
+    }
+  });
+});

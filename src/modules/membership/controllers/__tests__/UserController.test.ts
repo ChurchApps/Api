@@ -546,3 +546,27 @@ describe("UserController.Delete (#1627)", () => {
     assertCalledWith(repos.roleMember.deleteUser, "u1");
   });
 });
+
+describe("UserController credential types", () => {
+  const badValues: unknown[] = [1, true, [0], ["abc"], { authGuid: 1 }];
+
+  for (const field of ["password", "authGuid", "jwt", "mfaToken", "mfaCode"]) {
+    it(`login rejects a ${field} that is not text before any lookup`, async () => {
+      for (const value of badValues) {
+        const { controller, repos } = userController({ id: "u1", email: "a@b.c" });
+        const result = await controller.login(req({ body: { [field]: value } }), res) as Result;
+        assert.equal(result.status, 400);
+        assert.equal(repos.user.loadByAuthGuid.mock.callCount() + repos.user.loadByEmail.mock.callCount(), 0);
+      }
+    });
+  }
+
+  it("setPasswordGuid rejects a guid that is not text and changes nothing", async () => {
+    for (const value of badValues) {
+      const { controller, repos } = userController({ id: "u1", email: "a@b.c", authGuid: AuthGuidHelper.mint().stored });
+      const result = await controller.setPasswordGuid(req({ body: { authGuid: value, newPassword: "newpass1" } }), res) as Result;
+      assert.equal(result.status, 400);
+      assert.equal(repos.user.loadByAuthGuid.mock.callCount() + repos.user.save.mock.callCount(), 0);
+    }
+  });
+});
