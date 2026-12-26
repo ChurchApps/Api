@@ -16,7 +16,6 @@ const messagingGateway = {
   loadDeliveryLogsByPerson: mock.fn(async () => [{ id: "dl1" }]),
   loadNotificationsByPerson: mock.fn(async () => [{ id: "n1" }]),
   loadNotificationPreferencesByPerson: mock.fn(async () => [{ id: "np1" }]),
-  loadPrivateMessagesByPerson: mock.fn(async () => [{ id: "pm1" }]),
   loadPersonNotes: mock.fn(async (_churchId: string, _personId: string, contentTypes: string[]) =>
     contentTypes.map((ct) => ({ id: `conv-${ct}`, contentType: ct, messages: [{ id: `msg-${ct}` }] })))
 };
@@ -91,6 +90,7 @@ describe("GdprExportHelper.exportPersonData", () => {
     assert.deepEqual(result.subscriptions, [{ id: "s1", funds: [{ fundId: "f1", amount: 10 }] }]);
     assert.deepEqual(result.paymentMethods, [{ id: "pm1", displayName: "Visa ****4242" }]);
     assert.deepEqual(result.connections, [{ id: "con1" }]);
+    assert.equal("privateMessages" in result, false);
     assert.deepEqual(result.deliveryLogs, [{ id: "dl1" }]);
     assert.deepEqual(result.tasks, [{ id: "t1" }]);
     assert.deepEqual(result.registrationMembers, [{ id: "rm1" }]);

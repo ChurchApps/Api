@@ -6,7 +6,7 @@ import { ChurchEmailLimiter } from "../helpers/ChurchEmailLimiter.js";
 import type { LoadedTextingConfig } from "../../modules/messaging/helpers/TextingConfigHelper.js";
 import type { Repos as MessagingRepos } from "../../modules/messaging/repositories/index.js";
 import type { MessagingDatabase } from "../../modules/messaging/db/DatabaseTypes.js";
-import type { Connection, Conversation, DeliveryLog, Device, Message, Notification, NotificationPreference, PrivateMessage } from "../../modules/messaging/models/index.js";
+import type { Connection, Conversation, DeliveryLog, Device, Message, Notification, NotificationPreference } from "../../modules/messaging/models/index.js";
 import type { PersonMerge, PersonMergeCounts } from "../infrastructure/PersonReferenceMover.js";
 
 export type PersonNote = Conversation & { messages: Message[] };
@@ -29,7 +29,6 @@ export interface MessagingModuleGateway {
   requestDeviceSync(churchId: string, ids: string[], requestedAt: string): Promise<number>;
   loadNotificationsByPerson(churchId: string, personId: string): Promise<Notification[]>;
   loadNotificationPreferencesByPerson(churchId: string, personId: string): Promise<NotificationPreference | undefined>;
-  loadPrivateMessagesByPerson(churchId: string, personId: string): Promise<PrivateMessage[]>;
   loadConnectionsByPerson(churchId: string, personId: string): Promise<Connection[]>;
   loadDeliveryLogsByPerson(churchId: string, personId: string): Promise<DeliveryLog[]>;
   // Person notes are conversations; the caller passes the contentTypes it is allowed to read.
@@ -102,10 +101,6 @@ class MessagingModuleGatewayDb implements MessagingModuleGateway {
 
   public async loadNotificationPreferencesByPerson(churchId: string, personId: string) {
     return (await this.repos()).notificationPreference.loadByPersonId(churchId, personId);
-  }
-
-  public async loadPrivateMessagesByPerson(churchId: string, personId: string) {
-    return (await this.repos()).privateMessage.loadByPersonId(churchId, personId);
   }
 
   public async loadConnectionsByPerson(churchId: string, personId: string) {

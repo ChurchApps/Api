@@ -51,7 +51,8 @@ export class UserHelper {
           for (let i = api.permissions.length - 1; i >= 0; i--) {
             const perm = api.permissions[i];
             if (perm.contentType === "Domain" && perm.action === "Admin") {
-              api.permissions.splice(i, 1);
+              // Kept (normalized) next to the expanded set so checks can require a domain admin.
+              api.permissions[i] = { action: "Admin", contentType: "Domain", contentId: "" };
               UserHelper.addAllPermissions(luc);
             }
           }

@@ -17,12 +17,12 @@ mock.module("../../helpers/StepActionHelper.js", { exports: { StepActionHelper: 
 mock.module("../../helpers/AssignmentWorkflowHelper.js", { exports: { AssignmentWorkflowHelper: { workflowType: "assignmentConfirmation", issuePlan: mock.fn(), validateWorkflow: mock.fn(), stopIfResolved: mock.fn(async () => false) } } });
 
 mock.module("../DoingBaseController.js", { exports: { DoingBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } } });
-mock.module("../../../../shared/helpers/Permissions.js", { exports: { Permissions: { tasks: { edit: "tasksEdit", view: "tasksView" }, people: { edit: "peopleEdit" } } } });
+mock.module("../../../../shared/helpers/Permissions.js", { exports: { Permissions: { tasks: { edit: "tasksEdit", view: "tasksView" }, people: { edit: "peopleEdit" }, domain: { admin: "domainAdmin" } } } });
 // jest.requireActual: the real TaskAuth, loaded against the mocked Permissions above.
 const { TaskAuth } = await import("../../../../shared/helpers/TaskAuth.js");
 mock.module("../../../../shared/helpers/index.js", {
   exports: {
-    Permissions: { tasks: { edit: "tasksEdit", view: "tasksView" }, people: { edit: "peopleEdit" } },
+    Permissions: { tasks: { edit: "tasksEdit", view: "tasksView" }, people: { edit: "peopleEdit" }, domain: { admin: "domainAdmin" } },
     TaskAuth
   }
 });
@@ -112,6 +112,20 @@ describe("TaskController.save accountDeletion self-service", () => {
     const result = (await makeController(["tasksEdit"], repos).save(req({ query: {}, body: [{ id: "t1", status: "Closed" }] }), res)) as JsonOut;
     assert.equal(result.status, 400);
     assert.equal(repos.task.save.mock.callCount(), 0);
+  });
+
+  it("lets only a domain admin file a deletion request for someone else", async () => {
+    const file = (access: string[]) => makeController(access, repos).save(req({ query: {}, body: [{ taskType: "accountDeletion", associatedWithType: "person", associatedWithId: "p2", status: "Open" }] }), res);
+    assert.equal((await file(["tasksEdit", "peopleEdit"]) as JsonOut).status, 400);
+    assert.equal(repos.task.save.mock.callCount(), 0);
+    await file(["tasksEdit", "domainAdmin"]);
+    assert.equal(repos.task.save.mock.callCount(), 1);
+  });
+
+  it("keeps the person on an open deletion request when staff edit it", async () => {
+    repos.task.load.mock.mockImplementation(async () => ({ id: "t1", taskType: "accountDeletion", status: "Open", associatedWithType: "person", associatedWithId: "p1", associatedWithLabel: "Donald" }));
+    await makeController(["tasksEdit"], repos).save(req({ query: {}, body: [{ id: "t1", associatedWithId: "p2", assignedToId: "g2" }] }), res);
+    assertObjectContains(repos.task.save.mock.calls[0].arguments[0], { taskType: "accountDeletion", associatedWithId: "p1", assignedToId: "g2" });
   });
 });
 
