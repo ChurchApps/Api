@@ -11,6 +11,9 @@ export class Permissions extends BasePermissions {
 
   static plans = { edit: { contentType: "Plans", action: "Edit" } };
 
+  // Not in permissionsList: only the Domain Admins role grants it, and login expands it to everything else.
+  static domain = { admin: { contentType: "Domain", action: "Admin" } };
+
   static roles = { edit: { contentType: "Roles", action: "Edit" }, view: { contentType: "Roles", action: "View" } };
 
   static server = { admin: { contentType: "Server", action: "Admin" } };

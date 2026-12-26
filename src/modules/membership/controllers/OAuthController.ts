@@ -12,6 +12,7 @@ import { parseScopes } from "../../../shared/auth/Scopes.js";
 import { isDelegated, SESSION_REQUIRED } from "../../../shared/auth/credential.js";
 import { toConnections } from "../helpers/OAuthConnectionHelper.js";
 import { isAllowedSelfRegisteredRedirect, isRegisteredRedirectUri, isS256Challenge, oauthBody, verifyS256 } from "../helpers/OAuthClientHelper.js";
+import { hasNonStringField } from "../helpers/StringFields.js";
 import { withDemoChurch } from "../../../shared/infrastructure/demo/ChurchStore.js";
 
 // How long a rotated refresh token keeps working, so a client that missed the rotation reply can retry (#1024).
@@ -66,6 +67,7 @@ export class OAuthController extends MembershipBaseController {
   ): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
       if (isDelegated(this.httpContext)) return this.json(SESSION_REQUIRED, 403);
+      if (hasNonStringField(req.body, ["client_id", "redirect_uri"])) return this.json({ error: "invalid_request" }, 400);
       const { client_id, redirect_uri, response_type, scope, state, code_challenge, code_challenge_method } = req.body;
 
       const client = await this.repos.oAuthClient.loadByClientId(client_id);
@@ -126,7 +128,11 @@ export class OAuthController extends MembershipBaseController {
     res: express.Response
   ): Promise<unknown> {
     return this.actionWrapperAnon(req, res, async () => {
-      const { grant_type, code, refresh_token, device_code, client_id, client_secret, redirect_uri, code_verifier } = oauthBody<typeof req.body>(req);
+      const body = oauthBody<typeof req.body>(req);
+      if (hasNonStringField(body, [
+        "grant_type", "code", "refresh_token", "device_code", "client_id", "client_secret", "redirect_uri", "code_verifier"
+      ])) return this.json({ error: "invalid_request" }, 400);
+      const { grant_type, code, refresh_token, device_code, client_id, client_secret, redirect_uri, code_verifier } = body;
 
       // Device code grant type doesn't require client_secret
       if (grant_type === "urn:ietf:params:oauth:grant-type:device_code") {
@@ -310,6 +316,7 @@ export class OAuthController extends MembershipBaseController {
   @httpPost("/device/authorize")
   public async deviceAuthorize(req: express.Request<{}, {}, { client_id: string; scope?: string }>, res: express.Response): Promise<unknown> {
     return this.actionWrapperAnon(req, res, async () => {
+      if (hasNonStringField(req.body, ["client_id", "scope"])) return this.json({ error: "invalid_request" }, 400);
       const { client_id, scope } = req.body;
 
       if (!client_id) {
@@ -461,6 +468,7 @@ export class OAuthController extends MembershipBaseController {
   public async approveDevice(req: express.Request<{}, {}, { user_code: string; church_id: string; plan_type_id?: string }>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
       if (isDelegated(this.httpContext)) return this.json(SESSION_REQUIRED, 403);
+      if (hasNonStringField(req.body, ["user_code", "church_id"])) return this.json({ error: "invalid_request" }, 400);
       const { user_code, church_id, plan_type_id } = req.body;
 
       const dc = await this.repos.oAuthDeviceCode.loadByUserCode(user_code);
@@ -492,6 +500,7 @@ export class OAuthController extends MembershipBaseController {
   @httpPost("/device/deny")
   public async denyDevice(req: express.Request<{}, {}, { user_code: string }>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (_au) => {
+      if (hasNonStringField(req.body, ["user_code"])) return this.json({ error: "invalid_request" }, 400);
       const { user_code } = req.body;
 
       const dc = await this.repos.oAuthDeviceCode.loadByUserCode(user_code);

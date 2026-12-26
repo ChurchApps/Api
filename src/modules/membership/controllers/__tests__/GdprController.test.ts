@@ -5,11 +5,12 @@ import type express from "express";
 import { isDeepStrictEqual } from "node:util";
 import { callArgs, objectContains } from "../../../../__tests__/assertHelpers.js";
 mock.module("../MembershipBaseController.js", { exports: { MembershipBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } } });
-mock.module("../../helpers/index.js", { exports: { Permissions: { people: { edit: "peopleEdit", viewConfidentialNotes: "peopleViewConfidentialNotes" } } } });
+mock.module("../../helpers/index.js", { exports: { Permissions: { domain: { admin: "domainAdmin" }, people: { edit: "peopleEdit", viewConfidentialNotes: "peopleViewConfidentialNotes" } } } });
 
 const exportPersonData = mock.fn(async (..._args: unknown[]) => ({ exportedAt: "now" }));
 mock.module("../../helpers/GdprExportHelper.js", { exports: { GdprExportHelper: { exportPersonData: (...args: unknown[]) => exportPersonData.apply(null, args) } } });
-mock.module("../../helpers/GdprErasureHelper.js", { exports: { GdprErasureHelper: { anonymize: mock.fn() } } });
+const anonymize = mock.fn();
+mock.module("../../helpers/GdprErasureHelper.js", { exports: { GdprErasureHelper: { anonymize } } });
 mock.module("../../../../shared/webhooks/WebhookDispatcher.js", { exports: { WebhookDispatcher: { emit: mock.fn() } } });
 
 const { GdprController } = await import("../GdprController.js");
@@ -41,19 +42,31 @@ function makeController(access: string[]) {
 describe("GdprController.exportPerson", () => {
   beforeEach(() => exportPersonData.mock.resetCalls());
 
-  it("denies a caller without people edit", async () => {
-    const result = await makeController([]).exportPerson(asRequest({ params: { personId: "p1" } }), res);
+  it("denies people edit without domain admin", async () => {
+    const result = await makeController(["peopleEdit"]).exportPerson(asRequest({ params: { personId: "p1" } }), res);
     assert.deepEqual(result, { status: 401 });
     assert.equal(exportPersonData.mock.callCount(), 0);
   });
 
-  it("exports without confidential notes for a plain people-edit caller", async () => {
-    await makeController(["peopleEdit"]).exportPerson(asRequest({ params: { personId: "p1" } }), res);
+  it("exports without confidential notes when the caller lacks that permission", async () => {
+    await makeController(["domainAdmin"]).exportPerson(asRequest({ params: { personId: "p1" } }), res);
     assertExportedWith(false);
   });
 
   it("exports with confidential notes when the caller holds that permission", async () => {
-    await makeController(["peopleEdit", "peopleViewConfidentialNotes"]).exportPerson(asRequest({ params: { personId: "p1" } }), res);
+    await makeController(["domainAdmin", "peopleViewConfidentialNotes"]).exportPerson(asRequest({ params: { personId: "p1" } }), res);
     assertExportedWith(true);
+  });
+});
+
+describe("GdprController.anonymizePerson", () => {
+  const repos = { userChurch: { loadByPersonId: async () => null }, person: { load: async () => ({ id: "p1" }) } };
+  const run = (access: string[]) => Object.assign(makeController(access), { repos }).anonymizePerson(asRequest({ params: { personId: "p1" } }), res);
+
+  it("needs domain admin, not just people edit", async () => {
+    assert.deepEqual(await run(["peopleEdit"]), { status: 401 });
+    assert.equal(anonymize.mock.callCount(), 0);
+    assert.deepEqual(await run(["domainAdmin"]), {});
+    assert.equal(anonymize.mock.callCount(), 1);
   });
 });

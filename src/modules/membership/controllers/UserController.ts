@@ -16,6 +16,7 @@ import { MembershipStatusHelper } from "../helpers/MembershipStatusHelper.js";
 import { ArrayHelper } from "@churchapps/apihelper";
 import { TransactionalEmailHelper } from "../../../shared/helpers/TransactionalEmailHelper.js";
 import { MfaHelper } from "../helpers/MfaHelper.js";
+import { hasNonStringField } from "../helpers/StringFields.js";
 import { isDelegated, SESSION_REQUIRED } from "../../../shared/auth/credential.js";
 
 const emailPasswordValidation = [
@@ -94,6 +95,7 @@ export class UserController extends MembershipBaseController {
     // Ensure repositories are hydrated for anonymous access routes
     return this.actionWrapperAnon(req, res, async () => {
       try {
+        if (hasNonStringField(req.body, ["password", "authGuid", "jwt", "mfaToken", "mfaCode"])) return this.json({ errors: ["Invalid request"] }, 400);
         const ip = AuditLogHelper.getClientIp(req);
         // A jwt refresh is already-proven identity, so it is not a credential guess and is not throttled.
         const isJwtRefresh = req.body.jwt !== undefined && req.body.jwt !== "";
@@ -570,6 +572,7 @@ export class UserController extends MembershipBaseController {
       try {
         const errors = validationResult(req);
         if (!errors.isEmpty()) return res.status(400).json({ errors: errors.array() });
+        if (hasNonStringField(req.body, ["authGuid"])) return this.json({ errors: ["Invalid request"] }, 400);
         const user = await this.repos.user.loadByAuthGuid(req.body.authGuid);
         if (user !== null && AuthGuidHelper.canSetPassword(user.authGuid)) {
           user.authGuid = "";

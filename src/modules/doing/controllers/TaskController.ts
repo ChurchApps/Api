@@ -171,6 +171,16 @@ export class TaskController extends DoingBaseController {
             return this.json({ message: "Account deletion requests must be decided from the review action" }, 400);
           }
         }
+        // Approving a deletion request erases its person, so only that person or a domain admin can file one, and nobody can repoint it.
+        if (task.taskType === AccountDeletionHelper.taskType && existing?.taskType !== AccountDeletionHelper.taskType && !au.checkAccess(Permissions.domain.admin)) {
+          return this.json({ message: "Account deletion requests can only be filed by the member or a domain admin" }, 400);
+        }
+        if (existing?.taskType === AccountDeletionHelper.taskType) {
+          task.taskType = existing.taskType;
+          task.associatedWithType = existing.associatedWithType;
+          task.associatedWithId = existing.associatedWithId;
+          task.associatedWithLabel = existing.associatedWithLabel;
+        }
         if (task.id) {
           const linked = existing;
           if (linked?.assignmentId) {
