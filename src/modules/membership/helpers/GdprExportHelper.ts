@@ -38,6 +38,7 @@ async function resolveDatasets<T extends Record<string, Promise<unknown>>>(datas
 
 export class GdprExportHelper {
 
+  // Private messages are left out on purpose: only the people in a conversation may read them.
   public static async exportPersonData(churchId: string, personId: string, membershipRepos: MembershipRepos, options: GdprExportOptions = {}) {
     const giving = getGivingModuleGateway();
     const attendance = getAttendanceModuleGateway();
@@ -65,7 +66,6 @@ export class GdprExportHelper {
       deliveryLogs: messaging.loadDeliveryLogsByPerson(churchId, personId),
       notifications: messaging.loadNotificationsByPerson(churchId, personId),
       notificationPreferences: messaging.loadNotificationPreferencesByPerson(churchId, personId),
-      privateMessages: messaging.loadPrivateMessagesByPerson(churchId, personId),
       notes: messaging.loadPersonNotes(churchId, personId, noteTypes),
       assignments: doing.loadAssignmentsByPerson(churchId, personId),
       blockoutDates: doing.loadBlockoutDatesByPerson(churchId, personId),
