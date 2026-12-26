@@ -45,12 +45,10 @@ export class PlanTypeController extends DoingBaseController {
     return this.actionWrapper(req, res, async (au) => {
       if (!Array.isArray(req.body)) return this.json({ error: "Expected an array of plan types" }, 400);
       for (const item of req.body) {
-        let ministryId = item.ministryId;
-        if (!ministryId && item.id) {
-          const existing: PlanType | null = await this.repos.planType.load(au.churchId, item.id);
-          ministryId = existing?.ministryId;
-        }
-        if (!await PlanAuth.canEditMinistry(au, ministryId)) return this.json({}, 401);
+        const existing: PlanType | null = item.id ? await this.repos.planType.load(au.churchId, item.id) : null;
+        if (!await PlanAuth.canEditMinistry(au, item.ministryId || existing?.ministryId)) return this.json({}, 401);
+        // Moving a plan type needs rights in the ministry it leaves too.
+        if (existing?.ministryId && existing.ministryId !== item.ministryId && !await PlanAuth.canEditMinistry(au, existing.ministryId)) return this.json({}, 401);
       }
       const promises: Promise<PlanType>[] = [];
       req.body.forEach((item) => { item.churchId = au.churchId; promises.push(this.repos.planType.save(item)); });

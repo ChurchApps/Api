@@ -105,23 +105,27 @@ export class MessageController extends MessagingBaseController {
         timer.count("messages", req.body?.length);
         const previous = new Map<string, Message>();
         for (const message of req.body) {
+          const existing = message.id ? await this.repos.message.loadById(au.churchId, message.id) : null;
+          // An edit stays in the conversation the message is in, so the checks below run against the right one.
+          if (existing?.conversationId) message.conversationId = existing.conversationId;
           const conv = this.repos.conversation.convertToModel(await timer.timed("conv", () => this.repos.conversation.loadById(au.churchId, message.conversationId)));
           if (this.isNote(conv?.contentType) && !(await this.canUseNotes(au, conv, "post"))) return this.json({}, 401);
           // New posts need posting rights; an edit's author already participated, so it keeps the author-or-staff rule below.
           if (!message.id && (!conv?.id || !(await timer.timed("canPost", () => this.canPost(au, conv))))) return this.json({}, 401);
           if (message.id) {
             // Editing is author-or-staff only - leaders get delete, not rewrite - and authorship is never reassignable.
-            const existing = await this.repos.message.loadById(au.churchId, message.id);
+            if (!existing?.id) return this.json({ error: "Message not found" }, 404);
             const isOwner = !!existing?.personId && existing.personId === au.personId;
             if (!isOwner && !au.checkAccess(Permissions.content.edit)) return this.json({}, 401);
-            message.personId = existing?.personId ?? null;
-            message.displayName = existing?.displayName;
+            message.personId = existing.personId ?? null;
+            message.displayName = existing.displayName;
             previous.set(message.id, existing);
           }
         }
         const result = await Promise.all(req.body.map(message => {
           message.churchId = au.churchId;
-          if (!message.personId && au.personId) message.personId = au.personId;
+          // Readers see the author by personId, so a new message is always the caller's own.
+          if (!message.id) message.personId = au.personId || null;
           if (!message.id) message.displayName = [au.firstName, au.lastName].filter(Boolean).join(" ") || message.displayName;
           return this.saveAndDeliver(message, timer, { req, user: au, previous: previous.get(message.id) });
         }));

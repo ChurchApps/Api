@@ -42,7 +42,7 @@ export interface MembershipModuleGateway {
   loadCampusTimeZone(churchId: string): Promise<string | null>;
   // Every campus that has a time zone, keyed by campus id.
   loadCampusTimeZones(churchId: string): Promise<Record<string, string>>;
-  loadGroup(churchId: string, groupId: string): Promise<{ id: string; name: string; categoryName?: string; discussionsEnabled?: boolean | number; announcementsEnabled?: boolean | number } | null>;
+  loadGroup(churchId: string, groupId: string): Promise<{ id: string; name: string; categoryName?: string; tags?: string; discussionsEnabled?: boolean | number; announcementsEnabled?: boolean | number } | null>;
   searchPersonByEmail(churchId: string, email: string): Promise<{ id: string; householdId: string; email: string }[]>;
   loadPerson(churchId: string, personId: string): Promise<{
     id: string; householdId: string; email: string; firstName?: string; lastName?: string; displayName?: string; mobilePhone?: string;

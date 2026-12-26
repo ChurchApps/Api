@@ -57,7 +57,7 @@ export class WorkflowStepActionController extends DoingBaseController {
   private async setFieldChanged(churchId: string, action: WorkflowStepAction): Promise<boolean> {
     if (!action.id) return true;
     const stored = (await this.repos.workflowStepAction.load(churchId, action.id)) as WorkflowStepAction | undefined;
-    return !stored || stored.actionType !== action.actionType || (stored.config || "") !== (action.config || "");
+    return !stored || stored.actionType !== action.actionType || stored.stepId !== action.stepId || (stored.config || "") !== (action.config || "");
   }
 
   @httpDelete("/:id")

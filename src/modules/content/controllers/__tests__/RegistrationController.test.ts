@@ -15,7 +15,7 @@ const { RegistrationPricingHelper } = await import("../../helpers/RegistrationPr
 const { RegistrationPaymentHelper } = await import("../../helpers/RegistrationPaymentHelper.js");
 mock.module("../../helpers/index.js", {
   exports: {
-    Permissions: { registrations: { view: "regView", edit: "regEdit" } },
+    Permissions: { registrations: { view: "regView", edit: "regEdit" }, donations: { edit: "donEdit" } },
     RegistrationHelper,
     RegistrationPricingHelper,
     RegistrationPaymentHelper
@@ -37,7 +37,7 @@ mock.module("../../../../shared/webhooks/index.js", { exports: { WebhookDispatch
 const RepoManager = { getRepos: mock.fn(async (..._a: unknown[]): Promise<unknown> => ({ gateway: { loadAll: mock.fn(async () => [{ id: "g1", provider: "stripe" }]) } })) };
 mock.module("../../../../shared/infrastructure/RepoManager.js", { exports: { RepoManager } });
 const newProcessCharge = () => mock.fn(async (_gateway: unknown, _charge: { amount: number }, ..._rest: unknown[]): Promise<unknown> => undefined);
-const GatewayService = { getGatewayForChurch: mock.fn(async () => ({ provider: "stripe", currency: "USD" })), prepareCharge: mock.fn(), processCharge: newProcessCharge() };
+const GatewayService = { getGatewayForChurch: mock.fn(async () => ({ provider: "stripe", currency: "USD" })), prepareCharge: mock.fn(), processCharge: newProcessCharge(), allowsPaymentMethod: mock.fn(async (..._args: unknown[]) => true) };
 mock.module("../../../../shared/helpers/GatewayService.js", { exports: { GatewayService } });
 const consume = mock.fn(async (..._args: unknown[]) => true);
 mock.module("../../helpers/AnonymousRateLimiter.js", { exports: { AnonymousRateLimiter: { consume: (...args: unknown[]) => consume(...args), ipBucket: mock.fn(() => ({ key: "ip", max: 1 })), keyBucket: mock.fn(() => ({ key: "k", max: 1 })) } } });
@@ -165,6 +165,15 @@ describe("register — paid event", () => {
     assert.equal(result.obj.error, "Card declined");
     assert.ok(repos.registration.delete.mock.callCount() > 0);
     assert.ok(repos.registrationMember.deleteForRegistration.mock.callCount() > 0);
+  });
+
+  it("does not charge a payment method the caller may not use", async () => {
+    GatewayService.allowsPaymentMethod.mock.mockImplementationOnce(async () => false);
+    const { controller, repos } = makeController({ types, auPersonId: "p1" });
+    const result = (await controller.register({ body: { churchId: "c1", eventId: "e1", personId: "p1", provider: "stripe", token: "pm_9", customerId: "cus_9", members: [{ firstName: "A", lastName: "B", registrationTypeId: "t1" }] } } as express.Request, {} as express.Response)) as RegResult;
+    assert.equal(result.status, 400);
+    assert.equal(processCharge.mock.callCount(), 0);
+    assert.ok(repos.registration.delete.mock.callCount() > 0);
   });
 
   it("applies a percent coupon before charging", async () => {

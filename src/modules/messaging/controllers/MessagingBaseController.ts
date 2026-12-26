@@ -163,6 +163,7 @@ export class MessagingBaseController extends BaseController {
   // Content-type level gate for routes that authorize before the conversation row exists (or before it
   // is loaded). Mirrors canReadConversation minus the row-level checks.
   protected async canReadContent(au: AuthenticatedUser, contentType: string, contentId: string): Promise<boolean> {
+    if (this.isMisspelledGatedType(contentType)) return false;
     if (this.isNote(contentType)) return this.canUseNotes(au, { contentType, contentId }, "view");
     if (this.isEventRequest(contentType)) return this.canUseEventRequest(au, contentId);
     if (au?.checkAccess(Permissions.content.edit)) return true;

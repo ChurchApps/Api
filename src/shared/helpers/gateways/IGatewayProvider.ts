@@ -429,7 +429,7 @@ export interface IGatewayProvider {
   prepareCharge?(config: GatewayConfig, donationData: GatewayPaymentRequest, repos: Repos): Promise<void>;
   prepareSubscription?(config: GatewayConfig, subscriptionData: GatewayPaymentRequest, person: GatewayPerson, repos: Repos): Promise<void>;
   // Post-subscription persistence (e.g. store the gateway-created customer); returns the customerId to keep locally.
-  finalizeSubscription?(config: GatewayConfig, result: SubscriptionResult, subscriptionData: GatewayPaymentRequest, person: GatewayPerson, repos: Repos): Promise<string | undefined>;
+  finalizeSubscription?(config: GatewayConfig, result: SubscriptionResult, subscriptionData: GatewayPaymentRequest, person: GatewayPerson, repos: Repos, isGuest?: boolean): Promise<string | undefined>;
   createSubscription(config: GatewayConfig, subscriptionData: GatewayPaymentRequest): Promise<SubscriptionResult>;
   updateSubscription(config: GatewayConfig, subscriptionData: GatewaySubscriptionUpdate): Promise<SubscriptionResult>;
   cancelSubscription(config: GatewayConfig, subscriptionId: string, reason?: string): Promise<void>;

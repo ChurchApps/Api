@@ -267,3 +267,26 @@ describe("GroupMemberController.save body shape (#1194)", () => {
     assert.equal(repos.groupMember.save.mock.callCount(), 0);
   });
 });
+
+describe("GroupMemberController.joinSelf", () => {
+  const join = async (group: Group) => {
+    const { controller, repos } = gmController({ group });
+    repos.groupMember.save = mock.fn(async (m: GroupMember) => ({ ...m, id: "new" }));
+    repos.groupMemberHistory = { log: mock.fn() };
+    Object.assign(repos.groupMember, { convertToModel: (_c: string, m: GroupMember) => m });
+    const result = await controller.joinSelf(makeReq({ body: { groupId: "g1" } }), res) as JsonOut & GroupMember;
+    return { result, repos };
+  };
+
+  it("never adds someone to a ministry, whose members can edit its plans", async () => {
+    const { result, repos } = await join({ id: "g1", tags: "ministry", joinPolicy: "open" });
+    assert.equal(result.status, 403);
+    assert.equal(repos.groupMember.save.mock.callCount(), 0);
+  });
+
+  it("still lets members join an open group", async () => {
+    const { result, repos } = await join({ id: "g1", tags: "standard" });
+    assert.equal(result.id, "new");
+    assert.equal(repos.groupMember.save.mock.callCount(), 1);
+  });
+});

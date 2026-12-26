@@ -10,7 +10,7 @@ import { assertCalledWith, callArgs } from "../../../../__tests__/assertHelpers.
 
 mock.module("../DoingBaseController.js", { exports: { DoingBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } } });
 const canEditPlanType = mock.fn(async () => true);
-mock.module("../../../../shared/helpers/index.js", { exports: { PlanAuth: { canEditPlanType } } });
+mock.module("../../../../shared/helpers/index.js", { exports: { PlanAuth: { canEditPlanType, canEditMinistry: async (_au: unknown, id: string) => id === "mine" } } });
 const applyMock = mock.fn(async (_r: Repos, _c: string, plan: Plan, _opts?: { force?: boolean }): Promise<LessonTrimResult> => ({ planId: plan.id, warning: null }));
 const loadInstructions = mock.fn(async () => null);
 const capture = mock.fn((rows: PlanItem[], plan: Plan) => ({ providerId: plan.providerId, savedFromPlanId: plan.id, keep: rows.map((r) => ({ section: r.label, sectionIndex: r.providerContentPath })) }));
@@ -115,5 +115,17 @@ describe("PlanTypeController.save body shape", () => {
     const result = (await makeController(repos).save(req({ body: { name: "Sunday" } }), res)) as JsonOut;
     assert.equal(result.status, 400);
     assert.equal(repos.planType.save.mock.callCount(), 0);
+  });
+});
+
+describe("PlanTypeController.save", () => {
+  it("does not let someone take a plan type from a ministry they cannot edit", async () => {
+    const save = mock.fn(async (p: unknown) => p);
+    const repos: MockRepos = { planType: { load: mock.fn(async (_c: string, id: string) => ({ id, ministryId: id === "pt1" ? "theirs" : "mine" })), save, convertAllToModel: mock.fn((_c: string, d: unknown) => d) } };
+    const result = (await makeController(repos).save(req({ body: [{ id: "pt1", ministryId: "mine" }] }), res)) as JsonOut;
+    assert.equal(result.status, 401);
+    assert.equal(save.mock.callCount(), 0);
+    await makeController(repos).save(req({ body: [{ id: "pt2", name: "x" }] }), res);
+    assert.equal(save.mock.callCount(), 1);
   });
 });

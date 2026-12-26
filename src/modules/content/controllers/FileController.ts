@@ -59,6 +59,8 @@ interface ProviderHttpError {
   };
 }
 
+class InvalidUploadError extends Error {}
+
 @controller("/content/files")
 export class FileController extends ContentBaseController {
   // Minted provider links live >=1h; cache them so page loads don't hammer the provider APIs.
@@ -181,6 +183,7 @@ export class FileController extends ContentBaseController {
           const result = await Promise.all(promises);
           return result;
         } catch (e) {
+          if (e instanceof InvalidUploadError) return this.json({ error: "invalid_file" }, 400);
           if (e instanceof QuotaExceededError) return this.json({ error: "storage_quota_exceeded", usedBytes: e.usedBytes, quotaBytes: e.quotaBytes }, 400);
           const detail = this.providerErrorDetail(e);
           if (detail && BYOS_PROVIDERS.includes(storage.name)) return this.json({ error: "storage_provider_error: " + detail }, 400);
@@ -405,6 +408,16 @@ export class FileController extends ContentBaseController {
     return "/" + churchId + "/files/" + safeName;
   }
 
+  // An upload may only register what it just stored. Path-based stores name a file by its key. Drive picks the id itself,
+  // so there an id that already belongs to another file is refused.
+  private async checkUploadedId(churchId: string, file: File, key: string, externalId: string, provider: string) {
+    const bare = (value: string) => String(value).replace(/^\/+/, "");
+    const allowed = provider === "googledrive"
+      ? /^[\w-]+$/.test(externalId) && !(await this.repos.file.isExternalIdUsed(churchId, externalId, file.id))
+      : bare(externalId) === bare(key);
+    if (!allowed) throw new InvalidUploadError();
+  }
+
   private async saveFile(churchId: string, file: File, storage: { name: string; provider: IStorageProvider }) {
     // strip path separators and parent refs to prevent traversal
     file.fileName = path.basename(file.fileName).replace(/\.\.+/g, ".");
@@ -412,12 +425,16 @@ export class FileController extends ContentBaseController {
     const isByos = BYOS_PROVIDERS.includes(storage.name);
     // presigned BYOS uploads always register an externalId; its presence distinguishes new bytes from a rename
     const uploadedExternalId = file.externalId;
+    file.size = Math.max(0, Number(file.size) || 0);
     // provider/externalId are server-owned; re-derived below from storage + the existing row
     file.provider = null;
     file.externalId = null;
     let existingFile: File | undefined;
     if (file.id) {
       existingFile = await this.repos.file.load(file.churchId, file.id);
+    }
+    if (uploadedExternalId && (isByos || existingFile?.provider) && uploadedExternalId !== existingFile?.externalId) await this.checkUploadedId(churchId, file, key, uploadedExternalId, storage.name);
+    if (file.id) {
       if (existingFile?.provider) {
         file.provider = existingFile.provider;
         file.externalId = uploadedExternalId || existingFile.externalId;

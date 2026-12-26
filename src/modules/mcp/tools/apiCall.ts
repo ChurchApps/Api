@@ -19,7 +19,9 @@ export const apiCallSchema = {
 
 export function makeApiCallHandler(getAuthorization: () => string | undefined, getClientIp: () => string = () => "", getPrincipal: () => McpPrincipal | undefined = () => undefined) {
   return async (args: { method: string; path: string; query?: Record<string, unknown>; body?: unknown }) => {
-    const path = args.path.startsWith("/") ? args.path : "/" + args.path;
+    // Resolve "..", "\\" and the like first, so the blocklist sees the path that is dispatched.
+    const url = new URL("http://internal/" + args.path.replace(/^[/\\]+/, ""));
+    const path = url.pathname + url.search;
     if (BLOCKLIST.some((re) => re.test(path))) {
       return {
         isError: true,

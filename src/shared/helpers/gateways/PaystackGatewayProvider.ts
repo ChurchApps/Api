@@ -357,11 +357,13 @@ export class PaystackGatewayProvider implements IGatewayProvider {
   }
 
   // Persist the customer, then log the first gift (subscribe has no charge-logging path of its own).
-  async finalizeSubscription(config: GatewayConfig, result: SubscriptionResult, subscriptionData: GatewayPaymentRequest, person: GatewayPerson, repos: GivingRepos): Promise<string | undefined> {
+  async finalizeSubscription(config: GatewayConfig, result: SubscriptionResult, subscriptionData: GatewayPaymentRequest, person: GatewayPerson, repos: GivingRepos, isGuest = false): Promise<string | undefined> {
     const resultData = result.data as PaystackSubscriptionData;
     const customerId = resultData?.customerId || subscriptionData.customerId;
     if (customerId && person?.id) {
-      try { await repos.customer.save({ id: customerId, churchId: config.churchId, personId: person.id, provider: this.name }); } catch { /* exists */ }
+      const customer = { id: customerId, churchId: config.churchId, personId: person.id, provider: this.name };
+      // A guest's person id is unverified, so it must not replace that person's own saved customer.
+      try { await (isGuest ? repos.customer.addGuest(customer) : repos.customer.save(customer)); } catch { /* exists */ }
     }
     const tx = resultData?.initialTx;
     if (tx?.reference && !(await repos.donation.loadByTransactionId(config.churchId, String(tx.reference)))) {
@@ -562,7 +564,7 @@ export class PaystackGatewayProvider implements IGatewayProvider {
       notes: `Paystack ref: ${eventData.reference || ""}`,
       status
     };
-    let funds: FundAllocation[] = eventData.funds || eventData.metadata?.funds || [];
+    let funds: FundAllocation[] = eventData.funds || await this.verifiedFunds(churchId, eventData.metadata?.funds, amount, repos);
     if (!funds.length) funds = await this.recoverFunds(churchId, customerCode, amount, repos);
     const fundDonations = funds
       .filter((f) => f.fundId || f.id)
@@ -582,6 +584,20 @@ export class PaystackGatewayProvider implements IGatewayProvider {
       }
     }
     return saved;
+  }
+
+  // The popup checkout's metadata is written in the giver's browser: keep a split only when its funds are this church's
+  // and it stays within what was paid.
+  private async verifiedFunds(churchId: string, funds: FundAllocation[] | undefined, amount: number, repos: GivingRepos): Promise<FundAllocation[]> {
+    if (!Array.isArray(funds)) return [];
+    let total = 0;
+    for (const f of funds) {
+      const value = Number(f?.amount);
+      const fundId = f?.fundId || f?.id;
+      if (!(value >= 0) || !fundId || !(await repos.fund.load(churchId, String(fundId)))) return [];
+      total += value;
+    }
+    return Math.round(total * 100) > Math.round(amount * 100) ? [] : funds;
   }
 
   // Renewal webhooks carry no fund split; take it from the donor's Paystack subscription (amount-matched when

@@ -31,8 +31,7 @@ export class PlanRepo {
       showVolunteerNames: model.showVolunteerNames,
       prepared: model.prepared,
       autoReplaceOnDecline: model.autoReplaceOnDecline,
-      confirmationWorkflowId: model.confirmationWorkflowId,
-      lastAutofillRunId: model.lastAutofillRunId
+      confirmationWorkflowId: model.confirmationWorkflowId
     };
   }
 

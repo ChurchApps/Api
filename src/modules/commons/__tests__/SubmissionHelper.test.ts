@@ -95,8 +95,14 @@ describe("SubmissionHelper.createDraft", () => {
     assert.equal(result.value.submission.status, "draft");
   });
 
+  it("hides another person's unpublished asset", async () => {
+    const r = repos({ asset: { loadById: mock.fn(async () => ({ id: "asset000008", status: "pending", publisherUserId: "someoneElse" }) as Asset) } });
+    assert.equal(res(await SubmissionHelper.createDraft(r, au, { assetId: "asset000008", payload })).status, 404);
+    assert.equal(r.submission.create.mock.callCount(), 0);
+  });
+
   it("targets an existing asset for a modification without touching the asset row", async () => {
-    const r = repos();
+    const r = repos({ asset: { loadById: mock.fn(async () => ({ id: "asset000009", status: "published", publishedSubmissionId: "sub00000009", publisherUserId: "someoneElse" }) as Asset) } });
     const result = res(await SubmissionHelper.createDraft(r, au, { assetId: "asset000009", payload, note: "fixed a chord" }));
     assert.equal(result.ok, true);
     assert.equal(r.asset.create.mock.callCount(), 0);

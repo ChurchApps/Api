@@ -403,3 +403,34 @@ describe("MessageController.save task notes", () => {
     assert.equal(repos.message.save.mock.callCount(), 0);
   });
 });
+
+describe("message authorship and conversation", () => {
+  it("always saves a new message as the caller", async () => {
+    const { controller, repos } = makeController({ conversation: groupConv, groupIds: ["g1"] });
+    await controller.save({ body: [{ conversationId: "grp1", content: "hi", personId: "pastor" }] } as express.Request<{}, {}, Message[]>, emptyRes);
+    assertCalledWithMatching(repos.message.save, { personId: "p1", displayName: "Test User" });
+  });
+
+  it("keeps an edited message in its own conversation", async () => {
+    const { controller, repos } = makeController({ conversation: groupConv, groupIds: ["g1"], message: { id: "m1", conversationId: "grp1", personId: "p1" } });
+    await controller.save({ body: [{ id: "m1", conversationId: "someOtherThread", content: "edited" }] } as express.Request<{}, {}, Message[]>, emptyRes);
+    assertCalledWithMatching(repos.message.save, { id: "m1", conversationId: "grp1" });
+  });
+
+  it("does not open a task thread or fill another group's feed for someone without access", async () => {
+    const save = mock.fn(async (c: Conversation) => ({ ...c, id: "cNew" }));
+    const au = { id: "u1", churchId: "c1", personId: "p1", groupIds: ["g1"], leaderGroupIds: [] as string[], checkAccess: () => false };
+    const controller = new ConversationController();
+    Object.assign(controller, {
+      repos: { conversation: { save, convertAllToModel: (rows: Conversation[]) => rows } },
+      actionWrapper: (_req: express.Request, _res: express.Response, action: (a: typeof au) => unknown) => action(au),
+      json: (obj: unknown, status: number) => ({ obj, status })
+    });
+    const open = async (body: Conversation) => (await controller.save({ body: [body] } as express.Request<{}, {}, Conversation[]>, emptyRes)) as JsonResult;
+    assert.equal((await open({ contentType: "task", contentId: "t1", title: "x" })).status, 401);
+    assert.equal((await open({ contentType: "other", contentId: "1", groupId: "g2", title: "x" })).status, 401);
+    assert.equal(save.mock.callCount(), 0);
+    await open({ contentType: "privateMessage", contentId: "p2", title: "x" });
+    assert.equal(save.mock.callCount(), 1);
+  });
+});

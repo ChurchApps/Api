@@ -1,6 +1,5 @@
 import { controller, httpPost, httpGet } from "inversify-express-utils";
 import express from "express";
-import { AuthenticatedUser } from "@churchapps/apihelper";
 import { GivingBaseController } from "./GivingBaseController.js";
 import { Permissions } from "../../../shared/helpers/Permissions.js";
 import { GatewayService } from "../../../shared/helpers/GatewayService.js";
@@ -98,8 +97,9 @@ export class DonateController extends GivingBaseController {
         if (!churchId) return this.json({ error: "Missing churchId" }, 400);
         if (au.churchId && au.churchId !== churchId) return this.json({ error: "Forbidden" }, 403);
         if (!amount || amount <= 0 || !/^[A-Z]{3}$/.test(requestedCurrency)) return this.json({ error: "Invalid amount or currency" }, 400);
-        if (!au.id && !(await DonationRateLimiter.allow(req, churchId))) return this.json({ error: TOO_MANY }, 429);
-        if (!au.id && !CaptchaPass.verify(req, churchId)) return this.json({ error: CAPTCHA_REQUIRED }, 403);
+        const isGuest = DonationRequestGuard.isGuest(au);
+        if (!(await DonationRateLimiter.allow(req, churchId, isGuest ? undefined : au))) return this.json({ error: TOO_MANY }, 429);
+        if (isGuest && !CaptchaPass.verify(req, churchId)) return this.json({ error: CAPTCHA_REQUIRED }, 403);
 
         const gateway = await this.getGateway(churchId, req.body.provider, req.body.gatewayId);
         if (!gateway) return this.json({ error: "Gateway not found" }, 404);
@@ -538,19 +538,22 @@ export class DonateController extends GivingBaseController {
 
       // Only checkout for an event registration may mark a charge as one.
       delete donationData.registration;
-      if (/^registration-/i.test(String(donationData.orderId || ""))) delete donationData.orderId;
+      // Only a retry of a failed gift sends an order id, and that never comes through here.
+      delete donationData.orderId;
 
-      const canEdit = !!au.id && au.checkAccess(Permissions.donations.edit);
+      const isGuest = DonationRequestGuard.isGuest(au);
+      const donor = isGuest ? {} : au;
+      const canEdit = !isGuest && au.checkAccess(Permissions.donations.edit);
       // Anonymous is enforced here, not on the client: the email is kept for the receipt, everything identifying is dropped.
       if (donationData.anonymous) donationData.person = { id: "", email: donationData.person?.email || "", name: "" };
-      else if (donationData.person) donationData.person.id = DonationRequestGuard.resolvePersonId(donationData.person.id, au, canEdit);
+      else if (donationData.person) donationData.person.id = DonationRequestGuard.resolvePersonId(donationData.person.id, donor, canEdit);
       const fundError = DonationRequestGuard.validateFunds(donationData.amount, donationData.funds) || await this.validateFundIds(churchId, donationData.funds);
       if (fundError) return this.json({ error: fundError }, 400);
-      if (!au.id && !DonationRequestGuard.stripGuestSavedMethod(donationData, gateway.provider)) return this.json({ error: "Saved payment methods require login" }, 401);
-      if (!au.id && !(await DonationRateLimiter.allow(req, churchId))) return this.json({ error: TOO_MANY }, 429);
-      if (!au.id && !CaptchaPass.verify(req, churchId)) return this.json({ error: CAPTCHA_REQUIRED }, 403);
+      if (isGuest && !DonationRequestGuard.stripGuestSavedMethod(donationData, gateway.provider)) return this.json({ error: "Saved payment methods require login" }, 401);
+      if (!canEdit && !(await DonationRateLimiter.allow(req, churchId, isGuest ? undefined : au))) return this.json({ error: TOO_MANY }, 429);
+      if (isGuest && !CaptchaPass.verify(req, churchId)) return this.json({ error: CAPTCHA_REQUIRED }, 403);
       delete donationData.captchaPass;
-      if (!(await this.savedMethodAllowed(donationData, gateway, au, canEdit))) return this.json({ error: "Payment method not found" }, 403);
+      if (!(await this.savedMethodAllowed(donationData, gateway, donor, canEdit))) return this.json({ error: "Payment method not found" }, 403);
 
       const rawCurrency: string = donationData?.currency || gateway?.currency || "USD";
       const normalizedCurrency = rawCurrency.toLowerCase();
@@ -571,7 +574,7 @@ export class DonateController extends GivingBaseController {
         if (!chargeResult.success) {
           if (chargeResult.outcomeUnknown) return this.uncertain();
           await this.clearAttempt(churchId, attempt.key);
-          if (!au.id) await DonationRateLimiter.recordDecline(req);
+          if (!canEdit) await DonationRateLimiter.recordDecline(req, isGuest ? undefined : au);
           return this.json({ error: chargeResult.data?.error || chargeResult.error || "Charge processing failed" }, 400);
         }
 
@@ -634,8 +637,10 @@ export class DonateController extends GivingBaseController {
       }
 
       if (!person) return this.json({ error: "person is required" }, 400);
-      const canEdit = !!au.id && au.checkAccess(Permissions.donations.edit);
-      person.id = DonationRequestGuard.resolvePersonId(person.id, au, canEdit);
+      const isGuest = DonationRequestGuard.isGuest(au);
+      const donor = isGuest ? {} : au;
+      const canEdit = !isGuest && au.checkAccess(Permissions.donations.edit);
+      person.id = DonationRequestGuard.resolvePersonId(person.id, donor, canEdit);
       const fundError = DonationRequestGuard.validateFunds(amount, funds) || await this.validateFundIds(churchId, funds);
       if (fundError) return this.json({ error: fundError }, 400);
 
@@ -675,12 +680,12 @@ export class DonateController extends GivingBaseController {
           sec_code
         };
 
-        if (!au.id && !DonationRequestGuard.stripGuestSavedMethod(subscriptionData, gateway.provider)) return this.json({ error: "Saved payment methods require login" }, 401);
-        if (!au.id && !(await DonationRateLimiter.allow(req, churchId))) return this.json({ error: TOO_MANY }, 429);
-        if (!au.id && !CaptchaPass.verify(req, churchId)) return this.json({ error: CAPTCHA_REQUIRED }, 403);
-        if (!(await this.savedMethodAllowed(subscriptionData, gateway, au, canEdit))) return this.json({ error: "Payment method not found" }, 403);
+        if (isGuest && !DonationRequestGuard.stripGuestSavedMethod(subscriptionData, gateway.provider)) return this.json({ error: "Saved payment methods require login" }, 401);
+        if (!canEdit && !(await DonationRateLimiter.allow(req, churchId, isGuest ? undefined : au))) return this.json({ error: TOO_MANY }, 429);
+        if (isGuest && !CaptchaPass.verify(req, churchId)) return this.json({ error: CAPTCHA_REQUIRED }, 403);
+        if (!(await this.savedMethodAllowed(subscriptionData, gateway, donor, canEdit))) return this.json({ error: "Payment method not found" }, 403);
         // Provider-specific prep (e.g. reuse the person's existing vault customer). Never for guests: person.id is client-supplied.
-        if (au.id) await GatewayService.prepareSubscription(gateway, subscriptionData, person, this.repos);
+        if (!isGuest) await GatewayService.prepareSubscription(gateway, subscriptionData, person, this.repos);
 
         const attempt = await this.startAttempt(churchId, gateway, subscriptionData, idempotencyKey);
         if (attempt.response) return attempt.response;
@@ -693,14 +698,14 @@ export class DonateController extends GivingBaseController {
         if (!subscriptionResult.success) {
           if (subscriptionResult.outcomeUnknown) return this.uncertain();
           await this.clearAttempt(churchId, attemptKey);
-          if (!au.id) await DonationRateLimiter.recordDecline(req);
+          if (!canEdit) await DonationRateLimiter.recordDecline(req, isGuest ? undefined : au);
           return this.json({ error: "Subscription creation failed" }, 400);
         }
 
         // The gift is live at the gateway from here on, so it is either saved or canceled, never left charging unseen.
         const save = async () => {
           // Provider-specific persistence (e.g. store the gateway-created customer).
-          const providerCustomerId = await GatewayService.finalizeSubscription(gateway, subscriptionResult, subscriptionData, person, this.repos);
+          const providerCustomerId = await GatewayService.finalizeSubscription(gateway, subscriptionResult, subscriptionData, person, this.repos, isGuest);
 
           const subscription: Subscription = {
             id: subscriptionResult.subscriptionId,
@@ -893,12 +898,14 @@ export class DonateController extends GivingBaseController {
   // Funds must exist in this church; hidden funds stay allowed because giving links can target them.
   private async validateFundIds(churchId: string, funds: DonationFundInput[]): Promise<string | null> {
     for (const f of funds || []) {
-      if (f?.id && !(await this.repos.fund.load(churchId, String(f.id)))) return "Invalid fund";
+      for (const id of [f?.id, (f as { fundId?: string } | null)?.fundId]) {
+        if (id && !(await this.repos.fund.load(churchId, String(id)))) return "Invalid fund";
+      }
     }
     return null;
   }
 
-  private savedMethodAllowed(data: GatewayPaymentData, gateway: Gateway, au: AuthenticatedUser, canEdit: boolean): Promise<boolean> {
+  private savedMethodAllowed(data: GatewayPaymentData, gateway: Gateway, au: { id?: string; personId?: string }, canEdit: boolean): Promise<boolean> {
     return DonationRequestGuard.savedMethodAllowed(data, gateway, au, canEdit, this.repos, (customerId) => GatewayService.getCustomerCreatedAt(gateway, customerId));
   }
 
