@@ -4,13 +4,14 @@ import axios from "axios";
 import { MessagingBaseController } from "./MessagingBaseController.js";
 import { TextingProvider, SentText, DeliveryLog } from "../models/index.js";
 import { EncryptionHelper } from "@churchapps/apihelper";
-import { getProvider, type TextingProviderConfig } from "@churchapps/texting";
+import { getProvider, type TextingProviderConfig, type WhatsAppProvider, type WhatsAppStarter } from "@churchapps/texting";
 import { Environment } from "../../../shared/helpers/Environment.js";
 import { Permissions } from "../../../shared/helpers/Permissions.js";
 import { TextingConfigHelper } from "../helpers/TextingConfigHelper.js";
 import { MergeFieldHelper } from "../helpers/MergeFieldHelper.js";
 import { GroupSendHelper } from "../helpers/GroupSendHelper.js";
 import { SmsOptOutHelper } from "../helpers/SmsOptOutHelper.js";
+import { WhatsAppHelper } from "../helpers/WhatsAppHelper.js";
 import { RepoManager } from "../../../shared/infrastructure/RepoManager.js";
 import type { MembershipRepos } from "../helpers/ForeignRepos.js";
 
@@ -59,7 +60,8 @@ export class TextingController extends MessagingBaseController {
     return this.actionWrapper(req, res, async (au) => {
       if (!au.churchId) return this.json({}, 401);
       const providers = this.repos.textingProvider.convertAllToModel(await this.repos.textingProvider.loadByChurchId(au.churchId));
-      return { enabled: !!providers[0]?.enabled }; // TextingConfigHelper.load uses only the first row, so match it without decrypting credentials
+      const isWhatsApp = providers[0]?.provider?.toLowerCase() === "whatsapp";
+      return { enabled: !!providers[0]?.enabled, channel: isWhatsApp ? "whatsapp" : "sms" }; // TextingConfigHelper.load uses only the first row, so match it without decrypting credentials
     });
   }
 
@@ -68,8 +70,16 @@ export class TextingController extends MessagingBaseController {
   public async getInboundUrl(req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
       if (!au.checkAccess(Permissions.texting.send) && !au.checkAccess(Permissions.settings.edit)) return this.json({}, 401);
-      return { url: SmsOptOutHelper.inboundUrl(au.churchId) };
+      return { url: SmsOptOutHelper.inboundUrl(au.churchId), verifyToken: SmsOptOutHelper.token(au.churchId) };
     });
+  }
+
+  // Meta checks the webhook address once, when the church pastes it in: it wants its challenge back.
+  @httpGet("/inbound/:churchId/:token")
+  public async verifyInbound(@requestParam("churchId") churchId: string, @requestParam("token") token: string, req: express.Request, res: express.Response): Promise<unknown> {
+    const query = req.query as Record<string, unknown>;
+    const ok = SmsOptOutHelper.verify(churchId, token) && query["hub.mode"] === "subscribe" && SmsOptOutHelper.verify(churchId, String(query["hub.verify_token"] || ""));
+    return res.status(ok ? 200 : 403).type("text/plain").send(ok ? String(query["hub.challenge"] || "") : "");
   }
 
   // Unauthenticated provider webhook; the HMAC token in the path ties it to one church. Replies other than STOP/START are acknowledged and ignored.
@@ -77,6 +87,7 @@ export class TextingController extends MessagingBaseController {
   public async inbound(@requestParam("churchId") churchId: string, @requestParam("token") token: string, req: express.Request<{}, {}, unknown>, res: express.Response): Promise<unknown> {
     return this.actionWrapperAnon(req, res, async () => {
       if (!SmsOptOutHelper.verify(churchId, token)) return this.json({}, 401);
+      if (WhatsAppHelper.isWebhook(req.body)) return this.whatsAppInbound(churchId, req.body);
       const { from, text } = SmsOptOutHelper.parse(req.body);
       if (from && SmsOptOutHelper.isStart(text)) return { optedIn: await SmsOptOutHelper.optIn(churchId, from) };
       if (!from || !SmsOptOutHelper.isStop(text)) return { optedOut: 0 };
@@ -272,7 +283,7 @@ export class TextingController extends MessagingBaseController {
         deliveryMethod: "sms",
         deliveryAddress: phoneNumber,
         success: result.success,
-        errorMessage: result.error
+        errorMessage: WhatsAppHelper.note(result)
       };
       await this.repos.deliveryLog.save(log);
 
@@ -301,6 +312,57 @@ export class TextingController extends MessagingBaseController {
       const deliveryLogs = this.repos.deliveryLog.convertAllToModel(logRows);
       return { sentText, deliveryLogs };
     });
+  }
+
+  // The church's WhatsApp templates, for its settings and for the send dialog.
+  @httpGet("/whatsapp/templates")
+  public async getWhatsAppTemplates(req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
+    return this.actionWrapper(req, res, async (au) => {
+      if (!au.checkAccess(Permissions.texting.send)) return this.json({}, 401);
+      const config = await this.getWhatsAppConfig(au.churchId);
+      if (!config) return this.json({ error: "WhatsApp is not set up" }, 400);
+      const provider = getProvider("whatsapp") as WhatsAppProvider;
+      const { starters, starterLanguages: languages } = provider;
+      try {
+        return { templates: await provider.getTemplates(config), starters, languages };
+      } catch (e) {
+        console.error("WhatsApp templates failed to load:", (e as Error)?.message);
+        return { templates: [], starters, languages, error: "templates_unavailable" };
+      }
+    });
+  }
+
+  // Sends one of the general templates to Meta for review.
+  @httpPost("/whatsapp/templates")
+  public async createWhatsAppTemplate(req: express.Request<{}, {}, { starter: WhatsAppStarter; language: string }>, res: express.Response): Promise<unknown> {
+    return this.actionWrapper(req, res, async (au) => {
+      if (!au.checkAccess(Permissions.texting.send)) return this.json({}, 401);
+      const config = await this.getWhatsAppConfig(au.churchId);
+      if (!config) return this.json({ error: "WhatsApp is not set up" }, 400);
+      const provider = getProvider("whatsapp") as WhatsAppProvider;
+      const result = await provider.createStarter(config, req.body?.starter, await this.loadChurchName(au.churchId), req.body?.language);
+      if (!result.success) return this.json({ error: result.error }, 400);
+      // Without this Meta never posts STOP replies. A failure is shown, since the template itself went through.
+      const webhook = await provider.subscribeWebhooks(config);
+      return { status: result.status, ...(webhook.success ? {} : { webhookError: webhook.error }) };
+    });
+  }
+
+  private async getWhatsAppConfig(churchId: string) {
+    const config = await this.getProviderConfig(churchId);
+    return config?.providerName.toLowerCase() === "whatsapp" ? config : null;
+  }
+
+  private async whatsAppInbound(churchId: string, body: unknown) {
+    const { replies, failures } = WhatsAppHelper.parse(body);
+    let optedOut = 0;
+    let optedIn = 0;
+    for (const { from, text } of replies) {
+      if (SmsOptOutHelper.isStart(text)) optedIn += await SmsOptOutHelper.optIn(churchId, from);
+      else if (SmsOptOutHelper.isStop(text)) optedOut += await SmsOptOutHelper.optOut(churchId, from);
+    }
+    const failed = failures.length ? await WhatsAppHelper.recordFailures(this.repos, churchId, failures) : 0;
+    return { optedOut, optedIn, failed };
   }
 
   private async getProviderConfig(churchId: string): Promise<(TextingProviderConfig & { providerName: string }) | null> {

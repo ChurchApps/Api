@@ -273,10 +273,10 @@ export class PersonRepo {
       .execute();
   }
 
-  // Inbound STOP lookup: any live person in the church whose mobile matches, with or without the US country code.
-  public async loadIdsByMobileDigits(churchId: string, digits: string): Promise<string[]> {
+  // Inbound STOP lookup: any live person in the church whose mobile matches, with or without the US country code, or in one of the local forms given.
+  public async loadIdsByMobileDigits(churchId: string, digits: string, ...localForms: string[]): Promise<string[]> {
     const local = digits.replace(/^1(\d{10})$/, "$1");
-    const variants = [...new Set([digits, local, "1" + local])].filter((d) => d.length >= 7);
+    const variants = [...new Set([digits, local, "1" + local, ...localForms])].filter((d) => d.length >= 7);
     if (!variants.length) return [];
     const rows = await getDb().selectFrom("people").select(["id"])
       .where("churchId", "=", churchId)

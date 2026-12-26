@@ -84,7 +84,8 @@ describe("ReminderEngine.scan text channel", () => {
     await ReminderEngine.scan();
 
     assert.equal(sendPersonTextMock.mock.callCount(), 1);
-    const [churchId, personId, recipient, body, churchName] = sendPersonTextMock.mock.calls[0].arguments;
+    const [churchId, personId, recipient, body, churchName, , purpose] = sendPersonTextMock.mock.calls[0].arguments;
+    assert.equal(purpose, "notice");
     assert.deepEqual([churchId, personId, recipient.phoneNumber, churchName], ["CH1", "P1", "555-0101", "Grace Church"]);
     assert.equal(body, "Grace Church: Reminder: you're serving at Sunday Service Reply STOP to opt out.");
 
