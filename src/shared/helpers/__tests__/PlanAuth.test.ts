@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { beforeEach, describe, it, mock, type Mock } from "node:test";
 import { assertCalledWith } from "../../../__tests__/assertHelpers.js";
-/** Tests delegated authorization for the "doing" module: ministry members can edit without global Plans:Edit. */
+/** Tests delegated authorization for the "doing" module: ministry leaders can edit without global Plans:Edit. */
 
 mock.module("@churchapps/apihelper", { exports: { BasePermissions: class {} } });
 
@@ -53,20 +53,27 @@ describe("PlanAuth.canEditMinistry", () => {
     assert.equal(loadGroupMembersForPersonMock.mock.callCount(), 0);
   });
 
-  it("allows a member of the ministry's group", async () => {
-    loadGroupMembersForPersonMock.mock.mockImplementation(async () => [{ groupId: "other" }, { groupId: "min1" }]);
+  it("allows a leader of the ministry's group", async () => {
+    loadGroupMembersForPersonMock.mock.mockImplementation(async () => [{ groupId: "other", leader: true }, { groupId: "min1", leader: true }]);
     assert.equal(await PlanAuth.canEditMinistry(au(), "min1"), true);
     assertCalledWith(loadGroupMembersForPersonMock, "church1", "person1");
   });
 
-  it("denies a member of a group that is not a ministry", async () => {
-    loadGroupMembersForPersonMock.mock.mockImplementation(async () => [{ groupId: "small1" }]);
+  it("denies a member of the ministry who does not lead it", async () => {
+    for (const leader of [false, 0, undefined]) {
+      loadGroupMembersForPersonMock.mock.mockImplementation(async () => [{ groupId: "min1", leader }, { groupId: "min2", leader: true }]);
+      assert.equal(await PlanAuth.canEditMinistry(au(), "min1"), false);
+    }
+  });
+
+  it("denies a leader of a group that is not a ministry", async () => {
+    loadGroupMembersForPersonMock.mock.mockImplementation(async () => [{ groupId: "small1", leader: true }]);
     loadGroupMock.mock.mockImplementationOnce(async () => ({ tags: "standard" }));
     assert.equal(await PlanAuth.canEditMinistry(au(), "small1"), false);
   });
 
   it("denies a person who belongs only to unrelated groups", async () => {
-    loadGroupMembersForPersonMock.mock.mockImplementation(async () => [{ groupId: "other" }]);
+    loadGroupMembersForPersonMock.mock.mockImplementation(async () => [{ groupId: "other", leader: true }]);
     assert.equal(await PlanAuth.canEditMinistry(au(), "min1"), false);
   });
 
@@ -86,9 +93,9 @@ describe("PlanAuth.canEditPlan", () => {
     assert.equal(await PlanAuth.canEditPlan(au(), undefined), false);
   });
 
-  it("allows a member of the plan's ministry group", async () => {
+  it("allows a leader of the plan's ministry group", async () => {
     loadPlanMock.mock.mockImplementation(async () => ({ ministryId: "min1" }));
-    loadGroupMembersForPersonMock.mock.mockImplementation(async () => [{ groupId: "min1" }]);
+    loadGroupMembersForPersonMock.mock.mockImplementation(async () => [{ groupId: "min1", leader: true }]);
     assert.equal(await PlanAuth.canEditPlan(au(), "plan1"), true);
     assertCalledWith(loadPlanMock, "church1", "plan1");
   });
@@ -110,16 +117,16 @@ describe("PlanAuth.canEditPlanType", () => {
     assert.equal(await PlanAuth.canEditPlanType(au(), undefined), false);
   });
 
-  it("allows a member of the plan type's ministry group", async () => {
+  it("allows a leader of the plan type's ministry group", async () => {
     loadPlanTypeMock.mock.mockImplementation(async () => ({ ministryId: "min1" }));
-    loadGroupMembersForPersonMock.mock.mockImplementation(async () => [{ groupId: "min1" }]);
+    loadGroupMembersForPersonMock.mock.mockImplementation(async () => [{ groupId: "min1", leader: true }]);
     assert.equal(await PlanAuth.canEditPlanType(au(), "pt1"), true);
     assertCalledWith(loadPlanTypeMock, "church1", "pt1");
   });
 
   it("denies a member of an unrelated ministry group", async () => {
     loadPlanTypeMock.mock.mockImplementation(async () => ({ ministryId: "min1" }));
-    loadGroupMembersForPersonMock.mock.mockImplementation(async () => [{ groupId: "min2" }]);
+    loadGroupMembersForPersonMock.mock.mockImplementation(async () => [{ groupId: "min2", leader: true }]);
     assert.equal(await PlanAuth.canEditPlanType(au(), "pt1"), false);
   });
 });
@@ -137,7 +144,7 @@ describe("PlanAuth.canEditPosition", () => {
   it("delegates through the position's plan to the ministry membership check", async () => {
     loadPositionMock.mock.mockImplementation(async () => ({ planId: "plan1" }));
     loadPlanMock.mock.mockImplementation(async () => ({ ministryId: "min1" }));
-    loadGroupMembersForPersonMock.mock.mockImplementation(async () => [{ groupId: "min1" }]);
+    loadGroupMembersForPersonMock.mock.mockImplementation(async () => [{ groupId: "min1", leader: true }]);
     assert.equal(await PlanAuth.canEditPosition(au(), "pos1"), true);
     assertCalledWith(loadPositionMock, "church1", "pos1");
     assertCalledWith(loadPlanMock, "church1", "plan1");
@@ -146,7 +153,7 @@ describe("PlanAuth.canEditPosition", () => {
   it("denies when the position's plan belongs to a different ministry", async () => {
     loadPositionMock.mock.mockImplementation(async () => ({ planId: "plan1" }));
     loadPlanMock.mock.mockImplementation(async () => ({ ministryId: "min1" }));
-    loadGroupMembersForPersonMock.mock.mockImplementation(async () => [{ groupId: "min2" }]);
+    loadGroupMembersForPersonMock.mock.mockImplementation(async () => [{ groupId: "min2", leader: true }]);
     assert.equal(await PlanAuth.canEditPosition(au(), "pos1"), false);
   });
 
