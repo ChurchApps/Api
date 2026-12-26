@@ -3,10 +3,14 @@ import { sql } from "kysely";
 import { getDb } from "../db/index.js";
 import { UniqueIdHelper } from "@churchapps/apihelper";
 import { EventLog } from "../models/index.js";
+import type { MobilePaymentIntent } from "../../../shared/helpers/gateways/IGatewayProvider.js";
 
 import { isDuplicateKeyError } from "../../../shared/helpers/isDuplicateKeyError.js";
 
 export { isDuplicateKeyError } from "../../../shared/helpers/isDuplicateKeyError.js";
+
+// The provider column of mobile payment rows; GdprErasureHelper finds them by it.
+const MOBILE_PAYMENT = "mobileMoney";
 
 @injectable()
 export class EventLogRepo {
@@ -49,6 +53,35 @@ export class EventLogRepo {
   // Nothing was charged, so the same press may be tried again.
   public async clearAttempt(churchId: string, key: string): Promise<void> {
     await getDb().deleteFrom("eventLogs").where("churchId", "=", churchId).where("providerId", "=", `attempt:${key}`).where("status", "=", "started").execute();
+  }
+
+  // What a mobile money payment is for, kept from before the donor's phone is asked until the gateway reports it.
+  // False when this payment was already started.
+  public async startMobilePayment(churchId: string, id: string, intent: MobilePaymentIntent): Promise<boolean> {
+    try {
+      await this.create({ id: "", churchId, provider: MOBILE_PAYMENT, providerId: `mobile:${id}`, eventType: "mobile payment", status: "started", message: JSON.stringify(intent), created: new Date() });
+      return true;
+    } catch (e) {
+      if (isDuplicateKeyError(e)) return false;
+      throw e;
+    }
+  }
+
+  public async loadMobilePayment(churchId: string, id: string): Promise<MobilePaymentIntent | null> {
+    const row = await this.loadByProviderId(churchId, `mobile:${id}`);
+    return row ? { ...JSON.parse(row.message || "{}"), finished: row.status === "finished" } : null;
+  }
+
+  // True for the one request that finishes it.
+  public async finishMobilePayment(churchId: string, id: string): Promise<boolean> {
+    const updated = await getDb().updateTable("eventLogs").set({ status: "finished" })
+      .where("churchId", "=", churchId).where("providerId", "=", `mobile:${id}`).where("status", "=", "started").executeTakeFirst();
+    return Number(updated?.numUpdatedRows ?? 0) > 0;
+  }
+
+  // The gateway refused it, so no money can move under this id.
+  public async clearMobilePayment(churchId: string, id: string): Promise<void> {
+    await getDb().deleteFrom("eventLogs").where("churchId", "=", churchId).where("providerId", "=", `mobile:${id}`).where("status", "=", "started").execute();
   }
 
   // A duplicate providerId throws (ER_DUP_ENTRY): the caller that loses the race must not process the event again.

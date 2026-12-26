@@ -89,6 +89,14 @@ function isPaystackSettings(settings: unknown): settings is PaystackSettings.Set
   return !!settings && typeof settings === "object";
 }
 
+namespace PawaPaySettings {
+  export type Settings = BaseGatewaySettings;
+}
+
+function isPawaPaySettings(settings: unknown): settings is PawaPaySettings.Settings {
+  return !!settings && typeof settings === "object";
+}
+
 export function validateGatewaySettings(provider: string, settings: Record<string, unknown> | null): BaseGatewaySettings | null {
   if (!settings) return null;
 
@@ -99,6 +107,7 @@ export function validateGatewaySettings(provider: string, settings: Record<strin
     case "epaymints": return isEPayMintsSettings(settings) ? settings : null;
     case "kingdomfunding": return isKingdomFundingSettings(settings) ? settings : null;
     case "paystack": return isPaystackSettings(settings) ? settings : null;
+    case "pawapay": return isPawaPaySettings(settings) ? settings : null;
     default: return null;
   }
 }

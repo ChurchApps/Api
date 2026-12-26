@@ -82,6 +82,8 @@ export class GatewayController extends GivingBaseController {
                 currency: gateway.currency || (await this.loadChurchCurrencySetting(au.churchId)) || "USD"
               };
 
+              await GatewayService.validateCredentials(encryptedGateway);
+
               if (req.hostname !== "localhost") {
                 // Delete existing webhooks before provisioning a new one
                 await GatewayService.deleteWebhooks(encryptedGateway, au.churchId);
