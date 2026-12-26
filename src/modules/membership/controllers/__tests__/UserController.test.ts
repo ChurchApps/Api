@@ -320,7 +320,7 @@ describe("UserController.updatePassword", () => {
     assert.equal(result.status, 200);
     assert.ok(repos.user.save.mock.callCount() > 0);
     assert.equal(bcrypt.compareSync("newpass", saved[0].password), true);
-    assert.equal(result.obj.password, null);
+    assert.deepEqual(Object.keys(result.obj).sort(), ["email", "firstName", "id", "lastName"]);
     assert.ok(AuditLogHelper.log.mock.callCount() > 0);
   });
 

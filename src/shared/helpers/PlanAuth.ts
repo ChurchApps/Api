@@ -7,7 +7,10 @@ export class PlanAuth {
     if (au.checkAccess(Permissions.plans.edit)) return true;
     if (!ministryId || !au.personId) return false;
     const memberships = await getMembershipModuleGateway().loadGroupMembersForPerson(au.churchId, au.personId);
-    return Array.isArray(memberships) && memberships.some((m) => m.groupId === ministryId);
+    if (!Array.isArray(memberships) || !memberships.some((m) => m.groupId === ministryId)) return false;
+    // Only ministries own plans; membership of any other kind of group grants nothing here.
+    const group = await getMembershipModuleGateway().loadGroup(au.churchId, ministryId);
+    return (group?.tags || "").split(",").includes("ministry");
   }
 
   static async canEditPlan(au: AuthenticatedUser, planId: string | undefined | null): Promise<boolean> {

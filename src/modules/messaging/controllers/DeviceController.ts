@@ -12,6 +12,7 @@ export class DeviceController extends MessagingBaseController {
   @httpPost("/enroll")
   public async enroll(req: express.Request<{}, {}, Device>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
+      if (!this.isAuthenticated(au)) return this.json({}, 401);
       // Look up existing device by fcmToken and churchId (for mobile app registration)
       let result = await this.repos.device.loadByFcmToken(au.churchId, req.body.fcmToken);
 

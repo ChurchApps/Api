@@ -31,7 +31,7 @@ export class ReminderController extends MessagingBaseController {
   // Texting volunteers and groups needs texting.send, so turning on the sms channel does too. A
   // definition that already texts can still be edited by content.edit.
   private addsSms(channels: unknown, existingChannels?: string): boolean {
-    const list = (value: unknown) => (Array.isArray(value) ? value : String(value || "").split(",")).map((c) => String(c).trim());
+    const list = (value: unknown) => String(Array.isArray(value) ? value.join(",") : value || "").split(",").map((c) => c.trim());
     return list(channels).includes("sms") && !list(existingChannels).includes("sms");
   }
 
@@ -206,6 +206,7 @@ export class ReminderController extends MessagingBaseController {
   @httpPost("/mute")
   public async mute(req: express.Request<{}, {}, EntityMuteBody>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
+      if (!this.isAuthenticated(au)) return this.json({}, 401);
       const body = req.body || {};
       if (!body.entityType || !body.entityId) return this.json({}, 400);
       const mute: NotificationEntityMute = {

@@ -333,7 +333,7 @@ export class OAuthController extends MembershipBaseController {
         deviceCode,
         userCode,
         clientId: client_id,
-        scopes: scope || "content offline_access",
+        scopes: scope?.toString().trim() || "content offline_access",
         expiresAt,
         pollInterval: 5,
         status: "pending"

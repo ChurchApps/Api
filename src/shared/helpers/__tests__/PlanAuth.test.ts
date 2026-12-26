@@ -8,13 +8,14 @@ mock.module("@churchapps/apihelper", { exports: { BasePermissions: class {} } })
 // Untyped stubs like jest.fn(): they return undefined until a test sets an implementation.
 type Stub = Mock<(...args: unknown[]) => Promise<unknown>>;
 const loadGroupMembersForPersonMock: Stub = mock.fn(async () => undefined);
+const loadGroupMock: Stub = mock.fn(async () => ({ tags: "ministry" }));
 const loadPlanMock: Stub = mock.fn(async () => undefined);
 const loadPlanTypeMock: Stub = mock.fn(async () => undefined);
 const loadPositionMock: Stub = mock.fn(async () => undefined);
 
 mock.module("../../modules/index.js", {
   exports: {
-    getMembershipModuleGateway: () => ({ loadGroupMembersForPerson: loadGroupMembersForPersonMock }),
+    getMembershipModuleGateway: () => ({ loadGroupMembersForPerson: loadGroupMembersForPersonMock, loadGroup: loadGroupMock }),
     getDoingModuleGateway: () => ({
       loadPlan: loadPlanMock,
       loadPlanType: loadPlanTypeMock,
@@ -56,6 +57,12 @@ describe("PlanAuth.canEditMinistry", () => {
     loadGroupMembersForPersonMock.mock.mockImplementation(async () => [{ groupId: "other" }, { groupId: "min1" }]);
     assert.equal(await PlanAuth.canEditMinistry(au(), "min1"), true);
     assertCalledWith(loadGroupMembersForPersonMock, "church1", "person1");
+  });
+
+  it("denies a member of a group that is not a ministry", async () => {
+    loadGroupMembersForPersonMock.mock.mockImplementation(async () => [{ groupId: "small1" }]);
+    loadGroupMock.mock.mockImplementationOnce(async () => ({ tags: "standard" }));
+    assert.equal(await PlanAuth.canEditMinistry(au(), "small1"), false);
   });
 
   it("denies a person who belongs only to unrelated groups", async () => {

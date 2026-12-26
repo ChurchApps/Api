@@ -112,10 +112,15 @@ export class PersonController extends MembershipBaseController {
       const groupIds: string[] = req.query.groupIds ? req.query.groupIds.toString().split(",") : [];
       if (peopleIds.length > 0) {
         const tmpPeople = await this.repos.person.loadByIds(au.churchId, peopleIds);
-        const people = this.repos.person.convertAllToModelWithPermissions(au.churchId, tmpPeople, au.checkAccess(Permissions.people.edit));
-        result.people = au.checkAccess(Permissions.people.view) ? people : await ContactVisibilityHelper.redactAll(au, people.filter((p) => !p.optedOut || p.id === au.personId), this.repos);
+        // Any signed-in person can call this, so without People View it gives names and photos only.
+        result.people = au.checkAccess(Permissions.people.view)
+          ? this.repos.person.convertAllToModelWithPermissions(au.churchId, tmpPeople, au.checkAccess(Permissions.people.edit))
+          : this.repos.person.convertAllToBasicModel(au.churchId, tmpPeople.filter((p) => !p.optedOut || p.id === au.personId));
       }
-      if (groupIds.length > 0) result.groups = (await this.repos.group.loadByIds(au.churchId, groupIds)) as Group[];
+      if (groupIds.length > 0) {
+        const groups = (await this.repos.group.loadByIds(au.churchId, groupIds)) as Group[];
+        result.groups = au.checkAccess(Permissions.groupMembers.view) ? groups : groups.filter((g) => !g.confidential || au.groupIds?.includes(g.id));
+      }
       return result;
     });
   }
@@ -278,7 +283,12 @@ export class PersonController extends MembershipBaseController {
         const phoneNumber = req.query.number?.toString() ?? "";
         const data = await this.repos.person.searchPhone(au.churchId, phoneNumber);
         const result = this.repos.person.convertAllToModelWithPermissions(au.churchId, data, au.checkAccess(Permissions.people.edit));
-        return await this.filterPeople(result, au);
+        const people = await this.filterPeople(result, au);
+        if (au.checkAccess(Permissions.people.view)) return people;
+        // A match on a number the person hides would confirm it.
+        const digits = (value: string) => (value || "").replace(/\D/g, "");
+        const visibleNumbers = (p: Person) => [p.contactInfo?.mobilePhone, p.contactInfo?.homePhone, p.contactInfo?.workPhone].map(digits);
+        return people.filter((p) => visibleNumbers(p).some((n) => n && n.includes(digits(phoneNumber))));
       }
     });
   }
@@ -289,7 +299,10 @@ export class PersonController extends MembershipBaseController {
       if (!au.checkAccess(Permissions.people.view) && !(await this.canViewDirectory(au))) return this.json({}, 401);
       else {
         let data: Record<string, unknown>[] = [];
-        const members = await this.repos.groupMember.loadForGroup(au.churchId, req.query.groupId?.toString() ?? "");
+        const groupId = req.query.groupId?.toString() ?? "";
+        const members = await this.repos.groupMember.loadForGroup(au.churchId, groupId);
+        // Same rule as GET /groupmembers: a roster is for staff and the group's own members.
+        if (!au.checkAccess(Permissions.groupMembers.view) && !members.some((m) => m.personId === au.personId)) return this.json({}, 401);
         if (members.length === 0) {
           return data;
         }
@@ -318,7 +331,7 @@ export class PersonController extends MembershipBaseController {
         }
         const result = this.repos.person.convertAllToModelWithPermissions(au.churchId, data, au.checkAccess(Permissions.people.edit));
         await this.appendAllowDirectMessages(result, result, au);
-        return await this.filterPeople(result, au);
+        return this.visibleEmailMatches(await this.filterPeople(result, au), email, au);
       }
     });
   }
@@ -489,10 +502,7 @@ export class PersonController extends MembershipBaseController {
         }
         const result = this.repos.person.convertAllToModelWithPermissions(au.churchId, data, au.checkAccess(Permissions.people.edit));
         await this.appendAllowDirectMessages(result, result, au);
-        const visible = await this.filterPeople(result, au);
-        // People Edit keeps the full record: a client may post it back, and a missing field would be saved as blank.
-        const fullRecords = au.checkAccess(Permissions.people.view) || au.checkAccess(Permissions.people.edit);
-        return fullRecords ? visible : visible.map((p) => this.toDirectoryEntry(p));
+        return await this.filterPeople(result, au);
       }
     });
   }
@@ -511,7 +521,7 @@ export class PersonController extends MembershipBaseController {
           data = await this.repos.person.search(au.churchId, term);
         }
         const result = this.repos.person.convertAllToModelWithPermissions(au.churchId, data, au.checkAccess(Permissions.people.edit));
-        return await this.filterPeople(result, au);
+        return this.visibleEmailMatches(await this.filterPeople(result, au), email, au);
       }
     });
   }
@@ -519,7 +529,8 @@ export class PersonController extends MembershipBaseController {
   @httpPost("/duplicates")
   public async duplicates(req: express.Request<{}, {}, { email?: string; phone?: string; firstName?: string; lastName?: string; birthDate?: string }>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
-      if (!au.checkAccess(Permissions.people.view) && !(await this.canViewDirectory(au))) return this.json({}, 401);
+      // Matching on contact details or birthdays reveals them, so directory access is not enough.
+      if (!au.checkAccess(Permissions.people.view) && !au.checkAccess(Permissions.people.edit)) return this.json({}, 401);
       else {
         const { email, phone, firstName, lastName, birthDate } = req.body || {};
         const data = await this.repos.person.findPossibleDuplicates(au.churchId, { email, phone, firstName, lastName, birthDate: birthDate ? new Date(birthDate) : undefined });
@@ -532,7 +543,8 @@ export class PersonController extends MembershipBaseController {
   @httpPost("/advancedSearch")
   public async advancedSearch(req: express.Request<{}, {}, SearchCondition[]>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
-      if (!au.checkAccess(Permissions.people.view) && !(await this.canViewDirectory(au))) return this.json({}, 401);
+      // Conditions can test any field of the record, so directory access is not enough.
+      if (!au.checkAccess(Permissions.people.view) && !au.checkAccess(Permissions.people.edit)) return this.json({}, 401);
       const conditions = req.body ?? [];
       if (!Array.isArray(conditions)) return this.json({ error: "Expected an array of search conditions" }, 400);
       else {
@@ -873,8 +885,16 @@ export class PersonController extends MembershipBaseController {
         if (this.shouldShowInDirectory(MembershipStatusHelper.resolve(p.membershipStatus, statusConfig), directoryVisibility)) result.push(p);
       });
       // List payloads carry full contactInfo; apply the same per-field visibility rules as GET /people/:id.
-      return ContactVisibilityHelper.redactAll(au, result, this.repos);
+      const visible = await ContactVisibilityHelper.redactAll(au, result, this.repos);
+      // People Edit keeps the full record: a client may post it back, and a missing field would be saved as blank.
+      return au.checkAccess(Permissions.people.edit) ? visible : visible.map((p) => this.toDirectoryEntry(p));
     }
+  }
+
+  // A match on an address the person hides would confirm it.
+  private visibleEmailMatches(people: Person[], email: string | undefined, au: AuthenticatedUser): Person[] {
+    if (!email || au.checkAccess(Permissions.people.view)) return people;
+    return people.filter((p) => (p.contactInfo?.email || "").toLowerCase().includes(email.toLowerCase()));
   }
 
   // What the member directory shows and groups by; nothing else from the record.
