@@ -8,6 +8,7 @@ import { AuthenticatedUser } from "@churchapps/apihelper";
 import { Customer, Gateway, GatewayPaymentMethod } from "../models/index.js";
 import { AchSetupIntentRequest, AddBankAccountRequest, AddCardRequest, BankChangeRequest, GatewayError, UpdateCardRequest } from "./types.js";
 import { DonationRateLimiter } from "../helpers/DonationRateLimiter.js";
+import { DonationRequestGuard } from "../helpers/DonationRequestGuard.js";
 import { CaptchaPass } from "../../../shared/helpers/CaptchaPass.js";
 
 @controller("/giving/paymentmethods")
@@ -50,11 +51,11 @@ export class PaymentMethodController extends GivingBaseController {
       const { id, email, name, churchId, provider } = req.body;
       let { personId, customerId } = req.body;
       const cId = au?.churchId || churchId;
-      const canEdit = !!au?.id && au.checkAccess(Permissions.donations.edit);
-      if (au?.id && !canEdit) personId = au.personId;
-      if (customerId && !canEdit && !(au?.id && await this.ownsCustomer(au, customerId))) customerId = undefined;
-      const isGuest = !au?.id;
-      if (isGuest && !(await DonationRateLimiter.allow(req, cId))) return this.json({ error: "Too many requests. Please try again later." }, 429);
+      const isGuest = DonationRequestGuard.isGuest(au);
+      const canEdit = !isGuest && au.checkAccess(Permissions.donations.edit);
+      if (!isGuest && !canEdit) personId = au.personId;
+      if (customerId && !canEdit && !(!isGuest && await this.ownsCustomer(au, customerId))) customerId = undefined;
+      if (!canEdit && !(await DonationRateLimiter.allow(req, cId, isGuest ? undefined : au))) return this.json({ error: "Too many requests. Please try again later." }, 429);
       if (isGuest && !CaptchaPass.verify(req, cId)) return this.json({ error: "Captcha verification required" }, 403);
       // A guest's personId is client-supplied, so it must never select an existing vault customer.
       const vaultPersonId = isGuest ? undefined : personId;
@@ -130,7 +131,7 @@ export class PaymentMethodController extends GivingBaseController {
         return { paymentMethod: pm, customerId: customer };
       } catch (err) {
         const e = err as GatewayError;
-        if (isGuest) await DonationRateLimiter.recordDecline(req);
+        if (!canEdit) await DonationRateLimiter.recordDecline(req, isGuest ? undefined : au);
         const mapped = GatewayService.mapGatewayError(gateway, e);
         if (mapped) return this.json(mapped.body, mapped.status);
 
@@ -182,7 +183,7 @@ export class PaymentMethodController extends GivingBaseController {
       }
 
       const canEdit = au.checkAccess(Permissions.donations.edit);
-      const permission = canEdit || (personId === au.personId && (!customerId || await this.ownsCustomer(au, customerId)));
+      const permission = canEdit || (!!au.id && !!au.personId && personId === au.personId && (!customerId || await this.ownsCustomer(au, customerId)));
       if (!permission) return this.json({ error: "Insufficient permissions" }, 401);
 
       if (!GatewayService.supportsACHSetupIntent(gateway)) {

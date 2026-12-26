@@ -16,7 +16,7 @@ import { CaptchaPass } from "../../../shared/helpers/CaptchaPass.js";
 import { AppUrlHelper } from "../../../shared/helpers/AppUrlHelper.js";
 import { withChurchTransaction } from "../../../shared/infrastructure/ChurchTransaction.js";
 import { registrationPeople } from "../helpers/registrationPeople.js";
-import { CurrencyHelper } from "@churchapps/apihelper";
+import { CurrencyHelper, type AuthenticatedUser } from "@churchapps/apihelper";
 
 interface RegisterMemberInput { personId?: string; firstName: string; lastName: string; registrationTypeId?: string }
 interface RegisterSelectionInput { selectionId: string; quantity?: number; registrationMemberId?: string }
@@ -131,7 +131,7 @@ export class RegistrationController extends ContentBaseController {
       // Staff with Registrations Edit may add any person in their church (Add Attendee); they're never charged here.
       const staffAdd = !data.guestInfo && !!data.personId && data.personId !== au?.personId && !!au?.churchId && au.churchId === churchId && au.checkAccess(Permissions.registrations.edit);
       let personId = staffAdd || (au?.personId && data.personId === au.personId) ? data.personId : null;
-      const redact = <T extends Registration>(r: T): T => (au?.personId ? r : { ...r, personId: undefined, householdId: undefined });
+      const redact = <T extends Registration>(r: T): T => (au?.personId && au.churchId === churchId ? r : { ...r, personId: undefined, householdId: undefined });
       let householdId: string = null;
       let email: string = null;
       let name = "";
@@ -160,7 +160,7 @@ export class RegistrationController extends ContentBaseController {
       const activeTypes = types.filter((t: RegistrationType) => t.active !== false);
       const typeMap = new Map(activeTypes.map((t: RegistrationType) => [t.id, t]));
       // A guest's email may match an existing person; never let an anonymous caller link that person's household.
-      const requestedMembers = data.guestInfo && !au?.personId ? (data.members || []).map((m) => ({ ...m, personId: undefined as string })) : (data.members || []);
+      const requestedMembers = data.guestInfo && !(au?.personId && au.churchId === churchId) ? (data.members || []).map((m) => ({ ...m, personId: undefined as string })) : (data.members || []);
       const members = staffAdd ? requestedMembers : await this.limitMemberPeople(churchId, personId, requestedMembers);
       for (const m of members) {
         if (m.registrationTypeId && !typeMap.has(m.registrationTypeId)) return this.json({ error: "Invalid attendee type" }, 400);
@@ -257,7 +257,7 @@ export class RegistrationController extends ContentBaseController {
           return this.json({ error: "Captcha verification required" }, 403);
         }
         const dueNow = RegistrationPricingHelper.computeDueNow(activeTypes, activeSelections, members, choices, total);
-        const charge = await this.processRegistrationCharge(churchId, dueNow, data, { personId, email, name }, { id: registration.id, kind: "signup" }, `registration-signup-${registration.id}`);
+        const charge = await this.processRegistrationCharge(churchId, dueNow, data, { personId, email, name }, { id: registration.id, kind: "signup" }, `registration-signup-${registration.id}`, au);
         if (!charge.ok) {
           await this.deleteCascade(churchId, registration.id);
           return this.json({ error: charge.error || "Payment failed" }, 400);
@@ -643,7 +643,7 @@ export class RegistrationController extends ContentBaseController {
         if (refusedNow) return refusedNow;
         const balance = RegistrationPaymentHelper.balanceDue(current);
 
-        const charge = await this.processRegistrationCharge(au.churchId, balance, req.body, { personId: current.personId, email, name: "" }, { id, kind: "balance" }, `registration-balance-${id}-${hold.key}`);
+        const charge = await this.processRegistrationCharge(au.churchId, balance, req.body, { personId: current.personId, email, name: "" }, { id, kind: "balance" }, `registration-balance-${id}-${hold.key}`, au);
         if (!charge.ok) return this.json({ error: charge.error || "Payment failed" }, 400);
         if (charge.requiresAction) return { ...current, payment: charge.data };
 
@@ -967,7 +967,8 @@ export class RegistrationController extends ContentBaseController {
     body: ChargeRequestBody,
     person: { personId?: string; email?: string; name?: string },
     registration: RegistrationChargeTag,
-    idempotencyKey: string
+    idempotencyKey: string,
+    au: AuthenticatedUser | null
   ): Promise<RegistrationChargeOutcome> {
     if (!body.provider && !body.gatewayId) return { ok: false, error: "Either provider or gatewayId is required" };
     let gateway;
@@ -994,8 +995,11 @@ export class RegistrationController extends ContentBaseController {
       registration,
       idempotencyKey
     };
+    const payer = au?.id && au.churchId === churchId ? au : null;
     let chargeResult: ChargeResult;
     try {
+      const canEditDonations = !!payer?.checkAccess(Permissions.donations.edit);
+      if (!(await GatewayService.allowsPaymentMethod(gateway, chargeData, payer || {}, canEditDonations, givingRepos))) return { ok: false, error: "Payment method not found" };
       // Provider-specific request prep (e.g. saved-method id shaping).
       await GatewayService.prepareCharge(gateway, chargeData, givingRepos);
       chargeResult = await GatewayService.processCharge(gateway, chargeData);

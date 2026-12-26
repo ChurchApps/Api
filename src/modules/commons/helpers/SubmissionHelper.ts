@@ -30,6 +30,8 @@ export class SubmissionHelper {
     if (body.assetId) {
       asset = await repos.asset.loadById(body.assetId);
       if (!asset || asset.status === "removed") return fail(404, "asset not found");
+      // Someone else's song is not public until it is first published.
+      if (!asset.publishedSubmissionId && !(await repos.asset.isPublisher(asset, au.id))) return fail(404, "asset not found");
     } else {
       const def = ASSET_TYPES[body.assetType || ""];
       if (!def) return fail(400, "assetType is required");

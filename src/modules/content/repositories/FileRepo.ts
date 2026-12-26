@@ -71,6 +71,12 @@ export class FileRepo {
     return Number(result?.total || 0);
   }
 
+  public async isExternalIdUsed(churchId: string, externalId: string, exceptId?: string): Promise<boolean> {
+    let query = getDb().selectFrom("files").select("id").where("churchId", "=", churchId).where("externalId", "=", externalId);
+    if (exceptId) query = query.where("id", "!=", exceptId);
+    return !!(await query.executeTakeFirst());
+  }
+
   public async loadAll(churchId: string): Promise<File[]> {
     return getDb().selectFrom("files").selectAll().where("churchId", "=", churchId).execute();
   }

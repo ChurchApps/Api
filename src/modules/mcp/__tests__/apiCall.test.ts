@@ -28,7 +28,9 @@ describe("MCP api_call", () => {
     assert.equal(seenIp, "198.51.100.4");
   });
 
-  for (const path of ["/membership/users/login", "/membership/users/verifyCode", "/membership/users/forgot", "/membership/users/requestLoginCode", "/membership/users/loginWithCode", "/membership/users/register", "/mcp", "/x/../membership/users/login", "/./membership/users/login", "//membership/users/login", "/x\\..\\membership/users/login"]) {
+  for (const path of [
+"/membership/users/login", "/membership/users/verifyCode", "/membership/users/forgot", "/membership/users/requestLoginCode", "/membership/users/loginWithCode", "/membership/users/register", "/mcp", "/x/../membership/users/login", "/./membership/users/login", "//membership/users/login", "/x\\..\\membership/users/login"
+]) {
     it(`refuses credential endpoint ${path}`, async () => {
       seenIp = "untouched";
       const handler = makeApiCallHandler(() => "Bearer x", () => "198.51.100.4");

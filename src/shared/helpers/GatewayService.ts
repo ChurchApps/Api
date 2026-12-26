@@ -9,6 +9,7 @@ import type Stripe from "stripe";
 import type express from "express";
 import { validateGatewaySettings, BaseGatewaySettings } from "./gateways/GatewaySettings.js";
 import { GatewayRepo } from "../../modules/giving/repositories/GatewayRepo.js";
+import { DonationRequestGuard, type SavedMethodRequest } from "../../modules/giving/helpers/DonationRequestGuard.js";
 import { Customer, Gateway } from "../../modules/giving/models/index.js";
 import type { Repos } from "../../modules/giving/repositories/Repos.js";
 import { EncryptionHelper } from "@churchapps/apihelper";
@@ -123,11 +124,11 @@ export class GatewayService {
     }
   }
 
-  static async finalizeSubscription(gateway: Gateway, result: SubscriptionResult, subscriptionData: GatewayPaymentRequest, person: GatewayPerson, repos: Repos): Promise<string | undefined> {
+  static async finalizeSubscription(gateway: Gateway, result: SubscriptionResult, subscriptionData: GatewayPaymentRequest, person: GatewayPerson, repos: Repos, isGuest = false): Promise<string | undefined> {
     const provider = this.getProviderFromGateway(gateway);
     if (provider.finalizeSubscription) {
       const config = this.getGatewayConfig(gateway);
-      return await provider.finalizeSubscription(config, result, subscriptionData, person, repos);
+      return await provider.finalizeSubscription(config, result, subscriptionData, person, repos, isGuest);
     }
     return undefined;
   }
@@ -226,6 +227,14 @@ export class GatewayService {
       return await provider.createCustomer(config, email, name, options);
     }
     return undefined;
+  }
+
+  // For charges made outside the giving module: only a method the caller owns, or one just entered, may be charged.
+  static async allowsPaymentMethod(gateway: Gateway, data: SavedMethodRequest, au: { id?: string; personId?: string }, canEditDonations: boolean, repos: Repos): Promise<boolean> {
+    // The registration form sends a new card's token in both fields; only numeric ids are saved Kingdom Funding methods.
+    if ((gateway.provider || "").toLowerCase() === "kingdomfunding" && data.paymentMethodId && !/^\d+$/.test(String(data.paymentMethodId))) delete data.paymentMethodId;
+    if (!au.id && !DonationRequestGuard.stripGuestSavedMethod(data, gateway.provider || "")) return false;
+    return await DonationRequestGuard.savedMethodAllowed(data, gateway, au, canEditDonations, repos, (customerId) => this.getCustomerCreatedAt(gateway, customerId));
   }
 
   static async getCustomerCreatedAt(gateway: Gateway, customerId: string): Promise<Date | null> {

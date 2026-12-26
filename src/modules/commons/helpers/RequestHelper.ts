@@ -14,9 +14,8 @@ export interface ClientIpRequest {
 }
 
 /** Truncated hash of the caller's IP — the dedupe key for anonymous sing/download counters. */
-export function ipHash(req: { headers: IncomingHttpHeaders; socket?: { remoteAddress?: string } }): string {
-  const ip = String(req.headers["x-forwarded-for"] || req.socket?.remoteAddress || "").split(",")[0].trim();
-  return crypto.createHash("sha256").update(ip).digest("hex").slice(0, 16);
+export function ipHash(req: ClientIpRequest): string {
+  return crypto.createHash("sha256").update(clientIp(req)).digest("hex").slice(0, 16);
 }
 
 // API Gateway appends the real source IP last, so the last X-Forwarded-For hop is the unforgeable one.

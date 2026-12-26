@@ -45,6 +45,14 @@ describe("DonationRateLimiter", () => {
     assert.equal(await DonationRateLimiter.allow(req("1.2.3.4"), "CHU1"), false);
   });
 
+  it("counts a signed-in member by login, so one address can serve a whole church", async () => {
+    counts["give|ip|1.2.3.4"] = DonationRateLimiter.maxPerIp;
+    assert.equal(await DonationRateLimiter.allow(req("1.2.3.4"), "CHU1", { id: "U1" }), true);
+    for (let i = 0; i < DonationRateLimiter.maxDeclinesPerIp; i++) await DonationRateLimiter.recordDecline(req("1.2.3.4"), { id: "U1" });
+    assert.equal(await DonationRateLimiter.allow(req("9.9.9.9"), "CHU1", { id: "U1" }), false);
+    assert.equal(await DonationRateLimiter.allow(req("1.2.3.4"), "CHU1", { id: "U2" }), true);
+  });
+
   it("fails open when the counter store is down", async () => {
     loginAttempt.loadCount.mock.mockImplementationOnce(async () => { throw new Error("db down"); });
     mock.method(console, "error", () => {});
