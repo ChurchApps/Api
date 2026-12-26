@@ -117,6 +117,12 @@ describe("MessageController.save participation gate", () => {
     assert.equal(sendMock.mock.callCount(), 0);
   });
 
+  it("401s content.edit staff posting into a DM they are not part of", async () => {
+    const { controller, repos } = makeController({ conversation: dmConv, privateMessage: { fromPersonId: "pX", toPersonId: "pY" }, access: ["contentEdit"] });
+    assert.equal((await post(controller, "dm1")).status, 401);
+    assert.equal(repos.message.save.mock.callCount(), 0);
+  });
+
   it("401s a member posting into the host room without chat.host", async () => {
     const { controller, repos } = makeController({ conversation: hostConv });
     assert.equal((await post(controller, "host1")).status, 401);

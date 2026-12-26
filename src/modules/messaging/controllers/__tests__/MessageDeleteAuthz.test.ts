@@ -154,6 +154,14 @@ describe("MessageController.delete authorization", () => {
     assert.ok(repos.message.delete.mock.callCount() > 0);
   });
 
+  it("rejects content.edit staff deleting or editing a private message", async () => {
+    const { controller, repos } = makeController({ conversation: { id: "conv1", contentType: "privateMessage", contentId: "p9" }, access: ["contentEdit"] });
+    assert.equal((await controller.delete("m1", emptyReq, res) as JsonStub).status, 401);
+    assert.equal((await controller.save({ body: [{ id: "m1", conversationId: "conv1", content: "x" }] } as Request, res) as JsonStub).status, 401);
+    assert.equal(repos.message.delete.mock.callCount(), 0);
+    assert.equal(repos.message.save.mock.callCount(), 0);
+  });
+
   it("404s when the message is missing", async () => {
     const { controller } = makeController({ conversation: groupConv, message: {} });
     const result = await controller.delete("m1", emptyReq, res) as JsonStub;

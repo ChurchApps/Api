@@ -183,12 +183,13 @@ export class MessagingBaseController extends BaseController {
     if (!this.isSameChurch(au, conv.churchId)) return false;
     if (this.isNote(conv.contentType)) return this.canUseNotes(au, conv, "view");
     if (this.isEventRequest(conv.contentType)) return this.canUseEventRequest(au, conv.contentId);
+    // Ahead of the staff rule: private messages are only for the two people in them.
+    if (conv.contentType === "privateMessage") return this.isPrivateMessageParticipant(au, conv);
     if (au.checkAccess(Permissions.content.edit)) return true;
     if (conv.contentType === "group" || conv.contentType === "groupAnnouncement") {
       return !!conv.contentId && (!!au.groupIds?.includes(conv.contentId) || !!au.leaderGroupIds?.includes(conv.contentId));
     }
     if (conv.contentType === "streamingLiveHost") return !!au.checkAccess(Permissions.chat.host);
-    if (conv.contentType === "privateMessage") return this.isPrivateMessageParticipant(au, conv);
     if (conv.contentType === "workflowCard" || conv.contentType === "task") return this.canUseWorkflowCard(au, conv.contentId);
     return true;
   }

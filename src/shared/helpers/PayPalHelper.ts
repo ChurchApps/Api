@@ -224,7 +224,7 @@ export class PayPalHelper {
     );
   }
 
-  static async verifySignature(clientId: string, clientSecret: string, webhookId: string, headers: express.Request["headers"], body: PayPalWebhookBody): Promise<PayPalWebhookBody> {
+  static async verifySignature(clientId: string, clientSecret: string, webhookId: string, headers: express.Request["headers"], rawBody: string): Promise<void> {
     const accessToken = await PayPalHelper.getAccessToken(clientId, clientSecret);
 
     const response = await fetch(`${PayPalHelper.getBaseUrl()}/v1/notifications/verify-webhook-signature`, {
@@ -233,15 +233,15 @@ export class PayPalHelper {
         Authorization: `Bearer ${accessToken}`,
         "Content-Type": "application/json"
       },
+      // PayPal checks the event exactly as it sent it, so the received text goes in untouched.
       body: JSON.stringify({
         auth_algo: headers["paypal-auth-algo"],
         cert_url: headers["paypal-cert-url"],
         transmission_id: headers["paypal-transmission-id"],
         transmission_sig: headers["paypal-transmission-sig"],
         transmission_time: headers["paypal-transmission-time"],
-        webhook_id: webhookId,
-        webhook_event: body
-      })
+        webhook_id: webhookId
+      }).slice(0, -1) + `,"webhook_event":${rawBody}}`
     });
 
     if (!response.ok) {
@@ -252,7 +252,6 @@ export class PayPalHelper {
     if (result.verification_status !== "SUCCESS") {
       throw new Error("Invalid PayPal webhook signature");
     }
-    return body;
   }
 
   static async captureOrder(clientId: string, clientSecret: string, orderId: string): Promise<PayPalEventData> {

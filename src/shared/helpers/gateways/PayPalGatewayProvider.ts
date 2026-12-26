@@ -92,9 +92,12 @@ export class PayPalGatewayProvider implements IGatewayProvider {
     await PayPalHelper.deleteWebhooksByChurchId(config.publicKey, config.privateKey, churchId);
   }
 
-  async verifyWebhookSignature(config: GatewayConfig, headers: express.Request["headers"], body: PayPalWebhookBody): Promise<WebhookResult> {
+  async verifyWebhookSignature(config: GatewayConfig, headers: express.Request["headers"], received: string | Buffer | PayPalWebhookBody): Promise<WebhookResult> {
     try {
-      await PayPalHelper.verifySignature(config.publicKey, config.privateKey, config.webhookKey, headers, body);
+      const rawBody = PayPalGatewayProvider.rawText(received);
+      // Parsed first, so only well-formed JSON is ever placed in the verification request.
+      const body = JSON.parse(rawBody) as PayPalWebhookBody;
+      await PayPalHelper.verifySignature(config.publicKey, config.privateKey, config.webhookKey, headers, rawBody);
       const eventData = body.resource;
       // A refund names the capture it came from, the id the gift is stored under, only in its "up" link.
       if (eventData && this.classifyWebhookEvent(body.event_type || "").status === "refunded") {
@@ -109,9 +112,15 @@ export class PayPalGatewayProvider implements IGatewayProvider {
         eventData,
         eventId: body.id
       };
-    } catch {
+    } catch (e) {
+      console.warn("PayPal webhook not verified:", (e as Error)?.message);
       return { success: false, shouldProcess: false };
     }
+  }
+
+  // The webhook route keeps the body as it arrived: a Buffer from the local server, text on Lambda.
+  private static rawText(body: string | Buffer | PayPalWebhookBody): string {
+    return Buffer.isBuffer(body) || typeof body === "string" ? body.toString() : JSON.stringify(body ?? {});
   }
 
   async processCharge(config: GatewayConfig, donationData: GatewayPaymentRequest): Promise<ChargeResult> {
@@ -193,8 +202,9 @@ export class PayPalGatewayProvider implements IGatewayProvider {
     return Math.round(((amount + fixedFee) / (1 - fixedPercent) - amount) * 100) / 100;
   }
 
-  async logEvent(churchId: string, event: PayPalWebhookBody, eventData: PayPalEventData, repos: GivingRepos): Promise<void> {
-    await PayPalHelper.logEvent(churchId, event, eventData, repos);
+  async logEvent(churchId: string, event: string | Buffer | PayPalWebhookBody, eventData: PayPalEventData, repos: GivingRepos): Promise<void> {
+    const parsed = Buffer.isBuffer(event) || typeof event === "string" ? JSON.parse(event.toString()) as PayPalWebhookBody : event;
+    await PayPalHelper.logEvent(churchId, parsed, eventData, repos);
   }
 
   async createProduct(_config: GatewayConfig, churchId: string): Promise<string> {
