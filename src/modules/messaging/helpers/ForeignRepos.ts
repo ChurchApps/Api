@@ -46,7 +46,7 @@ export interface MembershipRepos {
     loadByIds(churchId: string, ids: string[]): Promise<ForeignPersonRow[]>;
     searchEmail(churchId: string, email: string): Promise<ForeignPersonRow[]>;
     loadByIdsOnly(ids: string[]): Promise<ForeignPersonRow[]>;
-    loadIdsByMobileDigits(churchId: string, digits: string): Promise<string[]>;
+    loadIdsByMobileDigits(churchId: string, digits: string, ...localForms: string[]): Promise<string[]>;
     updateSmsOptedOut(churchId: string, personId: string, smsOptedOut: boolean): Promise<unknown>;
   };
   church: {

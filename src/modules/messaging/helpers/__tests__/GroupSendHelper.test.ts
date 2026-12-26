@@ -31,6 +31,7 @@ const { ChurchEmailLimiter } = await import("../../../../shared/helpers/ChurchEm
 const { TransactionalEmailHelper } = await import("../../../../shared/helpers/TransactionalEmailHelper.js");
 const { Repos } = await import("../../repositories/index.js");
 const { GroupSendHelper } = await import("../GroupSendHelper.js");
+const { WhatsAppHelper } = await import("../WhatsAppHelper.js");
 const { GroupEmailOptOutHelper } = await import("../GroupEmailOptOutHelper.js");
 const { UnsubscribeController } = await import("../../controllers/UnsubscribeController.js");
 
@@ -181,6 +182,17 @@ describe("group email", () => {
 });
 
 describe("group texts", () => {
+  it("takes back a WhatsApp message that Meta accepted but could not deliver", () => inChurch(async () => {
+    provider.sendBulk = mock.fn(async (_c: unknown, to: string[]) => to.map((_t, i) => ({ success: true, providerMessageId: "wamid." + i })));
+    const first = await queueText(3);
+    assert.equal(first.successCount, 3);
+    assert.equal(await WhatsAppHelper.recordFailures(new Repos(), church, [{ messageId: "wamid.1", error: "131026: Unable to deliver message." }], 0), 1);
+    const after = await progress();
+    assert.deepEqual({ sent: after.successCount, failed: after.failCount }, { sent: 2, failed: 1 });
+    const text = await db("messaging").selectFrom("sentTexts").selectAll().executeTakeFirst();
+    assert.deepEqual({ sent: text.successCount, failed: text.failCount, total: text.recipientCount }, { sent: 2, failed: 1, total: 3 });
+  }));
+
   it("sends a large text in batches, each number once, and keeps the sent text's totals", () => inChurch(async () => {
     const clock = slowAfter(1, provider.sendBulk);
     const first = await queueText(250);
