@@ -348,6 +348,34 @@ export class TextingController extends MessagingBaseController {
     });
   }
 
+  // Whether Meta lets the church's number send yet.
+  @httpGet("/whatsapp/number")
+  public async getWhatsAppNumber(req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
+    return this.actionWrapper(req, res, async (au) => {
+      if (!au.checkAccess(Permissions.texting.send)) return this.json({}, 401);
+      const config = await this.getWhatsAppConfig(au.churchId);
+      if (!config) return this.json({ error: "WhatsApp is not set up" }, 400);
+      try {
+        return await (getProvider("whatsapp") as WhatsAppProvider).getNumber(config);
+      } catch (e) {
+        console.error("WhatsApp number failed to load:", (e as Error)?.message);
+        return { error: "number_unavailable" };
+      }
+    });
+  }
+
+  // The PIN goes straight to Meta: it is not stored, and the audit log redacts a field with this name.
+  @httpPost("/whatsapp/number/register")
+  public async registerWhatsAppNumber(req: express.Request<{}, {}, { pin: string }>, res: express.Response): Promise<unknown> {
+    return this.actionWrapper(req, res, async (au) => {
+      if (!au.checkAccess(Permissions.texting.send)) return this.json({}, 401);
+      const config = await this.getWhatsAppConfig(au.churchId);
+      if (!config) return this.json({ error: "WhatsApp is not set up" }, 400);
+      const result = await (getProvider("whatsapp") as WhatsAppProvider).registerNumber(config, req.body?.pin);
+      return result.success ? { success: true } : this.json({ error: result.error }, 400);
+    });
+  }
+
   private async getWhatsAppConfig(churchId: string) {
     const config = await this.getProviderConfig(churchId);
     return config?.providerName.toLowerCase() === "whatsapp" ? config : null;

@@ -24,7 +24,9 @@ const provider = {
   starterLanguages: ["en"],
   getTemplates: mock.fn(async (): Promise<unknown[]> => [{ name: "welcome" }]),
   createStarter: mock.fn(async (..._a: unknown[]): Promise<unknown> => ({ success: true, status: "PENDING" })),
-  subscribeWebhooks: mock.fn(async (): Promise<unknown> => ({ success: true }))
+  subscribeWebhooks: mock.fn(async (): Promise<unknown> => ({ success: true })),
+  getNumber: mock.fn(async (): Promise<unknown> => ({ status: "PENDING" })),
+  registerNumber: mock.fn(async (..._a: unknown[]): Promise<unknown> => ({ success: true }))
 };
 mock.module("@churchapps/texting", { exports: { getProvider: () => provider, getLocalForms: () => ["8031234567", "08031234567"] } });
 
@@ -96,5 +98,29 @@ describe("WhatsApp templates", () => {
     assert.equal((await makeController(false).createWhatsAppTemplate(req({}), {} as never) as { status: number }).status, 401);
     loadConfig.mock.mockImplementationOnce(async () => ({ providerName: "twilio" }));
     assert.equal((await makeController().getWhatsAppTemplates(req(null), {} as never) as { status: number }).status, 400);
+  });
+});
+
+describe("WhatsApp number", () => {
+  it("shows its status, and says so when Meta can't be reached", async () => {
+    assert.deepEqual(await makeController().getWhatsAppNumber(req(null), {} as never), { status: "PENDING" });
+    provider.getNumber.mock.mockImplementationOnce(async () => { throw new Error("401"); });
+    assert.deepEqual(await makeController().getWhatsAppNumber(req(null), {} as never), { error: "number_unavailable" });
+  });
+
+  it("registers with the PIN and passes on Meta's refusal", async () => {
+    assert.deepEqual(await makeController().registerWhatsAppNumber(req({ pin: "012345" }), {} as never), { success: true });
+    assert.equal(provider.registerNumber.mock.calls[0].arguments[1], "012345");
+    provider.registerNumber.mock.mockImplementationOnce(async () => ({ success: false, error: "133005: PIN mismatch" }));
+    assert.deepEqual(await makeController().registerWhatsAppNumber(req({ pin: "012345" }), {} as never), { obj: { error: "133005: PIN mismatch" }, status: 400 });
+  });
+
+  it("needs the texting permission and a WhatsApp provider", async () => {
+    provider.registerNumber.mock.resetCalls();
+    assert.equal((await makeController(false).getWhatsAppNumber(req(null), {} as never) as { status: number }).status, 401);
+    assert.equal((await makeController(false).registerWhatsAppNumber(req({ pin: "012345" }), {} as never) as { status: number }).status, 401);
+    loadConfig.mock.mockImplementationOnce(async () => ({ providerName: "twilio" }));
+    assert.equal((await makeController().registerWhatsAppNumber(req({ pin: "012345" }), {} as never) as { status: number }).status, 400);
+    assert.equal(provider.registerNumber.mock.callCount(), 0);
   });
 });
