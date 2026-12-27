@@ -466,7 +466,10 @@ export class DonateController extends GivingBaseController {
       if (!donation.transactionId) return this.json({ error: "This donation has no gateway transaction to refund" }, 400);
 
       const gateways: Gateway[] = await this.repos.gateway.loadAll(au.churchId);
-      const gateway = gateways.find((g) => GatewayService.supportsRefund(g));
+      const refundable = gateways.filter((g) => GatewayService.supportsRefund(g));
+      // A church can have PawaPay beside a card gateway; only PawaPay's payment ids are UUIDs.
+      const isMobileMoney = PawaPayGatewayProvider.isDepositId(donation.transactionId);
+      const gateway = refundable.find((g) => (g.provider?.toLowerCase() === "pawapay") === isMobileMoney) ?? refundable[0];
       if (!gateway) return this.json({ error: "This gateway does not support refunds" }, 400);
 
       // Refunds whatever is left of the gift. A partial refund is made in the gateway and arrives through its webhook.
