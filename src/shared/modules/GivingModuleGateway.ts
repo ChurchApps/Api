@@ -4,6 +4,7 @@ import { DynamicDatabase, KyselyPool } from "../infrastructure/KyselyPool.js";
 import { DonationDateRow, LapsedGiverMatch, LapsedGiverRule } from "../../modules/giving/helpers/LapsedGiverMatch.js";
 import { BatchAccessHelper } from "../../modules/giving/helpers/BatchAccessHelper.js";
 import { Permissions } from "../helpers/Permissions.js";
+import { getMembershipModuleGateway } from "./MembershipModuleGateway.js";
 import { ReceiptHelper } from "../../modules/giving/helpers/ReceiptHelper.js";
 import type { Repos as GivingRepos } from "../../modules/giving/repositories/index.js";
 import type { GivingDatabase } from "../../modules/giving/db/DatabaseTypes.js";
@@ -108,7 +109,18 @@ class GivingModuleGatewayDb implements GivingModuleGateway {
     if (!donation) return null;
     const rows: FundDonation[] = await repos.fundDonation.loadByDonationId(churchId, donationId);
     const funds = await Promise.all(rows.map(async (r) => ({ name: (await repos.fund.load(churchId, r.fundId))?.name || "", amount: Number(r.amount || 0) })));
-    return { amount: Number(donation.amount || 0), currency: donation.currency, donationDate: donation.donationDate, method: donation.method, funds };
+    return { amount: Number(donation.amount || 0), currency: donation.currency || await this.churchCurrency(repos, churchId), donationDate: donation.donationDate, method: donation.method, funds };
+  }
+
+  // A gift saved without a currency is in the church's: the first gateway's, else the church's "currency" setting, else usd.
+  private async churchCurrency(repos: GivingRepos, churchId: string): Promise<string> {
+    try {
+      const gateways = await repos.gateway.loadAll(churchId);
+      const currency = gateways[0]?.currency || await getMembershipModuleGateway().loadSetting(churchId, "currency");
+      return (currency || "usd").toLowerCase();
+    } catch {
+      return "usd";
+    }
   }
 
   public buildReceiptHtml(summary: DonationReceiptSummary): string {

@@ -244,6 +244,14 @@ describe("PaystackGatewayProvider", () => {
       assertObjectContains(r.donation.saveOnce.mock.calls[0].arguments[0], { memo: "Youth trip", notes: "Paystack ref: ref_3" });
     });
 
+    it("saves the payment's currency on charge and webhook gifts", async () => {
+      for (const extra of [{ amount: 25, person: { id: "PER1" }, funds: [{ id: "FUN1", amount: 25 }] }, { amount: 2500 }]) {
+        const r = repos();
+        await provider.logDonation(config, "CHU1", { reference: "ref_5", currency: "GHS", authorization: { channel: "card" }, ...extra }, r);
+        assert.equal(r.donation.saveOnce.mock.calls[0].arguments[0].currency, "ghs");
+      }
+    });
+
     it("leaves an anonymous gift unlinked even when the gateway customer maps to a person", async () => {
       const r = repos();
       await provider.logDonation(config, "CHU1", {

@@ -355,6 +355,7 @@ export class EPayMintsHelper {
     const donationData: Donation = {
       batchId: batch.id,
       amount,
+      currency: eventData.currency?.toLowerCase(),
       churchId,
       personId,
       method: "ePayMints",

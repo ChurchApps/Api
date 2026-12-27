@@ -1387,7 +1387,7 @@ export class KingdomFundingGatewayProvider extends AbstractExperimentalGatewayPr
   }
 
   async logDonation(
-    _config: GatewayConfig,
+    config: GatewayConfig,
     churchId: string,
     eventData: KingdomFundingEventData,
     repos: GivingRepos,
@@ -1452,6 +1452,7 @@ export class KingdomFundingGatewayProvider extends AbstractExperimentalGatewayPr
         transactionId: refNumber,
         donationDate,
         amount,
+        currency: config.currency,
         method,
         methodDetails,
         memo: eventData.notes || undefined,
