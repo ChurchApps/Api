@@ -232,7 +232,7 @@ export class GroupSendHelper {
     const from = TransactionalEmailHelper.fromAddress(church.name);
     const deliver = (to: string, person: MergeFieldPerson, footer = "", appUrl = "", replyTo?: string, headers?: Record<string, string>) =>
       TransactionalEmailHelper.sendTransactional(
-        from, to, church.name || "B1", appUrl, MergeFieldHelper.resolve(job.title, person, church), MergeFieldHelper.resolve(payload.html || "", person, church, undefined, { html: true }) + footer, "ChurchEmailTemplate.html", replyTo, church.logoUrl, headers
+        from, to, church.name || "B1", appUrl, MergeFieldHelper.resolve(job.title, person, church), this.messageBlock(MergeFieldHelper.resolve(payload.html || "", person, church, undefined, { html: true })) + footer, "ChurchEmailTemplate.html", replyTo, church.logoUrl, headers
       );
 
     while (true) {
@@ -282,6 +282,11 @@ export class GroupSendHelper {
       }
     }
     return true;
+  }
+
+  // The church layout centers and fades its contents; the composer preview shows plain left aligned, dark text.
+  private static messageBlock(html: string): string {
+    return `<div style="text-align:left;color:#222222;">${html}</div>`;
   }
 
   private static unsubscribeFooter(url: string): string {
