@@ -20,7 +20,8 @@ export class DeliveryHelper {
     const connections = DeliveryHelper.repos.connection.convertAllToModel(await DeliveryHelper.repos.connection.loadForConversation(payload.churchId, payload.conversationId));
     const results = await Promise.all(connections.map((connection) => DeliveryHelper.deliver(connection, payload)));
     if (results.includes("gone")) {
-      DeliveryHelper.sendAttendance(payload.churchId, payload.conversationId).catch((e) => console.error("DeliveryHelper.sendAttendance failed:", e));
+      // Lambda freezes work that is still running when the handler returns.
+      await DeliveryHelper.sendAttendance(payload.churchId, payload.conversationId).catch((e) => console.error("DeliveryHelper.sendAttendance failed:", e));
     }
     return connections.length;
   };
