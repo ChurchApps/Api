@@ -133,7 +133,7 @@ export class BibleController extends ContentBaseController {
       const canCache = !this.noCache.includes(sourceKey);
       let result: BibleVerseText[] = [];
       const ipAddress = (req.headers["x-forwarded-for"] || req.socket.remoteAddress).toString().split(",")[0];
-      this.logLookup(ipAddress, sourceKey, startVerseKey, endVerseKey).catch((e) => console.error("Failed to log bible lookup", e));
+      const logged = this.logLookup(ipAddress, sourceKey, startVerseKey, endVerseKey).catch((e) => console.error("Failed to log bible lookup", e));
 
       if (canCache) result = await this.repos.bibleVerseText.loadRange(sourceKey, startVerseKey, endVerseKey);
       if (!BibleVerseTextRepo.coversRange(result, startVerseKey, endVerseKey)) {
@@ -149,6 +149,8 @@ export class BibleController extends ContentBaseController {
           await this.repos.bibleVerseText.saveAll(result);
         }
       }
+      // Lambda freezes work that is still running when the response goes out.
+      await logged;
       return result;
     });
   }

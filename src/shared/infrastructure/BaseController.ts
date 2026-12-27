@@ -1,5 +1,6 @@
 import { withPilotIdentity } from "./demo/productionPilot.js";
 import { demoStore, missingPublicChurch, withDemoChurch } from "./demo/ChurchStore.js";
+import { MissingChurchScope } from "./demo/MissingChurchScope.js";
 import { reactivateChurch } from "./demo/churchArchive.js";
 import { AuthenticatedUser, CustomBaseController } from "@churchapps/apihelper";
 import { RepoManager } from "./RepoManager.js";
@@ -322,7 +323,14 @@ export class BaseController extends CustomBaseController {
         }
       }
 
-      const result = await action(au);
+      let result: unknown;
+      try {
+        result = await action(au);
+      } catch (error) {
+        // Church data needs a church. An expired or church-less token has none, so ask for sign in.
+        if (!au.churchId && error instanceof MissingChurchScope) return this.json({ errors: ["Sign in to a church"] }, 401);
+        throw error;
+      }
 
       if (ctx && !ctx.optOut) {
         const { statusCode, payload } = unwrapResult(result);

@@ -46,9 +46,9 @@ export class PraiseChartsController extends ContentBaseController {
       const keys = req.query.keys ? req.query.keys.toString().split(",") : [];
       const data = token ? await PraiseChartsHelper.loadSongFromLibrary(id, keys, token, secret) : await PraiseChartsHelper.loadSongFromCatalog(id, keys);
       let products = [];
-      if (data.in_library?.items?.length > 0) products = data.in_library?.items[0].products;
-      else if (data.other_results?.items?.length > 0) products = data.other_results?.items[0].products;
-      else if (data.arrangements?.items?.length > 0) products = data.arrangements.items[0].products;
+      if (data?.in_library?.items?.length > 0) products = data.in_library?.items[0].products;
+      else if (data?.other_results?.items?.length > 0) products = data.other_results?.items[0].products;
+      else if (data?.arrangements?.items?.length > 0) products = data.arrangements.items[0].products;
       return products;
     });
   }

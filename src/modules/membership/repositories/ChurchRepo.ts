@@ -108,7 +108,7 @@ export class ChurchRepo {
     query = query.orderBy("name");
     if (name) query = query.limit(50);
     else query = query.limit(10);
-    return query.execute();
+    return (await query.execute()).filter((row) => !reservedPilot(row.id) || inPilot());
   }
 
   public async loadContainingSubDomain(subDomain: string) {

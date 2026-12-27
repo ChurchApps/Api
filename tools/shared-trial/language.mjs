@@ -144,6 +144,50 @@ function likeTokens(pattern) {
   return tokens;
 }
 
+// These languages use the root order, where printable ASCII text differs only by case at base
+// sensitivity. Others can equate or split letters (Lithuanian i and y, Turkish i and I).
+const plainLanguage = /^(?:en|de|es|fr|it|nl|pt)(?:-(?:[A-Z]{2}|\d{3}))?$/;
+const plainText = /^[ -~]*$/;
+const plainCollators = new WeakMap();
+
+function plainCollator(instance) {
+  if (!plainCollators.has(instance)) {
+    const { locale, collation, numeric, ignorePunctuation } = instance.resolvedOptions();
+    plainCollators.set(instance, plainLanguage.test(locale) && collation === "default" && !numeric && !ignorePunctuation);
+  }
+  return plainCollators.get(instance);
+}
+
+// One entry per character, with "%" and "_" kept as their token so an escaped wildcard stays text.
+function plainPattern(tokens) {
+  if (!tokens.every((token) => typeof token === "string" || plainText.test(token.literal))) return null;
+  return tokens.flatMap((token) =>
+    typeof token === "string" ? [{ wildcard: token }] : Array.from(token.literal.toLowerCase(), (text) => ({ text })),
+  );
+}
+
+function matchesPlain(value, pattern) {
+  let offset = 0,
+    index = 0,
+    retryIndex = -1,
+    retryOffset = 0;
+  while (offset < value.length) {
+    const part = pattern[index];
+    if (part?.wildcard === "%") {
+      retryIndex = ++index;
+      retryOffset = offset;
+    } else if (part && (part.wildcard === "_" || part.text === value[offset])) {
+      index++;
+      offset++;
+    } else if (retryIndex >= 0) {
+      index = retryIndex;
+      offset = ++retryOffset;
+    } else return false;
+  }
+  while (pattern[index]?.wildcard === "%") index++;
+  return index === pattern.length;
+}
+
 function matchesLike(value, tokens, compare) {
   const normalized = value.normalize("NFC");
   // A single contains search needs no wildcard backtracking. Compare every
@@ -196,14 +240,20 @@ export function registerLanguage(db, { locale = directoryLocale } = {}) {
   db.function("json_unquote", { deterministic: true }, (value) => (value == null ? null : String(value)));
   let lastPattern;
   let tokens;
+  let plain;
   db.function("shared_directory_like", (value, pattern) => {
     if (typeof value !== "string" || typeof pattern !== "string") return null;
     if (lastPattern !== pattern) {
       tokens = likeTokens(pattern);
+      plain = plainPattern(tokens);
       lastPattern = pattern;
     }
     const active = requested.getStore();
-    return Number(matchesLike(value, tokens, active ? collator(active, "search").compare : search.compare));
+    const instance = active ? collator(active, "search") : search;
+    // A scan visits every row. Comparing each substring in the collator takes seconds on a large
+    // directory and holds up every other search, so keep that for text that needs it.
+    if (plain && plainText.test(value) && plainCollator(instance)) return Number(matchesPlain(value.toLowerCase(), plain));
+    return Number(matchesLike(value, tokens, instance.compare));
   });
 }
 
