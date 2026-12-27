@@ -268,3 +268,49 @@ test("concurrent language preferences do not cross requests or change account se
     ),
   );
 });
+
+test("plain names are searched without comparing every substring in the collator", (t) => {
+  const { db, run } = fixture(t);
+  const create = db.prepare("INSERT INTO churches (id, name) VALUES (?, ?)");
+  for (let i = 0; i < 200; i++) create.run("c" + i, `Grace Community Church of Springfield ${i}`);
+  create.run("accent", "Église Zion");
+  const compare = Object.getOwnPropertyDescriptor(Intl.Collator.prototype, "compare");
+  let compared = 0;
+  t.after(() => Object.defineProperty(Intl.Collator.prototype, "compare", compare));
+  Object.defineProperty(Intl.Collator.prototype, "compare", {
+    ...compare,
+    get() {
+      const original = compare.get.call(this);
+      return (a, b) => {
+        compared++;
+        return original(a, b);
+      };
+    },
+  });
+  const search = (pattern) => withLanguage("en-US", () => run(churches().where("name", "like", pattern))).map(({ id }) => id);
+  assert.deepEqual(search("%zion%"), ["accent"]);
+  assert.deepEqual(search("%GRACE%church%field 19_"), Array.from({ length: 10 }, (_, i) => "c19" + i));
+  // Only the accented name needs the collator. Every name used it before: about 200,000 calls.
+  assert.ok(compared < 2000, `${compared} comparisons`);
+});
+
+test("the plain search agrees with the collator in every language that uses it", (t) => {
+  const { db, run } = fixture(t);
+  const create = db.prepare("INSERT INTO churches (id, name) VALUES (?, ?)");
+  let seed = 11;
+  const pick = (from) => from[(seed = (seed * 48271) % 2147483647) % from.length];
+  const text = (from, size) => Array.from({ length: size }, () => pick(from)).join("");
+  const letters = [..."aAbcCdhiIlnsSuvwyzZ019 .,'&-/()"];
+  for (let i = 0; i < 120; i++) create.run(String(i), text(letters, i % 14));
+  const patterns = ["%", "", "%%", "a%", "%a", "_", "%_a%", "%\\%%", "%ch%", "%ss%", "%ae%", "% %"];
+  for (let i = 0; i < 60; i++) patterns.push(text([...letters, "%", "%", "%", "_"], 1 + (i % 6)));
+  const search = (locale, pattern) =>
+    withLanguage(locale, () => run(churches().where("name", "like", pattern))).map(({ id }) => id);
+  for (const pattern of patterns) {
+    // Indonesian uses the root rules like English and always takes the collator path.
+    const expected = search("id", pattern);
+    for (const locale of ["en", "de", "es", "fr", "it", "nl", "pt"]) {
+      assert.deepEqual(search(locale, pattern), expected, `${locale} ${JSON.stringify(pattern)}`);
+    }
+  }
+});
