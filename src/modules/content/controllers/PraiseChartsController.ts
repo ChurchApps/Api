@@ -17,7 +17,8 @@ export class PraiseChartsController extends ContentBaseController {
   @httpGet("/raw/:id")
   public async raw(@requestParam("id") id: string, req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async () => {
-      return PraiseChartsHelper.loadRaw(id);
+      // No match is undefined, which is never sent: the request stayed open until the Lambda timed out.
+      return (await PraiseChartsHelper.loadRaw(id)) ?? {};
     });
   }
 

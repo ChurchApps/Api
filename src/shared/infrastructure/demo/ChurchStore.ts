@@ -117,10 +117,12 @@ export async function missingPublicChurch(error: unknown, church: unknown) {
 // host. Restrict candidate churches before opening any files, while retaining
 // the per-domain ownership check, inactive hints and canonical assignments.
 function domainCandidates(scan?: string) {
-  return scan === "domainPairs"
-    ? sql`and s.churchId in (select churchId from ${directoryTables.routes} where kind='domain')`
-    : sql``;
+  if (scan !== "domainPairs" && scan !== "domainSites") return sql``;
+  // Only a church with a site address can send a domain anywhere but its own address.
+  return sql`and s.churchId in (select churchId from ${directoryTables.routes} where kind='domain')
+    ${scan === "domainSites" ? sql`and s.churchId in (select churchId from ${directoryTables.routes} where kind='site')` : sql``}`;
 }
+const domainScan = (scan?: string) => scan === "domainPairs" || scan === "domainSites";
 
 export class ChurchStore {
   private readonly scope = new AsyncLocalStorage<{ church: string; sqlite: boolean; owned: boolean; inactive?: boolean; cold?: boolean }>();
@@ -344,11 +346,11 @@ class ProductionChurchStore extends ChurchStore {
   }
 
   async sqliteChurches(_ownedOnly = false, includeArchived = false, scan?: string) {
-    if (!scan || (scan !== "domainPairs" && !Object.hasOwn(scanTables, scan))) {
+    if (!scan || (!domainScan(scan) && !Object.hasOwn(scanTables, scan))) {
       return (await super.sqliteChurches(true, includeArchived)).filter((church) => !reservedPilot(church));
     }
     // Existing migration receipts use "owned" for the combined webhook/domain scan.
-    const hint = scan === "webhookDeliveries" || scan === "domainPairs" ? "owned" : scan;
+    const hint = scan === "webhookDeliveries" || domainScan(scan) ? "owned" : scan;
     const scanKey = this.sqliteDirectory ? sql`(s.churchId || '/' || ${hint}) COLLATE BINARY`
       : sql`concat(convert(s.churchId using utf8mb4) collate utf8mb4_bin,'/',${hint})`;
     const { rows } = await sql<{ churchId: string }>`
