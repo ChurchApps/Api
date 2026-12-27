@@ -1,6 +1,7 @@
 import { MysqlDialect, type MysqlDialectConfig, type Driver, type CompiledQuery, type DatabaseConnection, type TransactionSettings } from "kysely";
 import { sharedTable, type ChurchStore } from "./ChurchStore.js";
 import { inPilot, reservedPilot } from "./productionPilot.js";
+import { MissingChurchScope } from "./MissingChurchScope.js";
 
 const directoryRoleTables = new Set(["roles", "rolemembers", "rolepermissions"]);
 
@@ -56,7 +57,7 @@ class DemoConnection implements DatabaseConnection {
       const pendingScreen = (this.module === "messaging" || this.module === "membership") && table.toLowerCase() === "devices"
         && active?.church === "0" && (!church || church === "0");
       if (this.store.sqliteDirectory && !serverRole && !pendingScreen) {
-        throw new Error("Demo SQLite tenant query requires an assigned church");
+        throw new MissingChurchScope();
       }
     }
     if (this.tx) throw new Error("Cannot mix transaction backends");

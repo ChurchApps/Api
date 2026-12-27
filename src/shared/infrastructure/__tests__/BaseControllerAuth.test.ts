@@ -23,6 +23,7 @@ mock.module("../RepoManager.js", { exports: { RepoManager: { getRepos: async () 
 import type { Request, Response } from "express";
 import type { AuthenticatedUser } from "@churchapps/apihelper";
 const { BaseController } = await import("../BaseController.js");
+const { MissingChurchScope } = await import("../demo/MissingChurchScope.js");
 
 function makeController(au: Partial<AuthenticatedUser>, requiresChurch = false) {
   class TestController extends BaseController {
@@ -62,6 +63,21 @@ describe("BaseController selected church actions", () => {
       assert.deepEqual(await ctrl.actionWrapper(claimed, res, handler), { json: { errors: ["Sign in to a church"] }, statusCode: 401 });
     }
     assert.equal(handler.mock.callCount(), 0);
+  });
+
+  // Production log: an expired or church-less token on a church route returned 500, so clients never signed in again.
+  it("asks for sign in when a caller without a church reaches church data", async () => {
+    const query = async () => { throw new MissingChurchScope(); };
+    for (const au of [{}, { id: "u1" }]) {
+      assert.deepEqual(await makeController(au).actionWrapper(req, res, query), { json: { errors: ["Sign in to a church"] }, statusCode: 401 });
+    }
+  });
+
+  it("keeps the failure when the caller has a church, on public routes, and for any other error", async () => {
+    const query = async () => { throw new MissingChurchScope(); };
+    await assert.rejects(makeController({ id: "u1", churchId: "ch1" }).actionWrapper(req, res, query), /requires an assigned church/);
+    await assert.rejects(makeController({}).actionWrapperAnon(req, res, query), /requires an assigned church/);
+    await assert.rejects(makeController({}).actionWrapper(req, res, async () => { throw new Error("other"); }), /other/);
   });
 
   it("still accepts a user token without church scope on global actions", async () => {
