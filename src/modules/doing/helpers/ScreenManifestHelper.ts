@@ -153,18 +153,22 @@ export class ScreenManifestHelper {
 
   private static async buildManifest(ctx: BuildContext, screenGroupId: string, now: Date, includeUnresolved: boolean): Promise<ScreenManifest | null> {
     const { repos, churchId } = ctx;
-    const group: ScreenGroup = await this.timed(ctx, "db:group", null, async () => repos.screenGroup.convertToModel(churchId, await repos.screenGroup.load(churchId, screenGroupId)));
+    // Independent reads; each is a storage round trip.
+    const [group, timeZone, entries]: [ScreenGroup, string, ScheduleEntry[]] = await Promise.all([
+      this.timed(ctx, "db:group", null, async () => repos.screenGroup.convertToModel(churchId, await repos.screenGroup.load(churchId, screenGroupId))),
+      this.timed(ctx, "timeZone", null, () => this.churchTimeZone(churchId)),
+      this.timed(ctx, "db:entries", null, async () => repos.scheduleEntry.convertAllToModel(churchId, await repos.scheduleEntry.loadByScreenGroupId(churchId, screenGroupId)))
+    ]);
     if (!group) return null;
-    const timeZone = await this.timed(ctx, "timeZone", null, () => this.churchTimeZone(churchId));
-
-    const fallbackContent = group.defaultPlaylistId ? await this.playlistContent(ctx, group.defaultPlaylistId) : null;
-    const fallback = fallbackContent?.items || null;
-    const fallbackTitle = fallbackContent?.title || null;
-    const entries: ScheduleEntry[] = await this.timed(ctx, "db:entries", null, async () => repos.scheduleEntry.convertAllToModel(churchId, await repos.scheduleEntry.loadByScreenGroupId(churchId, screenGroupId)));
     const expanded = ScreenScheduleHelper.expand(entries, now, timeZone);
 
     const uniqueEntries = [...new Set(expanded.map((o) => o.entry))];
-    const contents = await Promise.all(uniqueEntries.map((entry) => this.entryContent(ctx, entry)));
+    const [fallbackContent, contents] = await Promise.all([
+      group.defaultPlaylistId ? this.playlistContent(ctx, group.defaultPlaylistId) : null,
+      Promise.all(uniqueEntries.map((entry) => this.entryContent(ctx, entry)))
+    ]);
+    const fallback = fallbackContent?.items || null;
+    const fallbackTitle = fallbackContent?.title || null;
     const contentByEntry = new Map<string, EntryContent>(uniqueEntries.map((entry, i) => [entry.id, contents[i]]));
     const segments = ScreenScheduleHelper.buildTimeline(expanded.filter((o) => {
       const content = contentByEntry.get(o.entry.id);
@@ -323,6 +327,10 @@ export class ScreenManifestHelper {
     return ProviderDirectLink.resolve(providerId, fileId, auth.access_token, this.linkTimeoutMs, (url, init) => this.timed(ctx, "link", providerId, () => fetch(url, init)));
   }
 
+  private static async directLink(ctx: BuildContext, providerId: string | undefined, fileId: string | undefined, ministryId: string | null) {
+    return providerId && fileId && ProviderDirectLink.supports(providerId) ? this.directDownload(ctx, providerId, fileId, ministryId) : null;
+  }
+
   // One lookup per provider and ministry per build; every file in a Drive playlist used to re-read the auth row.
   // B1Admin links GO per ministry, so a plan's provider uses its ministry's login, falling back to the church-level one.
   private static providerAuth(ctx: BuildContext, providerId: string, ministryId: string | null): Promise<ContentProviderAuthData | null> {
@@ -414,11 +422,16 @@ export class ScreenManifestHelper {
   }
 
   // Auth-provider urls are short-lived links, so only stable urls take part in the cache key.
-  private static async toItem(ctx: BuildContext, file: ProviderFile, providerId: string | undefined, providerPath: string | undefined, fileId: string | undefined, keyUrl: string | undefined, ministryId: string | null = null): Promise<ManifestItem> {
+  private static async toItem(
+    ctx: BuildContext,
+    file: ProviderFile, providerId: string | undefined, providerPath: string | undefined, fileId: string | undefined, keyUrl: string | undefined,
+    ministryId: string | null = null,
+    directLink = this.directLink(ctx, providerId, fileId, ministryId)
+  ): Promise<ManifestItem> {
     const resolve = ScreenScheduleHelper.resolveType(providerId);
     const mediaType = file.mediaType || ScreenScheduleHelper.mediaTypeFromUrl(file.url);
     const ephemeralUrl = resolve === "url" && !!providerId && !!fileId && await this.providerNeedsAuth(ctx, providerId);
-    const direct = providerId && fileId && ProviderDirectLink.supports(providerId) ? await this.directDownload(ctx, providerId, fileId, ministryId) : null;
+    const direct = await directLink;
     return {
       cacheKey: ScreenScheduleHelper.cacheKey(providerId, fileId, ephemeralUrl ? undefined : keyUrl),
       version: ephemeralUrl ? undefined : ScreenScheduleHelper.fileVersion(keyUrl),
@@ -442,11 +455,14 @@ export class ScreenManifestHelper {
     const result = await Promise.all(((playlist.items || []) as PlaylistItem[]).map(async (item) => {
       const fileId = item.fileId || item.id;
       let url = item.url;
+      // The file's link does not depend on the folder listing below, so look it up at the same time.
+      const direct = this.directLink(ctx, item.providerId, fileId, null);
+      direct.catch((): undefined => undefined); // toItem awaits it and reports a failure; the listing may finish later
       if (item.providerId && item.providerPath && ScreenScheduleHelper.resolveType(item.providerId) === "url" && await this.providerNeedsAuth(ctx, item.providerId)) {
         const match = (await this.providerFiles(ctx, item.providerId, item.providerPath, null))?.find((f) => f.id === fileId);
         if (match?.url) url = match.url;
       }
-      return this.toItem(ctx, { ...item, url }, item.providerId, item.providerPath, fileId, item.url);
+      return this.toItem(ctx, { ...item, url }, item.providerId, item.providerPath, fileId, item.url, null, direct);
     }));
     return { title: playlist.name || "", items: result };
   }

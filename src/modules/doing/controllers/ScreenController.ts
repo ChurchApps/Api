@@ -35,8 +35,11 @@ export class ScreenController extends DoingBaseController {
       if (device.contentType !== SCREEN_CONTENT_TYPE || !device.contentId) return this.json({ error: "Device is not a scheduled screen" }, 404);
       // TVs that send ?unresolved=1 keep their own files for the entries marked `unresolved`.
       const handlesUnresolved = req.query?.unresolved === "1";
-      const manifest = await ScreenManifestHelper.buildCached(this.repos, device.id, device.churchId, device.contentId, true, handlesUnresolved);
-      if (manifest && !handlesUnresolved && !(await this.canServeOlderTv(device, !!manifest.incomplete))) return this.json({ error: "A content provider could not be reached" }, 503);
+      const [manifest, state] = await Promise.all([
+        ScreenManifestHelper.buildCached(this.repos, device.id, device.churchId, device.contentId, true, handlesUnresolved),
+        handlesUnresolved ? null : ScreenManifestHelper.configState(this.repos, device.churchId, device.contentId)
+      ]);
+      if (manifest && !handlesUnresolved && !(await this.canServeOlderTv(device, !!manifest.incomplete, state.configHash))) return this.json({ error: "A content provider could not be reached" }, 503);
       if (!manifest) {
         const now = new Date();
         const timeZone = await ScreenManifestHelper.churchTimeZone(device.churchId);
@@ -57,9 +60,8 @@ export class ScreenController extends DoingBaseController {
 
   // An older TV deletes whatever a manifest leaves out, but keeps everything when the request fails. So while a provider
   // is down, answer with an error if the TV already has the complete schedule for this exact setup.
-  private async canServeOlderTv(device: ScreenDevice, incomplete: boolean): Promise<boolean> {
+  private async canServeOlderTv(device: ScreenDevice, incomplete: boolean, configHash: string): Promise<boolean> {
     const status = ScreenController.parseStatus(device.status);
-    const { configHash } = await ScreenManifestHelper.configState(this.repos, device.churchId, device.contentId);
     if (incomplete) {
       const served = status.served as { configHash?: string; at?: string } | undefined;
       return served?.configHash !== configHash || Date.now() - Date.parse(served.at) > HOLD_MS;
