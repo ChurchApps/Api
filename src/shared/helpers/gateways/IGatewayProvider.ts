@@ -161,6 +161,8 @@ export interface GatewayPaymentRequest {
   sourceId?: string;
   nonce?: string;
   idempotencyKey?: string;
+  // Set by prepareCharge: what the mobile money payment was started for.
+  mobilePayment?: MobilePaymentIntent | null;
   // Set by the server only; the webhook trusts it.
   registration?: RegistrationChargeTag;
   interval?: GatewayInterval | string;
@@ -172,6 +174,62 @@ export interface GatewayPaymentRequest {
   startDate?: string;
   customId?: string;
   paymentTokenId?: string;
+}
+
+// A mobile money network a donor can pay with, as the donation form needs it.
+export interface MobileNetwork {
+  code: string;
+  name: string;
+  // ISO-3
+  country: string;
+  countryName: string;
+  // The country's calling code, digits only.
+  prefix: string;
+  // PROVIDER_AUTH: a PIN prompt on the phone. PREAUTH: the donor first gets a code by USSD. REDIRECT_AUTH: approved in the network's own app or page.
+  authType: "PROVIDER_AUTH" | "PREAUTH" | "REDIRECT_AUTH";
+  decimals: 0 | 2;
+  min: number;
+  // 0 when the network names none.
+  max: number;
+  available: boolean;
+  // How to approve the payment, by language code.
+  instructions: Record<string, string[]>;
+}
+
+// What the donor chose when a mobile money payment started, kept so the gift is recorded right even if they close the page.
+export interface MobilePaymentIntent {
+  purpose: "gift" | "registration";
+  personId?: string;
+  funds?: { id?: string; amount: number }[];
+  notes?: string;
+  anonymous?: boolean;
+  // ISO time
+  started: string;
+  // The form has reported it and the gift is recorded.
+  finished?: boolean;
+}
+
+export interface MobilePaymentRequest {
+  // A UUIDv4 made by the form, so a repeated request cannot prompt twice.
+  id: string;
+  network: string;
+  phone: string;
+  amount: number;
+  // The code a PREAUTH network gave the donor.
+  code?: string;
+  // Shown on the donor's phone where the network supports it.
+  message?: string;
+  returnUrl?: string;
+  intent: MobilePaymentIntent;
+}
+
+export interface MobilePaymentStatus {
+  status: "pending" | "complete" | "failed";
+  error?: string;
+  // Already reported as a gift, so the next gift needs a new payment.
+  used?: boolean;
+  // Where a REDIRECT_AUTH payment is approved.
+  authorizationUrl?: string;
 }
 
 /** A subscription edit; Stripe receives its own subscription object back from the UI. */
@@ -331,6 +389,8 @@ export interface ProviderCapabilities {
   supportsInstantCapture: boolean;
   supportsManualCapture: boolean;
   supportsSCA: boolean;
+  // Payments are approved on the donor's phone: see startMobilePayment.
+  supportsMobileMoney?: boolean;
   // The gateway itself answers a repeated idempotencyKey with the first result, so asking again is safe.
   supportsIdempotencyKeys?: boolean;
   requiresPlansForSubscriptions: boolean;
@@ -399,6 +459,14 @@ export interface RefundOptions {
   idempotencyKey?: string;
 }
 
+export interface RefundResult {
+  success: boolean;
+  // Accepted, but the money is still on its way; the webhook reports how it ended.
+  pending?: boolean;
+  refundId?: string;
+  error?: string;
+}
+
 export interface IGatewayProvider {
   readonly name: string;
   readonly capabilities: ProviderCapabilities;
@@ -406,6 +474,16 @@ export interface IGatewayProvider {
   readonly logsDonationsImmediately?: boolean;
   // Attach() 404s for a stale local customer id should recreate the customer and retry.
   readonly recreatesMissingCustomers?: boolean;
+
+  // Throws what the admin must fix when the keys do not work.
+  validateCredentials?(config: GatewayConfig): Promise<void>;
+
+  // Mobile money: the payment is started first, approved on the donor's phone, then reported to processCharge by its id.
+  listMobileNetworks?(config: GatewayConfig): Promise<MobileNetwork[]>;
+  startMobilePayment?(config: GatewayConfig, request: MobilePaymentRequest, repos: Repos): Promise<MobilePaymentStatus>;
+  getMobilePayment?(config: GatewayConfig, id: string, repos: Repos): Promise<MobilePaymentStatus>;
+  // True once per payment, for the request that must send the receipt. Without it, a payment already recorded gets none.
+  claimReceipt?(config: GatewayConfig, transactionId: string, repos: Repos): Promise<boolean>;
 
   // Webhook management
   createWebhookEndpoint(config: GatewayConfig, webhookUrl: string): Promise<{ id: string; secret?: string }>;
@@ -515,5 +593,5 @@ export interface IGatewayProvider {
   // transactionId in the result = the gateway charged a new transaction, which replaces the failed one on the row.
   retryFailedPayment?(config: GatewayConfig, donation: RetryDonation, repos?: Repos): Promise<{ success: boolean; error?: string; transactionId?: string }>;
   // Refund of a settled charge (full unless options.amount is set); absent = the provider has no refunds and the UI hides Refund.
-  refundCharge?(config: GatewayConfig, transactionId: string, options?: RefundOptions): Promise<{ success: boolean; refundId?: string; error?: string }>;
+  refundCharge?(config: GatewayConfig, transactionId: string, options?: RefundOptions): Promise<RefundResult>;
 }

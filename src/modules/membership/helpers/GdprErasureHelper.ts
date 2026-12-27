@@ -13,7 +13,7 @@ interface GivingErasureDb {
   subscriptions: { id: string; churchId: string; customerId: string };
   subscriptionFunds: { churchId: string; subscriptionId: string };
   gatewayPaymentMethods: { churchId: string; customerId: string };
-  eventLogs: { churchId: string; customerId: string };
+  eventLogs: { churchId: string; customerId: string; provider: string; message: string };
 }
 interface AttendanceErasureDb { visits: PersonOwnedRow }
 interface MessagingErasureDb {
@@ -122,6 +122,10 @@ export class GdprErasureHelper {
     const customers = await db.selectFrom("customers").select("id")
       .where("personId", "=", personId).where("churchId", "=", churchId).execute();
     const customerIds = customers.map(c => c.id);
+
+    // Mobile money payments keep the donor and their note in the message until and after the gift is recorded.
+    await db.deleteFrom("eventLogs").where("churchId", "=", churchId)
+      .where("provider", "=", "mobileMoney").where("message", "like", `%"personId":"${personId}"%`).execute();
 
     if (customerIds.length > 0) {
       const subs = await db.selectFrom("subscriptions").select("id")

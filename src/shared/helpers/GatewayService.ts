@@ -3,7 +3,7 @@ import type {
   ProviderCapabilities, WebhookEventClassification, ReplayEvent, RetryDonation, SubscriptionResult, GatewayObject, GatewayPaymentRequest, GatewayPerson,
   GatewaySubscriptionUpdate, GatewayAttachBody, GatewayAttachOptions, LocalMethodRecord, NormalizedPaymentMethod, NormalizedSubscription,
   GatewayPaymentMethodList, GatewaySubscriptionList, GatewayBankAccountOptions, GatewayErrorMapping, GatewayDonationLogResult, GatewayOrderRequest, GatewayPlanRequest, RefundOptions,
-  GatewayRegistrationPayment, GatewayRefund
+  GatewayRegistrationPayment, GatewayRefund, MobileNetwork, MobilePaymentRequest, MobilePaymentStatus, RefundResult
 } from "./gateways/index.js";
 import type Stripe from "stripe";
 import type express from "express";
@@ -110,6 +110,32 @@ export class GatewayService {
     return !!this.getProviderFromGateway(gateway).isAlreadyPaid?.(donationData);
   }
 
+  static async validateCredentials(gateway: Gateway): Promise<void> {
+    await this.getProviderFromGateway(gateway).validateCredentials?.(this.getGatewayConfig(gateway));
+  }
+
+  static async listMobileNetworks(gateway: Gateway): Promise<MobileNetwork[]> {
+    return (await this.getProviderFromGateway(gateway).listMobileNetworks?.(this.getGatewayConfig(gateway))) ?? [];
+  }
+
+  static async startMobilePayment(gateway: Gateway, request: MobilePaymentRequest, repos: Repos): Promise<MobilePaymentStatus> {
+    const provider = this.getProviderFromGateway(gateway);
+    if (!provider.startMobilePayment) throw new Error(`${gateway.provider} does not support mobile money`);
+    return await provider.startMobilePayment(this.getGatewayConfig(gateway), request, repos);
+  }
+
+  static async getMobilePayment(gateway: Gateway, id: string, repos: Repos): Promise<MobilePaymentStatus> {
+    const provider = this.getProviderFromGateway(gateway);
+    if (!provider.getMobilePayment) throw new Error(`${gateway.provider} does not support mobile money`);
+    return await provider.getMobilePayment(this.getGatewayConfig(gateway), id, repos);
+  }
+
+  // Whether this request must send the receipt of a paid gift.
+  static async claimReceipt(gateway: Gateway, transactionId: string, alreadyRecorded: boolean, repos: Repos): Promise<boolean> {
+    const provider = this.getProviderFromGateway(gateway);
+    return provider.claimReceipt ? await provider.claimReceipt(this.getGatewayConfig(gateway), transactionId, repos) : !alreadyRecorded;
+  }
+
   static async processCharge(gateway: Gateway, donationData: GatewayPaymentRequest) {
     const provider = this.getProviderFromGateway(gateway);
     const config = this.getGatewayConfig(gateway);
@@ -214,7 +240,7 @@ export class GatewayService {
     return !!this.getProviderFromGateway(gateway).refundCharge;
   }
 
-  static async refundDonation(gateway: Gateway, transactionId: string, options?: RefundOptions): Promise<{ success: boolean; refundId?: string; error?: string }> {
+  static async refundDonation(gateway: Gateway, transactionId: string, options?: RefundOptions): Promise<RefundResult> {
     const provider = this.getProviderFromGateway(gateway);
     if (!provider.refundCharge) return { success: false, error: `${provider.name} does not support refunds` };
     return await provider.refundCharge(this.getGatewayConfig(gateway), transactionId, options);

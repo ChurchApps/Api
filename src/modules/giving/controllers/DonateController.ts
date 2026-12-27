@@ -5,12 +5,13 @@ import { Permissions } from "../../../shared/helpers/Permissions.js";
 import { GatewayService } from "../../../shared/helpers/GatewayService.js";
 import { Donation, FundDonation, DonationBatch, Subscription, SubscriptionFund, Gateway, Customer, Fund } from "../models/index.js";
 import { ReceiptFund } from "../helpers/ReceiptHelper.js";
-import { ChargeRequest, DonationFundInput, DonationInterval, GatewayError, GatewayPaymentData, MembershipLookupRepos, MembershipSettingRow, SubscribeRequest } from "./types.js";
+import { ChargeRequest, DonationFundInput, DonationInterval, GatewayError, GatewayPaymentData, MembershipLookupRepos, MembershipSettingRow, MobilePaymentStart, SubscribeRequest } from "./types.js";
 import { Environment } from "../../../shared/helpers/Environment.js";
 import { TransactionalEmailHelper } from "../../../shared/helpers/TransactionalEmailHelper.js";
 import { DunningHelper } from "../helpers/DunningHelper.js";
 import { ReceiptHelper } from "../helpers/ReceiptHelper.js";
 import { DonationRequestGuard } from "../helpers/DonationRequestGuard.js";
+import { PawaPayGatewayProvider } from "../../../shared/helpers/gateways/PawaPayGatewayProvider.js";
 import { DonationRateLimiter } from "../helpers/DonationRateLimiter.js";
 import { paymentOutcomeUnknown } from "../../../shared/helpers/paymentOutcomeUnknown.js";
 import { CaptchaPass } from "../../../shared/helpers/CaptchaPass.js";
@@ -140,6 +141,98 @@ export class DonateController extends GivingBaseController {
       }
     });
   }
+
+  // The networks donors can pay with on the church's mobile money gateway.
+  @httpGet("/mobile-money/networks/:churchId")
+  public async mobileNetworks(req: express.Request<{ churchId: string }>, res: express.Response): Promise<unknown> {
+    return this.actionWrapperAnon(req, res, async () => {
+      // authz-exempt: public donation widget keyed by the public churchId in the URL
+      const gateway = await this.getMobileGateway(req.params.churchId, req.query.gatewayId?.toString());
+      if (!gateway) return this.json({ error: "Gateway not found" }, 404);
+      try {
+        return { networks: await GatewayService.listMobileNetworks(gateway), currency: gateway.currency };
+      } catch (e) {
+        console.error(`Could not load mobile money networks for church ${gateway.churchId}:`, (e as Error)?.message);
+        return this.json({ error: "Mobile money is not available right now. Please try again later." }, 502);
+      }
+    });
+  }
+
+  // Sends the payment prompt to the donor's phone. The form then asks for its status until it ends, and reports it to /charge.
+  @httpPost("/mobile-money/start")
+  public async startMobilePayment(req: express.Request<{}, {}, MobilePaymentStart>, res: express.Response): Promise<unknown> {
+    return this.actionWrapper(req, res, async (au) => {
+      const { id, network, phone, code, purpose, funds, person, notes, anonymous, returnUrl, gatewayId } = req.body;
+      // authz-exempt: public donate flow; cross-checked against au.churchId with a 403 on mismatch
+      const churchId = req.body.churchId || au.churchId;
+      const amount = Number(req.body.amount);
+      if (!churchId) return this.json({ error: "Missing churchId" }, 400);
+      if (au.churchId && au.churchId !== churchId) return this.json({ error: "Forbidden" }, 403);
+      if (!PawaPayGatewayProvider.isDepositId(id) || typeof network !== "string" || typeof phone !== "string") return this.json({ error: "Invalid payment" }, 400);
+      if (!Number.isFinite(amount) || amount <= 0) return this.json({ error: "Invalid amount" }, 400);
+      const isRegistration = purpose === "registration";
+      const fundError = isRegistration ? null : DonationRequestGuard.validateFunds(amount, funds) || await this.validateFundIds(churchId, funds!);
+      if (fundError) return this.json({ error: fundError }, 400);
+      const isGuest = DonationRequestGuard.isGuest(au);
+      if (!(await DonationRateLimiter.allow(req, churchId, isGuest ? undefined : au))) return this.json({ error: TOO_MANY }, 429);
+      if (isGuest && !CaptchaPass.verify(req, churchId)) return this.json({ error: CAPTCHA_REQUIRED }, 403);
+
+      const gateway = await this.getMobileGateway(churchId, gatewayId);
+      if (!gateway) return this.json({ error: "Gateway not found" }, 404);
+      const canEdit = !isGuest && au.checkAccess(Permissions.donations.edit);
+      const church = await (await RepoManager.getRepos<MembershipLookupRepos>("membership")).church.loadById(churchId).catch((): null => null);
+      try {
+        return await GatewayService.startMobilePayment(gateway, {
+          id,
+          network,
+          phone,
+          amount,
+          code: typeof code === "string" ? code : undefined,
+          message: church?.name,
+          returnUrl: typeof returnUrl === "string" && /^https?:\/\//i.test(returnUrl) ? returnUrl : undefined,
+          intent: {
+            purpose: isRegistration ? "registration" : "gift",
+            personId: anonymous || isRegistration ? undefined : DonationRequestGuard.resolvePersonId(person?.id, isGuest ? {} : au, canEdit) || undefined,
+            funds: isRegistration ? undefined : funds!.map((f) => ({ id: f.id, amount: Number(f.amount) })),
+            notes: typeof notes === "string" ? notes.slice(0, 1000) : undefined,
+            anonymous: !!anonymous,
+            started: new Date().toISOString()
+          }
+        }, this.repos);
+      } catch (e) {
+        console.error(`Could not start a mobile money payment for church ${churchId}:`, (e as Error)?.message);
+        return this.json({ error: "The payment could not be started. Please try again." }, 502);
+      }
+    });
+  }
+
+  @httpGet("/mobile-money/status/:churchId/:id")
+  public async mobilePaymentStatus(req: express.Request<{ churchId: string; id: string }>, res: express.Response): Promise<unknown> {
+    return this.actionWrapperAnon(req, res, async () => {
+      // authz-exempt: public donate flow; the random payment id is known only to the donor's form
+      const { churchId, id } = req.params;
+      if (!PawaPayGatewayProvider.isDepositId(id)) return this.json({ error: "Invalid payment" }, 400);
+      const gateway = await this.getMobileGateway(churchId, req.query.gatewayId?.toString());
+      if (!gateway) return this.json({ error: "Gateway not found" }, 404);
+      try {
+        const result = await GatewayService.getMobilePayment(gateway, id, this.repos);
+        if (result.status !== "complete") return result;
+        // Approving on the phone can outlast the pass a guest got before paying; paying proves as much, for a while.
+        const intent = await this.repos.eventLog.loadMobilePayment(churchId, id);
+        const recent = !!intent && Date.now() - new Date(intent.started).getTime() < 60 * 60 * 1000;
+        return recent ? { ...result, pass: CaptchaPass.create(churchId) } : result;
+      } catch (e) {
+        // No answer is not a failed payment, so the form asks again.
+        console.error(`Could not check mobile money payment ${id} for church ${churchId}:`, (e as Error)?.message);
+        return { status: "pending" };
+      }
+    });
+  }
+
+  private async getMobileGateway(churchId: string, gatewayId?: string): Promise<Gateway | null> {
+    return GatewayService.getGatewayForChurch(churchId, { gatewayId, requiredCapability: "supportsMobileMoney" }, this.repos.gateway).catch((): null => null);
+  }
+
   @httpPost("/log")
   public async log(req: express.Request<{}, {}, { donation: Donation; fundData: { id: string; amount: number } }>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
@@ -380,6 +473,9 @@ export class DonateController extends GivingBaseController {
       const result = await GatewayService.refundDonation(gateway, donation.transactionId);
       if (!result.success) return this.json({ error: result.error || "Refund failed" }, 400);
 
+      // Still being sent back: the gift is marked when the gateway confirms it, so a refund that fails is not shown as done.
+      if (result.pending) return { success: true, pending: true, refundId: result.refundId };
+
       // The gateway's charge.refunded webhook also flips this row; updating here keeps the UI honest.
       await this.repos.donation.updateStatus(au.churchId, donation.transactionId, "refunded");
       return { success: true, refundId: result.refundId };
@@ -605,7 +701,8 @@ export class DonateController extends GivingBaseController {
 
         try {
           // A replayed reference (already recorded) must not become a way to mail receipts to arbitrary addresses.
-          const receipt = chargeResult.data?.alreadyRecorded || repeated ? null : await this.receiptContext(churchId, donationData.funds);
+          const sendReceipt = !repeated && await GatewayService.claimReceipt(gateway, chargeResult.transactionId, !!chargeResult.data?.alreadyRecorded, this.repos);
+          const receipt = !sendReceipt ? null : await this.receiptContext(churchId, donationData.funds);
           if (receipt) await this.sendEmails(donationData.person?.email, receipt.church, receipt.funds, donationData?.amount, donationData?.interval, donationData?.billing_cycle_anchor, "one-time", normalizedCurrency);
         } catch (emailErr) {
           console.warn("Charge: Failed to send confirmation email (non-fatal)", emailErr);

@@ -7,3 +7,4 @@ export * from "./SquareGatewayProvider.js";
 export * from "./EPayMintsGatewayProvider.js";
 export * from "./AbstractExperimentalGatewayProvider.js";
 export * from "./PaystackGatewayProvider.js";
+export * from "./PawaPayGatewayProvider.js";
