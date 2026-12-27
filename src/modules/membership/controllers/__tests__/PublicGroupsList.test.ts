@@ -14,7 +14,7 @@ mock.module("../../helpers/index.js", {
 });
 mock.module("../../models/requests.js", { exports: {} });
 mock.module("../../../../shared/webhooks/index.js", { exports: { WebhookDispatcher: { emit: mock.fn() } } });
-mock.module("@churchapps/apihelper", { exports: { ArrayHelper: { getAll: (): unknown[] => [], getIds: (): string[] => [] }, SlugHelper: { slugifyString: (s: string) => s } } });
+mock.module("@churchapps/apihelper", { exports: { ArrayHelper: { getAll: (): unknown[] => [], getIds: (): string[] => [] }, SlugHelper: { slugifyString: (s: string) => s.replace(/ /g, "-") } } });
 mock.module("../../../../shared/infrastructure/KyselyPool.js", { exports: { KyselyPool: { getDb: mock.fn() } } });
 
 const { GroupController } = await import("../GroupController.js");
@@ -70,5 +70,31 @@ describe("GroupController.getPublicList", () => {
     const result = (await controller.getPublicList("c1", req, res)) as Group[];
     const ids = result.map((g) => g.id);
     assert.ok(!ids.includes("g5"));
+  });
+});
+
+// Production log: POST /membership/groups returned 500 for a new group with no name.
+describe("GroupController.save", () => {
+  function saver() {
+    const save = mock.fn(async (g: Group) => g);
+    const controller = Object.assign(new GroupController(), {
+      repos: { group: { save, convertAllToModel: (_c: string, rows: Group[]) => rows } },
+      actionWrapper: (_req: unknown, _res: unknown, action: (au: unknown) => Promise<unknown>) => action({ churchId: "c1", checkAccess: () => true }),
+      json: (obj: unknown, status: number) => ({ obj, status })
+    });
+    return { save, post: (body: unknown) => controller.save({ body } as express.Request<{}, {}, Group[]>, res) };
+  }
+
+  for (const [label, body] of [["a group with neither name nor slug", [{ name: "Choir" }, {}]], ["a body that is not a list", { name: "Choir" }]] as const) {
+    it(`returns 400 and saves nothing for ${label}`, async () => {
+      const { save, post } = saver();
+      assert.equal((await post(body) as { status: number }).status, 400);
+      assert.equal(save.mock.callCount(), 0);
+    });
+  }
+
+  it("still saves a named group, and an update that only sends its slug", async () => {
+    const { post } = saver();
+    assert.deepEqual((await post([{ name: "Youth Choir" }, { id: "g1", slug: "choir" }]) as Group[]).map(g => g.slug), ["Youth-Choir", "choir"]);
   });
 });

@@ -231,6 +231,8 @@ export class GroupController extends MembershipBaseController {
     return this.actionWrapper(req, res, async (au) => {
       if (!au.checkAccess(Permissions.groups.edit)) return this.json({}, 401);
       else {
+        if (!Array.isArray(req.body)) return this.json({ errors: ["Expected a list of groups"] }, 400);
+        if (req.body.some((group) => !group?.slug && !group?.name)) return this.json({ errors: ["Group name is required"] }, 400);
         const promises: Promise<Group>[] = [];
         req.body.forEach((group) => {
           group.churchId = au.churchId;

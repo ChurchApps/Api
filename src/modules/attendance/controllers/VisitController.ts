@@ -350,7 +350,9 @@ export class VisitController extends AttendanceBaseController {
     return this.actionWrapper(req, res, async (au) => {
       if (!au.checkAccess(Permissions.attendance.view)) return this.json({}, 401);
       else {
-        return this.repos.visit.convertToModel(au.churchId, await this.repos.visit.load(au.churchId, id));
+        const visit = await this.repos.visit.load(au.churchId, id);
+        if (!visit) return this.json({}, 404);
+        return this.repos.visit.convertToModel(au.churchId, visit);
       }
     });
   }
