@@ -87,7 +87,7 @@ export class UserRepo {
   }
 
   public async loadByAuthGuid(authGuid: string): Promise<User> {
-    if (!authGuid) return null;
+    if (typeof authGuid !== "string" || !authGuid) return null;
     const hashPrefix = AuthGuidHelper.hash(authGuid) + ":";
     return (await getDb().selectFrom("users").selectAll().where((eb) => eb.or([
       eb("authGuid", "=", authGuid),

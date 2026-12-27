@@ -82,3 +82,27 @@ describe("WorkflowStepActionController: setField actions on custom fields", () =
     assert.equal(repos.workflowStepAction.save.mock.callCount(), 2);
   });
 });
+
+describe("WorkflowStepActionController: actions need the author's own permission", () => {
+  const NEEDS: [string, string][] = [["sendEmail", "Group Members__Edit"], ["addToGroup", "Group Members__Edit"], ["removeFromGroup", "Group Members__Edit"], ["sendText", "Texting__Send"], ["recordAttendance", "Attendance__Edit"], ["webhook", "Settings__Edit"]];
+
+  it("refuses a new action the author could not do by hand, and saves it once they can", async () => {
+    for (const [actionType, perm] of NEEDS) {
+      const action = { stepId: "s1", actionType, config: "{}" };
+      const denied = setup(tasksAdmin);
+      assert.equal(((await save(denied.controller, [action])) as JsonResult).status, 401, actionType);
+      assert.equal(denied.repos.workflowStepAction.save.mock.callCount(), 0);
+      const allowed = setup([...tasksAdmin, perm]);
+      await save(allowed.controller, [action]);
+      assert.equal(allowed.repos.workflowStepAction.save.mock.callCount(), 1, actionType);
+    }
+  });
+
+  it("keeps saving one that someone else added, but not after it is changed or moved", async () => {
+    STORED.t1 = { id: "t1", churchId: "c1", stepId: "s1", actionType: "sendText", config: JSON.stringify({ message: "Hi" }) };
+    const { controller, repos } = setup(tasksAdmin);
+    await save(controller, [{ ...STORED.t1, sort: 3 }]);
+    assert.equal(repos.workflowStepAction.save.mock.callCount(), 1);
+    for (const change of [{ config: JSON.stringify({ message: "Bye" }) }, { stepId: "s2" }]) assert.equal(((await save(controller, [{ ...STORED.t1, ...change }])) as JsonResult).status, 401);
+  });
+});

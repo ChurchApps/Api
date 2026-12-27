@@ -46,6 +46,8 @@ export class RolePermissionController extends MembershipBaseController {
         if (!(await this.rolesInChurch(rolePermissions.map((rp) => rp.roleId), au.churchId))) return this.json({ error: "Invalid role" }, 400);
         // Server perms are platform-wide and only granted from the universal church "0".
         if (au.churchId !== "0" && rolePermissions.some((rp) => rp.contentType === "Server")) return this.json({ error: "Invalid permission" }, 400);
+        // Editing the Lessons.church catalogue is granted by ChurchApps, not by a church's own admins.
+        if (au.churchId !== "0" && !au.checkAccess(Permissions.server.admin) && rolePermissions.some((rp) => (rp.contentType as string) === "Lessons")) return this.json({ error: "Invalid permission" }, 400);
         const promises: Promise<RolePermission>[] = [];
         rolePermissions.forEach((rolePermission) => {
           rolePermission.churchId = au.churchId;

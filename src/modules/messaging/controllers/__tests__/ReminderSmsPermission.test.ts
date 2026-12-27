@@ -56,6 +56,12 @@ for (const route of ["entity", "scope"] as const) {
       assert.equal(reminderDefinition.save.mock.callCount(), 0);
     });
 
+    it("refuses an sms channel tucked inside a list entry", async () => {
+      const { controller, reminderDefinition } = makeController(["contentEdit"]);
+      assert.equal((await call(controller, route, ["push,sms"])).status, 401);
+      assert.equal(reminderDefinition.save.mock.callCount(), 0);
+    });
+
     it("saves when the caller can send texts", async () => {
       const { controller, reminderDefinition } = makeController(["contentEdit", "textingSend"]);
       await call(controller, route, ["sms"]);

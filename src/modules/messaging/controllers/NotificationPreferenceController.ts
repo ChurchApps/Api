@@ -31,6 +31,7 @@ export class NotificationPreferenceController extends MessagingBaseController {
   @httpPost("/")
   public async save(req: express.Request<{}, {}, NotificationPreference[] | PreferencesUpdate>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
+      if (!this.isAuthenticated(au)) return this.json({}, 401);
       // Legacy shape: an array of NotificationPreference rows. Kept working so
       // current B1App builds are unaffected (architecture §8.2).
       if (Array.isArray(req.body)) {

@@ -6,6 +6,7 @@ import { Device } from "../models/index.js";
 import { WebPushHelper, WebPushSubscriptionPayload } from "../helpers/WebPushHelper.js";
 import { Environment } from "../../../shared/helpers/Environment.js";
 import { Permissions } from "../../../shared/helpers/Permissions.js";
+import { UrlValidator } from "../../../shared/webhooks/UrlValidator.js";
 
 // Some principals carry the login user id separately from the principal id; it is logged when present.
 type AuthWithUserId = AuthenticatedUser & { userId?: string };
@@ -37,6 +38,7 @@ export class WebPushController extends MessagingBaseController {
   @httpPost("/subscribe")
   public async subscribe(req: express.Request<{}, {}, WebPushEnrollBody>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
+      if (!this.isAuthenticated(au)) return this.json({}, 401);
       const sub = req.body?.subscription;
       if (!sub?.endpoint || !sub?.keys?.p256dh || !sub?.keys?.auth) {
         return {
@@ -45,7 +47,8 @@ export class WebPushController extends MessagingBaseController {
         };
       }
       try {
-        if (new URL(sub.endpoint.trim()).protocol !== "https:") return { success: false, error: "invalid subscription" };
+        const endpoint = new URL(sub.endpoint.trim());
+        if (endpoint.protocol !== "https:" || UrlValidator.isBlockedHostname(endpoint.hostname)) return { success: false, error: "invalid subscription" };
       } catch {
         return { success: false, error: "invalid subscription" };
       }

@@ -1,5 +1,8 @@
 import axios from "axios";
+import http from "http";
+import https from "https";
 import { XMLParser } from "fast-xml-parser";
+import { SafeHttp } from "../../../shared/webhooks/SafeHttp.js";
 import { UrlValidator } from "../../../shared/webhooks/UrlValidator.js";
 
 // A parsed fast-xml-parser node: element names (and "@_attr" / "#text") mapped to child values.
@@ -40,6 +43,9 @@ const FETCH_TIMEOUT_MS = 8000;
 const MAX_BYTES = 5_000_000;
 const MAX_REDIRECTS = 3;
 const MAX_EPISODES = 200;
+const MAX_CACHED_FEEDS = 200;
+const httpAgent = new http.Agent({ lookup: SafeHttp.guardedLookup });
+const httpsAgent = new https.Agent({ lookup: SafeHttp.guardedLookup });
 
 // Fetches and normalizes a third-party podcast RSS feed for the website "podcast" element.
 // The URL is church-supplied and the endpoint is anonymous, so every hop (including redirects)
@@ -68,6 +74,7 @@ export class PodcastFeedHelper {
 
     const xml = await this.fetch(url);
     const feed = this.parse(xml);
+    if (this.cache.size >= MAX_CACHED_FEEDS) this.cache.clear();
     this.cache.set(url, { expires: Date.now() + CACHE_TTL_MS, feed });
     return feed;
   }
@@ -87,6 +94,9 @@ export class PodcastFeedHelper {
           timeout: FETCH_TIMEOUT_MS,
           maxContentLength: MAX_BYTES,
           maxRedirects: 0,
+          httpAgent,
+          httpsAgent,
+          proxy: false,
           responseType: "text",
           validateStatus: (s) => (s >= 200 && s < 300) || (s >= 300 && s < 400),
           headers: { Accept: "application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8", "User-Agent": "ChurchApps-Podcast-Element/1.0" }

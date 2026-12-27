@@ -91,6 +91,8 @@ export class EventBookingController extends ContentBaseController {
       const result: EventBooking[] = [];
       for (const booking of req.body) {
         booking.churchId = au.churchId;
+        // Approval follows the room or the resource, so one booking can't hold both.
+        if (booking.roomId && booking.resourceId) return this.json({ error: "Book a room or a resource, not both" }, 400);
         const existing = booking.id ? await this.repos.eventBooking.load(au.churchId, booking.id) : null;
         if (booking.id && !existing) return this.json({}, 404);
         if (!isResolver) {
@@ -109,7 +111,8 @@ export class EventBookingController extends ContentBaseController {
           booking.resolvedBy = existing.resolvedBy;
           booking.resolvedDate = existing.resolvedDate;
           booking.quantity = booking.quantity || 1;
-          const target = booking.roomId !== existing.roomId || booking.resourceId !== existing.resourceId || Number(booking.quantity) !== Number(existing.quantity || 1);
+          const target = booking.roomId !== existing.roomId || booking.resourceId !== existing.resourceId || Number(booking.quantity) !== Number(existing.quantity || 1)
+            || this.timesChanged(existing, booking);
           if (target) {
             const approvalGroupId = await this.getApprovalGroupId(au.churchId, booking);
             booking.status = ApprovalHelper.determineStatus(approvalGroupId, requesterGroupIds);
@@ -189,6 +192,13 @@ export class EventBookingController extends ContentBaseController {
     if (!eventId) return false;
     const event = await this.repos.event.load(au.churchId, eventId);
     return !!event?.groupId && !!au.leaderGroupIds?.includes(event.groupId);
+  }
+
+  // An approval covers the hours it was given for.
+  private timesChanged(existing: EventBooking, booking: EventBooking): boolean {
+    const time = (value: Date | undefined) => (value ? new Date(value).getTime() : 0);
+    return time(booking.startTime) !== time(existing.startTime) || time(booking.endTime) !== time(existing.endTime)
+      || Number(booking.setupMinutes || 0) !== Number(existing.setupMinutes || 0) || Number(booking.teardownMinutes || 0) !== Number(existing.teardownMinutes || 0);
   }
 
   private canResolve(au: AuthenticatedUser): boolean {

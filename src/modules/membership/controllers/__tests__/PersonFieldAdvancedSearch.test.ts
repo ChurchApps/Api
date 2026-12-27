@@ -70,8 +70,9 @@ const search = (c: InstanceType<typeof PersonController>, field: string) => c.ad
 describe("advancedSearch on custom person fields", () => {
   beforeEach(() => filterByFieldConditions.mock.resetCalls());
 
-  it("needs People View, not just directory access", async () => {
-    assert.equal(((await search(setup([], true), "personField_shirt")) as JsonOut).status, 403);
+  it("needs People View, not just directory access or People Edit", async () => {
+    assert.equal(((await search(setup([], true), "personField_shirt")) as JsonOut).status, 401);
+    assert.equal(((await search(setup(["peopleEdit"], true), "personField_shirt")) as JsonOut).status, 403);
     assert.equal(filterByFieldConditions.mock.callCount(), 0);
   });
 
@@ -82,7 +83,8 @@ describe("advancedSearch on custom person fields", () => {
     assert.deepEqual(await search(setup(["peopleView"]), "personField_shirt"), [{ id: "p1" }]);
   });
 
-  it("leaves directory searches on standard fields alone", async () => {
-    assert.deepEqual(await search(setup([], true), "membershipStatus"), [{ id: "p1" }]);
+  it("does not let directory members test standard fields either, since a match reveals hidden details", async () => {
+    assert.equal(((await search(setup([], true), "mobilePhone")) as JsonOut).status, 401);
+    assert.deepEqual(await search(setup(["peopleEdit"]), "membershipStatus"), [{ id: "p1" }]);
   });
 });

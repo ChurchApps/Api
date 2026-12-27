@@ -85,12 +85,12 @@ export class ServiceTimeRepo {
   }
 
   public async loadNamesWithCampusService(churchId: string) {
-    const rows = await sql<ServiceTime>`SELECT st.*, concat_ws(' - ', c.name, s.name, st.name) as longName FROM serviceTimes st INNER JOIN services s on s.Id=st.serviceId LEFT JOIN campuses c on c.Id=s.campusId AND IFNULL(c.removed, 0)=0 WHERE s.churchId=${churchId} AND st.removed=0 AND s.removed=0 ORDER BY c.name, s.name, st.name`.execute(getDb());
+    const rows = await sql<ServiceTime>`SELECT st.*, concat_ws(' - ', c.name, s.name, st.name) as longName FROM serviceTimes st INNER JOIN services s on s.Id=st.serviceId AND s.churchId=st.churchId LEFT JOIN campuses c on c.Id=s.campusId AND IFNULL(c.removed, 0)=0 WHERE s.churchId=${churchId} AND st.removed=0 AND s.removed=0 ORDER BY c.name, s.name, st.name`.execute(getDb());
     return rows.rows;
   }
 
   public async loadNamesByServiceId(churchId: string, serviceId: string) {
-    const rows = await sql<ServiceTime>`SELECT st.*, concat_ws(' - ', c.name, s.name, st.name) as longName FROM serviceTimes st INNER JOIN services s on s.id=st.serviceId LEFT JOIN campuses c on c.id=s.campusId AND IFNULL(c.removed, 0)=0 WHERE s.churchId=${churchId} AND s.id=${serviceId} AND st.removed=0 ORDER BY c.name, s.name, st.name`.execute(getDb());
+    const rows = await sql<ServiceTime>`SELECT st.*, concat_ws(' - ', c.name, s.name, st.name) as longName FROM serviceTimes st INNER JOIN services s on s.id=st.serviceId AND s.churchId=st.churchId LEFT JOIN campuses c on c.id=s.campusId AND IFNULL(c.removed, 0)=0 WHERE s.churchId=${churchId} AND s.id=${serviceId} AND st.removed=0 ORDER BY c.name, s.name, st.name`.execute(getDb());
     return rows.rows;
   }
 
@@ -103,7 +103,7 @@ export class ServiceTimeRepo {
   // resolved separately from the membership master (attendance.campuses is frozen).
   public async loadPublicTree(churchId: string) {
     const rows = await sql<PublicServiceTimeRow>`SELECT s.id as serviceId, s.name as serviceName, s.campusId, st.id as timeId, st.name as timeName
-      FROM services s INNER JOIN serviceTimes st ON st.serviceId=s.id AND st.removed=0
+      FROM services s INNER JOIN serviceTimes st ON st.serviceId=s.id AND st.churchId=s.churchId AND st.removed=0
       WHERE s.churchId=${churchId} AND s.removed=0
       ORDER BY s.name, st.name`.execute(getDb());
     return rows.rows;

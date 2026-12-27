@@ -13,13 +13,15 @@ const BLOCKLIST: RegExp[] = [
 export const apiCallSchema = {
   method: z.enum(["GET", "POST", "PUT", "DELETE", "PATCH"]).describe("HTTP verb."),
   path: z.string().describe("Path including any module prefix, e.g. '/membership/people', '/membership/people/abc123', or '/lessons/classrooms' for FreePlay."),
-  query: z.record(z.any()).optional().describe("Optional query-string parameters as a flat object."),
+  query: z.record(z.string(), z.any()).optional().describe("Optional query-string parameters as a flat object."),
   body: z.any().optional().describe("Optional JSON request body. For most POST endpoints this is an array of model objects.")
 };
 
 export function makeApiCallHandler(getAuthorization: () => string | undefined, getClientIp: () => string = () => "", getPrincipal: () => McpPrincipal | undefined = () => undefined) {
   return async (args: { method: string; path: string; query?: Record<string, unknown>; body?: unknown }) => {
-    const path = args.path.startsWith("/") ? args.path : "/" + args.path;
+    // Resolve "..", "\\" and the like first, so the blocklist sees the path that is dispatched.
+    const url = new URL("http://internal/" + args.path.replace(/^[/\\]+/, ""));
+    const path = url.pathname + url.search;
     if (BLOCKLIST.some((re) => re.test(path))) {
       return {
         isError: true,

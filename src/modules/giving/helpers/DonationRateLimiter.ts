@@ -9,6 +9,7 @@ export class DonationRateLimiter {
   static maxPerIp = 60;
   static maxDeclinesPerIp = 15;
   static maxPerChurch = 600;
+  static maxPerMember = 200;
 
   // API Gateway appends the real source IP to any client-sent X-Forwarded-For, so only the last hop is trustworthy.
   static getClientIp(req: express.Request): string {
@@ -26,10 +27,20 @@ export class DonationRateLimiter {
     return host.slice(0, 100);
   }
 
-  /** Counts this attempt; false when the caller's IP or the church is over its hourly limit. Fails open. */
-  static async allow(req: express.Request, churchId: string): Promise<boolean> {
+  /**
+   * Counts this attempt; false when the caller's IP or the church is over its hourly limit. Fails open.
+   * A signed-in member is counted by login instead, since a whole congregation can share one address.
+   */
+  static async allow(req: express.Request, churchId: string, member?: { id?: string }): Promise<boolean> {
     try {
       const repos = await RepoManager.getRepos<MembershipReposSlice>("membership");
+      if (member?.id) {
+        const key = "give|user|" + member.id;
+        if ((await repos.loginAttempt.loadCount(key, this.windowSeconds)) >= this.maxPerMember) return false;
+        if ((await repos.loginAttempt.loadCount("give|decline|user|" + member.id, this.windowSeconds)) >= this.maxDeclinesPerIp) return false;
+        await repos.loginAttempt.increment(key, this.windowSeconds);
+        return true;
+      }
       const ip = this.ipKey(this.getClientIp(req));
       const counted: { key: string; max: number }[] = [];
       if (ip) counted.push({ key: "give|ip|" + ip, max: this.maxPerIp });
@@ -46,9 +57,9 @@ export class DonationRateLimiter {
     }
   }
 
-  static async recordDecline(req: express.Request): Promise<void> {
+  static async recordDecline(req: express.Request, member?: { id?: string }): Promise<void> {
     try {
-      const ip = this.ipKey(this.getClientIp(req));
+      const ip = member?.id ? "user|" + member.id : this.ipKey(this.getClientIp(req));
       if (!ip) return;
       const repos = await RepoManager.getRepos<MembershipReposSlice>("membership");
       await repos.loginAttempt.increment("give|decline|" + ip, this.windowSeconds);

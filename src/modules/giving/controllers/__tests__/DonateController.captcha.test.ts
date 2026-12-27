@@ -124,6 +124,12 @@ describe("DonateController captcha gate for guest gifts", () => {
     assert.equal(gatewayService.processCharge.mock.callCount(), 0);
   });
 
+  it("treats a login that belongs to no church as a guest", async () => {
+    const result = await charge(makeController({ id: "U9", churchId: "", checkAccess: () => false }), chargeBody());
+    assert.equal(result.status, 403);
+    assert.equal(gatewayService.processCharge.mock.callCount(), 0);
+  });
+
   it("charges a guest who passed the captcha, without forwarding the pass", async () => {
     const pass = await getPass();
     await charge(makeController(), chargeBody({ captchaPass: pass }));

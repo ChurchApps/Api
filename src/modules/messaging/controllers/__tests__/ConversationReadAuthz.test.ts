@@ -221,9 +221,9 @@ describe("ConversationController.getTimelineByIds", () => {
     assert.deepEqual(await call(NON_MEMBER), []);
   });
 
-  it("keeps the group for a member and everything for staff", async () => {
+  it("keeps the group for a member or staff, and a DM only for the people in it", async () => {
     assert.deepEqual(await call(MEMBER), [groupConv]);
-    assert.deepEqual(await call(STAFF), [groupConv, dmConv]);
+    assert.deepEqual(await call(STAFF), [groupConv]);
   });
 });
 
@@ -245,6 +245,13 @@ describe("MessageController read paths", () => {
     const denied = loadByConversation(NON_MEMBER, { byId: dmConv, privateMessage: { fromPersonId: "pX", toPersonId: "pY" } });
     assert.equal(status(await denied.result), 401);
     assert.deepEqual(await loadByConversation(NON_MEMBER, { byId: dmConv, privateMessage: { fromPersonId: "p1", toPersonId: "pY" } }).result, [{ id: "m1" }]);
+  });
+
+  it("401s content.edit staff on a DM they are not part of", async () => {
+    const denied = loadByConversation(STAFF, { byId: dmConv, privateMessage: { fromPersonId: "pX", toPersonId: "pY" } });
+    assert.equal(status(await denied.result), 401);
+    assert.equal(denied.r.message.loadForConversation.mock.callCount(), 0);
+    assert.deepEqual(await loadByConversation(STAFF, { byId: dmConv, privateMessage: { fromPersonId: "p1", toPersonId: "pY" } }).result, [{ id: "m1" }]);
   });
 
   it("lets a participant read a DM whose contentId is a person id", async () => {

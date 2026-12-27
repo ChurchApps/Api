@@ -184,7 +184,7 @@ describe("PaystackGatewayProvider", () => {
       gatewayPaymentMethod: { loadByExternalId: mock.fn(async () => null), save: mock.fn() },
       subscription: { loadByCustomerId: mock.fn(async (): Promise<unknown[]> => []) },
       subscriptionFunds: { loadBySubscriptionId: mock.fn<AnyFn>() },
-      fund: { getOrCreateGeneral: mock.fn(async () => ({ id: "FUN_GEN" })) }
+      fund: { getOrCreateGeneral: mock.fn(async () => ({ id: "FUN_GEN" })), load: mock.fn(async (_c: string, id: string) => (id.startsWith("FUN") ? { id } : null)) }
     });
 
     it("allocates a fund-less renewal to the subscription's funds, else the General Fund", async () => {
@@ -228,6 +228,14 @@ describe("PaystackGatewayProvider", () => {
       }, r);
       assertObjectContains(r.donation.saveOnce.mock.calls[0].arguments[0], { amount: 1500, personId: "PER_CUS", method: "Mobile Money", methodDetails: "MTN ****1234" });
       assert.equal(r.gatewayPaymentMethod.save.mock.callCount(), 0);
+    });
+
+    it("puts a webhook gift in the General Fund when its split names another church's fund or exceeds the payment", async () => {
+      for (const funds of [[{ id: "OTHER", amount: 1500 }], [{ id: "FUN2", amount: 9000 }], [{ id: "FUN2", amount: -5 }]]) {
+        const r = repos();
+        await provider.logDonation(config, "CHU1", { reference: "ref_4", amount: 150000, authorization: { channel: "card" }, metadata: { funds } }, r);
+        assertSingleFund(r.donation.saveOnce.mock.calls[0].arguments[1], { fundId: "FUN_GEN", amount: 1500 });
+      }
     });
 
     it("stores the donor's note as the memo and keeps the Paystack reference in internal notes", async () => {

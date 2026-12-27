@@ -24,9 +24,9 @@ type Viewer = { churchId: string; personId: string; membershipStatus: string; ch
 const viewer = (membershipStatus: string, canEdit = false, churchId = "c1"): Viewer => ({ churchId, personId: "x", membershipStatus, checkAccess: () => canEdit });
 
 const POSTS: Post[] = [
-  { id: "open", churchId: "c1", title: "Open", slug: "open", content: "open body", category: "News" },
-  { id: "mem", churchId: "c1", title: "Members", slug: "mem", content: "member body", category: "Family" },
-  { id: "stf", churchId: "c1", title: "Staff", slug: "stf", content: "staff body", category: "Office" }
+  { id: "open", churchId: "c1", publishDate: new Date("2026-01-01"), title: "Open", slug: "open", content: "open body", category: "News" },
+  { id: "mem", churchId: "c1", publishDate: new Date("2026-01-01"), title: "Members", slug: "mem", content: "member body", category: "Family" },
+  { id: "stf", churchId: "c1", publishDate: new Date("2026-01-01"), title: "Staff", slug: "stf", content: "staff body", category: "Office" }
 ];
 
 function makeController(au: Viewer, visibility: Record<string, string> = { mem: "members", stf: "staff" }) {
@@ -155,5 +155,19 @@ describe("PostController writes", () => {
     assert.deepEqual(t.map(), { stf: "staff" });
     await t.controller.delete("open", t.req(), t.res);
     assert.equal(t.repos.setting.save.mock.callCount(), 1);
+  });
+});
+
+describe("PostController drafts", () => {
+  it("shows drafts and scheduled posts to editors only", async () => {
+    const drafts: Post[] = [{ id: "draft", churchId: "c1", title: "Draft" }, { id: "later", churchId: "c1", title: "Later", publishDate: new Date(Date.now() + 86400000) }];
+    for (const canEdit of [true, false]) {
+      const t = makeController(viewer("Member", canEdit), {});
+      t.repos.post.loadAll.mock.mockImplementation(async () => [...POSTS, ...drafts]);
+      t.repos.post.load.mock.mockImplementation(async () => drafts[0]);
+      assert.equal(ids(await t.controller.loadAll(t.req(), t.res)).includes("draft"), canEdit);
+      assert.equal(ids(await t.controller.loadAll(t.req(), t.res)).includes("later"), canEdit);
+      assert.equal(!!(await t.controller.get("draft", t.req() as express.Request<{}, {}, null>, t.res)), canEdit);
+    }
   });
 });

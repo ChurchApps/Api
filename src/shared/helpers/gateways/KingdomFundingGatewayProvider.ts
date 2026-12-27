@@ -289,12 +289,14 @@ export class KingdomFundingGatewayProvider extends AbstractExperimentalGatewayPr
   }
 
   // Persist the vault customer created during subscription; the returned id is stored on the local row.
-  async finalizeSubscription(config: GatewayConfig, result: SubscriptionResult, subscriptionData: GatewayPaymentRequest, person: GatewayPerson, repos: GivingRepos): Promise<string | undefined> {
+  async finalizeSubscription(config: GatewayConfig, result: SubscriptionResult, subscriptionData: GatewayPaymentRequest, person: GatewayPerson, repos: GivingRepos, isGuest = false): Promise<string | undefined> {
     const resultData = result.data as KingdomFundingSubscriptionData;
     const customerId = resultData?.customerId ? String(resultData.customerId) : subscriptionData.customerId;
     if (customerId && person?.id) {
       try {
-        await repos.customer.save({ id: customerId, churchId: config.churchId, personId: person.id, provider: this.name });
+        const customer = { id: customerId, churchId: config.churchId, personId: person.id, provider: this.name };
+        // A guest's person id is unverified, so it must not replace that person's own saved customer.
+        await (isGuest ? repos.customer.addGuest(customer) : repos.customer.save(customer));
       } catch { /* customer may already exist, ignore */ }
     }
     return customerId;
@@ -1037,7 +1039,8 @@ export class KingdomFundingGatewayProvider extends AbstractExperimentalGatewayPr
 
   async updateSubscription(config: GatewayConfig, subscriptionData: GatewaySubscriptionUpdate): Promise<SubscriptionResult> {
     try {
-      const subscriptionId = subscriptionData.subscriptionId || subscriptionData.id;
+      // The caller's right to change it was checked against id, so id decides.
+      const subscriptionId = subscriptionData.id || subscriptionData.subscriptionId;
       if (!subscriptionId) {
         return { success: false, subscriptionId: "", data: { error: "Missing subscription ID" } };
       }

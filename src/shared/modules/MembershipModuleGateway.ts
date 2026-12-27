@@ -32,7 +32,7 @@ export interface MembershipModuleGateway {
   engagementDirectory: typeof engagementDirectory;
   loadIdsMatchingCondition(condition: ConditionInput): Promise<string[]>;
   loadPeople(churchId: string, personIds: string[]): Promise<{ id: string; displayName: string; photo?: string }[]>;
-  loadGroupMembersForPerson(churchId: string, personId: string): Promise<{ groupId: string }[]>;
+  loadGroupMembersForPerson(churchId: string, personId: string): Promise<{ groupId: string; leader?: boolean | number }[]>;
   loadGroupMemberPersonIds(churchId: string, groupId: string): Promise<string[]>;
   loadGroupLeaderPersonIds(churchId: string, groupId: string): Promise<string[]>;
   loadPersonIdsWithPermission(churchId: string, contentType: string, action: string): Promise<string[]>;
@@ -42,7 +42,7 @@ export interface MembershipModuleGateway {
   loadCampusTimeZone(churchId: string): Promise<string | null>;
   // Every campus that has a time zone, keyed by campus id.
   loadCampusTimeZones(churchId: string): Promise<Record<string, string>>;
-  loadGroup(churchId: string, groupId: string): Promise<{ id: string; name: string; categoryName?: string; discussionsEnabled?: boolean | number; announcementsEnabled?: boolean | number } | null>;
+  loadGroup(churchId: string, groupId: string): Promise<{ id: string; name: string; categoryName?: string; tags?: string; discussionsEnabled?: boolean | number; announcementsEnabled?: boolean | number } | null>;
   searchPersonByEmail(churchId: string, email: string): Promise<{ id: string; householdId: string; email: string }[]>;
   loadPerson(churchId: string, personId: string): Promise<{
     id: string; householdId: string; email: string; firstName?: string; lastName?: string; displayName?: string; mobilePhone?: string;
@@ -235,7 +235,7 @@ class MembershipModuleGatewayDb implements MembershipModuleGateway {
     return rows.map((r) => ({ id: r.id, displayName: r.displayName, photo: PersonHelper.getPhotoPath(churchId, r) }));
   }
 
-  public async loadGroupMembersForPerson(churchId: string, personId: string): Promise<{ groupId: string }[]> {
+  public async loadGroupMembersForPerson(churchId: string, personId: string): Promise<{ groupId: string; leader?: boolean | number }[]> {
     const repos = await this.repos();
     const members = await repos.groupMember.loadForPerson(churchId, personId);
     return Array.isArray(members) ? members : [];

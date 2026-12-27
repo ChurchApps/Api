@@ -47,6 +47,17 @@ describe("WebPushHelper", () => {
     assert.equal(result.endpointHost, "fcm.googleapis.com");
   });
 
+  it("never posts to an internal host and keeps the reply body out of the result", async () => {
+    const tokenFor = (endpoint: string) => WEB_PUSH_PREFIX + JSON.stringify({ endpoint, keys: { p256dh: "p-key", auth: "a-key" } });
+    const [blocked] = await WebPushHelper.sendBulkTypedMessages([tokenFor("https://10.0.0.5/x")], "Title", "Body", "notification", "N1");
+    assert.equal(blocked.success, false);
+    assert.equal(webpushMock.sendNotification.mock.callCount(), 0);
+
+    webpushMock.sendNotification.mock.mockImplementationOnce(async () => { throw Object.assign(new Error("Received unexpected response code"), { statusCode: 500, body: "internal page" }); });
+    const [failed] = await WebPushHelper.sendBulkTypedMessages([tokenFor("https://push.example.org/x")], "Title", "Body", "notification", "N1");
+    assert.equal(failed.errorMessage, "Received unexpected response code");
+  });
+
   it("classifies 403 responses as VAPID mismatch/auth failures", async () => {
     webpushMock.sendNotification.mock.mockImplementationOnce(async () => {
       throw {

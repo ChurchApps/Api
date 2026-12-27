@@ -9,7 +9,7 @@ import { Permissions } from "../../../shared/helpers/Permissions.js";
 interface SendTestBody { personId: string; title?: string }
 interface CreateNotificationsBody { peopleIds: string[]; contentType: string; contentId: string; message: string; link?: string }
 interface GroupPushBody { groupId?: string; title?: string; message?: string; link?: string; imageUrl?: string }
-interface PingBody { personId: string; contentType: string; contentId: string; message: string; triggeredByPersonId?: string }
+interface PingBody { personId: string; contentType: string; contentId: string; message: string }
 
 @controller("/messaging/notifications")
 export class NotificationController extends MessagingBaseController {
@@ -177,7 +177,7 @@ export class NotificationController extends MessagingBaseController {
   public async ping(req: express.Request<{}, {}, PingBody>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
       if (!au.checkAccess(Permissions.messaging.admin)) return this.json({}, 401);
-      return await NotificationHelper.createNotifications([req.body.personId], au.churchId, req.body.contentType, req.body.contentId, req.body.message, undefined, req.body.triggeredByPersonId);
+      return await NotificationHelper.createNotifications([req.body.personId], au.churchId, req.body.contentType, req.body.contentId, req.body.message, undefined, au.personId);
     });
   }
 

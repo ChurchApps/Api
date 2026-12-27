@@ -65,6 +65,7 @@ export class PostController extends ContentBaseController {
     return this.actionWrapper(req, res, async (au) => {
       const [post, map] = await Promise.all([this.repos.post.load(au.churchId, id), PostVisibilityHelper.loadMap(this.repos, au.churchId)]);
       if (!post) return post;
+      if (!au.checkAccess(Permissions.content.edit) && !this.isPublished(post)) return null;
       if (!au.checkAccess(Permissions.content.edit) && !PostVisibilityHelper.canView(post.id, map, au.churchId, au)) return { restricted: true, visibility: map[post.id] };
       await this.attachAuthorNames(au.churchId, PostVisibilityHelper.attach([post], map));
       return post;
@@ -75,7 +76,7 @@ export class PostController extends ContentBaseController {
   public async loadAll(req: express.Request, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
       const [all, map] = await Promise.all([this.repos.post.loadAll(au.churchId), PostVisibilityHelper.loadMap(this.repos, au.churchId)]);
-      const posts = au.checkAccess(Permissions.content.edit) ? all : all.filter((p) => PostVisibilityHelper.canView(p.id, map, au.churchId, au));
+      const posts = au.checkAccess(Permissions.content.edit) ? all : all.filter((p) => this.isPublished(p) && PostVisibilityHelper.canView(p.id, map, au.churchId, au));
       return await this.attachAuthorNames(au.churchId, PostVisibilityHelper.attach(posts, map));
     });
   }
@@ -109,6 +110,10 @@ export class PostController extends ContentBaseController {
       this.bumpSiteCache(au.churchId);
       return this.json({});
     });
+  }
+
+  private isPublished(post: Post): boolean {
+    return !!post.publishDate && new Date(post.publishDate) <= new Date();
   }
 
   // Whoever is signed in to this church, or null. What they get can differ from the public answer, so it must not be cached.

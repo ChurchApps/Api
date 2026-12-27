@@ -28,6 +28,8 @@ export class PrivateMessageController extends MessagingBaseController {
         if (existing) continue;
         const target = conv.conversationId ? await this.repos.conversation.loadById(au.churchId, conv.conversationId) : null;
         if (target?.contentType !== "privateMessage" || await this.repos.privateMessage.loadByConversationId(au.churchId, conv.conversationId)) return this.json({}, 401);
+        // Deleting a thread removes only its pair row. A new thread is always empty, so one with messages belongs to someone else.
+        if ((await this.repos.message.loadForConversation(au.churchId, conv.conversationId))?.length) return this.json({}, 401);
       }
       const promises: Promise<PrivateMessage>[] = [];
       req.body.forEach((conv) => {

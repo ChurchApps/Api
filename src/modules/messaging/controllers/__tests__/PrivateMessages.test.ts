@@ -33,6 +33,7 @@ interface BuildOpts {
   byId?: PrivateMessage | null;
   byConversation?: PrivateMessage | null;
   messages?: Message[];
+  history?: Message[];
   conv?: Conversation | null;
   au?: typeof AU;
 }
@@ -66,7 +67,7 @@ function build(opts: BuildOpts = {}) {
       markPrivateMessageRead: mock.fn(async (): Promise<void> => undefined),
       markPrivateMessagesRead: mock.fn(async (): Promise<void> => undefined)
     },
-    message: { loadByIds: mock.fn(async () => opts.messages ?? [{ id: "m1", content: "hello" }]) },
+    message: { loadByIds: mock.fn(async () => opts.messages ?? [{ id: "m1", content: "hello" }]), loadForConversation: mock.fn(async (): Promise<Message[]> => opts.history ?? []) },
     conversation: { loadById: mock.fn(async () => (opts.conv === undefined ? { id: "cvNew", churchId: "c1", contentType: "privateMessage" } : opts.conv)) }
   };
   const controller = new PrivateMessageController();
@@ -211,5 +212,14 @@ describe("PrivateMessageController.save", () => {
     const result = await controller.save({ body: [{ toPersonId: "pOther", conversationId: "cvNew" }] } as SaveReq, res);
     assert.equal(Array.isArray(result), true);
     assert.ok(repos.privateMessage.save.mock.callCount() > 0);
+  });
+});
+
+describe("PrivateMessageController.save with a used conversation", () => {
+  it("refuses a conversation that already holds messages, as a deleted thread does", async () => {
+    const { controller, repos } = build({ history: [{ id: "m9", content: "earlier" }] });
+    const result = await controller.save({ body: [{ toPersonId: "pOther", conversationId: "cvOld" }] } as SaveReq, res) as unknown as { status: number };
+    assert.equal(result.status, 401);
+    assert.equal(repos.privateMessage.save.mock.callCount(), 0);
   });
 });

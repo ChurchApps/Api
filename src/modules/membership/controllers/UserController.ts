@@ -16,6 +16,7 @@ import { MembershipStatusHelper } from "../helpers/MembershipStatusHelper.js";
 import { ArrayHelper } from "@churchapps/apihelper";
 import { TransactionalEmailHelper } from "../../../shared/helpers/TransactionalEmailHelper.js";
 import { MfaHelper } from "../helpers/MfaHelper.js";
+import { hasNonStringField } from "../helpers/StringFields.js";
 import { isDelegated, SESSION_REQUIRED } from "../../../shared/auth/credential.js";
 
 const emailPasswordValidation = [
@@ -53,6 +54,8 @@ const setDisplayNameValidation = [
 const updateEmailValidation = [body("userId").optional().isString(), body("email").isEmail().trim().normalizeEmail({ gmail_remove_dots: false }).withMessage("enter a valid email address")];
 
 const REGISTER_MAX_PER_IP = 20;
+const INVITES_PER_ADDRESS = 5;
+const INVITES_PER_CHURCH = 300;
 const REGISTER_MIN_FILL_MS = 2000;
 const CHECK_EMAIL_MAX_PER_IP = 60;
 const VERIFICATION_CODE_TTL_MS = 15 * 60 * 1000;
@@ -92,6 +95,7 @@ export class UserController extends MembershipBaseController {
     // Ensure repositories are hydrated for anonymous access routes
     return this.actionWrapperAnon(req, res, async () => {
       try {
+        if (hasNonStringField(req.body, ["password", "authGuid", "jwt", "mfaToken", "mfaCode"])) return this.json({ errors: ["Invalid request"] }, 400);
         const ip = AuditLogHelper.getClientIp(req);
         // A jwt refresh is already-proven identity, so it is not a credential guess and is not throttled.
         const isJwtRefresh = req.body.jwt !== undefined && req.body.jwt !== "";
@@ -568,6 +572,7 @@ export class UserController extends MembershipBaseController {
       try {
         const errors = validationResult(req);
         if (!errors.isEmpty()) return res.status(400).json({ errors: errors.array() });
+        if (hasNonStringField(req.body, ["authGuid"])) return this.json({ errors: ["Invalid request"] }, 400);
         const user = await this.repos.user.loadByAuthGuid(req.body.authGuid);
         if (user !== null && AuthGuidHelper.canSetPassword(user.authGuid)) {
           user.authGuid = "";
@@ -711,8 +716,7 @@ export class UserController extends MembershipBaseController {
         user = await this.repos.user.save(user);
       }
       if (!user) return this.json({}, 404);
-      user.password = null;
-      return this.json(user, 200);
+      return this.json(this.publicUser(user), 200);
     });
   }
 
@@ -740,8 +744,7 @@ export class UserController extends MembershipBaseController {
       }
 
       if (!user) return this.json({}, 404);
-      user.password = null;
-      return this.json(user, 200);
+      return this.json(this.publicUser(user), 200);
     });
   }
 
@@ -775,8 +778,7 @@ export class UserController extends MembershipBaseController {
         const ip = AuditLogHelper.getClientIp(req);
         await AuditLogHelper.log(this.repos, au.churchId, au.id, "security", "password_changed", "user", au.id, { email: user.email, method: "updatePassword" }, ip);
       }
-      user.password = null;
-      return this.json(user, 200);
+      return this.json(this.publicUser(user), 200);
     });
   }
 
@@ -794,6 +796,7 @@ export class UserController extends MembershipBaseController {
       users.forEach((user) => {
         user.password = null;
         user.authGuid = null;
+        user.verificationCode = null;
       });
 
       return this.json(users, 200);
@@ -861,7 +864,10 @@ export class UserController extends MembershipBaseController {
       // Only invite people already in this church; otherwise this is an open relay from our SES identity.
       const matches = await this.repos.person.searchEmail(au.churchId, email);
       if (!matches.some((p: Person) => (p.email || "").toLowerCase() === email.toLowerCase())) return res.status(400).json({ errors: ["No person in this church has that email"] });
-      // Fixed template (church name and role only). Not church-written mail, so it skips ChurchEmailLimiter.
+      // Fixed template (church name and role only). Not church-written mail, so it skips ChurchEmailLimiter and has its own caps.
+      const day = 24 * 60 * 60;
+      if (!(await PublicPersonRateLimiter.allow(this.repos, "to:" + email.toLowerCase(), au.churchId, "inviteTo", INVITES_PER_ADDRESS, day))
+        || !(await PublicPersonRateLimiter.allow(this.repos, "church", au.churchId, "invite", INVITES_PER_CHURCH, day))) return this.json({ errors: ["Too many invites have been sent today. Please try again tomorrow."] }, 429);
       const church = await this.repos.church.loadById(au.churchId);
 
       const inviterEmail = au.email || undefined;

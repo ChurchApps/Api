@@ -1255,3 +1255,42 @@ describe("PersonController GET / member directory fields", () => {
     assert.equal((await load(["peopleEdit"])).donorNumber, "77");
   });
 });
+
+describe("PersonController search privacy", () => {
+  const member = { access: [] as string[], membershipStatus: "Member" };
+  const row = { id: "p2", name: { display: "Ann" }, membershipStatus: "Member", birthDate: "1990-01-01", donorNumber: "7", contactInfo: { mobilePhone: "(555) 123-4567", email: "ann@x.org" } };
+  const hidePhoneAndEmail = [{ keyName: "phoneVisibility", value: "staff" }, { keyName: "emailVisibility", value: "staff" }];
+
+  it("gives directory members the directory entry, not the whole record", async () => {
+    const { controller, repos } = personController(member);
+    repos.person.search = mock.fn(async () => [row]);
+    const result = (await controller.search(makeReq({ query: { term: "ann" } }), res)) as Person[];
+    assert.equal(result[0].name.display, "Ann");
+    assert.equal(result[0].birthDate, undefined);
+    assert.equal(result[0].donorNumber, undefined);
+  });
+
+  it("does not confirm a phone number or email the person hides", async () => {
+    const { controller, repos } = personController({ ...member, settings: hidePhoneAndEmail });
+    repos.person.searchPhone = mock.fn(async () => [row]);
+    repos.person.searchEmail = mock.fn(async () => [row]);
+    assert.deepEqual(await controller.searchPhone(makeReq({ query: { number: "555-123" } }), res), []);
+    assert.deepEqual(await controller.search(makeReq({ query: { email: "ann@" } }), res), []);
+  });
+
+  it("still finds people by a phone number or email members may see", async () => {
+    const { controller, repos } = personController(member);
+    repos.person.searchPhone = mock.fn(async () => [row]);
+    repos.person.searchEmail = mock.fn(async () => [row]);
+    assert.equal(((await controller.searchPhone(makeReq({ query: { number: "555 123" } }), res)) as Person[]).length, 1);
+    assert.equal(((await controller.search(makeReq({ query: { email: "Ann@x" } }), res)) as Person[]).length, 1);
+  });
+
+  it("timeline gives a signed-in outsider names only", async () => {
+    const { controller } = personController({ membershipStatus: "Guest", rowsByIds: [{ id: "p2", displayName: "Ann", donorNumber: "7", householdId: "h1" }] });
+    const result = (await controller.timeline(makeReq({ query: { personIds: "p2" } }), res)) as { people: Person[] };
+    assert.equal(result.people[0].name.display, "Ann");
+    assert.equal(result.people[0].donorNumber, undefined);
+    assert.equal(result.people[0].householdId, undefined);
+  });
+});

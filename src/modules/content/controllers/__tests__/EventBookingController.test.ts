@@ -144,3 +144,21 @@ describe("EventBookingController.getResolved (#1488)", () => {
     assert.deepEqual((result as EventBooking[]).map((r) => r.id), ["b3"]);
   });
 });
+
+describe("EventBookingController.save", () => {
+  const save = async (booking: EventBooking) => {
+    const t = makeController({ access: [] });
+    Object.assign(t.controller, { actionWrapper: (_req: express.Request, _res: express.Response, action: (a: unknown) => unknown) => action({ churchId: "c1", personId: "p1", leaderGroupIds: ["g1"], checkAccess: () => false }) });
+    t.repos.eventBooking.load.mock.mockImplementation(async () => ({ id: "b1", churchId: "c1", eventId: "e1", roomId: "r1", quantity: 1, status: "approved", startTime: new Date("2027-01-01T10:00:00Z") }));
+    return (await t.controller.save({ body: [booking] } as express.Request<{}, {}, EventBooking[]>, {} as express.Response)) as EventBooking[] & JsonResult;
+  };
+
+  it("refuses a booking for a room and a resource at once", async () => {
+    assert.equal((await save({ eventId: "e1", roomId: "r1", resourceId: "x1" })).status, 400);
+  });
+
+  it("asks for approval again when a leader moves an approved booking", async () => {
+    assert.equal((await save({ id: "b1", eventId: "e1", roomId: "r1", startTime: new Date("2027-01-01T18:00:00Z") }))[0].status, "pending");
+    assert.equal((await save({ id: "b1", eventId: "e1", roomId: "r1", startTime: "2027-01-01T10:00:00.000Z" as unknown as Date }))[0].status, "approved");
+  });
+});

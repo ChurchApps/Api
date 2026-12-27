@@ -5,6 +5,7 @@ import { SquareGatewayProvider } from "./SquareGatewayProvider.js";
 import { EPayMintsGatewayProvider } from "./EPayMintsGatewayProvider.js";
 import { KingdomFundingGatewayProvider } from "./KingdomFundingGatewayProvider.js";
 import { PaystackGatewayProvider } from "./PaystackGatewayProvider.js";
+import { PawaPayGatewayProvider } from "./PawaPayGatewayProvider.js";
 
 export interface GatewayFeatureFlags {
   enableSquare?: boolean;
@@ -22,6 +23,7 @@ export class GatewayFactory {
     this.providers.set("paypal", new PayPalGatewayProvider());
     this.providers.set("kingdomfunding", new KingdomFundingGatewayProvider());
     this.providers.set("paystack", new PaystackGatewayProvider());
+    this.providers.set("pawapay", new PawaPayGatewayProvider());
 
     this.loadFeatureFlags();
     this.syncFeatureFlagProviders();

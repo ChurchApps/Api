@@ -317,6 +317,7 @@ export class ConversationController extends MessagingBaseController {
         // A group feed row is seeded lazily by the first poster, so seeding needs the same rights as posting.
         if (this.isGroupFeed(conversation.contentType) && !(await this.canPostToGroupFeed(au, conversation.contentType, conversation.contentId))) return this.json({}, 401);
         if (this.isEventRequest(conversation.contentType) && !(await this.canUseEventRequest(au, conversation.contentId))) return this.json({}, 401);
+        if (!conversation.id && !(await this.canStart(au, conversation))) return this.json({}, 401);
       }
       const promises: Promise<Conversation>[] = [];
       req.body.forEach((conversation) => {
@@ -339,6 +340,15 @@ export class ConversationController extends MessagingBaseController {
       await Promise.all(activityPromises);
       return this.repos.conversation.convertAllToModel(result);
     });
+  }
+
+  // Types with a read rule of their own can only be opened by people who pass it, and a thread only
+  // shows in the feed of a group its starter belongs to. Notes, group feeds and requests are gated above.
+  private async canStart(au: AuthenticatedUser, conversation: { contentType?: string; contentId?: string; groupId?: string }): Promise<boolean> {
+    const { contentType, contentId, groupId } = conversation;
+    if (this.isNote(contentType) || this.isGroupFeed(contentType) || this.isEventRequest(contentType)) return true;
+    if (["task", "workflowCard", "streamingLiveHost"].includes(contentType) && !(await this.canReadContent(au, contentType, contentId))) return false;
+    return !groupId || !!au.groupIds?.includes(groupId) || !!au.checkAccess(Permissions.content.edit);
   }
 
   // A request has one thread. Staff and the requester can both open an empty one and post first, so
@@ -382,10 +392,12 @@ export class ConversationController extends MessagingBaseController {
   @httpPost("/start")
   public async start(req: express.Request<{}, {}, { groupId: string; contentType: string; contentId: string; title: string; comment: string }>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
+      if (!this.isAuthenticated(au)) return this.json({}, 401);
       if (this.isMisspelledGatedType(req.body?.contentType)) return this.json({}, 400);
       if (this.isNote(req.body.contentType) && !(await this.canUseNotes(au, req.body, "post"))) return this.json({}, 401);
       if (this.isGroupFeed(req.body.contentType) && !(await this.canPostToGroupFeed(au, req.body.contentType, req.body.contentId))) return this.json({}, 401);
       if (this.isEventRequest(req.body.contentType) && !(await this.canUseEventRequest(au, req.body.contentId))) return this.json({}, 401);
+      if (!(await this.canStart(au, req.body))) return this.json({}, 401);
       const c: Conversation = {
         churchId: au.churchId,
         contentType: req.body.contentType,
@@ -440,8 +452,10 @@ export class ConversationController extends MessagingBaseController {
       return this.actionWrapper(req, res, async (au) => {
         if (!this.isSameChurch(au, churchId)) return this.json({}, 401);
         if (this.isMisspelledGatedType(contentType)) return this.json({}, 400);
+        // A person id cannot show who takes part in a private thread; participants open it by conversation id.
+        if (contentType === "privateMessage") return this.json({}, 401);
         if (!(await this.canReadContent(au, contentType, contentId))) return this.json({}, 401);
-        const conversation = await this.getOrCreate(churchId, contentType, contentId, "public", false, true);
+        const conversation = await this.getOrCreate(churchId, contentType, contentId, "public", false, contentType === "streamingLiveHost");
         if (contentType === "streamingLiveHost" && conversation?.contentId) await this.getOrCreate(churchId, "streamingLive", conversation.contentId, "public", true, false);
         return conversation;
       });

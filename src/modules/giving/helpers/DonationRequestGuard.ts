@@ -10,6 +10,11 @@ export interface SavedMethodRequest {
 }
 
 export class DonationRequestGuard {
+  // Anyone can register a login. Until it belongs to a church it gives like a guest, with the same checks.
+  static isGuest(au: { id?: string; churchId?: string } | null | undefined): boolean {
+    return !au?.id || !au.churchId;
+  }
+
   // Fund splits may be below the charged total (donor-covered fees) but never above it.
   static validateFunds(amount: unknown, funds: unknown): string | null {
     const total = Number(amount);

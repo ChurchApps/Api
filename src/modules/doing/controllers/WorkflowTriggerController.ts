@@ -156,6 +156,7 @@ export class WorkflowTriggerController extends DoingBaseController {
     return this.actionWrapper(req, res, async (au) => {
       if (!au.checkAccess(Permissions.tasks.admin)) return this.json({}, 401);
       const result: WorkflowTrigger[] = [];
+      if (!au.checkAccess(Permissions.donations.view) && await this.addsGiving(au.churchId, req.body)) return this.json({}, 401);
       for (const trigger of req.body) {
         trigger.churchId = au.churchId;
         const saved = (await this.repos.workflowTrigger.save(trigger)) as WorkflowTrigger;
@@ -185,5 +186,16 @@ export class WorkflowTriggerController extends DoingBaseController {
       EventTriggerHelper.invalidate(au.churchId);
       return {};
     });
+  }
+
+  // A giving trigger makes a card for each donor, so adding one, or pointing one at another workflow, also needs donations View.
+  private async addsGiving(churchId: string, triggers: WorkflowTrigger[]) {
+    for (const t of triggers || []) {
+      const stored = t.id ? (await this.repos.workflowTrigger.load(churchId, t.id)) as WorkflowTrigger | null : null;
+      const eventType = t.eventType ?? stored?.eventType ?? "";
+      if (!/^(donation|subscription)\./.test(eventType)) continue;
+      if (!stored || stored.eventType !== eventType || (t.workflowId && t.workflowId !== stored.workflowId)) return true;
+    }
+    return false;
   }
 }

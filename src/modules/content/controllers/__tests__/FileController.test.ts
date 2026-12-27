@@ -446,3 +446,44 @@ describe("FileController.save body shape", () => {
     assert.equal(repos.file.save.mock.callCount(), 0);
   });
 });
+
+describe("FileController registered uploads", () => {
+  const save = async (provider: string, file: File, existing?: File, used = false) => {
+    const { controller, repos } = makeWriteController();
+    const remove = mock.fn();
+    const confirmUpload = mock.fn();
+    Object.assign(repos.file, { load: mock.fn(async () => existing), isExternalIdUsed: mock.fn(async () => used) });
+    StorageResolver.forChurch = looseFn();
+    StorageResolver.forChurch.mock.mockImplementation(async () => ({ name: provider, provider: { confirmUpload, remove } }));
+    StorageResolver.forFile = looseFn();
+    StorageResolver.forFile.mock.mockImplementation(async () => ({ name: provider, provider: { remove } }));
+    const result = await controller.save({ body: [file] } as express.Request, {} as express.Response);
+    return { result: result as JsonResult & File[], repos, remove, confirmUpload };
+  };
+  const upload = (externalId: string, extra: File = {}): File => ({ contentType: "group", contentId: "g1", fileName: "a.pdf", size: 5, externalId, ...extra });
+
+  it("refuses a path that is not the one this upload was given", async () => {
+    const t = await save("dropbox", upload("/c1/files/formSubmission/s1/secret.pdf"));
+    assert.equal(t.result.status, 400);
+    assert.equal(t.confirmUpload.mock.callCount(), 0);
+    assert.equal(t.repos.file.save.mock.callCount(), 0);
+  });
+
+  it("registers the path this upload was given", async () => {
+    const t = await save("dropbox", upload("/c1/files/group/g1/a.pdf", { size: -500 }));
+    assertCalledWithMatching(t.repos.file.save, { provider: "dropbox", externalId: "/c1/files/group/g1/a.pdf", size: 0 });
+  });
+
+  it("refuses a Drive id that belongs to another file, and keeps the old bytes", async () => {
+    const existing: File = { id: "f1", churchId: "c1", contentType: "group", contentId: "g1", provider: "googledrive", externalId: "own1" };
+    const t = await save("googledrive", upload("someoneElses", { id: "f1" }), existing, true);
+    assert.equal(t.result.status, 400);
+    assert.equal(t.remove.mock.callCount(), 0);
+  });
+
+  it("accepts a new Drive id, and a rename that repeats the stored one", async () => {
+    assertCalledWithMatching((await save("googledrive", upload("new1"))).repos.file.save, { externalId: "new1" });
+    const existing: File = { id: "f1", churchId: "c1", contentType: "group", contentId: "g1", provider: "dropbox", externalId: "/c1/files/group/g1/old.pdf" };
+    assertCalledWithMatching((await save("dropbox", upload("/c1/files/group/g1/old.pdf", { id: "f1" }), existing)).repos.file.save, { externalId: "/c1/files/group/g1/old.pdf" });
+  });
+});

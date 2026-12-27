@@ -1,6 +1,11 @@
 import webpush from "web-push";
 import { createHash } from "crypto";
+import https from "https";
 import { Environment } from "../../../shared/helpers/Environment.js";
+import { SafeHttp } from "../../../shared/webhooks/SafeHttp.js";
+import { UrlValidator } from "../../../shared/webhooks/UrlValidator.js";
+
+const publicHostsOnly = new https.Agent({ keepAlive: true, lookup: SafeHttp.guardedLookup });
 
 export const WEB_PUSH_PREFIX = "webpush:";
 // appName the installed B1Admin subscribes with; everything else is a member app.
@@ -242,7 +247,10 @@ export class WebPushHelper {
           topic
         });
         try {
+          // The endpoint comes from the subscriber, so it may only reach public hosts.
+          if (UrlValidator.isBlockedHostname(new URL(sub.endpoint).hostname)) throw new Error("Push endpoint host is not allowed");
           await webpush.sendNotification(sub, body, {
+            agent: publicHostsOnly,
             TTL: 60 * 60 * 24,
             urgency: "high",
             topic
@@ -290,7 +298,7 @@ export class WebPushHelper {
             endpoint: endpointSummary.endpoint,
             endpointHost: endpointSummary.endpointHost,
             diagnosticCode: classification.diagnosticCode,
-            errorMessage: err?.body || err?.message || String(err)
+            errorMessage: err?.message || String(err)
           };
         }
       })

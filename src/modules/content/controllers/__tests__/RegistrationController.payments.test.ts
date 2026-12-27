@@ -12,7 +12,7 @@ const { RegistrationPricingHelper } = await import("../../helpers/RegistrationPr
 const { RegistrationPaymentHelper } = await import("../../helpers/RegistrationPaymentHelper.js");
 mock.module("../../helpers/index.js", {
   exports: {
-    Permissions: { registrations: { view: "regView", edit: "regEdit" } },
+    Permissions: { registrations: { view: "regView", edit: "regEdit" }, donations: { edit: "donEdit" } },
     RegistrationHelper: {},
     RegistrationPricingHelper,
     RegistrationPaymentHelper

@@ -21,7 +21,7 @@ export class GroupMemberController extends MembershipBaseController {
   public async getPublicLeaders(@requestParam("churchId") churchId: string, @requestParam("groupId") groupId: string, req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapperAnon(req, res, async () => {
       const group = await this.repos.group.load(churchId, groupId);
-      if (group?.confidential) return [];
+      if (!group || group.archived || group.confidential) return [];
       const result = await this.repos.groupMember.loadLeadersForGroup(churchId, groupId);
       return this.repos.groupMember.convertAllToModel(churchId, result);
     });
@@ -245,6 +245,9 @@ export class GroupMemberController extends MembershipBaseController {
 
       const group = await this.repos.group.load(au.churchId, groupId);
       if (!group || group.archived) return this.json({ error: "Group not found" }, 404);
+
+      // Ministry members can edit its plans, so joining one is always a leader's decision ("open" is only the default).
+      if ((group.tags || "").split(",").includes("ministry")) return this.json({ error: "Group is closed to new members" }, 403);
 
       const policy = group.joinPolicy ?? "open";
       if (policy === "closed" || (group.confidential && policy !== "request")) return this.json({ error: "Group is closed to new members" }, 403);

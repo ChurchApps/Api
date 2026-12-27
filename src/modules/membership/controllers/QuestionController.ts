@@ -40,9 +40,11 @@ export class QuestionController extends MembershipBaseController {
   @httpGet("/:id")
   public async get(@requestParam("id") id: string, req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
-      const formId = req?.query?.formId?.toString() || null;
+      // Access follows the form the question is really on, whatever form the request names.
+      const question = await this.repos.question.load(au.churchId, id);
+      const formId = question?.formId || req?.query?.formId?.toString() || null;
       if (!(await this.formAccess(au, formId, "view"))) return this.json({}, 401);
-      else return this.repos.question.convertToModel(au.churchId, await this.repos.question.load(au.churchId, id));
+      return this.repos.question.convertToModel(au.churchId, question);
     });
   }
 
