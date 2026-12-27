@@ -13,7 +13,7 @@ const BLOCKLIST: RegExp[] = [
 export const apiCallSchema = {
   method: z.enum(["GET", "POST", "PUT", "DELETE", "PATCH"]).describe("HTTP verb."),
   path: z.string().describe("Path including any module prefix, e.g. '/membership/people', '/membership/people/abc123', or '/lessons/classrooms' for FreePlay."),
-  query: z.record(z.any()).optional().describe("Optional query-string parameters as a flat object."),
+  query: z.record(z.string(), z.any()).optional().describe("Optional query-string parameters as a flat object."),
   body: z.any().optional().describe("Optional JSON request body. For most POST endpoints this is an array of model objects.")
 };
 
