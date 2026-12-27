@@ -83,8 +83,8 @@ describe("EmailTemplateController.send", () => {
       people[0].firstName = "Donald";
     }
     assert.equal(sendTransactional.mock.calls[0].arguments[4], "Hi <b>Donald</b>");
-    assert.ok(String(sendTransactional.mock.calls[0].arguments[5]).startsWith("<p>Hello &lt;b&gt;Donald&lt;/b&gt;</p>"));
-    assert.equal(sendTransactional.mock.calls[1].arguments[5], "<p>Hello Pat</p>");
+    assert.ok(String(sendTransactional.mock.calls[0].arguments[5]).includes("<p>Hello &lt;b&gt;Donald&lt;/b&gt;</p>"));
+    assert.ok(String(sendTransactional.mock.calls[1].arguments[5]).includes("<p>Hello Pat</p>"));
   });
 
   it("leaves the logo off when the stored one isn't https", async () => {
@@ -113,7 +113,8 @@ describe("EmailTemplateController.send", () => {
     const url = String(toMember[5]).match(/href="([^"]+)"/)[1];
     assert.match(url, /^https:\/\/api\.test\/messaging\/unsubscribe\/c1\/p1\/[\w-]{43}$/);
     assert.deepEqual(toMember[9], { "List-Unsubscribe": `<${url}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" });
-    assert.equal(copy[5], "<p>Hello</p>");
+    assert.ok(String(copy[5]).includes("<p>Hello</p>"));
+    assert.doesNotMatch(String(copy[5]), /unsubscribe/i);
     assert.equal(copy[9], undefined);
   });
 

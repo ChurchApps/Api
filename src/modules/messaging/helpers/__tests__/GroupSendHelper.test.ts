@@ -172,6 +172,13 @@ describe("group email", () => {
     assert.equal((await progress()).copySent, true);
   }));
 
+  it("keeps the message left aligned and dark inside the centered, pale church layout", () => inChurch(async () => {
+    await queueEmail(1, { html: "<p>Hi {{firstName}}</p>", copyTo: { email: "pastor@example.com", firstName: "Pat" } });
+    const [received, copy] = email.mock.calls.map((c) => String(c.arguments[5]));
+    assert.match(received, /^<div style="text-align:left;color:#222222;"><p>Hi Person0<\/p><\/div><p [^>]*>.*Unsubscribe/);
+    assert.equal(copy, '<div style="text-align:left;color:#222222;"><p>Hi Pat</p></div>');
+  }));
+
   it("sends nothing when the allowance does not cover it, and lets the same press be tried later", () => inChurch(async () => {
     const reserve = mock.method(ChurchEmailLimiter, "reserve", async (): Promise<string[] | null> => null);
     assert.equal(await queueEmail(3), null);
