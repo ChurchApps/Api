@@ -846,12 +846,12 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@churchapps/texting@npm:^0.6.1":
-  version: 0.6.1
-  resolution: "@churchapps/texting@npm:0.6.1"
+"@churchapps/texting@npm:^0.7.0":
+  version: 0.7.0
+  resolution: "@churchapps/texting@npm:0.7.0"
   dependencies:
     axios: "npm:^1.11.0"
-  checksum: 10c0/377a36f8400caaef6b500ec86ef5a1a41fd2ad2b988dc26125e6fc0a6f198163e604d8375231f7f296d05749facca0b14c494a7a11424aea512fd3c3baeb58fa
+  checksum: 10c0/aaf607b5f526a0dc4ac96eacf92f93a989374a28a736cf4ee126c0ded9057802264327872594cebce59d801f2b9ea7e29e3c818cd168b321081968555c633a94
   languageName: node
   linkType: hard
 
@@ -2208,7 +2208,7 @@ __metadata:
     "@churchapps/content-providers": "npm:^0.18.4"
     "@churchapps/customizations": "npm:^0.1.0"
     "@churchapps/helpers": "npm:^2.18.3"
-    "@churchapps/texting": "npm:^0.6.1"
+    "@churchapps/texting": "npm:^0.7.0"
     "@codegenie/serverless-express": "npm:^4.15.0"
     "@hubspot/api-client": "npm:^13.1.0"
     "@modelcontextprotocol/sdk": "npm:^1.32.1"
