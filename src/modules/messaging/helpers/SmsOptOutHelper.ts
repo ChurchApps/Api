@@ -54,20 +54,14 @@ export class SmsOptOutHelper {
     return { from, text };
   }
 
-  // Outside the US people are often saved without the country code: +234 803... as 0803....
-  private static async localForms(phone: string): Promise<string[]> {
-    if (!phone.trim().startsWith("+") || phone.trim().startsWith("+1")) return [];
-    const { getLocalForms } = await import("@churchapps/texting");
-    return getLocalForms(phone);
-  }
-
+  // localForms are other ways the same number may be saved. Only WhatsApp passes them: a local form can also be someone else's US number.
   // Marks every matching person opted out of texts and turns their text reminders off. Returns how many people matched.
-  static async optOut(churchId: string, phone: string): Promise<number> {
+  static async optOut(churchId: string, phone: string, localForms: string[] = []): Promise<number> {
     const digits = (phone || "").replace(/\D/g, "");
     if (digits.length < 7) return 0;
     const membership = await RepoManager.getRepos<MembershipRepos>("membership");
     const messaging = await RepoManager.getRepos<Repos>("messaging");
-    const personIds: string[] = await membership.person.loadIdsByMobileDigits(churchId, digits, ...(await this.localForms(phone)));
+    const personIds: string[] = await membership.person.loadIdsByMobileDigits(churchId, digits, ...localForms);
     for (const personId of personIds) {
       await membership.person.updateSmsOptedOut(churchId, personId, true);
       const pref = await messaging.notificationPreference.loadByPersonId(churchId, personId);
@@ -77,11 +71,11 @@ export class SmsOptOutHelper {
   }
 
   // START lifts the text opt-out only; text reminders stay off until staff turn them back on.
-  static async optIn(churchId: string, phone: string): Promise<number> {
+  static async optIn(churchId: string, phone: string, localForms: string[] = []): Promise<number> {
     const digits = (phone || "").replace(/\D/g, "");
     if (digits.length < 7) return 0;
     const membership = await RepoManager.getRepos<MembershipRepos>("membership");
-    const personIds: string[] = await membership.person.loadIdsByMobileDigits(churchId, digits, ...(await this.localForms(phone)));
+    const personIds: string[] = await membership.person.loadIdsByMobileDigits(churchId, digits, ...localForms);
     for (const personId of personIds) await membership.person.updateSmsOptedOut(churchId, personId, false);
     return personIds.length;
   }

@@ -383,11 +383,14 @@ export class TextingController extends MessagingBaseController {
 
   private async whatsAppInbound(churchId: string, body: unknown) {
     const { replies, failures } = WhatsAppHelper.parse(body);
+    const { getLocalForms } = await import("@churchapps/texting");
     let optedOut = 0;
     let optedIn = 0;
     for (const { from, text } of replies) {
-      if (SmsOptOutHelper.isStart(text)) optedIn += await SmsOptOutHelper.optIn(churchId, from);
-      else if (SmsOptOutHelper.isStop(text)) optedOut += await SmsOptOutHelper.optOut(churchId, from);
+      // Outside the US people are often saved without the country code: +234 803... as 0803....
+      const localForms = from.startsWith("+1") ? [] : getLocalForms(from);
+      if (SmsOptOutHelper.isStart(text)) optedIn += await SmsOptOutHelper.optIn(churchId, from, localForms);
+      else if (SmsOptOutHelper.isStop(text)) optedOut += await SmsOptOutHelper.optOut(churchId, from, localForms);
     }
     const failed = failures.length ? await WhatsAppHelper.recordFailures(this.repos, churchId, failures) : 0;
     return { optedOut, optedIn, failed };
