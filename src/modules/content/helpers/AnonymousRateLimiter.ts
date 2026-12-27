@@ -45,6 +45,18 @@ export class AnonymousRateLimiter {
     return { key: `${scope}:key|${v.slice(0, 120)}`, max };
   }
 
+  /** Whether the bucket is already full, without counting this request. Fails open. */
+  static async isFull(bucket: RateBucket | null, windowSeconds: number = this.windowSeconds): Promise<boolean> {
+    if (!bucket) return false;
+    try {
+      const repo = (await RepoManager.getRepos<{ loginAttempt: LoginAttemptStore }>("membership")).loginAttempt;
+      return await repo.loadCount(bucket.key, windowSeconds) >= bucket.max;
+    } catch (e) {
+      console.error("AnonymousRateLimiter.isFull failed:", e);
+      return false;
+    }
+  }
+
   /** Counts this request against every bucket; false when any bucket was already full. Fails open. */
   static async consume(buckets: (RateBucket | null)[], windowSeconds: number = this.windowSeconds): Promise<boolean> {
     const active = buckets.filter((b): b is RateBucket => !!b);
