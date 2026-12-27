@@ -9,6 +9,7 @@ export interface LoadedTextingConfig {
   apiSecret: string;
   fromNumber?: string;
   baseUrl?: string;
+  purpose?: "notice" | "announcement";
 }
 
 export class TextingConfigHelper {

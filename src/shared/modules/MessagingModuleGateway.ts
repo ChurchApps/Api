@@ -1,6 +1,7 @@
 import { RepoManager } from "../infrastructure/RepoManager.js";
 import { MergeFieldHelper } from "../../modules/messaging/helpers/MergeFieldHelper.js";
 import { PreferenceGateHelper } from "../../modules/messaging/helpers/PreferenceGateHelper.js";
+import { WhatsAppHelper } from "../../modules/messaging/helpers/WhatsAppHelper.js";
 import { NotificationHelper } from "../../modules/messaging/helpers/NotificationHelper.js";
 import { ChurchEmailLimiter } from "../helpers/ChurchEmailLimiter.js";
 import type { LoadedTextingConfig } from "../../modules/messaging/helpers/TextingConfigHelper.js";
@@ -8,6 +9,9 @@ import type { Repos as MessagingRepos } from "../../modules/messaging/repositori
 import type { MessagingDatabase } from "../../modules/messaging/db/DatabaseTypes.js";
 import type { Connection, Conversation, DeliveryLog, Device, Message, Notification, NotificationPreference } from "../../modules/messaging/models/index.js";
 import type { PersonMerge, PersonMergeCounts } from "../infrastructure/PersonReferenceMover.js";
+
+// A notice is about something the person signed up for; WhatsApp keeps those apart from announcements.
+type TextPurpose = "notice" | "announcement";
 
 export type PersonNote = Conversation & { messages: Message[] };
 
@@ -44,7 +48,7 @@ export interface MessagingModuleGateway {
   // Ad-hoc bulk SMS (pre-filtered recipients, capped at 500); returns { ok: false, reason: "no_provider" } if no provider.
   sendBulkText(churchId: string, recipients: BulkTextRecipient[], message: string, context?: string): Promise<BulkTextResult>;
   // Automated SMS to one person with merge fields resolved (caller checks opt-out); returns { ok: false, reason } on no_provider, insufficient_credits or provider error.
-  sendPersonText(churchId: string, personId: string, recipient: TextRecipient, message: string, churchName: string, extras?: Record<string, string>): Promise<{ ok: boolean; reason?: string }>;
+  sendPersonText(churchId: string, personId: string, recipient: TextRecipient, message: string, churchName: string, extras?: Record<string, string>, purpose?: TextPurpose): Promise<{ ok: boolean; reason?: string }>;
   // Person merge: repoints every messaging row from the removed person to the kept one. Runs in the merge's transaction.
   mergePerson(merge: PersonMerge, conversationIds: { winner?: string | null; loser?: string | null }): Promise<PersonMergeCounts & { conversationId: string | null }>;
 }
@@ -171,7 +175,7 @@ class MessagingModuleGatewayDb implements MessagingModuleGateway {
     if (!gate.allow) return `skipped (${gate.reason || gate.decision})`;
     if (channel === "sms") {
       if (person.smsOptedOut || !person.mobilePhone?.trim()) return "skipped (opted out or no mobile phone)";
-      const result = await this.sendPersonText(churchId, personId, { ...person, phoneNumber: person.mobilePhone.trim() }, message.text, churchName);
+      const result = await this.sendPersonText(churchId, personId, { ...person, phoneNumber: person.mobilePhone.trim() }, message.text, churchName, undefined, "notice");
       return result.ok ? "sent" : `blocked (${result.reason || "provider failure"})`;
     }
     if (!person.email) return "skipped (no email)";
@@ -191,7 +195,8 @@ class MessagingModuleGatewayDb implements MessagingModuleGateway {
     const provider = getProvider(config.providerName);
 
     const phones = capped.map((r) => r.phoneNumber);
-    const results = await provider.sendBulk(config, phones, message);
+    // Only check-in sends these: a page or notice to parents whose children are here now.
+    const results = await provider.sendBulk({ ...config, purpose: "notice" }, phones, message);
     const successCount = results.filter((r) => r.success).length;
     const failCount = results.length - successCount;
 
@@ -214,7 +219,7 @@ class MessagingModuleGatewayDb implements MessagingModuleGateway {
         deliveryMethod: "sms",
         deliveryAddress: r.phoneNumber,
         success: results[i]?.success ?? false,
-        errorMessage: results[i]?.error
+        errorMessage: WhatsAppHelper.note(results[i])
       }));
     });
     await Promise.allSettled(logPromises);
@@ -222,7 +227,7 @@ class MessagingModuleGatewayDb implements MessagingModuleGateway {
     return { ok: true, sent: successCount, failed: failCount };
   }
 
-  public async sendPersonText(churchId: string, personId: string, recipient: TextRecipient, template: string, churchName: string, extras?: Record<string, string>): Promise<{ ok: boolean; reason?: string }> {
+  public async sendPersonText(churchId: string, personId: string, recipient: TextRecipient, template: string, churchName: string, extras?: Record<string, string>, purpose: TextPurpose = "announcement"): Promise<{ ok: boolean; reason?: string }> {
     const phoneNumber = recipient.phoneNumber;
     const message = MergeFieldHelper.resolve(template, recipient, { name: churchName }, extras).slice(0, 1600);
     const repos = await this.repos();
@@ -232,7 +237,7 @@ class MessagingModuleGatewayDb implements MessagingModuleGateway {
     const { getProvider } = await import("@churchapps/texting");
     const provider = getProvider(config.providerName);
     if (provider.capabilities.addSubscriber) await provider.addSubscriber(config, phoneNumber, { firstName: recipient.firstName || "", lastName: recipient.lastName || "" });
-    const result = await provider.sendMessage(config, phoneNumber, message);
+    const result = await provider.sendMessage({ ...config, purpose }, phoneNumber, message);
     if (!result.success && result.error?.includes("insufficient_credits")) return { ok: false, reason: "insufficient_credits" };
 
     const savedSentText = await repos.sentText.save({
@@ -252,7 +257,7 @@ class MessagingModuleGatewayDb implements MessagingModuleGateway {
       deliveryMethod: "sms",
       deliveryAddress: phoneNumber,
       success: result.success,
-      errorMessage: result.error
+      errorMessage: WhatsAppHelper.note(result)
     });
 
     return result.success ? { ok: true } : { ok: false, reason: result.error || "send_failed" };

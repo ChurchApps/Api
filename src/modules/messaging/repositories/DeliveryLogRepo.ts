@@ -67,6 +67,17 @@ export class DeliveryLogRepo {
       .where("id", "=", id).where("churchId", "=", churchId).execute();
   }
 
+  // Finds the row of an accepted WhatsApp message by the id kept in errorMessage and marks it failed.
+  public async failByMessageId(churchId: string, messageId: string, errorMessage: string): Promise<DeliveryLog | null> {
+    const row = await getDb().selectFrom("deliveryLogs").selectAll()
+      .where("churchId", "=", churchId).where("errorMessage", "=", messageId).where("success", "=", true)
+      .limit(1).executeTakeFirst();
+    if (!row) return null;
+    await getDb().updateTable("deliveryLogs").set({ success: false, errorMessage: errorMessage.slice(0, 500) })
+      .where("id", "=", row.id).where("churchId", "=", churchId).execute();
+    return row;
+  }
+
   // Takes the next few waiting recipients of a group send. The mark goes on before anything is sent, so a person
   // whose attempt was cut off is never picked up a second time.
   public async claimWaiting(churchId: string, contentType: string, contentId: string, limit: number): Promise<DeliveryLog[]> {

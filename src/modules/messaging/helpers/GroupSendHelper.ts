@@ -11,6 +11,7 @@ import type { ForeignPersonRow, MembershipRepos } from "./ForeignRepos.js";
 import { GroupEmailOptOutHelper } from "./GroupEmailOptOutHelper.js";
 import { MergeFieldHelper, type MergeFieldPerson } from "./MergeFieldHelper.js";
 import { TextingConfigHelper } from "./TextingConfigHelper.js";
+import { WhatsAppHelper } from "./WhatsAppHelper.js";
 
 const REQUEST_MS = 10 * 1000; // what the sender waits for; a small send is finished by then
 const TIMER_MS = 40 * 1000; // per church per timer run
@@ -20,7 +21,7 @@ const EMAIL_BATCH = 5;
 const TEXT_BATCH = 10;
 const BULK_BATCH = 100;
 // These send a "bulk" text one request at a time, so there is nothing to gain from a large batch.
-const NO_BULK = ["Twilio", "TextInChurch"];
+const NO_BULK = ["Twilio", "TextInChurch", "WhatsApp"];
 
 const EMAIL_OPTED_OUT = "Opted out of group email";
 const TEXT_OPTED_OUT = "Opted out of text messages";
@@ -324,7 +325,7 @@ export class GroupSendHelper {
       } catch (e) {
         results = rows.map(() => ({ success: false, error: (e as Error)?.message || "Send failed" }));
       }
-      for (let i = 0; i < rows.length; i++) await repos.deliveryLog.markAttempt(churchId, rows[i].id, results[i]?.success ?? false, results[i]?.error);
+      for (let i = 0; i < rows.length; i++) await repos.deliveryLog.markAttempt(churchId, rows[i].id, results[i]?.success ?? false, WhatsAppHelper.note(results[i]));
       // No one else will get through either.
       if (rows.every((_r, i) => results[i]?.error?.includes(NO_CREDITS))) await repos.deliveryLog.failWaiting(churchId, "sentText", contentId, NO_CREDITS);
     }

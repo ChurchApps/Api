@@ -265,7 +265,7 @@ export class ReminderEngine {
         if (reason) status = "suppressed";
         else {
           const recipient = { phoneNumber, firstName: person?.firstName, lastName: person?.lastName, displayName: person?.displayName };
-          const result = await getMessagingModuleGateway().sendPersonText(churchId, personId, recipient, body, church?.name || "");
+          const result = await getMessagingModuleGateway().sendPersonText(churchId, personId, recipient, body, church?.name || "", undefined, "notice");
           if (!result.ok) {
             noProvider = result.reason === "no_provider";
             status = noProvider ? "suppressed" : "failed";
