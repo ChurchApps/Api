@@ -94,6 +94,20 @@ describe("DonateController refund", () => {
     assert.equal(GatewayService.refundDonation.mock.callCount(), 0);
   });
 
+  it("sends each refund to the gateway that took the gift when a church has two", async () => {
+    const stripe: Gateway = { id: "GAT1", provider: "Stripe" };
+    const pawapay: Gateway = { id: "GAT2", provider: "PawaPay" };
+    const deposit = "081070e9-4ea1-4ca0-85d8-5f8cc1b16e8f";
+    for (const gateways of [[stripe, pawapay], [pawapay, stripe]]) {
+      for (const [transactionId, expected] of [[deposit, "GAT2"], ["pi_1", "GAT1"]]) {
+        GatewayService.refundDonation.mock.resetCalls();
+        await refund(makeController({ ...COMPLETE, transactionId }, gateways).controller);
+        const [gateway, id] = GatewayService.refundDonation.mock.calls[0].arguments as [Gateway, string];
+        assert.deepEqual([gateway.id, id], [expected, transactionId]);
+      }
+    }
+  });
+
   it("returns the gateway error and leaves the status alone when the refund fails", async () => {
     GatewayService.refundDonation.mock.mockImplementation(async () => ({ success: false, error: "Charge has already been refunded." }));
     const { controller, updateStatus } = makeController(COMPLETE);
