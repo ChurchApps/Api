@@ -558,6 +558,7 @@ export class PaystackGatewayProvider implements IGatewayProvider {
       transactionId: String(eventData.reference || eventData.id || ""),
       donationDate,
       amount,
+      currency: eventData.currency?.toLowerCase(),
       method,
       methodDetails,
       memo: eventData.notes || undefined,

@@ -322,6 +322,7 @@ export class SquareHelper {
     const donationData: Donation = {
       batchId: batch.id,
       amount,
+      currency: eventData.amount_money?.currency?.toLowerCase(),
       churchId,
       personId,
       method: "Square",

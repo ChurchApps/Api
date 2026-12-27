@@ -81,6 +81,14 @@ describe("KingdomFundingGatewayProvider.logDonation fund recovery", () => {
     assertObjectContains(funds[0], { fundId: "fa", amount: 75 });
   });
 
+  it("saves the gateway's currency on the gift", async () => {
+    const repos = makeRepos();
+
+    await provider.logDonation({ currency: "usd" } as GatewayConfig, "ch1", { auth_amount: 75, reference_number: 559 }, repos, "complete");
+
+    assert.equal(repos.donation.saveOnce.mock.calls[0].arguments[0].currency, "usd");
+  });
+
   it("stores the donor's note from the /charge path as the memo and keeps the reference internal", async () => {
     const repos = makeRepos();
     const eventData = { auth_amount: 75, funds: [{ id: "fa", amount: 75 }], reference_number: 558, notes: "Youth trip" };
