@@ -2,7 +2,8 @@ import { controller, httpPost, httpGet, requestParam, httpDelete } from "inversi
 import express from "express";
 import { DoingBaseController } from "./DoingBaseController.js";
 import { AssignmentWorkflowHelper } from "../helpers/AssignmentWorkflowHelper.js";
-import { Task, Workflow, WorkflowStep, WorkflowStepRoute, WorkflowTrigger } from "../models/index.js";
+import { WorkflowActionAuth } from "../helpers/WorkflowActionAuth.js";
+import { Task, Workflow, WorkflowStep, WorkflowStepAction, WorkflowStepRoute, WorkflowTrigger } from "../models/index.js";
 import { Permissions } from "../../../shared/helpers/index.js";
 import { WorkflowHelper, WorkflowTemplates } from "../helpers/index.js";
 
@@ -62,6 +63,7 @@ export class WorkflowController extends DoingBaseController {
   public async duplicate(@requestParam("id") id: string, req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
       if (!au.checkAccess(Permissions.tasks.admin)) return this.json({}, 401);
+      if (!await WorkflowActionAuth.allAllowed(au, await this.repos.workflowStepAction.loadForWorkflow(au.churchId, id) as WorkflowStepAction[])) return this.json({ message: "This workflow has actions you don't have permission to add" }, 401);
       const result = await WorkflowHelper.duplicateWorkflow(au.churchId, id, this.repos);
       if (!result) return this.json({}, 404);
       return result;

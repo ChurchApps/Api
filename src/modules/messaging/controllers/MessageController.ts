@@ -116,7 +116,7 @@ export class MessageController extends MessagingBaseController {
             // Editing is author-or-staff only - leaders get delete, not rewrite - and authorship is never reassignable.
             if (!existing?.id) return this.json({ error: "Message not found" }, 404);
             const isOwner = !!existing?.personId && existing.personId === au.personId;
-            if (!isOwner && !au.checkAccess(Permissions.content.edit)) return this.json({}, 401);
+            if (!isOwner && (conv?.contentType === "privateMessage" || !au.checkAccess(Permissions.content.edit))) return this.json({}, 401);
             message.personId = existing.personId ?? null;
             message.displayName = existing.displayName;
             previous.set(message.id, existing);
@@ -229,13 +229,13 @@ export class MessageController extends MessagingBaseController {
   private async canParticipate(au: AuthenticatedUser, conv: Conversation): Promise<boolean> {
     if (this.isNote(conv.contentType)) return this.canUseNotes(au, conv, "post");
     if (this.isEventRequest(conv.contentType)) return this.canUseEventRequest(au, conv.contentId);
+    if (conv.contentType === "privateMessage") return this.isPrivateMessageParticipant(au, conv);
     if (au.checkAccess(Permissions.content.edit)) return true;
     if (conv.contentType === "group" || conv.contentType === "groupAnnouncement") {
       return !!conv.contentId && au.groupIds?.includes(conv.contentId);
     }
     if (conv.contentType === "streamingLive") return this.isAnonPublicConversation(conv);
     if (conv.contentType === "streamingLiveHost") return !!au.checkAccess(Permissions.chat.host);
-    if (conv.contentType === "privateMessage") return this.isPrivateMessageParticipant(au, conv);
     if (conv.contentType === "workflowCard" || conv.contentType === "task") return this.canUseWorkflowCard(au, conv.contentId);
     return false;
   }
@@ -246,6 +246,7 @@ export class MessageController extends MessagingBaseController {
     if (this.isNote(conv?.contentType)) return this.canUseNotes(au, conv, "post");
     // The requester removes only their own messages; calendar staff may remove any in the thread.
     if (this.isEventRequest(conv?.contentType)) return this.isCalendarStaff(au);
+    if (conv?.contentType === "privateMessage") return false;
     if (au.checkAccess(Permissions.content.edit)) return true;
     if (conv?.contentType === "group" || conv?.contentType === "groupAnnouncement") {
       return !!conv.contentId && !!au.leaderGroupIds?.includes(conv.contentId);

@@ -50,6 +50,42 @@ describe("PayPalGatewayProvider", () => {
     });
   });
 
+  describe("webhook bodies", () => {
+    // Spacing and number format differ from what JSON.stringify writes; PayPal's check fails if either changes.
+    const raw = '{ "id": "WH-2", "event_type": "PAYMENT.CAPTURE.COMPLETED", "create_time": "2026-12-01T00:00:00Z", "resource": { "id": "CAP2", "fee": 1.10 } }';
+    const headers = { "paypal-transmission-id": "t1" };
+    const mockPayPal = (status: string) => spy(mock.method(globalThis, "fetch", async (url: string) => new Response(JSON.stringify(url.includes("oauth2") ? { access_token: "tok" } : { verification_status: status }))));
+
+    it("sends PayPal the event text it sent us, from a Buffer or a string", async () => {
+      for (const body of [Buffer.from(raw), raw]) {
+        const fetched = mockPayPal("SUCCESS");
+        const result = await provider.verifyWebhookSignature({ ...config, webhookKey: "HOOK1" }, headers, body);
+        assert.deepEqual([result.success, result.eventId, result.eventType, result.eventData?.id], [true, "WH-2", "PAYMENT.CAPTURE.COMPLETED", "CAP2"]);
+        const sent = String((fetched.mock.calls[1].arguments as unknown as [string, RequestInit])[1].body);
+        assert.ok(sent.endsWith(`"webhook_event":${raw}}`));
+        const parsed = JSON.parse(sent);
+        assert.deepEqual([parsed.webhook_id, parsed.transmission_id, parsed.webhook_event.id], ["HOOK1", "t1", "WH-2"]);
+        restoreSpies();
+      }
+    });
+
+    it("refuses a failed check, and text that is not JSON without asking PayPal", async () => {
+      spy(mock.method(console, "warn", () => {}));
+      const fetched = mockPayPal("FAILURE");
+      assert.equal((await provider.verifyWebhookSignature(config, headers, raw)).success, false);
+      const before = fetched.mock.callCount();
+      assert.equal((await provider.verifyWebhookSignature(config, headers, '{},"webhook_id":"other"')).success, false);
+      assert.equal(fetched.mock.callCount(), before);
+    });
+
+    it("logs the event from its raw body", async () => {
+      const save = mock.fn(async (log: unknown) => log);
+      await provider.logEvent("CHU1", Buffer.from(raw), { id: "CAP2" }, { eventLog: { save } } as never);
+      const log = save.mock.calls[0].arguments[0] as { providerId: string; eventType: string };
+      assert.deepEqual([log.providerId, log.eventType], ["WH-2", "PAYMENT.CAPTURE.COMPLETED"]);
+    });
+  });
+
   describe("processCharge", () => {
     const captureWith = (status: string) => ({ purchase_units: [{ payments: { captures: [{ id: "CAP1", status, amount: { value: "25.00", currency_code: "USD" } }] } }] });
 
