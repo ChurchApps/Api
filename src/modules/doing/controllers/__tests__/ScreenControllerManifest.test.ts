@@ -16,8 +16,9 @@ mock.module("../../../../shared/modules/index.js", {
 });
 let incomplete = false;
 let configHash = "h1";
+const configState = mock.fn(async () => ({ configHash, hasProviderFolder: false }));
 const buildCached = mock.fn(async (..._args: unknown[]) => ({ rev: "r1", ...(incomplete ? { incomplete } : {}) }));
-mock.module("../../helpers/ScreenManifestHelper.js", { exports: { ScreenManifestHelper: { buildCached, configState: async () => ({ configHash, hasProviderFolder: false }) } } });
+mock.module("../../helpers/ScreenManifestHelper.js", { exports: { ScreenManifestHelper: { buildCached, configState } } });
 
 const { ScreenController } = await import("../ScreenController.js");
 const controller = Object.assign(new ScreenController(), { actionWrapperAnon: (_req: unknown, _res: unknown, action: () => unknown) => action() });
@@ -50,5 +51,20 @@ describe("ScreenController.manifest for a TV that can't handle unresolved events
     incomplete = true;
     assert.equal((await fetchManifest({ unresolved: "1" })).rev, "r1");
     assert.equal(buildCached.mock.calls.at(-1).arguments[5], true);
+  });
+
+  it("reads the setup while the manifest builds, and not at all for a newer TV", async () => {
+    configState.mock.resetCalls();
+    let readDuringBuild = 0;
+    buildCached.mock.mockImplementationOnce(async () => {
+      await new Promise((r) => setImmediate(r));
+      readDuringBuild = configState.mock.callCount();
+      return { rev: "r1" };
+    });
+    await fetchManifest();
+    assert.equal(readDuringBuild, 1);
+    assert.equal((device.status.served as { configHash: string }).configHash, "h1");
+    await fetchManifest({ unresolved: "1" });
+    assert.equal(configState.mock.callCount(), 1);
   });
 });

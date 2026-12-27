@@ -144,11 +144,14 @@ export class DomainRepo {
     const store = demoStore();
     const pairs: { host: string; dial: unknown }[] = [];
     const candidates: DomainCandidate[] = [];
+    const listed = store?.sqliteDirectory ? await store.sqliteChurches(true, false, "domainPairs") : [];
+    const opened = new Set<string>();
     await runOwnedTenantJob(async () => {
       const current = store?.current();
       if (store?.sqliteDirectory) {
         if (!current?.owned) throw new Error("Missing domain owner");
-        // One tenant read per owner. A site in a different church can never
+        opened.add(current.church);
+        // One tenant read per owner that has a site. A site in a different church can never
         // override the fallback address, even with a matching site ID.
         const domains = await getDb().selectFrom("domains as d")
           .leftJoin("sites as s", join => join.onRef("s.id", "=", "d.siteId").onRef("s.churchId", "=", "d.churchId"))
@@ -180,8 +183,8 @@ export class DomainRepo {
       for (const { churchId, host, dial } of rows) {
         if (!(await store?.owns(churchId))) pairs.push({ host, dial });
       }
-    }, store?.sqliteDirectory ? "domainPairs" : "owned");
-    if (candidates.length) {
+    }, store?.sqliteDirectory ? "domainSites" : "owned");
+    if (listed.length) {
       // Validate the current directory mapping after all tenant reads. Do not
       // publish a stale route or fail over to a different record of the same name.
       const { rows } = await sql<DomainOwner>`
@@ -190,6 +193,12 @@ export class DomainRepo {
         WHERE r.kind='domain' AND c.archivedDate IS NULL
           AND NOT EXISTS (SELECT 1 FROM ${directoryTables.routes} a WHERE a.kind='cold' AND a.routeKey=r.churchId)
       `.execute(store.directory());
+      // Without a site, every domain of a church goes to the church's own address. The directory has both, so
+      // those churches' files stay closed; opening every one took this route 6 to 18 seconds.
+      const direct = new Set(listed.filter(church => !opened.has(church)));
+      for (const row of rows) {
+        if (direct.has(row.churchId)) candidates.push({ id: row.entityId, churchId: row.churchId, domainName: row.routeKey, siteId: "", site: null });
+      }
       return verifiedHostPairs(candidates, rows);
     }
     return pairs;
