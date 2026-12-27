@@ -18,7 +18,7 @@ export function verifyS256(verifier: unknown, challenge: string): boolean {
 }
 
 /** Registered redirect URIs are stored as one string, separated by `|`, `,` or whitespace (or a JSON array). */
-export function parseRedirectUris(raw: string | string[] | null | undefined): string[] {
+function parseRedirectUris(raw: string | string[] | null | undefined): string[] {
   if (!raw) return [];
   if (Array.isArray(raw)) return raw;
   const trimmed = raw.trim();

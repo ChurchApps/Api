@@ -4,7 +4,7 @@
 import { Environment } from "../../shared/helpers/Environment.js";
 import { listAllScopes } from "../../shared/auth/Scopes.js";
 
-export function apiRoot(): string {
+function apiRoot(): string {
   return (Environment.membershipApi || "").replace(/\/membership\/?$/, "");
 }
 
