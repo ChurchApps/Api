@@ -4,7 +4,7 @@ import axios from "axios";
 import { MessagingBaseController } from "./MessagingBaseController.js";
 import { TextingProvider, SentText, DeliveryLog } from "../models/index.js";
 import { EncryptionHelper } from "@churchapps/apihelper";
-import { getLocalForms, getProvider, type TextingProviderConfig, type WhatsAppProvider, type WhatsAppStarter } from "@churchapps/texting";
+import { getProvider, type TextingProviderConfig, type WhatsAppProvider, type WhatsAppStarter } from "@churchapps/texting";
 import { Environment } from "../../../shared/helpers/Environment.js";
 import { Permissions } from "../../../shared/helpers/Permissions.js";
 import { TextingConfigHelper } from "../helpers/TextingConfigHelper.js";
@@ -383,6 +383,7 @@ export class TextingController extends MessagingBaseController {
 
   private async whatsAppInbound(churchId: string, body: unknown) {
     const { replies, failures } = WhatsAppHelper.parse(body);
+    const { getLocalForms } = await import("@churchapps/texting");
     let optedOut = 0;
     let optedIn = 0;
     for (const { from, text } of replies) {
