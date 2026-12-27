@@ -1243,7 +1243,7 @@ describe("PersonController GET / member directory fields", () => {
   it("gives a member only what the directory uses", async () => {
     const person = await load([]);
     assert.deepEqual(Object.keys(person).sort(), [
-      "allowDirectMessages", "contactInfo", "householdId", "householdRole", "id", "membershipStatus", "name", "photo", "photoUpdated"
+      "allowDirectMessages", "contactInfo", "householdId", "householdOrder", "householdRole", "id", "membershipStatus", "name", "photo", "photoUpdated"
     ]);
     assert.equal(person.householdId, "h1");
     assert.equal(person.householdRole, "Head");
@@ -1253,6 +1253,34 @@ describe("PersonController GET / member directory fields", () => {
   it("keeps full records for People View and People Edit", async () => {
     assert.equal((await load(["peopleView"])).donorNumber, "77");
     assert.equal((await load(["peopleEdit"])).donorNumber, "77");
+  });
+
+  const family = [
+    { ...row, id: "anna", name: { display: "Anna Clark" }, householdRole: "Child", birthDate: "2016-03-01" },
+    { ...row, id: "caleb", name: { display: "Caleb Clark" }, householdRole: "Child", birthDate: "2012-03-01" },
+    { ...row, id: "hidden", name: { display: "Abel Clark" }, householdRole: "Child", birthDate: "2001-03-01", optedOut: true },
+    { ...row, id: "luke", name: { display: "Luke Clark" }, householdRole: "Child", birthDate: "2009-03-01" },
+    { ...row, id: "head" }
+  ];
+  const loadFamily = async (access: string[]) => {
+    const { controller, repos } = personController({ access, membershipStatus: "Member", settings: [{ keyName: "directoryVisibility", value: "Members" }] });
+    repos.person.loadMembersByVisibility = mock.fn(async () => family.map((p) => ({ ...p })));
+    repos.person.loadAll = mock.fn(async () => family.filter((p) => !p.optedOut).map((p) => ({ ...p })));
+    return (await controller.getAll(makeReq({ query: {} }), res)) as Person[];
+  };
+  const orders = (people: Person[]) => Object.fromEntries(people.map((p) => [p.id, p.householdOrder]));
+
+  it("tells a member the family order, oldest child first, without the birth dates (#1893)", async () => {
+    const people = await loadFamily([]);
+    assert.deepEqual(orders(people), { head: 0, luke: 1, caleb: 2, anna: 3 });
+    assert.doesNotMatch(JSON.stringify(people), /birthDate/);
+  });
+
+  it("adds the family order to the full record for People View (#1893)", async () => {
+    const people = await loadFamily(["peopleView"]);
+    assert.deepEqual(orders(people), { head: 0, luke: 1, caleb: 2, anna: 3 });
+    assert.equal(people[0].donorNumber, "77");
+    assert.equal(people[0].birthDate as unknown, "2016-03-01");
   });
 });
 

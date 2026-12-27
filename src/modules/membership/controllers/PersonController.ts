@@ -10,6 +10,7 @@ import { Environment, Permissions, PersonConditionHelper, PersonHelper, PublicCh
 import { WebhookDispatcher } from "../../../shared/webhooks/index.js";
 import { TransactionalEmailHelper } from "../../../shared/helpers/TransactionalEmailHelper.js";
 import { ContactVisibilityHelper } from "../helpers/ContactVisibilityHelper.js";
+import { HouseholdOrderHelper } from "../helpers/HouseholdOrderHelper.js";
 import { MembershipStatusHelper, type MembershipStatusConfig } from "../helpers/MembershipStatusHelper.js";
 import { GuestRegistrationHelper, type GuestAddress, type GuestFieldModes, type GuestMember } from "../helpers/GuestRegistrationHelper.js";
 import { CustomFieldPermissionHelper } from "../helpers/CustomFieldPermissionHelper.js";
@@ -502,7 +503,7 @@ export class PersonController extends MembershipBaseController {
         }
         const result = this.repos.person.convertAllToModelWithPermissions(au.churchId, data, au.checkAccess(Permissions.people.edit));
         await this.appendAllowDirectMessages(result, result, au);
-        return await this.filterPeople(result, au);
+        return HouseholdOrderHelper.stamp(await this.filterPeople(result, au), result);
       }
     });
   }
