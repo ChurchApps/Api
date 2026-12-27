@@ -28,6 +28,8 @@ export class Person {
   // Admin-set: this person can neither start nor receive new private conversations (ChurchAppsSupport#1680).
   public disablePrivateMessages?: boolean;
   public allowDirectMessages?: boolean;
+  // Derived position within the household (HouseholdOrderHelper); never saved.
+  public householdOrder?: number;
   public nametagNotes?: string;
   public donorNumber?: string;
   public formSubmissions?: FormSubmission[];
