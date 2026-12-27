@@ -33,6 +33,8 @@ describe("WhatsAppHelper", () => {
   it("keeps only WhatsApp ids and errors on the log row", () => {
     assert.equal(WhatsAppHelper.note({ success: true, providerMessageId: "wamid.1" }), "wamid.1");
     assert.equal(WhatsAppHelper.note({ success: true, providerMessageId: "SM1" }), undefined);
+    // Some SMS services answer with a number, which passes straight through the provider.
+    assert.equal(WhatsAppHelper.note({ success: true, providerMessageId: 12345 as unknown as string }), undefined);
     assert.equal(WhatsAppHelper.note({ success: false, error: "no" }), "no");
     assert.equal(WhatsAppHelper.note(undefined), undefined);
   });

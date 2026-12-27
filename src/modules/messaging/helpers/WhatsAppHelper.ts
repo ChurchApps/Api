@@ -34,7 +34,9 @@ export class WhatsAppHelper {
 
   // What a delivery-log row keeps in errorMessage. An accepted WhatsApp message keeps Meta's id there, so that a later failure finds its row.
   static note(result?: TextingSendResult): string | undefined {
-    return result?.error ?? (result?.providerMessageId?.startsWith("wamid.") ? result.providerMessageId : undefined);
+    // Other providers pass on whatever their service returned as the id, which may be a number.
+    const id: unknown = result?.providerMessageId;
+    return result?.error ?? (typeof id === "string" && id.startsWith("wamid.") ? id : undefined);
   }
 
   // Turns accepted messages that Meta could not deliver into failures, and corrects the counts staff see.

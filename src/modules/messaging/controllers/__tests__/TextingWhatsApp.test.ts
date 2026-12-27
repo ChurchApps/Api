@@ -72,6 +72,12 @@ describe("WhatsApp webhook", () => {
     assert.deepEqual(await makeController().inbound("c1", token, req(reply("Amen")), {} as never), { optedOut: 0, optedIn: 0, failed: 0 });
   });
 
+  it("matches an SMS reply only by the number itself, never by a local form", async () => {
+    await makeController().inbound("c1", token, req({ From: "+2348031234567", Body: "STOP" }), {} as never);
+    await makeController().inbound("c1", token, req({ From: "+2348031234567", Body: "START" }), {} as never);
+    for (const call of loadIdsByMobileDigits.mock.calls) assert.deepEqual(call.arguments, ["c1", "2348031234567"]);
+  });
+
   it("refuses a post with the wrong token", async () => {
     assert.equal((await makeController().inbound("c1", "bad", req(reply("STOP")), {} as never) as { status: number }).status, 401);
     assert.equal(updateSmsOptedOut.mock.callCount(), 0);

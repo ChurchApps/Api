@@ -4,7 +4,7 @@ import axios from "axios";
 import { MessagingBaseController } from "./MessagingBaseController.js";
 import { TextingProvider, SentText, DeliveryLog } from "../models/index.js";
 import { EncryptionHelper } from "@churchapps/apihelper";
-import { getProvider, type TextingProviderConfig, type WhatsAppProvider, type WhatsAppStarter } from "@churchapps/texting";
+import { getLocalForms, getProvider, type TextingProviderConfig, type WhatsAppProvider, type WhatsAppStarter } from "@churchapps/texting";
 import { Environment } from "../../../shared/helpers/Environment.js";
 import { Permissions } from "../../../shared/helpers/Permissions.js";
 import { TextingConfigHelper } from "../helpers/TextingConfigHelper.js";
@@ -386,8 +386,10 @@ export class TextingController extends MessagingBaseController {
     let optedOut = 0;
     let optedIn = 0;
     for (const { from, text } of replies) {
-      if (SmsOptOutHelper.isStart(text)) optedIn += await SmsOptOutHelper.optIn(churchId, from);
-      else if (SmsOptOutHelper.isStop(text)) optedOut += await SmsOptOutHelper.optOut(churchId, from);
+      // Outside the US people are often saved without the country code: +234 803... as 0803....
+      const localForms = from.startsWith("+1") ? [] : getLocalForms(from);
+      if (SmsOptOutHelper.isStart(text)) optedIn += await SmsOptOutHelper.optIn(churchId, from, localForms);
+      else if (SmsOptOutHelper.isStop(text)) optedOut += await SmsOptOutHelper.optOut(churchId, from, localForms);
     }
     const failed = failures.length ? await WhatsAppHelper.recordFailures(this.repos, churchId, failures) : 0;
     return { optedOut, optedIn, failed };
