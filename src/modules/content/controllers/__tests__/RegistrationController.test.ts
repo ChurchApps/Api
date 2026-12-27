@@ -40,7 +40,8 @@ const newProcessCharge = () => mock.fn(async (_gateway: unknown, _charge: { amou
 const GatewayService = { getGatewayForChurch: mock.fn(async () => ({ provider: "stripe", currency: "USD" })), prepareCharge: mock.fn(), processCharge: newProcessCharge(), allowsPaymentMethod: mock.fn(async (..._args: unknown[]) => true) };
 mock.module("../../../../shared/helpers/GatewayService.js", { exports: { GatewayService } });
 const consume = mock.fn(async (..._args: unknown[]) => true);
-mock.module("../../helpers/AnonymousRateLimiter.js", { exports: { AnonymousRateLimiter: { consume: (...args: unknown[]) => consume(...args), ipBucket: mock.fn(() => ({ key: "ip", max: 1 })), keyBucket: mock.fn(() => ({ key: "k", max: 1 })) } } });
+const isFull = mock.fn(async (..._args: unknown[]) => false);
+mock.module("../../helpers/AnonymousRateLimiter.js", { exports: { AnonymousRateLimiter: { consume: (...args: unknown[]) => consume(...args), isFull: (...args: unknown[]) => isFull(...args), ipBucket: mock.fn((_req: unknown, scope: string) => ({ key: scope + ":ip", max: 1 })), keyBucket: mock.fn((scope: string, value: string) => ({ key: scope + ":" + value, max: 1 })) } } });
 const Environment = { b1AdminRoot: "https://app.test", b1AppRoot: "https://{subdomain}.b1.test", supportEmail: "s@test" };
 const withChurchTransaction = mock.fn(async (work: () => Promise<unknown>) => work());
 mock.module("../../../../shared/infrastructure/ChurchTransaction.js", { exports: { withChurchTransaction } });
@@ -234,6 +235,15 @@ describe("register — guest captcha", () => {
     const { controller } = makeController({ types, event: { id: "e1", registrationEnabled: true, capacity: 1, waitlistEnabled: true }, capacityOk: false });
     const result = (await controller.register({ body: body() } as express.Request, {} as express.Response)) as RegResult;
     assert.equal(result.status, "waitlisted");
+  });
+
+  it("asks someone signed in to another church for a pass, like a guest", async () => {
+    const { controller, repos } = makeController({ types });
+    Object.assign(controller, { authUser: () => ({ id: "u1", churchId: "other", personId: "p9", checkAccess: () => true }) });
+    const result = (await controller.register({ body: body() } as express.Request, {} as express.Response)) as RegResult;
+    assert.equal(result.status, 403);
+    assert.equal(processCharge.mock.callCount(), 0);
+    assert.ok(repos.registration.delete.mock.callCount() > 0);
   });
 
   it("does not ask a signed-in member for a pass", async () => {
@@ -442,11 +452,70 @@ describe("anonymous rate limit", () => {
     assert.equal(repos.registration.atomicInsertWithCapacityCheck.mock.callCount(), 0);
   });
 
+  it("counts someone signed in to another church like a guest", async () => {
+    consume.mock.mockImplementationOnce(async () => false);
+    const { controller, repos } = makeController();
+    Object.assign(controller, { authUser: () => ({ id: "u1", churchId: "other", personId: "p9", checkAccess: () => true }) });
+    const result = (await controller.register({ body: { churchId: "c1", eventId: "e1", guestInfo: { firstName: "G", lastName: "H", email: "g@x.com" } } } as express.Request, {} as express.Response)) as RegResult;
+    assert.equal(result.status, 429);
+    assert.equal(repos.registration.atomicInsertWithCapacityCheck.mock.callCount(), 0);
+  });
+
   it("throttles anonymous coupon validation", async () => {
     consume.mock.mockImplementationOnce(async () => false);
     const { controller } = makeController();
     const result = (await controller.validateCoupon({ body: { churchId: "c1", eventId: "e1", code: "X" } } as express.Request, {} as express.Response)) as RegResult;
     assert.equal(result.status, 429);
+  });
+});
+
+describe("declined payment limit", () => {
+  const types = [{ id: "t1", name: "Adult", price: 30, active: true }];
+  const member = { id: "u1", churchId: "c1", personId: "p1", checkAccess: () => false };
+  const signup = { body: { churchId: "c1", eventId: "e1", provider: "stripe", token: "pm_1", personId: "p1", members: [{ firstName: "A", lastName: "B", registrationTypeId: "t1" }] } } as express.Request;
+  const payReq = { body: { provider: "stripe", token: "tok" } } as express.Request;
+  const existing: Registration = { id: "r1", churchId: "c1", personId: "p1", totalAmount: 100, amountPaid: 0, status: "pending" };
+  const payController = (checkAccess: boolean) => {
+    const made = makeController({ existing, auPersonId: "p1", checkAccess });
+    Object.assign(made.controller, { actionWrapper: (_req: express.Request, _res: express.Response, action: (a: unknown) => unknown) => action({ ...member, checkAccess: () => checkAccess }) });
+    return made;
+  };
+  const countedDeclines = () => consume.mock.calls.filter((c) => JSON.stringify(c.arguments).includes("registration-decline:u1")).length;
+
+  beforeEach(() => { consume.mock.resetCalls(); });
+
+  it("counts a member's declined sign-up by login", async () => {
+    processCharge.mock.mockImplementation(async () => ({ success: false, error: "Declined" }));
+    const { controller } = makeController({ types });
+    Object.assign(controller, { authUser: () => member });
+    assert.equal(((await controller.register(signup, {} as express.Response)) as RegResult).status, 400);
+    assert.equal(countedDeclines(), 1);
+  });
+
+  it("stops charging sign-ups once too many were declined, and rolls the registration back", async () => {
+    isFull.mock.mockImplementationOnce(async () => true);
+    const { controller, repos } = makeController({ types });
+    Object.assign(controller, { authUser: () => member });
+    assert.equal(((await controller.register(signup, {} as express.Response)) as RegResult).status, 429);
+    assert.equal(processCharge.mock.callCount(), 0);
+    assert.ok(repos.registration.delete.mock.callCount() > 0);
+  });
+
+  it("counts declined balance payments and stops charging at the limit", async () => {
+    processCharge.mock.mockImplementation(async () => ({ success: false, error: "Declined" }));
+    const { controller } = payController(false);
+    assert.equal(((await controller.pay("r1", payReq, {} as express.Response)) as RegResult).status, 400);
+    assert.equal(countedDeclines(), 1);
+    isFull.mock.mockImplementationOnce(async () => true);
+    assert.equal(((await controller.pay("r1", payReq, {} as express.Response)) as RegResult).status, 429);
+    assert.equal(processCharge.mock.callCount(), 1);
+  });
+
+  it("does not count staff taking payments", async () => {
+    processCharge.mock.mockImplementation(async () => ({ success: false, error: "Declined" }));
+    const { controller } = payController(true);
+    await controller.pay("r1", payReq, {} as express.Response);
+    assert.equal(countedDeclines(), 0);
   });
 });
 

@@ -336,6 +336,31 @@ describe("cross-church and ownership gates", () => {
     assert.equal(r.conversation.save.mock.callCount(), 0);
   });
 
+  it("401s a content editor moving a private thread into a group", async () => {
+    const r = repos({ byId: dmConv });
+    const result = await attach(new ConversationController(), r, STAFF).save(req({ body: [{ id: "dm1", groupId: "g1" }] }), res);
+    assert.equal(status(result), 401);
+    assert.equal(r.conversation.save.mock.callCount(), 0);
+  });
+
+  it("401s a content editor deleting a private thread, but not a group one", async () => {
+    const remove = async (conv: Conversation) => {
+      const del = mock.fn(async (): Promise<void> => undefined);
+      const r = repos({ byId: conv });
+      Object.assign(r.conversation, { delete: del });
+      const result = await attach(new ConversationController(), r, STAFF).delete("c1", conv.id, req(), res);
+      return { status: status(result), deleted: del.mock.callCount() };
+    };
+    assert.deepEqual(await remove(dmConv), { status: 401, deleted: 0 });
+    assert.equal((await remove(groupConv)).deleted, 1);
+  });
+
+  it("never shows a private thread in a group feed", async () => {
+    const r = repos({ posts: [groupConv, { ...dmConv, groupId: "g1" }] });
+    const result = await attach(new ConversationController(), r, MEMBER).getPosts(req(), res) as Conversation[];
+    assert.deepEqual(result.map((c) => c.id), ["grp1"]);
+  });
+
   it("forces the connection personId to the caller", async () => {
     const r = repos({ byIdOnly: groupConv });
     await attach(new ConnectionController(), r, MEMBER).save(req({ body: [{ conversationId: "grp1", socketId: "s1", personId: "pVictim" }] }), res);

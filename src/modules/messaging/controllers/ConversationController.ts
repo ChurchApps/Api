@@ -307,6 +307,8 @@ export class ConversationController extends MessagingBaseController {
         if (conversation.id) {
           const existing = await this.repos.conversation.loadById(au.churchId, conversation.id);
           if (!existing) return this.json({}, 401);
+          // A private thread belongs to its two people; giving it a group would put it in that group's feed.
+          if (existing.contentType === "privateMessage") return this.json({}, 401);
           conversation.contentType = existing.contentType;
           conversation.contentId = existing.contentId;
           const isLeader = this.isGroupFeed(existing.contentType) && !!au.leaderGroupIds?.includes(existing.contentId);
@@ -359,12 +361,13 @@ export class ConversationController extends MessagingBaseController {
     return this.repos.conversation.save({ ...conversation, visibility: "hidden", allowAnonymousPosts: false, groupId: undefined });
   }
 
-  // loadPosts returns every conversation tied to the groups, including leader-only and event notes;
+  // loadPosts returns every conversation tied to the groups, including private threads, leader-only and event notes;
   // only callers who pass the notes gate may see those.
   private async withoutHiddenNotes(au: AuthenticatedUser, conversations: Conversation[]): Promise<Conversation[]> {
     if (!Array.isArray(conversations)) return [];
     const visible: Conversation[] = [];
     for (const c of conversations) {
+      if (c.contentType === "privateMessage") continue;
       if (!this.isNote(c.contentType) || await this.canUseNotes(au, c, "view")) visible.push(c);
     }
     return visible;
@@ -484,6 +487,7 @@ export class ConversationController extends MessagingBaseController {
   public async delete(@requestParam("churchId") _churchId: string, @requestParam("id") id: string, req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
       if (!au.checkAccess(Permissions.content.edit)) return this.json({}, 401);
+      if ((await this.repos.conversation.loadById(au.churchId, id))?.contentType === "privateMessage") return this.json({}, 401);
       await this.repos.conversation.delete(au.churchId, id);
       return this.json({});
     });

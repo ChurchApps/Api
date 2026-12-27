@@ -121,7 +121,9 @@ export class RegistrationController extends ContentBaseController {
       if (event.registrationCloseDate && new Date(event.registrationCloseDate) < now) return this.json({ error: "Registration has closed" }, 400);
 
       const au = this.authUser();
-      if (!au?.id) {
+      // Anyone can register a login or a church, so someone signed in elsewhere gets the same checks as a guest.
+      const isGuest = !au?.id || au.churchId !== churchId;
+      if (isGuest) {
         const allowed = await AnonymousRateLimiter.consume([
           AnonymousRateLimiter.ipBucket(req, "registration", 30),
           AnonymousRateLimiter.keyBucket("registration", data.guestInfo?.email, 5)
@@ -252,13 +254,19 @@ export class RegistrationController extends ContentBaseController {
       // giving and pay-later signups stay pending with a balance due, paid later from /mobile/registrations
       // or in person. A type with a deposit charges only the deposit and leaves the rest as that balance.
       if (takesPayment && !data.payLater) {
-        if (!au?.id && !CaptchaPass.verify(req, churchId)) {
+        if (isGuest && !CaptchaPass.verify(req, churchId)) {
           await this.deleteCascade(churchId, registration.id);
           return this.json({ error: "Captcha verification required" }, 403);
+        }
+        const declines = this.declineBucket(req, isGuest ? null : au);
+        if (await AnonymousRateLimiter.isFull(declines)) {
+          await this.deleteCascade(churchId, registration.id);
+          return this.json({ error: "Too many payment attempts. Please try again later." }, 429);
         }
         const dueNow = RegistrationPricingHelper.computeDueNow(activeTypes, activeSelections, members, choices, total);
         const charge = await this.processRegistrationCharge(churchId, dueNow, data, { personId, email, name }, { id: registration.id, kind: "signup" }, `registration-signup-${registration.id}`, au);
         if (!charge.ok) {
+          await AnonymousRateLimiter.consume([declines]);
           await this.deleteCascade(churchId, registration.id);
           return this.json({ error: charge.error || "Payment failed" }, 400);
         }
@@ -627,6 +635,8 @@ export class RegistrationController extends ContentBaseController {
       if (!isSelf && !au.checkAccess(Permissions.registrations.edit)) return this.json({}, 401);
       const refused = this.payRefusal(registration);
       if (refused) return refused;
+      const declines = au.checkAccess(Permissions.registrations.edit) ? null : this.declineBucket(req, au);
+      if (await AnonymousRateLimiter.isFull(declines)) return this.json({ error: "Too many payment attempts. Please try again later." }, 429);
 
       let email: string = null;
       if (registration.personId) {
@@ -644,7 +654,10 @@ export class RegistrationController extends ContentBaseController {
         const balance = RegistrationPaymentHelper.balanceDue(current);
 
         const charge = await this.processRegistrationCharge(au.churchId, balance, req.body, { personId: current.personId, email, name: "" }, { id, kind: "balance" }, `registration-balance-${id}-${hold.key}`, au);
-        if (!charge.ok) return this.json({ error: charge.error || "Payment failed" }, 400);
+        if (!charge.ok) {
+          await AnonymousRateLimiter.consume([declines]);
+          return this.json({ error: charge.error || "Payment failed" }, 400);
+        }
         if (charge.requiresAction) return { ...current, payment: charge.data };
 
         const credit = await this.creditCharge(au.churchId, id, "balance", charge, balance, req.body?.type);
@@ -654,6 +667,13 @@ export class RegistrationController extends ContentBaseController {
         await this.repos.registrationPayment.delete(au.churchId, hold.id);
       }
     });
+  }
+
+  // Card-testing brake: failed charges per hour. A member is counted by login, since a whole congregation can share one address.
+  private declineBucket(req: express.Request, member: AuthenticatedUser | null) {
+    return member?.id
+      ? AnonymousRateLimiter.keyBucket("registration-decline", member.id, 15)
+      : AnonymousRateLimiter.ipBucket(req, "registration-decline", 15);
   }
 
   private payRefusal(registration: Registration | null | undefined) {
