@@ -19,7 +19,7 @@ import { isDuplicateKeyError } from "../repositories/EventLogRepo.js";
 import { getContentModuleGateway } from "../../../shared/modules/index.js";
 import { ChurchDateHelper } from "../../../shared/helpers/ChurchDateHelper.js";
 import { DateHelper } from "../../../shared/helpers/DateHelper.js";
-import type { GatewayRegistrationPayment, GatewayWebhookData, ReplayEvent } from "../../../shared/helpers/gateways/index.js";
+import type { GatewayRegistrationPayment, GatewayWebhookData, ReplayEvent, StripeEventObject } from "../../../shared/helpers/gateways/index.js";
 import { RepoManager } from "../../../shared/infrastructure/RepoManager.js";
 import Axios from "axios";
 
@@ -364,7 +364,8 @@ export class DonateController extends GivingBaseController {
       // An event delivered late must not undo what came after it.
       if (current === "refunded" || (status === "failed" && current === "complete")) return null;
       // An attempt that died after the gift but before its funds left it unallocated; saving again adds them.
-      const savesSameGift = transactionId === candidateIds[0];
+      // A Stripe charge is saved under its PaymentIntent id, not its own.
+      const savesSameGift = transactionId === candidateIds[0] || ((eventData as StripeEventObject)?.object === "charge" && transactionId === eventData.payment_intent);
       if (savesSameGift && (await this.repos.fundDonation.loadByDonationId(churchId, existingDonation.id!)).length === 0) {
         await GatewayService.logDonation(gateway, churchId, eventData, this.repos, status);
       }
@@ -525,6 +526,11 @@ export class DonateController extends GivingBaseController {
           error?: string;
         }[] = [];
         const listed = new Set<string>();
+        const replayIds = (event: ReplayEvent): string[] => {
+          const obj = event.raw?.data?.object || {};
+          return [...new Set([event.id, obj.id, obj.payment_intent, obj.invoice, obj.latest_charge].filter((v): v is string => typeof v === "string" && !!v))];
+        };
+        const recorded = await this.repos.donation.loadRecordedTransactionIds(au.churchId, events.filter((e) => !e.skipReason).flatMap(replayIds));
 
         for (const event of events) {
           const base = { eventId: event.id, type: event.type, amount: event.amount, created: event.created, customer: event.customerId };
@@ -535,22 +541,16 @@ export class DonateController extends GivingBaseController {
             continue;
           }
 
-          const source: GatewayWebhookData = event.raw?.data?.object || event.eventData || {};
-          const obj = event.raw?.data?.object || {};
-          const txnIds = [event.id, obj.id, obj.payment_intent, obj.invoice, obj.latest_charge].filter((v): v is string => typeof v === "string" && !!v);
-          if (GatewayService.getRegistrationPayment(gateway, source) || await getContentModuleGateway().hasRegistrationPayment(au.churchId, txnIds)) {
-            results.push({ ...base, status: "skipped", error: "Event registration payment" });
+          // ACH settles days after the donation date, so the amount/date match below misses it; the transaction ids don't.
+          const txnIds = replayIds(event);
+          if (txnIds.some((id) => recorded.has(id))) {
+            results.push({ ...base, status: "already_imported", error: "Matched existing donation by transaction id" });
             continue;
           }
 
-          // ACH settles days after the donation date, so the amount/date match below misses it; the transaction ids don't.
-          let txnMatch = null;
-          for (const txnId of txnIds) {
-            txnMatch = await this.repos.donation.loadByTransactionId(au.churchId, txnId);
-            if (txnMatch) break;
-          }
-          if (txnMatch) {
-            results.push({ ...base, status: "already_imported", error: "Matched existing donation by transaction id" });
+          const source: GatewayWebhookData = event.raw?.data?.object || event.eventData || {};
+          if (GatewayService.getRegistrationPayment(gateway, source) || await getContentModuleGateway().hasRegistrationPayment(au.churchId, txnIds)) {
+            results.push({ ...base, status: "skipped", error: "Event registration payment" });
             continue;
           }
 

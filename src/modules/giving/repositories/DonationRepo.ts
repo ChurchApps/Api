@@ -352,6 +352,19 @@ export class DonationRepo {
     return row ? this.rowToModel(row) : null;
   }
 
+  // Which of these gateway ids already have a gift. One read per 500 ids, so a long import range stays quick.
+  public async loadRecordedTransactionIds(churchId: string, transactionIds: string[]): Promise<Set<string>> {
+    const recorded = new Set<string>();
+    for (let i = 0; i < transactionIds.length; i += 500) {
+      const rows = await getDb().selectFrom("donations").select("transactionId")
+        .where("churchId", "=", churchId)
+        .where("transactionId", "in", transactionIds.slice(i, i + 500))
+        .execute();
+      rows.forEach((row) => recorded.add(row.transactionId!));
+    }
+    return recorded;
+  }
+
   // The gateway message lives on eventLogs, which keys off the gateway customer rather than the
   // donation, so the newest failure event for that donor is the closest available match.
   public async loadFailed(churchId: string) {

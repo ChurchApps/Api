@@ -515,6 +515,23 @@ export class StripeHelper {
     return allEvents;
   }
 
+  // Unlike events, charges are kept for good.
+  static async listCharges(secretKey: string, options: { startDate: number; endDate: number }): Promise<Stripe.Charge[]> {
+    const stripe = StripeHelper.getStripeObj(secretKey);
+    const charges: Stripe.Charge[] = [];
+    let startingAfter: string | undefined;
+    let hasMore = true;
+    while (hasMore) {
+      const params: Stripe.ChargeListParams = { created: { gte: options.startDate, lte: options.endDate }, limit: 100 };
+      if (startingAfter) params.starting_after = startingAfter;
+      const response = await stripe.charges.list(params);
+      charges.push(...response.data);
+      startingAfter = response.data[response.data.length - 1]?.id;
+      hasMore = response.has_more && !!startingAfter;
+    }
+    return charges;
+  }
+
   private static getStripeObj = (secretKey: string) => {
     if (!secretKey) {
       throw new Error("Stripe API key is not configured. Please check your gateway settings.");

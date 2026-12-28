@@ -32,6 +32,12 @@ interface StripeErrorLike {
 
 const DONATION_EVENTS = ["charge.succeeded", "invoice.paid", "payment_intent.succeeded", "payment_intent.processing"];
 
+const DAY_SECONDS = 24 * 60 * 60;
+// Stripe keeps events for 30 days; older gifts are listed from their charges. A day less, so nothing falls between the two.
+const EVENT_HISTORY_SECONDS = 29 * DAY_SECONDS;
+// Gifts were first saved with a transaction id in January 2026. Before that a recorded gift can look missing, so charges are not listed.
+const FIRST_LISTED_CHARGE = Date.UTC(2026, 1, 1) / 1000;
+
 export class StripeGatewayProvider implements IGatewayProvider {
   readonly name = "stripe";
 
@@ -95,11 +101,11 @@ export class StripeGatewayProvider implements IGatewayProvider {
       const eventData = stripeEvent.data.object as StripeEventObject;
       const subscriptionEvent = StripeHelper.isSubscriptionPayment(eventData);
 
-      // Skip processing subscription charge.succeeded events to avoid duplicates
       let shouldProcess = true;
-      // A charge made through a PaymentIntent is recorded from payment_intent.succeeded; processing
-      // charge.succeeded too let the two concurrent deliveries both insert the gift.
-      if (stripeEvent.type === "charge.succeeded" && (subscriptionEvent || eventData.payment_intent)) {
+      // A one-time gift is recorded from charge.succeeded or payment_intent.succeeded, whichever arrives: endpoints made before
+      // 2026 never get the second. Both store it under the PaymentIntent id, so DonationRepo.saveOnce keeps one gift.
+      // A subscription charge is left to invoice.paid, and a card hold (not captured) has not taken any money yet.
+      if (stripeEvent.type === "charge.succeeded" && (subscriptionEvent || (eventData.payment_intent && eventData.captured === false))) {
         shouldProcess = false;
       }
       // invoice.paid records a recurring gift with its own funds. A pending row made from payment_intent.processing
@@ -495,8 +501,19 @@ export class StripeGatewayProvider implements IGatewayProvider {
       // Include payment_intent.succeeded for new ACH payments using Payment Intents API
       types: ["charge.succeeded", "invoice.paid", "payment_intent.succeeded"]
     });
-    return events.map((stripeEvent) => {
-      const event = stripeEvent as StripeEventRecord;
+    const records = events as StripeEventRecord[];
+
+    const chargesFrom = Math.max(startDate, FIRST_LISTED_CHARGE);
+    const chargesTo = Math.min(endDate, Math.floor(Date.now() / 1000) - EVENT_HISTORY_SECONDS);
+    if (chargesFrom <= chargesTo) {
+      const charges = await StripeHelper.listCharges(config.privateKey, { startDate: chargesFrom, endDate: chargesTo });
+      for (const charge of charges) {
+        if (charge.status !== "succeeded" || !charge.captured) continue;
+        records.push({ id: charge.id, type: "charge.succeeded", created: charge.created, data: { object: charge as StripeEventObject } });
+      }
+    }
+
+    return records.map((event) => {
       const eventData = event.data.object;
       return {
         id: event.id,
@@ -505,11 +522,18 @@ export class StripeGatewayProvider implements IGatewayProvider {
         amount: StripeHelper.fromMinorUnits(eventData.amount || eventData.amount_paid || 0, eventData.currency),
         customerId: eventData.customer || "",
         raw: event,
-        skipReason: event.type !== "invoice.paid" && StripeHelper.isSubscriptionPayment(eventData)
-          ? "Subscription event - handled by invoice.paid"
-          : undefined
+        skipReason: this.getReplaySkipReason(event)
       };
     });
+  }
+
+  private getReplaySkipReason(event: StripeEventRecord): string | undefined {
+    const eventData = event.data.object;
+    if (event.type !== "invoice.paid" && StripeHelper.isSubscriptionPayment(eventData)) return "Subscription event - handled by invoice.paid";
+    // Importing would record the full amount although some or all of it went back.
+    if (eventData.amount_refunded) return "Refunded in Stripe - not imported";
+    if (eventData.disputed) return "Disputed in Stripe - not imported";
+    return undefined;
   }
 
   async importReplayEvent(config: GatewayConfig, churchId: string, event: ReplayEvent, repos: GivingRepos): Promise<void> {
