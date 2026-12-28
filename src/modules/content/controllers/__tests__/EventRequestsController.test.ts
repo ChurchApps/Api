@@ -8,7 +8,7 @@ import { assertCalledWith, assertCalledWithMatching, assertObjectContains, callA
 const mockNotifyApprovers = mock.fn(async (..._args: unknown[]): Promise<void> => undefined);
 const mockLoadPerson = mock.fn(async (_churchId: string, personId: string): Promise<{ id: string } | null> => (personId === "p5" ? { id: "p5" } : null));
 mock.module("../ContentBaseController.js", { exports: { ContentBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } } });
-mock.module("ics", { exports: { createEvents: mock.fn() } });
+mock.module("../../../../shared/helpers/IcsWriter.js", { exports: { IcsWriter: { createEvents: mock.fn() } } });
 mock.module("../../helpers/index.js", {
   exports: {
     CalendarHelper: { addExceptionDates: mock.fn() },

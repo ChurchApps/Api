@@ -7,7 +7,7 @@ import { assertCalledWith } from "../../../../__tests__/assertHelpers.js";
 
 const mockGateway = { loadGroupMembersForPerson: mock.fn(async (): Promise<unknown[]> => []), loadActiveGroupIds: mock.fn(async (_c: string, ids: string[]) => ids) };
 mock.module("../ContentBaseController.js", { exports: { ContentBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } } });
-mock.module("ics", { exports: { createEvents: mock.fn() } });
+mock.module("../../../../shared/helpers/IcsWriter.js", { exports: { IcsWriter: { createEvents: mock.fn() } } });
 mock.module("../../helpers/index.js", {
   exports: {
     CalendarHelper: { addExceptionDates: mock.fn(async (events: { exceptionDates?: string[] }[]) => events.forEach((e) => { e.exceptionDates = ["2026-10-25"]; })) },

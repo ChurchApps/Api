@@ -1,7 +1,7 @@
 import { controller, httpPost, httpGet, requestParam, httpDelete } from "inversify-express-utils";
 import express from "express";
 import { AuthenticatedUser } from "@churchapps/apihelper";
-import * as ics from "ics";
+import { IcsWriter, type IcsEvent } from "../../../shared/helpers/IcsWriter.js";
 import { ContentBaseController } from "./ContentBaseController.js";
 import { Event, EventBooking } from "../models/index.js";
 import { CalendarHelper, HolidayHelper, Permissions } from "../helpers/index.js";
@@ -108,7 +108,7 @@ export class EventController extends ContentBaseController {
     return this.actionWrapperAnon(req, res, async () => {
       // authz-exempt: presence check only for the public ICS feed
       if (!req.query.churchId) return this.json({ error: "churchId required" }, 400);
-      let newEvents: ics.EventAttributes[] = [];
+      let newEvents: IcsEvent[] = [];
       if (req.query.groupId) {
         // authz-exempt: public ICS feed; churchId is the published feed identifier
         const groupEvents = await this.repos.event.loadPublicForGroup(req.query.churchId.toString(), req.query.groupId.toString());
@@ -147,7 +147,7 @@ export class EventController extends ContentBaseController {
           newEvents = this.populateEventsForICS(await this.dropRemovedGroupEvents(churchId, personEvents));
         }
       }
-      const { error, value } = ics.createEvents(newEvents);
+      const { error, value } = IcsWriter.createEvents(newEvents);
 
       if (error) {
         res.status(500).send("Error generating calendar.");
@@ -189,7 +189,7 @@ export class EventController extends ContentBaseController {
       const event = await this.loadPublicEvent(churchId, id);
       if (!event) return this.json({}, 404);
       await CalendarHelper.addExceptionDates([event], this.repos);
-      const { error, value } = ics.createEvents(this.populateEventsForICS([event]));
+      const { error, value } = IcsWriter.createEvents(this.populateEventsForICS([event]));
       if (error) {
         res.status(500).send("Error generating calendar.");
         return;
@@ -504,10 +504,10 @@ export class EventController extends ContentBaseController {
   }
 
   private populateEventsForICS(events: Event[]) {
-    const result: ics.EventAttributes[] = [];
+    const result: IcsEvent[] = [];
     events.forEach((ev: Event) => {
       if (!ev.start) return;
-      const newEv: ics.EventAttributes = {
+      const newEv: IcsEvent = {
         start: new Date(ev.start).getTime(),
         end: new Date(ev.end || ev.start).getTime(),
         title: ev.title,
@@ -515,9 +515,7 @@ export class EventController extends ContentBaseController {
       };
       if (ev.location) newEv.location = ev.location;
       if (ev.recurrenceRule) newEv.recurrenceRule = ev.recurrenceRule;
-      // ics writes a bare "EXDATE:" for an empty array, which strict clients reject
-      const exclusionDates = (ev.exceptionDates || []).map((d) => new Date(d).getTime());
-      if (exclusionDates.length > 0) newEv.exclusionDates = exclusionDates;
+      newEv.exclusionDates = (ev.exceptionDates || []).map((d) => new Date(d).getTime());
       result.push(newEv);
     });
     return result;

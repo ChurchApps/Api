@@ -1,10 +1,13 @@
-import { z } from "zod";
+import type { ToolInputSchema } from "../McpProtocol.js";
 import { getRouteInventory } from "../RouteInventory.js";
 import { lookupExample } from "../examples.js";
 
-export const describeEndpointSchema = {
-  method: z.string().describe("HTTP verb, e.g. 'GET' or 'POST'."),
-  path: z.string().describe("Full path as returned by list_endpoints, e.g. '/membership/people/:id'.")
+export const describeEndpointSchema: ToolInputSchema = {
+  properties: {
+    method: { type: "string", description: "HTTP verb, e.g. 'GET' or 'POST'." },
+    path: { type: "string", description: "Full path as returned by list_endpoints, e.g. '/membership/people/:id'." }
+  },
+  required: ["method", "path"]
 };
 
 export async function describeEndpointHandler(args: { method: string; path: string }) {

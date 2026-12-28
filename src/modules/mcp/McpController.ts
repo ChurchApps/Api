@@ -2,7 +2,6 @@
 
 import { BaseHttpController, controller, httpPost } from "inversify-express-utils";
 import express from "express";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { buildMcpServer } from "./McpServer.js";
 import { LoginRateLimiter } from "../membership/helpers/LoginRateLimiter.js";
 import { protectedResourceMetadataUrl } from "./OAuthMetadata.js";
@@ -22,21 +21,10 @@ export class McpController extends BaseHttpController {
       return;
     }
 
-    // Stateless per-request server; API Gateway (REST and HTTP API alike) buffers responses, so disable SSE.
-    const transport = new StreamableHTTPServerTransport({
-      sessionIdGenerator: undefined,
-      enableJsonResponse: true
-    });
+    // Stateless per-request server; API Gateway (REST and HTTP API alike) buffers responses, so it answers in plain JSON, never SSE.
     const server = buildMcpServer(req.headers.authorization as string | undefined, LoginRateLimiter.getClientIp(req), principal);
-
-    res.on("close", () => {
-      transport.close().catch(() => {});
-      server.close().catch(() => {});
-    });
-
     try {
-      await server.connect(transport);
-      await transport.handleRequest(req, res, req.body);
+      await server.handle(req, res);
     } catch (err) {
       console.error("MCP transport error:", err);
       if (!res.headersSent) res.status(500).json({ error: "MCP transport error" });

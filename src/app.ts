@@ -7,14 +7,13 @@ import { productionDirectorySqliteEnabled } from "./shared/infrastructure/demo/p
 import { withDemoDirectoryLanguage } from "./shared/infrastructure/demo/DemoDirectoryPool.js";
 import "reflect-metadata";
 import express from "express";
-import fs from "fs";
 import { Container } from "inversify";
 import { InversifyExpressServer } from "inversify-express-utils";
 import { Environment } from "./shared/helpers/Environment.js";
 import { CustomAuthProvider } from "./shared/infrastructure/CustomAuthProvider.js";
 import { RepoManager } from "./shared/infrastructure/RepoManager.js";
-import cors from "cors";
-import fileUpload from "express-fileupload";
+import { allowAllOrigins } from "./shared/helpers/Cors.js";
+import { receiveFile } from "./shared/helpers/FileUpload.js";
 import { configureModuleRoutes, moduleRoutingLogger } from "./routes.js";
 import { isPublicDiskFilePath } from "./modules/content/helpers/PublicFileAccess.js";
 import { statusFromError } from "./shared/helpers/httpError.js";
@@ -45,7 +44,7 @@ export const createApp = async () => {
       res.setHeader("X-Content-Type-Options", "nosniff");
       next();
     });
-    app.use(cors());
+    app.use(allowAllOrigins);
     if (localDirectory()) app.use("/content/bibles", hostedBible);
 
     app.options("*", (_req, res) => {
@@ -109,17 +108,8 @@ export const createApp = async () => {
       app.use(express.urlencoded({ extended: true, limit: "50mb" }));
     }
 
-    // Only the disk-store commons upload reads req.files; everywhere else multipart would just fill /tmp.
-    app.use(
-      "/commons/submissions/:id/upload",
-      fileUpload({
-        limits: { fileSize: 50 * 1024 * 1024, files: 1 },
-        abortOnLimit: true,
-        useTempFiles: true,
-        tempFileDir: "/tmp/"
-      }),
-      removeTempFilesAfterResponse
-    );
+    // Only the disk-store commons upload takes a multipart form.
+    app.use("/commons/submissions/:id/upload", receiveFile(50 * 1024 * 1024));
 
     if (Environment.fileStore !== "S3") {
       const servePublicContent = express.static("content");
@@ -236,17 +226,6 @@ export const createApp = async () => {
   }
   return app;
 };
-
-export function removeTempFilesAfterResponse(req: express.Request, res: express.Response, next: express.NextFunction) {
-  res.on("close", () => {
-    const files = req.files as Record<string, { tempFilePath?: string } | { tempFilePath?: string }[]> | undefined;
-    if (!files) return;
-    for (const entry of Object.values(files).flat()) {
-      if (entry?.tempFilePath) fs.promises.unlink(entry.tempFilePath).catch(() => {});
-    }
-  });
-  next();
-}
 
 async function loadModuleBindings(container: Container) {
   try {

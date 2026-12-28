@@ -1,4 +1,5 @@
 // Keep element-type catalog and answersJSON shapes in sync with B1Admin elementTypeMeta.ts and ElementEdit.tsx.
+import type { ToolInputSchema } from "../McpProtocol.js";
 
 const GUIDE = `# B1App Page Builder Guide
 
@@ -155,7 +156,7 @@ api_call GET /content/pages/<churchId>/tree?url=/about   // verify
 To tweak one element, GET it (\`GET /content/elements/:id\`), mutate the parsed \`answers\`, then POST it back with \`answersJSON\` re-stringified and the original \`id\` preserved.
 `;
 
-export const describePageBuilderSchema = {};
+export const describePageBuilderSchema: ToolInputSchema = { properties: {} };
 
 export async function describePageBuilderHandler() {
   return { content: [{ type: "text" as const, text: GUIDE }] };

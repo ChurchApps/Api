@@ -1,6 +1,5 @@
 import { Setting, SongDetail, SongDetailLink } from "../models/index.js";
-import OAuth from "oauth-1.0a";
-import crypto from "crypto";
+import { OAuth1Helper } from "./OAuth1Helper.js";
 import { Environment } from "../../../shared/helpers/Environment.js";
 import { Repos } from "../repositories/index.js";
 import { RepoManager } from "../../../shared/infrastructure/index.js";
@@ -37,26 +36,17 @@ export class PraiseChartsHelper {
     return { token, secret };
   }
 
-  static getOAuth() {
-    return new OAuth({
-      consumer: {
-        key: Environment.praiseChartsConsumerKey,
-        secret: Environment.praiseChartsConsumerSecret
-      },
-      signature_method: "HMAC-SHA1",
-      hash_function(baseString, key) {
-        return crypto.createHmac("sha1", key).update(baseString).digest("base64");
-      }
-    });
+  private static signedHeaders(request: { url: string; method: string; data?: Record<string, string> }, token?: { key: string; secret: string }): Record<string, string> {
+    const consumer = { key: Environment.praiseChartsConsumerKey, secret: Environment.praiseChartsConsumerSecret };
+    return { Authorization: OAuth1Helper.authorizationHeader(request, consumer, token) };
   }
 
   static async getRequestToken(returnUrl: string): Promise<{ oauthToken: string; oauthTokenSecret: string }> {
-    const oauth = this.getOAuth();
     const requestData = { url: "https://api.praisecharts.com/oauth/request_token", method: "POST", data: { oauth_callback: returnUrl } };
-    const headers = oauth.toHeader(oauth.authorize(requestData));
+    const headers = this.signedHeaders(requestData);
     const response = await fetch(requestData.url, {
       method: "POST",
-      headers: headers as unknown as HeadersInit
+      headers
     });
     if (!response.ok) throw new Error(`Request token failed: ${response.statusText}`);
     const text = await response.text();
@@ -72,13 +62,12 @@ export class PraiseChartsHelper {
   }
 
   static async getAccessToken(oauthToken: string, oauthTokenSecret: string, oauthVerifier: string): Promise<{ accessToken: string; accessTokenSecret: string }> {
-    const oauth = this.getOAuth();
     const token = { key: oauthToken, secret: oauthTokenSecret };
     const requestData = { url: "https://api.praisecharts.com/oauth/access_token", method: "POST", data: { oauth_verifier: oauthVerifier } };
-    const headers = oauth.toHeader(oauth.authorize(requestData, token));
+    const headers = this.signedHeaders(requestData, token);
     const response = await fetch(requestData.url, {
       method: "POST",
-      headers: headers as unknown as HeadersInit
+      headers
     });
     if (!response.ok) throw new Error(`Access token failed: ${response.statusText}`);
     const text = await response.text();
@@ -90,11 +79,10 @@ export class PraiseChartsHelper {
   }
 
   static async oAuthGet(url: string, accessToken: string, accessTokenSecret: string) {
-    const oauth = this.getOAuth();
     const token = { key: accessToken, secret: accessTokenSecret };
     const requestData = { url, method: "GET" };
-    const headers = oauth.toHeader(oauth.authorize(requestData, token));
-    const response = await fetch(url, { headers: headers as unknown as HeadersInit, signal: AbortSignal.timeout(PRAISECHARTS_TIMEOUT_MS) });
+    const headers = this.signedHeaders(requestData, token);
+    const response = await fetch(url, { headers, signal: AbortSignal.timeout(PRAISECHARTS_TIMEOUT_MS) });
     if (!response.ok) throw new Error(`OAuth GET failed: ${response.statusText}`);
     return response.json();
   }
@@ -120,11 +108,10 @@ export class PraiseChartsHelper {
   static async download(skus: string[], keys: string[], accessToken: string, accessTokenSecret: string) {
     let url = `https://api.praisecharts.com/v1.0/download?skus[]=${encodeURIComponent(skus.join(","))}`;
     if (keys.length > 0) url += "&keys[]=" + keys.join(",");
-    const oauth = this.getOAuth();
     const token = { key: accessToken, secret: accessTokenSecret };
     const requestData = { url, method: "GET" };
-    const headers = oauth.toHeader(oauth.authorize(requestData, token));
-    const response = await fetch(url, { headers: headers as unknown as HeadersInit });
+    const headers = this.signedHeaders(requestData, token);
+    const response = await fetch(url, { headers });
     if (!response.ok) throw new Error(`Download failed: ${response.statusText}`);
     return Buffer.from(await response.arrayBuffer());
   }

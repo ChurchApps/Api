@@ -1,15 +1,6 @@
-import type { FilterGroup } from "@hubspot/api-client/lib/codegen/crm/companies/models/FilterGroup.js";
 import { Environment } from "./index.js";
 
-// Define types locally to avoid ESM import issues with internal HubSpot paths (type-only imports are erased at runtime)
-interface PublicObjectSearchRequest {
-  query: string;
-  limit: number;
-  after: string;
-  sorts: string[];
-  properties: string[];
-  filterGroups: FilterGroup[];
-}
+interface HubspotObject { id: string; properties?: Record<string, string> }
 
 enum AssociationSpecAssociationCategoryEnum {
   HubspotDefined = "HUBSPOT_DEFINED",
@@ -21,16 +12,18 @@ enum AssociationSpecAssociationCategoryEnum {
 const AssociationTypes = { companyToContact: 280 };
 
 export class HubspotHelper {
-  private static getClient = async () => {
-    const hubspot = await import("@hubspot/api-client");
-    const client = new hubspot.Client({ accessToken: Environment.hubspotKey });
-    return client;
+  private static request = async <T>(method: "POST" | "PUT" | "PATCH", path: string, body: unknown): Promise<T> => {
+    const response = await fetch("https://api.hubapi.com" + path, {
+      method,
+      headers: { Authorization: `Bearer ${Environment.hubspotKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    });
+    if (!response.ok) throw new Error(`HubSpot request failed: ${response.status} ${await response.text()}`);
+    return await response.json() as T;
   };
 
   static lookupCompany = async (query: string) => {
-    const client = await this.getClient();
-    const req: PublicObjectSearchRequest = { query, limit: 1, after: "", sorts: [], properties: [], filterGroups: [] };
-    const response = await client.crm.companies.searchApi.doSearch(req);
+    const response = await this.request<{ results: HubspotObject[] }>("POST", "/crm/v3/objects/companies/search", { query, limit: 1, after: "", sorts: [], properties: [], filterGroups: [] });
     return response.results[0];
   };
 
@@ -48,8 +41,6 @@ export class HubspotHelper {
     initialApp: string
   ) => {
     if (Environment.hubspotKey) {
-      const client = await this.getClient();
-
       const company: { properties: Record<string, string> } = {
         properties: {
           church_id: churchId,
@@ -78,9 +69,9 @@ export class HubspotHelper {
         }
       };
 
-      const [companyResponse, contactResponse] = await Promise.all([client.crm.companies.basicApi.create(company), client.crm.contacts.basicApi.create(contact)]);
+      const [companyResponse, contactResponse] = await Promise.all([this.request<HubspotObject>("POST", "/crm/v3/objects/companies", company), this.request<HubspotObject>("POST", "/crm/v3/objects/contacts", contact)]);
 
-      await client.crm.associations.v4.basicApi.create("companies", companyResponse.id, "contacts", contactResponse.id, [
+      await this.request("PUT", `/crm/v4/objects/companies/${companyResponse.id}/associations/contacts/${contactResponse.id}`, [
         {
           associationCategory: AssociationSpecAssociationCategoryEnum.HubspotDefined,
           associationTypeId: AssociationTypes.companyToContact
@@ -90,10 +81,8 @@ export class HubspotHelper {
   };
 
   static setProperties = async (companyId: string, properties: Record<string, string>) => {
-    const client = await this.getClient();
     try {
-      const response = await client.crm.companies.basicApi.update(companyId, { properties });
-      return response;
+      return await this.request<HubspotObject>("PATCH", `/crm/v3/objects/companies/${encodeURIComponent(companyId)}`, { properties });
     } catch (error) {
       return { error };
     }

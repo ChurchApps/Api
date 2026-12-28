@@ -18,8 +18,6 @@ const asRepos = (mocks: RepoMocks) => mocks as Repos;
 // NotificationHelper.createNotifications is recreated in beforeEach (mockReset + mockImplementation).
 const notificationHelperMock = { createNotifications: mock.fn<typeof NotificationHelper.createNotifications>() };
 mock.module("../NotificationHelper.js", { exports: { NotificationHelper: notificationHelperMock } });
-const webPushMock = { setVapidDetails: mock.fn(), sendNotification: mock.fn() };
-mock.module("web-push", { exports: { default: webPushMock, ...webPushMock } });
 mock.module("../../../../shared/helpers/Environment.js", { exports: { Environment: {} } });
 mock.module("../../../../shared/infrastructure/RepoManager.js", { exports: { RepoManager: { getRepos: mock.fn(async () => ({ groupMember: { loadForGroup: mock.fn(async () => [{ personId: "P1" }, { personId: "P2" }, { personId: "SENDER" }]) } })) } } });
 

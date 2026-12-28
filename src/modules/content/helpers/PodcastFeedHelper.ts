@@ -1,11 +1,11 @@
 import axios from "axios";
 import http from "http";
 import https from "https";
-import { XMLParser } from "fast-xml-parser";
+import { XmlParser } from "../../../shared/helpers/XmlParser.js";
 import { SafeHttp } from "../../../shared/webhooks/SafeHttp.js";
 import { UrlValidator } from "../../../shared/webhooks/UrlValidator.js";
 
-// A parsed fast-xml-parser node: element names (and "@_attr" / "#text") mapped to child values.
+// A parsed XmlParser node: element names (and "@_attr" / "#text") mapped to child values.
 type XmlRecord = Record<string, unknown>;
 
 interface PodcastEpisode {
@@ -52,7 +52,6 @@ const httpsAgent = new https.Agent({ lookup: SafeHttp.guardedLookup });
 // is checked against the same SSRF guard the webhook dispatcher uses.
 export class PodcastFeedHelper {
   private static cache = new Map<string, CacheEntry>();
-  private static parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: "@_", parseTagValue: false, trimValues: true });
 
   static async validateUrl(rawUrl: string): Promise<string | null> {
     let parsed: URL;
@@ -118,7 +117,7 @@ export class PodcastFeedHelper {
   static parse(xml: string): PodcastFeed {
     let doc: { rss?: { channel?: XmlRecord & { image?: XmlRecord } } };
     try {
-      doc = this.parser.parse(xml);
+      doc = XmlParser.parse(xml) as typeof doc;
     } catch {
       throw new PodcastFeedError("The feed is not valid XML", 422);
     }
@@ -155,7 +154,7 @@ export class PodcastFeedHelper {
     };
   }
 
-  // fast-xml-parser returns a string for simple nodes and an object with "#text" when the node also carries attributes.
+  // XmlParser returns a string for simple nodes and an object with "#text" when the node also carries attributes.
   private static text(node: unknown): string {
     if (node === undefined || node === null) return "";
     if (Array.isArray(node)) return this.text(node[0]);
