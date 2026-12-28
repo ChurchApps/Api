@@ -62,6 +62,7 @@ function makeController(donation: Donation | null, gateways: Gateway[] = [KF]) {
         hit.forEach((r) => { r.status = "complete"; r.transactionId = txn; });
         return hit.length > 0;
       }),
+      loadRecordedTransactionIds: mock.fn(async (_c: string, ids: string[]) => new Set(rows.map((r) => r.transactionId).filter((id) => ids.includes(id!)))),
       loadByAmountAndDates: mock.fn(async (): Promise<Donation[]> => [])
     },
     gateway: { loadAll: mock.fn(async () => gateways) },

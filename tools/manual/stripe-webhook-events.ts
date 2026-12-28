@@ -11,7 +11,7 @@ import { GatewayRepo } from "../../src/modules/giving/repositories/GatewayRepo.j
 const apply = process.argv.includes("--apply");
 await Environment.init(process.env.ENVIRONMENT || "dev");
 
-// Includes payment_intent.succeeded: one-time card gifts are recorded only from it, and their charge.succeeded is skipped, so nothing records twice.
+// A one-time card gift sends both charge.succeeded and payment_intent.succeeded; both save it under the PaymentIntent id, so nothing records twice.
 const wanted = StripeHelper.webhookEvents;
 const counts = { updated: 0, current: 0, noEndpoint: 0, failed: 0 };
 
