@@ -992,7 +992,7 @@ export class RegistrationController extends ContentBaseController {
   ): Promise<RegistrationChargeOutcome> {
     if (!body.provider && !body.gatewayId) return { ok: false, error: "Either provider or gatewayId is required" };
     let gateway;
-    // content may not import the giving module's Repos (import/no-restricted-paths), so take the type from GatewayService.
+    // content may not import the giving module's Repos (module-boundaries/no-cross-module-import), so take the type from GatewayService.
     const givingRepos = await RepoManager.getRepos<Parameters<typeof GatewayService.prepareCharge>[2]>("giving");
     try {
       gateway = await GatewayService.getGatewayForChurch(churchId, { provider: body.provider, gatewayId: body.gatewayId }, givingRepos.gateway);

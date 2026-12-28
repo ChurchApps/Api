@@ -8,7 +8,7 @@ import { assertCalledWith, callArgs } from "../../../../__tests__/assertHelpers.
 
 const createNotifications = mock.fn();
 mock.module("../ContentBaseController.js", { exports: { ContentBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } } });
-mock.module("ics", { exports: { createEvents: mock.fn() } });
+mock.module("../../../../shared/helpers/IcsWriter.js", { exports: { IcsWriter: { createEvents: mock.fn() } } });
 mock.module("../../helpers/index.js", {
   exports: {
     CalendarHelper: { addExceptionDates: mock.fn() },

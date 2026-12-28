@@ -4,7 +4,7 @@ import { beforeEach, describe, it, mock } from "node:test";
 import type express from "express";
 import { callArgs, objectContains } from "../../../../__tests__/assertHelpers.js";
 
-const ics = { createEvents: mock.fn() };
+const IcsWriter = { createEvents: mock.fn() };
 const CalendarHelper = { addExceptionDates: mock.fn() };
 const HolidayHelper = { getHolidays: mock.fn() };
 const ApprovalHelper = { determineStatus: mock.fn(() => "pending") };
@@ -18,7 +18,7 @@ const mockGateway = { loadChurch: mock.fn() };
 const NotificationService = { createNotifications: mock.fn() };
 // jest.clearAllMocks(): every mock's recorded calls.
 const allMocks = [
-  ics.createEvents,
+  IcsWriter.createEvents,
   CalendarHelper.addExceptionDates,
   HolidayHelper.getHolidays,
   ApprovalHelper.determineStatus,
@@ -30,7 +30,7 @@ const allMocks = [
   NotificationService.createNotifications
 ];
 mock.module("../ContentBaseController.js", { exports: { ContentBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } } });
-mock.module("ics", { exports: ics });
+mock.module("../../../../shared/helpers/IcsWriter.js", { exports: { IcsWriter } });
 mock.module("../../helpers/index.js", { exports: { CalendarHelper, HolidayHelper, Permissions: { content: { edit: "contentEdit" }, calendars: { admin: "calendarsAdmin" } } } });
 mock.module("../../helpers/ApprovalHelper.js", { exports: { ApprovalHelper } });
 mock.module("../../helpers/ConflictHelper.js", { exports: { ConflictHelper } });

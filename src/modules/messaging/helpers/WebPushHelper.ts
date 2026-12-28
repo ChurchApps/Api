@@ -1,6 +1,6 @@
-import webpush from "web-push";
 import { createHash } from "crypto";
 import https from "https";
+import { WebPushSender, type VapidDetails } from "./WebPushSender.js";
 import { Environment } from "../../../shared/helpers/Environment.js";
 import { SafeHttp } from "../../../shared/webhooks/SafeHttp.js";
 import { UrlValidator } from "../../../shared/webhooks/UrlValidator.js";
@@ -11,7 +11,7 @@ export const WEB_PUSH_PREFIX = "webpush:";
 // appName the installed B1Admin subscribes with; everything else is a member app.
 export const B1_ADMIN_PUSH_APP = "B1AdminPwa";
 
-// What a failed webpush.sendNotification throws (web-push's WebPushError), or any other error.
+// What a failed WebPushSender.send throws (a WebPushError), or any other error.
 type PushSendError = { statusCode?: number; headers?: Record<string, string>; body?: string; message?: string } | null | undefined;
 
 export interface WebPushSubscriptionPayload {
@@ -41,7 +41,7 @@ export interface WebPushEndpointSummary {
 }
 
 export class WebPushHelper {
-  private static configured = false;
+  private static vapid: VapidDetails | null = null;
 
   private static fingerprint(value: string): string {
     return createHash("sha256").update(value).digest("hex").slice(0, 12);
@@ -120,17 +120,14 @@ export class WebPushHelper {
   }
 
   static init() {
-    if (WebPushHelper.configured) return;
+    if (WebPushHelper.vapid) return;
     if (!Environment.webPushPublicKey || !Environment.webPushPrivateKey) {
       console.warn("[webpush] vapid config missing", WebPushHelper.getConfigSummary());
       return;
     }
-    webpush.setVapidDetails(
-      Environment.webPushSubject || "mailto:support@churchapps.org",
-      Environment.webPushPublicKey,
-      Environment.webPushPrivateKey
-    );
-    WebPushHelper.configured = true;
+    const vapid = { subject: Environment.webPushSubject || "mailto:support@churchapps.org", publicKey: Environment.webPushPublicKey, privateKey: Environment.webPushPrivateKey };
+    WebPushSender.validateVapid(vapid);
+    WebPushHelper.vapid = vapid;
     console.debug("[webpush] vapid configured", WebPushHelper.getConfigSummary());
   }
 
@@ -249,7 +246,7 @@ export class WebPushHelper {
         try {
           // The endpoint comes from the subscriber, so it may only reach public hosts.
           if (UrlValidator.isBlockedHostname(new URL(sub.endpoint).hostname)) throw new Error("Push endpoint host is not allowed");
-          await webpush.sendNotification(sub, body, {
+          await WebPushSender.send(sub, body, WebPushHelper.vapid, {
             agent: publicHostsOnly,
             TTL: 60 * 60 * 24,
             urgency: "high",

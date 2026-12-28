@@ -1,4 +1,4 @@
-import * as ics from "ics";
+import { IcsWriter, type IcsEvent, type IcsResult } from "../../../shared/helpers/IcsWriter.js";
 import { Time } from "../models/index.js";
 import type { Repos } from "../repositories/index.js";
 import { DateHelper } from "../../../shared/helpers/DateHelper.js";
@@ -24,7 +24,7 @@ export class ServingFeedHelper {
   }
 
   // null when the token does not verify for exactly this church and person; nothing is loaded before that.
-  static async calendar(churchId: unknown, personId: unknown, token: unknown, repos: Repos): Promise<ics.ReturnObject | null> {
+  static async calendar(churchId: unknown, personId: unknown, token: unknown, repos: Repos): Promise<IcsResult | null> {
     if (!await ServingFeedTokenHelper.verify(churchId, personId, token)) return null;
     const rows = await repos.assignment.loadAcceptedForFeed(churchId as string, personId as string);
     const planIds = [...new Set(rows.map((r) => r.planId))];
@@ -32,7 +32,7 @@ export class ServingFeedHelper {
     const church = rows.length > 0 ? await getMembershipModuleGateway().loadChurch(churchId as string) : null;
     const base = AppUrlHelper.b1AppUrl(church?.subDomain || "app");
     const events = this.buildEvents(rows, times, (planId) => `${base}/mobile/plans/${planId}`);
-    return ics.createEvents(events, { calName: church?.name ? `Serving at ${church.name}` : "Serving schedule" });
+    return IcsWriter.createEvents(events, { calName: church?.name ? `Serving at ${church.name}` : "Serving schedule" });
   }
 
   static timesForRow(row: ServingFeedRow, times: Time[]): Time[] {
@@ -42,8 +42,8 @@ export class ServingFeedHelper {
     return planTimes.filter((t) => (t.serviceTimeType || "service") === "service");
   }
 
-  static buildEvents(rows: ServingFeedRow[], times: Time[], planUrl: (planId: string) => string): ics.EventAttributes[] {
-    const result: ics.EventAttributes[] = [];
+  static buildEvents(rows: ServingFeedRow[], times: Time[], planUrl: (planId: string) => string): IcsEvent[] {
+    const result: IcsEvent[] = [];
     rows.forEach((row) => {
       const title = [row.positionName, row.planName].filter(Boolean).join(" · ") || "Serving";
       const url = planUrl(row.planId);

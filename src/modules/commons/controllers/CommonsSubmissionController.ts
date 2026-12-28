@@ -1,10 +1,9 @@
 import { controller, httpDelete, httpGet, httpPost, httpPut } from "inversify-express-utils";
 import type { results } from "inversify-express-utils";
-import type { UploadedFile } from "express-fileupload";
+import type { UploadRequest } from "../../../shared/helpers/FileUpload.js";
 import { CommonsMauticHelper } from "../helpers/CommonsMauticHelper.js";
 import { CommonsMailHelper } from "../helpers/CommonsMailHelper.js";
 import express from "express";
-import * as fs from "fs";
 import { CommonsBaseController } from "./CommonsBaseController.js";
 import { ASSET_TYPES } from "../helpers/AssetTypes.js";
 import { ContentLibraryHelper, isServerAdmin, PublishHelper, ReviewerHelper, SubmissionHelper, userNames, fileSpec, isUploadableName, notAcceptedMessage, INLINE_MAX_BYTES, DEFAULT_MAX_FILE_BYTES, type Outcome, type Reviewer } from "../helpers/index.js";
@@ -95,14 +94,13 @@ export class CommonsSubmissionController extends CommonsBaseController {
   // disk-store counterpart of the S3 presigned POST: same multipart form shape, so clients have one upload path
   // authz-exempt: au.id required and ownership enforced in own()
   @httpPost("/:id/upload/:name")
-  public async upload(req: express.Request, res: express.Response): Promise<unknown> {
+  public async upload(req: UploadRequest, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
       const { sub, asset, error } = await this.own(au, String(req.params.id), "draft");
       if (error) return error;
-      const file = req.files?.file as UploadedFile | undefined;
+      const file = req.uploadedFile;
       if (!file) return this.json({ errors: ["file is required"] }, 400);
-      const buffer: Buffer = file.data?.length ? file.data : fs.readFileSync(file.tempFilePath);
-      const result = await SubmissionHelper.storeInline(this.repos, sub, asset, String(req.params.name), file.mimetype, buffer, au.id);
+      const result = await SubmissionHelper.storeInline(this.repos, sub, asset, String(req.params.name), file.mimetype, file.data, au.id);
       if (result.ok === false) return this.json({ errors: result.errors || [result.error] }, result.status);
       await this.repos.submission.touchDraft(sub.id || "");
       return result.value;

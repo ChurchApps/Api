@@ -10,7 +10,6 @@ mock.module("../../../../shared/modules/index.js", { exports: { getGivingModuleG
 mock.module("@churchapps/apihelper", { exports: { CurrencyHelper: { formatCurrencyWithLocale: (amount: number, currency: string) => new Intl.NumberFormat("en-US", { style: "currency", currency, currencyDisplay: "code" }).format(amount).replace(currency, ({ USD: "$", GHS: "GH\u20b5" } as Record<string, string>)[currency] || currency) } } });
 
 // The real ReceiptHelper (jest.requireActual), loaded once the other mocks are registered; buildReceiptHtml above reads it lazily.
-// eslint-disable-next-line import/no-restricted-paths -- as jest.requireActual did, the test renders the giving module's real receipt table
 const { ReceiptHelper } = await import("../../../giving/helpers/ReceiptHelper.js");
 const { DonationMergeHelper } = await import("../DonationMergeHelper.js");
 

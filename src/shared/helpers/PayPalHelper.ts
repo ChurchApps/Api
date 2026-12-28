@@ -1,4 +1,3 @@
-import paypal from "@paypal/checkout-server-sdk";
 import express from "express";
 import { Donation, DonationBatch, EventLog, FundDonation } from "../../modules/giving/models/index.js";
 import { Environment } from "./Environment.js";
@@ -75,16 +74,13 @@ interface PayPalSubscriptionBody {
   payment_source?: { token: { id: string; type: string } };
 }
 
+const CAPTURE_TIMEOUT_MS = 30000;
+
 export class PayPalHelper {
   // Stages are lowercased serverless stage names ("prod"), not "production"
   static isLive(): boolean {
     const env = (Environment.apiEnv || "").toLowerCase();
     return env === "prod" || env === "production";
-  }
-
-  private static getClient(clientId: string, clientSecret: string): paypal.core.PayPalHttpClient {
-    const env = PayPalHelper.isLive() ? new paypal.core.LiveEnvironment(clientId, clientSecret) : new paypal.core.SandboxEnvironment(clientId, clientSecret);
-    return new paypal.core.PayPalHttpClient(env);
   }
 
   private static getBaseUrl(): string {
@@ -255,11 +251,22 @@ export class PayPalHelper {
   }
 
   static async captureOrder(clientId: string, clientSecret: string, orderId: string): Promise<PayPalEventData> {
-    const client = PayPalHelper.getClient(clientId, clientSecret);
-    const request = new paypal.orders.OrdersCaptureRequest(orderId);
-    request.requestBody({});
-    const response = await client.execute(request);
-    return response.result as PayPalEventData;
+    const accessToken = await PayPalHelper.getAccessToken(clientId, clientSecret);
+    let response: Response;
+    try {
+      response = await fetch(`${PayPalHelper.getBaseUrl()}/v2/checkout/orders/${encodeURIComponent(orderId)}/capture`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
+        body: "{}",
+        signal: AbortSignal.timeout(CAPTURE_TIMEOUT_MS)
+      });
+    } catch (e) {
+      // The money may have moved. paymentOutcomeUnknown reads the code.
+      const code = (e as { cause?: { code?: string } })?.cause?.code || "ETIMEDOUT";
+      throw Object.assign(new Error("PayPal did not answer the capture request"), { code, cause: e });
+    }
+    if (!response.ok) throw Object.assign(new Error(await response.text() || "An unknown error occurred."), { statusCode: response.status });
+    return response.json();
   }
 
   static async getSubscriptionDetails(clientId: string, clientSecret: string, subscriptionId: string): Promise<PayPalSubscription> {

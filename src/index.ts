@@ -1,13 +1,13 @@
-import dotenv from "dotenv";
+import { existsSync } from "fs";
 import { createApp } from "./app.js";
 import { Environment } from "./shared/helpers/Environment.js";
 import { KyselyPool } from "./shared/infrastructure/KyselyPool.js";
 import { startRailwayCron } from "./shared/infrastructure/RailwayCron.js";
 import { fileURLToPath } from "url";
 
-// Load .env for local dev. In Lambda there is no .env file; dotenv returns silently.
+// Load .env for local dev. In Lambda there is no .env file.
 // Does not overwrite existing env vars — shell overrides still win.
-if (process.env.ENVIRONMENT !== "selfhost") dotenv.config();
+if (process.env.ENVIRONMENT !== "selfhost" && existsSync(".env")) process.loadEnvFile();
 
 export const startServer = async (host?: string) => {
   try {

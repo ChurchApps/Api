@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { beforeEach, describe, it, mock } from "node:test";
 
 const axiosMock = { get: mock.fn() };
-mock.module("youtube-captions-scraper", { exports: { getSubtitles: mock.fn() } });
 mock.module("../../../../shared/helpers/Environment.js", { exports: { Environment: { youTubeApiKey: "test" } } });
 mock.module("axios", { exports: { default: axiosMock, get: axiosMock.get } });
 

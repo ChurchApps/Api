@@ -1,9 +1,11 @@
-import { z } from "zod";
+import type { ToolInputSchema } from "../McpProtocol.js";
 import { getRouteInventory } from "../RouteInventory.js";
 
-export const listEndpointsSchema = {
-  filter: z.string().optional().describe("Case-insensitive substring matched against the path. E.g. 'people', 'donations'."),
-  method: z.enum(["GET", "POST", "PUT", "DELETE", "PATCH"]).optional().describe("Limit to a single HTTP verb.")
+export const listEndpointsSchema: ToolInputSchema = {
+  properties: {
+    filter: { description: "Case-insensitive substring matched against the path. E.g. 'people', 'donations'.", type: "string" },
+    method: { description: "Limit to a single HTTP verb.", type: "string", enum: ["GET", "POST", "PUT", "DELETE", "PATCH"] }
+  }
 };
 
 export async function listEndpointsHandler(args: { filter?: string; method?: string }) {

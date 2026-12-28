@@ -1,9 +1,9 @@
-import OpenAI from "openai";
 import axios from "axios";
+import { OpenAiClient } from "../../../shared/helpers/OpenAiClient.js";
 import { Environment } from "../../../shared/helpers/index.js";
 
 export class OpenAiHelper {
-  private static openai: OpenAI | null = null;
+  private static openai: OpenAiClient | null = null;
   private static provider: string = Environment.aiProvider || "openrouter";
   private static OPENAI_API_KEY = Environment.openAiApiKey || "";
   private static OPENROUTER_API_KEY = Environment.openRouterApiKey || "";
@@ -14,7 +14,7 @@ export class OpenAiHelper {
         throw new Error("Missing ApiKey for OpenAi provider.");
       }
       if (!this.openai) {
-        this.openai = new OpenAI({ apiKey: this.OPENAI_API_KEY });
+        this.openai = new OpenAiClient(this.OPENAI_API_KEY);
       }
     }
 
@@ -27,7 +27,7 @@ export class OpenAiHelper {
 
   public static async getCompletion(prompt: string) {
     if (this.provider === "openai") {
-      const response = await this.openai.chat.completions.create({
+      const response = await this.openai.complete({
         model: "gpt-4",
         messages: [
           {
@@ -40,7 +40,7 @@ export class OpenAiHelper {
         max_tokens: 500
       });
 
-      return this.parseAIResponse(response.choices[0]?.message?.content || "");
+      return this.parseAIResponse(response);
     }
 
     if (this.provider === "openrouter") {

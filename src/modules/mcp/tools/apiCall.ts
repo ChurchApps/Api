@@ -1,4 +1,4 @@
-import { z } from "zod";
+import type { ToolInputSchema } from "../McpProtocol.js";
 import { dispatch } from "../internalDispatch.js";
 import { forwardToLessons, isLessonsPath, McpPrincipal } from "../lessonsProxy.js";
 
@@ -10,11 +10,14 @@ const BLOCKLIST: RegExp[] = [
   /^\/mcp\b/i
 ];
 
-export const apiCallSchema = {
-  method: z.enum(["GET", "POST", "PUT", "DELETE", "PATCH"]).describe("HTTP verb."),
-  path: z.string().describe("Path including any module prefix, e.g. '/membership/people', '/membership/people/abc123', or '/lessons/classrooms' for FreePlay."),
-  query: z.record(z.string(), z.any()).optional().describe("Optional query-string parameters as a flat object."),
-  body: z.any().optional().describe("Optional JSON request body. For most POST endpoints this is an array of model objects.")
+export const apiCallSchema: ToolInputSchema = {
+  properties: {
+    method: { type: "string", enum: ["GET", "POST", "PUT", "DELETE", "PATCH"], description: "HTTP verb." },
+    path: { type: "string", description: "Path including any module prefix, e.g. '/membership/people', '/membership/people/abc123', or '/lessons/classrooms' for FreePlay." },
+    query: { description: "Optional query-string parameters as a flat object.", type: "object", propertyNames: { type: "string" }, additionalProperties: {} },
+    body: { description: "Optional JSON request body. For most POST endpoints this is an array of model objects." }
+  },
+  required: ["method", "path"]
 };
 
 export function makeApiCallHandler(getAuthorization: () => string | undefined, getClientIp: () => string = () => "", getPrincipal: () => McpPrincipal | undefined = () => undefined) {

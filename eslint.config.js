@@ -1,12 +1,12 @@
 import tsParser from "@typescript-eslint/parser";
 import tsPlugin from "@typescript-eslint/eslint-plugin";
-import importPlugin from "eslint-plugin-import";
 import unusedImportsPlugin from "eslint-plugin-unused-imports";
 import { createRequire } from 'module';
 
 const require = createRequire(import.meta.url);
 const authzPlugin = require("./tools/eslint-rules/authz.cjs");
 const emailDoorPlugin = require("./tools/eslint-rules/email-door.cjs");
+const moduleBoundariesPlugin = require("./tools/eslint-rules/module-boundaries.cjs");
 
 export default [
   {
@@ -23,9 +23,9 @@ export default [
     },
     plugins: {
       "@typescript-eslint": tsPlugin,
-      import: importPlugin,
       "unused-imports": unusedImportsPlugin,
-      "email-door": emailDoorPlugin
+      "email-door": emailDoorPlugin,
+      "module-boundaries": moduleBoundariesPlugin
     },
     rules: {
       "prefer-const": "error",
@@ -80,51 +80,7 @@ export default [
         ignoreRegExpLiterals: true
       }],
 
-      "import/no-restricted-paths": [
-        "error",
-        {
-          zones: [
-            {
-              target: "./src/modules/attendance/**/*",
-              from: "./src/modules/!(attendance)/**/*",
-              message: "Attendance module should not import directly from other modules. Use shared interfaces or dependency injection."
-            },
-            {
-              target: "./src/modules/content/**/*",
-              from: "./src/modules/!(content)/**/*",
-              message: "Content module should not import directly from other modules. Use shared interfaces or dependency injection."
-            },
-            {
-              target: "./src/modules/doing/**/*",
-              from: "./src/modules/!(doing)/**/*",
-              message: "Doing module should not import directly from other modules. Use shared interfaces or dependency injection."
-            },
-            {
-              target: "./src/modules/giving/**/*",
-              from: "./src/modules/!(giving)/**/*",
-              message: "Giving module should not import directly from other modules. Use shared interfaces or dependency injection."
-            },
-            {
-              target: "./src/modules/membership/**/*",
-              from: "./src/modules/!(membership)/**/*",
-              message: "Membership module should not import directly from other modules. Use shared interfaces or dependency injection."
-            },
-            {
-              target: "./src/modules/messaging/**/*",
-              from: "./src/modules/!(messaging)/**/*",
-              message: "Messaging module should not import directly from other modules. Use shared interfaces or dependency injection."
-            }
-          ]
-        }
-      ]
-    },
-    settings: {
-      "import/resolver": {
-        typescript: {
-          alwaysTryTypes: true,
-          project: "./tsconfig.json"
-        }
-      }
+      "module-boundaries/no-cross-module-import": "error"
     }
   },
     {
@@ -147,7 +103,7 @@ export default [
       "src/modules/*/index.ts"
     ],
     rules: {
-      "import/no-restricted-paths": "off"
+      "module-boundaries/no-cross-module-import": "off"
     }
   }
 ];
