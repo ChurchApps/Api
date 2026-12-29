@@ -1,4 +1,6 @@
 import json
+from pathlib import Path
+import re
 import unittest
 import roles
 
@@ -45,6 +47,37 @@ class TestRole(unittest.TestCase):
                               [site["bucket"], "distribution/" + site["distribution"], "function/" + site.get("function", "")])
                 self.assertFalse([a for a in rule["Action"] if "*" in a or a.startswith("iam:")])
                 self.assertEqual("s3:DeleteObject" in rule["Action"], "s3:PutObject" in rule["Action"] and bool(site.get("prune")))
+
+    def test_maintenance(self):
+        for stage, other in (("demo", "prod"), ("Prod", "demo")):
+            result = roles.maintenance_role(stage)["Properties"]
+            trust = result["AssumeRolePolicyDocument"]["Statement"][0]["Condition"]["StringEquals"]
+            subjects = trust[roles.PROVIDER + ":sub"]
+            self.assertIn("repo:ChurchApps/Api:ref:refs/heads/main", subjects)
+            self.assertEqual("repo:ChurchApps/Api:environment:demo" in subjects, stage == "demo")
+            doc = result["Policies"][0]["PolicyDocument"]
+            self.assertLess(len(json.dumps(doc, separators=(",", ":"))), 10240)
+            for rule in doc["Statement"]:
+                targets = rule["Resource"] if type(rule["Resource"]) is list else [rule["Resource"]]
+                actions = rule["Action"] if type(rule["Action"]) is list else [rule["Action"]]
+                reads = all(re.match("(cloudformation|lambda):(Get|List)[A-Za-z]+$", a) for a in actions)
+                if stage == "demo" or not reads:
+                    self.assertNotIn(f"api-{other}", json.dumps(targets).lower())
+                self.assertNotIn("github-", json.dumps(targets))
+                self.assertFalse([a for a in actions if a in ("*", "iam:*") or "User" in a or "AccessKey" in a])
+                if "*" in targets:
+                    self.assertEqual(rule["Condition"], {"StringEquals": {"aws:RequestedRegion": roles.REGION}})
+            denied = [r for r in doc["Statement"] if r["Effect"] == "Deny"]
+            self.assertEqual(len(denied), stage == "Prod")
+            if denied:
+                self.assertIn("s3:DeleteObject", denied[0]["Action"])
+                self.assertIn(f"arn:aws:s3:::api-prod-church-rolling-{roles.ACCOUNT}-{roles.REGION}/*", denied[0]["Resource"])
+
+    def test_workflows_use_the_roles(self):
+        folder = Path(__file__).parents[2] / ".github/workflows"
+        for file in folder.glob("*.yml"):
+            text = file.read_text()
+            self.assertIn(set(re.findall(r"api-([a-zA-Z]+)-maintenance'", text)) - set(roles.TARGETS["api"][1]), [set()], file.name)
 
     def test_monitor(self):
         perms = roles.audit_role()["Properties"]["Policies"][0]["PolicyDocument"]

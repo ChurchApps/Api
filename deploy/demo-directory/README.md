@@ -1,6 +1,6 @@
 # Demo SQLite directory
 
-Demo is active on SQLite. Run **Demo shared directory** with the verify option for a live test or **Audit demo SQLite backups and preserve routing** for isolated restores. See the [verification results](../../tools/shared-trial/demo-results.md).
+Demo is active on SQLite. Run **Audit demo SQLite backups and preserve routing** for isolated restores. See the [verification results](../../tools/shared-trial/demo-results.md).
 
 Demo allows NULL in content_events.registrationEnabled. The demo schema adapter preserves it on registration and recovery. A migration that tightens this constraint must cover existing rows and all backup generations before changing the worker.
 

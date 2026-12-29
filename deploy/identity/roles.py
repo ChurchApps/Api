@@ -136,6 +136,58 @@ def web_role(name, repo_id, owner_id):
         "Policies": [{"PolicyName": "Release", "PolicyDocument": {"Version": "2012-10-17", "Statement": statements}}]}}
 
 
+def maintenance_role(stage):
+    """What the storage maintenance workflows need in place of stored keys, limited to one stage where AWS allows it."""
+    names = {"demo": ["api-demo", "api-demo-*"], "Prod": ["api-Prod", "api-Prod-*", "api-prod-*"]}[stage]
+    subjects = ["repo:ChurchApps/Api:ref:refs/heads/main"] + (["repo:ChurchApps/Api:environment:demo"] if stage == "demo" else [])
+    trust = {"Effect": "Allow", "Principal": {"Federated": PROVIDER_ARN}, "Action": "sts:AssumeRoleWithWebIdentity",
+             "Condition": {"StringEquals": {PROVIDER + ":aud": "sts.amazonaws.com", PROVIDER + ":sub": subjects}}}
+    here = {"StringEquals": {"aws:RequestedRegion": REGION}}
+
+    def each(*prefixes):
+        return [prefix + name for prefix in prefixes for name in names]
+
+    roles = each(IAM)
+    profiles = each(f"arn:aws:iam::{ACCOUNT}:instance-profile/")
+    statements = [
+        {"Effect": "Allow", "Action": ["ec2:*", "ec2-instance-connect:*"], "Resource": "*", "Condition": here},
+        {"Effect": "Allow", "Action": ["cloudformation:ValidateTemplate", "cloudwatch:GetMetricStatistics",
+                                       "logs:DescribeLogGroups", "lambda:ListFunctions", "rds:Describe*", "pi:DescribeDimensionKeys"],
+         "Resource": "*", "Condition": here},
+        {"Effect": "Allow", "Action": "cloudformation:*", "Resource": [CFN + name + "/*" for name in names]},
+        {"Effect": "Allow", "Action": "lambda:*", "Resource": each(LAMBDA + "function:")},
+        {"Effect": "Allow", "Action": "logs:*", "Resource": each(f"arn:aws:logs:{REGION}:{ACCOUNT}:log-group:/aws/lambda/")},
+        {"Effect": "Allow", "Action": "s3:*", "Resource": [f"arn:aws:s3:::api-{stage.lower()}-*"]},
+        {"Effect": "Allow", "Action": ["ssm:GetParameter", "ssm:PutParameter"],
+         "Resource": f"arn:aws:ssm:{REGION}:{ACCOUNT}:parameter/{stage.lower()}/*"},
+        # Public Amazon Linux image names.
+        {"Effect": "Allow", "Action": ["ssm:GetParameter", "ssm:GetParameters"], "Resource": f"arn:aws:ssm:{REGION}::parameter/aws/service/*"},
+        {"Effect": "Allow", "Action": ["iam:Get*", "iam:List*", "iam:CreateRole", "iam:DeleteRole", "iam:TagRole", "iam:UpdateAssumeRolePolicy",
+                                       "iam:PutRolePolicy", "iam:DeleteRolePolicy", "iam:SimulatePrincipalPolicy", "iam:CreateInstanceProfile",
+                                       "iam:DeleteInstanceProfile", "iam:AddRoleToInstanceProfile", "iam:RemoveRoleFromInstanceProfile"],
+         "Resource": roles + profiles},
+        {"Effect": "Allow", "Action": ["iam:AttachRolePolicy", "iam:DetachRolePolicy"], "Resource": roles,
+         "Condition": {"ArnLike": {"iam:PolicyARN": "arn:aws:iam::aws:policy/service-role/AWSLambda*ExecutionRole"}}},
+        {"Effect": "Allow", "Action": "iam:PassRole", "Resource": roles + [IAM + "ChurchAppsRole"],
+         "Condition": {"StringEquals": {"iam:PassedToService": ["lambda.amazonaws.com", "ec2.amazonaws.com"]}}},
+    ]
+    if stage == "Prod":
+        # The database client review reads the configuration of every stack that may still use the old databases.
+        stacks = [f"{app}-{s}" for app, (_, stages) in TARGETS.items() for s in stages if (app, s) != ("api", "Prod")]
+        statements.append({"Effect": "Allow", "Action": "cloudformation:ListStackResources", "Resource": [CFN + s + "/*" for s in stacks]})
+        statements.append({"Effect": "Allow", "Action": ["lambda:GetFunctionConfiguration", "lambda:ListAliases", "lambda:ListVersionsByFunction"],
+                           "Resource": [LAMBDA + "function:" + s + "-*" for s in stacks]})
+        backups = [f"arn:aws:s3:::api-prod-{kind}-{ACCOUNT}-{REGION}" for kind in ("church-rolling", "directory")]
+        statements.append({"Effect": "Deny", "Action": ["s3:DeleteObject", "s3:DeleteObjectVersion", "s3:DeleteBucket",
+                                                        "s3:PutLifecycleConfiguration"], "Resource": backups + [b + "/*" for b in backups]})
+    return {"Type": "AWS::IAM::Role", "Properties": {
+        "RoleName": "github-api-" + stage + "-maintenance",
+        # The longest maintenance job may run for 100 minutes.
+        "MaxSessionDuration": 7200,
+        "AssumeRolePolicyDocument": {"Version": "2012-10-17", "Statement": [trust]},
+        "Policies": [{"PolicyName": "Maintenance", "PolicyDocument": {"Version": "2012-10-17", "Statement": statements}}]}}
+
+
 def audit_role():
     # Neither object contents nor application credentials are accessible.
     buckets = [f"arn:aws:s3:::api-prod-{kind}-{ACCOUNT}-{REGION}" for kind in ("church-rolling", "directory")]
@@ -178,6 +230,7 @@ def deploy(tier):
             repo = json.loads(subprocess.check_output(["gh", "api", "repos/ChurchApps/" + site["repo"]]))
             roles[name.replace("-", "")] = web_role(name, repo["id"], repo["owner"]["id"])
             print("Prepared scoped role for", name)
+    roles["ApiMaintenance"] = maintenance_role(tier)
     if tier == "Prod":
         roles["StorageAudit"] = audit_role()
     with tempfile.TemporaryDirectory() as d:

@@ -5,11 +5,12 @@ on:
       stage:
         type: string
         required: true
+    # Only needed while the maintenance roles are switched off.
     secrets:
       maintenance_id:
-        required: true
+        required: false
       maintenance_secret:
-        required: true
+        required: false
 permissions:
   contents: read
   actions: read
@@ -72,6 +73,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      id-token: write
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
@@ -89,8 +91,12 @@ jobs:
           python3 -B -m unittest discover -s deploy/directory-upgrade
       - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
-          aws-access-key-id: ${{ secrets.maintenance_id }}
-          aws-secret-access-key: ${{ secrets.maintenance_secret }}
+          # With the switch on, access that expires with the job. With it off, the stored keys.
+          role-to-assume: ${{ (inputs.stage == 'demo' && vars.DEMO_MAINTENANCE_ROLE == 'on' || inputs.stage == 'Prod' && vars.PROD_MAINTENANCE_ROLE == 'on') && format('arn:aws:iam::428019619026:role/github-api-{0}-maintenance', inputs.stage) || '' }}
+          role-session-name: maintenance-${{ github.run_id }}
+          role-duration-seconds: 7200
+          aws-access-key-id: ${{ !((inputs.stage == 'demo' && vars.DEMO_MAINTENANCE_ROLE == 'on' || inputs.stage == 'Prod' && vars.PROD_MAINTENANCE_ROLE == 'on')) && secrets.maintenance_id || '' }}
+          aws-secret-access-key: ${{ !((inputs.stage == 'demo' && vars.DEMO_MAINTENANCE_ROLE == 'on' || inputs.stage == 'Prod' && vars.PROD_MAINTENANCE_ROLE == 'on')) && secrets.maintenance_secret || '' }}
           aws-region: us-east-2
       # Demo releases on every push. Production runs backup-access separately.
       - name: Grant demo directory backup permissions before the worker needs them
@@ -106,6 +112,7 @@ jobs:
     uses: ./.github/workflows/rollout-demo-worker.yml
     permissions:
       contents: read
+      id-token: write
     secrets:
       STAGING_AWS_ACCESS_KEY_ID: ${{ secrets.maintenance_id }}
       STAGING_AWS_SECRET_ACCESS_KEY: ${{ secrets.maintenance_secret }}
@@ -118,6 +125,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      id-token: write
     timeout-minutes: 100
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
@@ -135,8 +143,12 @@ jobs:
           python3 -B -m unittest discover -s deploy/church-store/prod/inactive -p 'test_*.py'
       - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
-          aws-access-key-id: ${{ secrets.maintenance_id }}
-          aws-secret-access-key: ${{ secrets.maintenance_secret }}
+          # With the switch on, access that expires with the job. With it off, the stored keys.
+          role-to-assume: ${{ (inputs.stage == 'demo' && vars.DEMO_MAINTENANCE_ROLE == 'on' || inputs.stage == 'Prod' && vars.PROD_MAINTENANCE_ROLE == 'on') && format('arn:aws:iam::428019619026:role/github-api-{0}-maintenance', inputs.stage) || '' }}
+          role-session-name: maintenance-${{ github.run_id }}
+          role-duration-seconds: 7200
+          aws-access-key-id: ${{ !((inputs.stage == 'demo' && vars.DEMO_MAINTENANCE_ROLE == 'on' || inputs.stage == 'Prod' && vars.PROD_MAINTENANCE_ROLE == 'on')) && secrets.maintenance_id || '' }}
+          aws-secret-access-key: ${{ !((inputs.stage == 'demo' && vars.DEMO_MAINTENANCE_ROLE == 'on' || inputs.stage == 'Prod' && vars.PROD_MAINTENANCE_ROLE == 'on')) && secrets.maintenance_secret || '' }}
           aws-region: us-east-2
       - name: Verify and release the private pilot
         run: ACTION=upgrade TARGET=pilot INDEX_PHASE=all bash deploy/church-store/prod/inactive/upgrade.sh

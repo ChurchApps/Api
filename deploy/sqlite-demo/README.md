@@ -1,6 +1,9 @@
 # Demo SQLite routing test
 
-Run **Demo SQLite round trip** from the main branch in GitHub Actions. The workflow uses the
+This test last ran in December 2026. Its workflow, **Demo SQLite round trip**, has been removed.
+The rest of this page describes how it worked and what it measured.
+
+The workflow used the
 demo environment and the same staging AWS credentials as Deploy Demo. It provisions a
 separate CloudFormation stack called `api-demo-sqlite-<run ID>-<attempt>` in us-east-2.
 It does not edit the existing demo API or production stack. A short run incurs AWS charges.
@@ -35,7 +38,7 @@ node --test deploy/sqlite-demo/router.test.cjs
 ```
 
 The workflow renders the inline router from router.cjs before validating the template.
-Use the workflow to create the stack. The template alone contains a code placeholder.
+The template alone contains a code placeholder.
 
 ## Comparing database access paths
 

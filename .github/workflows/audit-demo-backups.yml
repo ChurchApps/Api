@@ -5,6 +5,7 @@ on:
     - cron: '23 * * * *'
 permissions:
   contents: read
+  id-token: write
 concurrency:
   group: demo-church-store
   cancel-in-progress: false
@@ -26,13 +27,17 @@ jobs:
       - name: Test SQLite isolation
         run: |
           yarn install --immutable
-          node --test deploy/church-store/*test.cjs
+          node --test deploy/church-store/*test.cjs deploy/prod-directory/relay.test.cjs
+          node --import tsx --test deploy/demo-directory/{recovery,service}.test.mjs
       - name: Configure demo credentials
         id: credentials
         uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
-          aws-access-key-id: ${{ secrets.STAGING_AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.STAGING_AWS_SECRET_ACCESS_KEY }}
+          # With the switch on, access that expires with the job. With it off, the stored keys.
+          role-to-assume: ${{ vars.DEMO_MAINTENANCE_ROLE == 'on' && 'arn:aws:iam::428019619026:role/github-api-demo-maintenance' || '' }}
+          role-session-name: maintenance-${{ github.run_id }}
+          aws-access-key-id: ${{ !(vars.DEMO_MAINTENANCE_ROLE == 'on') && secrets.STAGING_AWS_ACCESS_KEY_ID || '' }}
+          aws-secret-access-key: ${{ !(vars.DEMO_MAINTENANCE_ROLE == 'on') && secrets.STAGING_AWS_SECRET_ACCESS_KEY || '' }}
           aws-region: us-east-2
       - name: Select authoritative directory
         run: bash deploy/demo-directory/state.sh
