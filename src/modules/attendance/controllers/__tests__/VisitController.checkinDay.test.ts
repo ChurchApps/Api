@@ -30,7 +30,8 @@ const gateway = {
   loadCampusTimeZone: async () => Object.values(campusZones)[0] ?? null,
   loadPeople: async (_c: string, ids: string[]) => ids.map((id) => ({ id, displayName: id })),
   loadGroupsForCheckin: async (_c: string, ids: string[]) => ids.map((id) => ({ id, name: id, capacity, checkinClosed: false })),
-  loadSetting: async (): Promise<string | null> => null
+  loadSetting: async (): Promise<string | null> => null,
+  loadNotAuthorizedPickups: async () => [] as { name: string }[]
 };
 mock.module("../../../../shared/modules/index.js", { exports: { getMembershipModuleGateway: () => gateway } });
 
