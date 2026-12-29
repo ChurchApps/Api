@@ -1,7 +1,7 @@
 import { List, ListRuleCondition, ListRuleGroup, SearchCondition } from "../models/index.js";
 import { Repos } from "../repositories/index.js";
 import { getAttendanceModuleGateway, getGivingModuleGateway } from "../../../shared/modules/index.js";
-import { PersonConditionHelper } from "./PersonConditionHelper.js";
+import { PersonConditionHelper, type PersonConditionRow } from "./PersonConditionHelper.js";
 import type { Selectable } from "kysely";
 import type { AuthenticatedUser } from "@churchapps/apihelper";
 import { CustomFieldPermissionHelper } from "./CustomFieldPermissionHelper.js";
@@ -17,6 +17,7 @@ interface EvalContext {
   visitedListIds: Set<string>;
   viewerPersonId?: string;
   timeZone?: string | null;
+  hasLoginLoaded?: boolean;
 }
 
 export class ListRuleHelper {
@@ -131,9 +132,19 @@ export class ListRuleHelper {
     }
   }
 
+  // Logins live in the shared directory, not on the people row, so "hasLogin" conditions need it stamped on first.
+  public static async addHasLogin<T extends { id?: string }>(churchId: string, rows: T[], repos: Pick<Repos, "userChurch">): Promise<void> {
+    const personIds = new Set((await repos.userChurch.loadLoginsForChurch(churchId)).map((l) => l.personId));
+    rows.forEach((row) => { (row as PersonConditionRow).hasLogin = personIds.has(row.id) ? "true" : "false"; });
+  }
+
   private static async evalPerson(c: ListRuleCondition, ctx: EvalContext): Promise<Set<string>> {
     const rows = await this.getPeopleRows(ctx);
     const condition: SearchCondition = { field: c.field, operator: c.operator as SearchCondition["operator"], value: c.value ?? "" };
+    if (c.field === "hasLogin" && !ctx.hasLoginLoaded) {
+      await this.addHasLogin(ctx.churchId, rows, ctx.repos);
+      ctx.hasLoginLoaded = true;
+    }
     const timeZone = PersonConditionHelper.usesThisMonth([condition]) ? await this.getTimeZone(ctx) : undefined;
     const matched = PersonConditionHelper.applyOne(rows.slice(), condition, timeZone);
     return new Set(matched.map((r) => r.id));

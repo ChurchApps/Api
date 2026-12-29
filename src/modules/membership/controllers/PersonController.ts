@@ -559,6 +559,11 @@ export class PersonController extends MembershipBaseController {
           if ((await ListRuleHelper.hiddenFields(au.churchId, fieldIds, au, this.repos)).length) return this.json({}, 403);
         }
         if (fieldConditions.length) data = await ListRuleHelper.filterByFieldConditions(au.churchId, data, fieldConditions, this.repos);
+        if (standardConditions.some((c) => c.field === "hasLogin")) {
+          // Who has a login is a People View detail, the same as on the profile.
+          if (!au.checkAccess(Permissions.people.view)) return this.json({}, 403);
+          await ListRuleHelper.addHasLogin(au.churchId, data, this.repos);
+        }
         const timeZone = PersonConditionHelper.usesThisMonth(standardConditions) ? (await this.repos.church.loadById(au.churchId))?.timeZone : undefined;
         data = PersonConditionHelper.apply(data, standardConditions, timeZone);
         const result = this.repos.person.convertAllToModelWithPermissions(au.churchId, data, au.checkAccess(Permissions.people.edit));

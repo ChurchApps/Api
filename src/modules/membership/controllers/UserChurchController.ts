@@ -71,6 +71,14 @@ export class UserChurchController extends MembershipBaseController {
     });
   }
 
+  @httpGet("/logins")
+  public async getLogins(req: express.Request, res: express.Response): Promise<unknown> {
+    return this.actionWrapper(req, res, async (au) => {
+      if (!au.checkAccess(Permissions.people.view)) return this.json({}, 401);
+      return this.repos.userChurch.loadLoginsForChurch(au.churchId);
+    });
+  }
+
   @httpGet("/user/:userId")
   public async loadForUser(@requestParam("userId") userId: string, req: express.Request, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
