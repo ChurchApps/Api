@@ -9,6 +9,7 @@ import { Donation, FundDonation } from "../models/index.js";
 import type { DonationStatus } from "../models/Donation.js";
 import { FundDonationRepo } from "./FundDonationRepo.js";
 import { FundRepo } from "./FundRepo.js";
+import { AwaitedGifts } from "./AwaitedGifts.js";
 import { withChurchTransaction } from "../../../shared/infrastructure/ChurchTransaction.js";
 import { isDuplicateKeyError } from "../../../shared/helpers/isDuplicateKeyError.js";
 import { deterministicId } from "../../../shared/helpers/DeterministicId.js";
@@ -121,6 +122,7 @@ export class DonationRepo {
       status: donation.status,
       transactionId: donation.transactionId
     }).execute();
+    if (donation.transactionId) await AwaitedGifts.clear(donation.churchId, donation.transactionId);
     return donation;
   }
 

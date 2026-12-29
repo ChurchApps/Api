@@ -217,6 +217,12 @@ export const handleMidnightTimer = async (_event: ScheduledEvent, _context: Cont
     return membershipRepos.loginAttempt.deleteOld(1);
   });
 
+  // Reads one list in the directory; visits no church.
+  await runGlobalJob("checkMissingGifts", async () => {
+    const { MissingGiftHelper } = await import("../modules/giving/helpers/MissingGiftHelper.js");
+    return MissingGiftHelper.report();
+  });
+
   await timed(() => runChurchJob("dunningEmails", async () => {
     const { DunningHelper } = await import("../modules/giving/helpers/DunningHelper.js");
     return DunningHelper.run();

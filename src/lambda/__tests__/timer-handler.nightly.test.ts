@@ -76,6 +76,7 @@ mock.module("../../modules/membership/helpers/ListRefreshHelper.js", { exports: 
 mock.module("../../modules/membership/helpers/GradePromotionHelper.js", { exports: { GradePromotionHelper: { checkPromotions: visit("gradePromotions") } } });
 mock.module("../../modules/messaging/helpers/ReminderBootstrap.js", { exports: { expandReminders: visit("expandReminders") } });
 mock.module("../../modules/giving/helpers/DunningHelper.js", { exports: { DunningHelper: { run: visit("dunningEmails") } } });
+mock.module("../../modules/giving/helpers/MissingGiftHelper.js", { exports: { MissingGiftHelper: { report: once("checkMissingGifts") } } });
 mock.module("../../modules/commons/helpers/MaintenanceHelper.js", { exports: { MaintenanceHelper: { nightly: once("commonsNightly") } } });
 mock.module("../../modules/commons/helpers/CommonsMauticHelper.js", { exports: { CommonsMauticHelper: { syncAllWriters: once("commonsWriterStats") } } });
 
@@ -168,7 +169,7 @@ describe("handleMidnightTimer", () => {
   it("runs the global jobs once a night, not on every retry", async () => {
     visitMs = 900;
     await night("a");
-    assert.deepEqual(globals.sort(), ["commonsNightly", "commonsWriterStats", "purgeJobRuns", "purgeLoginAttempts"]);
+    assert.deepEqual(globals.sort(), ["checkMissingGifts", "commonsNightly", "commonsWriterStats", "purgeJobRuns", "purgeLoginAttempts"]);
   });
 });
 
