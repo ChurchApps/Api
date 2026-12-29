@@ -73,6 +73,12 @@ export const handle30MinTimer = async (_event: ScheduledEvent, _context: Context
     return MaintenanceHelper.syncRecentOutput(commonsRepos);
   });
 
+  // GitHub checks these timers every hour; this checks GitHub's schedules, so neither side can stop unseen.
+  await JobRunHelper.run("watchGithubJobs", async () => {
+    const { JobWatchHelper } = await import("../shared/helpers/JobWatchHelper.js");
+    return JobWatchHelper.watchGithub();
+  });
+
   const checkScreens = isSaturdaySomewhere();
 
   // Seven church scans below (eight around Saturday); keep two minutes for the global jobs after them.

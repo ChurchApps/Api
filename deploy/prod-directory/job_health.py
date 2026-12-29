@@ -2,11 +2,13 @@
 
 import pathlib, re, tempfile, time
 
-MINUTE, HALF_HOUR, DAY = "every minute", "every 30 minutes", "daily"
+MINUTE, HALF_HOUR, DAY, WEEKEND = "every minute", "every 30 minutes", "daily", "around Saturday"
 # How long after its last start a job counts as overdue, and how many failed runs in a row are an alert.
 # One bad run of a frequent job is retried minutes later; a daily job has no second chance until tomorrow.
-LIMITS = {MINUTE: (15 * 60, 3), HALF_HOUR: (100 * 60, 2), DAY: (26 * 3600, 1)}
+LIMITS = {MINUTE: (15 * 60, 3), HALF_HOUR: (100 * 60, 2), DAY: (26 * 3600, 1), WEEKEND: (6 * 86400, 2)}
 TIMERS = {"handleWebhookTimer": MINUTE, "handle30MinTimer": HALF_HOUR, "handleMidnightTimer": DAY, "handleScheduledTasks": DAY}
+# On a half-hour timer, but only from Friday 10:00 to Sunday 12:00 UTC.
+WEEKEND_JOBS = {"screenReadiness"}
 SOURCE = pathlib.Path(__file__).parents[2] / "src/lambda/timer-handler.ts"
 QUERY = (
     "SELECT jobName, status, strftime('%s',startedAt) AS started FROM ("
@@ -21,7 +23,7 @@ def schedule(source):
     for part in re.split(r"^export const ", source, flags=re.M):
         timer = TIMERS.get(part.split(" ", 1)[0])
         for name in re.findall(r'(?:runChurchJob|runGlobalJob|JobRunHelper\.run)\("([a-zA-Z]+)"', part) if timer else []:
-            jobs[name] = timer
+            jobs[name] = WEEKEND if name in WEEKEND_JOBS else timer
     return jobs
 
 

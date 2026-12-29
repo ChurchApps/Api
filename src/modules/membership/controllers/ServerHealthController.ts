@@ -3,6 +3,7 @@ import express from "express";
 import { MembershipBaseController } from "./MembershipBaseController.js";
 import { Permissions } from "../helpers/index.js";
 import { Environment } from "../../../shared/helpers/Environment.js";
+import { JobWatchHelper, type JobProblem } from "../../../shared/helpers/JobWatchHelper.js";
 import { EnvironmentBase } from "@churchapps/apihelper";
 
 interface ConfigItem {
@@ -27,6 +28,29 @@ export class ServerHealthController extends MembershipBaseController {
       const latest = await this.repos.jobRun.loadLatest();
       const recentFailures = await this.repos.jobRun.loadRecentFailures(25);
       return { latest, recentFailures };
+    });
+  }
+
+  /** What the Today page shows: problems that need a person now. */
+  @httpGet("/today")
+  public async getToday(req: express.Request, res: express.Response): Promise<unknown> {
+    return this.actionWrapper(req, res, async (au) => {
+      if (!au.checkAccess(Permissions.server.admin)) return this.json({}, 401);
+      const [successes, latest] = await Promise.all([this.repos.jobRun.loadLastSuccesses(), this.repos.jobRun.loadLatest()]);
+      const watchesGithub = JobWatchHelper.watchesGithub();
+      let github: JobProblem[] | undefined;
+      try {
+        if (watchesGithub) github = await JobWatchHelper.githubProblems();
+      } catch (e) {
+        console.error("GitHub jobs check failed:", e);
+      }
+      return {
+        jobs: {
+          problems: [...JobWatchHelper.awsProblems(successes, latest), ...(github ?? [])],
+          recorded: latest.length > 0,
+          githubUnknown: watchesGithub && !github
+        }
+      };
     });
   }
 

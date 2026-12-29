@@ -28,6 +28,12 @@ export class JobRunRepo {
     return result.rows as JobRun[];
   }
 
+  /** When each job last succeeded. */
+  public async loadLastSuccesses(): Promise<JobRun[]> {
+    return getDb().selectFrom("jobRuns").select(["jobName", (eb) => eb.fn.max("startedAt").as("startedAt")])
+      .where("status", "=", "success").groupBy("jobName").execute() as Promise<JobRun[]>;
+  }
+
   public async loadRecentFailures(limit: number = 25): Promise<JobRun[]> {
     return getDb().selectFrom("jobRuns").selectAll()
       .where("status", "=", "failed")
