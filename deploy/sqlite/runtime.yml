@@ -88,6 +88,7 @@ Resources:
                   - !Sub ['arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${Prefix}/gocurriculumFeeds', {Prefix: !FindInMap [Environment, !Ref Stage, prefix]}]
                   - !Sub ['arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${Prefix}/googleDriveClientSecret', {Prefix: !FindInMap [Environment, !Ref Stage, prefix]}]
                   - !Sub ['arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${Prefix}/onedriveClientSecret', {Prefix: !FindInMap [Environment, !Ref Stage, prefix]}]
+                  - !Sub ['arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${Prefix}/freeShowAnalytics', {Prefix: !FindInMap [Environment, !Ref Stage, prefix]}]
               - Effect: Allow
                 Action: [s3:ListBucket, s3:GetBucketLocation]
                 Resource: !Sub ['arn:aws:s3:::${Bucket}', {Bucket: !FindInMap [Environment, !Ref Stage, content]}]

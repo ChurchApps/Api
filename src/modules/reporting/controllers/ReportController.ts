@@ -5,7 +5,7 @@ import { Report, ReportResult, Permission } from "../models/index.js";
 import fs from "fs";
 import path from "path";
 import { AuthenticatedUser, IPermission } from "@churchapps/apihelper";
-import { GroupAttendanceDownloadHelper, ReportResultHelper, RunReportHelper } from "../helpers/index.js";
+import { GroupAttendanceDownloadHelper, ReportResultHelper, RunReportHelper, ScorecardHelper } from "../helpers/index.js";
 
 @controller("/reporting/reports")
 export class ReportController extends ReportingBaseController {
@@ -68,6 +68,7 @@ export class ReportController extends ReportingBaseController {
       await RunReportHelper.runAllQueries(report);
 
       const resultTable = ReportResultHelper.combineResults(report);
+      if (keyName === "scorecard") await ScorecardHelper.addEstimates(resultTable);
       return this.json(this.convertToResult(report, resultTable));
     });
   }
