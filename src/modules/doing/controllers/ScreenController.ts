@@ -3,7 +3,7 @@ import express from "express";
 import crypto from "crypto";
 import { DoingBaseController } from "./DoingBaseController.js";
 import { Permissions } from "../../../shared/helpers/index.js";
-import { getMessagingModuleGateway } from "../../../shared/modules/index.js";
+import { getMembershipModuleGateway, getMessagingModuleGateway } from "../../../shared/modules/index.js";
 import { ScreenGroup } from "../models/index.js";
 import { ScreenManifestHelper } from "../helpers/ScreenManifestHelper.js";
 import { ScreenScheduleHelper } from "../helpers/ScreenScheduleHelper.js";
@@ -58,6 +58,19 @@ export class ScreenController extends DoingBaseController {
     });
   }
 
+  // One login record a day for each TV, so churches are counted by their screens too. Saving a status moves lastActiveDate.
+  private async saveStatus(device: ScreenDevice, status: unknown, ipAddress?: string): Promise<void> {
+    const seenToday = device.lastActiveDate && new Date(device.lastActiveDate).toISOString().substring(0, 10) === new Date().toISOString().substring(0, 10);
+    await getMessagingModuleGateway().saveDeviceStatus(device.churchId, device.id, status, ipAddress);
+    if (!seenToday) {
+      try {
+        await getMembershipModuleGateway().logAppUse(device.churchId, "FreePlay");
+      } catch (e) {
+        console.error("Screen status: could not record the day", e);
+      }
+    }
+  }
+
   // An older TV deletes whatever a manifest leaves out, but keeps everything when the request fails. So while a provider
   // is down, answer with an error if the TV already has the complete schedule for this exact setup.
   private async canServeOlderTv(device: ScreenDevice, incomplete: boolean, configHash: string): Promise<boolean> {
@@ -66,7 +79,7 @@ export class ScreenController extends DoingBaseController {
       const served = status.served as { configHash?: string; at?: string } | undefined;
       return served?.configHash !== configHash || Date.now() - Date.parse(served.at) > HOLD_MS;
     }
-    await getMessagingModuleGateway().saveDeviceStatus(device.churchId, device.id, { ...status, served: { configHash, at: new Date().toISOString() } }, device.ipAddress);
+    await this.saveStatus(device, { ...status, served: { configHash, at: new Date().toISOString() } }, device.ipAddress);
     return true;
   }
 
@@ -95,7 +108,7 @@ export class ScreenController extends DoingBaseController {
       const incoming = req.body && typeof req.body === "object" && !Array.isArray(req.body) ? (req.body as Record<string, unknown>) : null;
       const kept = Object.fromEntries(SERVER_STATUS_FIELDS.filter((f) => prevStatus[f]).map((f) => [f, prevStatus[f]]));
       const statusToSave = incoming ? { ...incoming, ...kept } : (req.body ?? null);
-      await getMessagingModuleGateway().saveDeviceStatus(device.churchId, device.id, statusToSave, ipAddress);
+      await this.saveStatus(device, statusToSave, ipAddress);
       let configHash: string | null = null;
       let hasProviderFolder = false;
       if (device.contentType === SCREEN_CONTENT_TYPE && device.contentId) {
