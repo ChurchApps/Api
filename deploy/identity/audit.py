@@ -21,14 +21,24 @@ def bucket(kind):
     return {r["Key"][len("production/"):]: r for r in rows if r["Size"] > 0 and "SHA256" in r.get("ChecksumAlgorithm", [])}
 
 
+OVERDUE = timedelta(days=8)
+
+
 def coverage(now):
+    # Report every slot before failing, so one problem can't hide another.
+    problems = []
     directory = bucket("directory")
     for db in ("shared", "verses", "lessons"):
         for prefix in ("", "weekly/"):
-            item = directory[prefix + db + ".sqlite"]
+            item = directory.get(prefix + db + ".sqlite")
+            if not item:
+                print(prefix + db, "missing, empty or without a checksum")
+                problems.append("Inspect missing " + prefix + db)
+                continue
             age = now - datetime.fromisoformat(item["LastModified"])
             print(prefix + db, "hours since upload", int(age.total_seconds() / 3600))
-            assert age < timedelta(days=8), "Inspect overdue weekly rotation"
+            if age >= OVERDUE:
+                problems.append("Inspect overdue " + prefix + db)
         # Absent until the first weekly rotation after the slot was introduced.
         item = directory.get("biweekly/" + db + ".sqlite")
         print("biweekly/" + db, "last moved " + item["LastModified"] if item else "not created yet")
@@ -42,7 +52,14 @@ def coverage(now):
     missing = [k for k in current - weekly - archive
                if now - datetime.fromisoformat(data["churches/" + k]["LastModified"]) > timedelta(hours=1)]
     print("Current churches without a weekly snapshot after one hour", len(missing))
-    assert current and weekly and not missing, "Review church backup coverage"
+    if not current or not weekly or missing:
+        problems.append("Review church backup coverage")
+    # Archived churches stop rotating. Unassigned leftovers can too, so this is
+    # a count to compare between runs and not a failure on its own.
+    ages = [now - datetime.fromisoformat(data["weekly/" + k]["LastModified"]) for k in current & weekly - archive]
+    print("Weekly church copies older than eight days", sum(age >= OVERDUE for age in ages), "of", len(ages),
+          "oldest hours", int(max(ages, default=timedelta()).total_seconds() / 3600))
+    return problems
 
 
 CUTOVER = datetime(2026, 12, 16, 19, tzinfo=timezone.utc)
@@ -52,6 +69,9 @@ LAG = timedelta(minutes=10)
 CONNECTIONS = "DatabaseConnections"
 ATTEMPTS = "ConnectionAttempts"
 AURORA_RATES = ("LoginFailures", "SelectThroughput", "DMLThroughput", "DDLThroughput")
+
+
+KNOWN = ("lcdprod2-instance-1", "lcs-demo")
 
 
 def inventory():
@@ -64,6 +84,9 @@ def inventory():
                "retention:BackupRetentionPeriod,cluster:DBClusterIdentifier,source:ReadReplicaSourceDBInstanceIdentifier,"
                "replicas:ReadReplicaDBInstanceIdentifiers,pending:keys(PendingModifiedValues || `{}`)}")
     if len(rows) != 2 or len({r["id"] for r in rows}) != 2:
+        # New names stay out of the public log.
+        print("RDS instances found", len(rows), "expected 2.",
+              *(f"{name} {'present' if any(r['id'] == name for r in rows) else 'absent'}." for name in KNOWN))
         raise RuntimeError("RDS inventory changed. Reconfirm project scope before reporting activity.")
     for row in rows:
         if (not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]{0,62}", row["id"])
@@ -214,10 +237,26 @@ def report(now):
     return all(ready)
 
 
+def main(now):
+    # Backup ages come first. A database change must never hide them.
+    problems, review = [], False
+    for check in (coverage, report):
+        try:
+            result = check(now)
+        except Exception as error:
+            print(check.__name__, "stopped early")
+            problems.append(str(error) or type(error).__name__)
+            continue
+        if check is coverage:
+            problems += result
+        else:
+            review = result
+    if problems:
+        raise SystemExit("\n".join(problems))
+    print("All RDS metadata and backup coverage gates passed for manual review", review)
+
+
 if __name__ == "__main__":
     if aws("sts", "get-caller-identity")["Account"] != ACCOUNT:
         raise RuntimeError("Unexpected AWS account")
-    now = datetime.now(timezone.utc)
-    review = report(now)
-    coverage(now)
-    print("All RDS metadata and backup coverage gates passed for manual review", review)
+    main(datetime.now(timezone.utc))
