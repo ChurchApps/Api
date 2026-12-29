@@ -143,6 +143,12 @@ export const handle30MinTimer = async (_event: ScheduledEvent, _context: Context
     await JobRunHelper.run("archiveIdleChurches", () => archiveIdleChurches(store, () => _context.getRemainingTimeInMillis()));
   }
 
+  // Last, because it can take minutes. Does nothing except early on Tuesdays.
+  await JobRunHelper.run("testRestores", async () => {
+    const { RestoreTestHelper } = await import("../shared/helpers/RestoreTestHelper.js");
+    return RestoreTestHelper.run(() => _context?.getRemainingTimeInMillis?.() ?? 0);
+  });
+
   console.log("[handle30MinTimer] ========== TIMER COMPLETE ==========");
   console.log("[handle30MinTimer] Total execution time:", Date.now() - startTime, "ms");
 };
