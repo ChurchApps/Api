@@ -1,6 +1,6 @@
 # RDS retirement review
 
-Run **Verify production SQLite backup coverage** from main. Its daily schedule is 19:43 UTC. The read-only job uses the existing storage audit role. It reads backup metadata, RDS instance metadata and CloudWatch metrics in us-east-2. It never connects to a database, reads snapshot contents or modifies RDS. It reports the two pre-cutover MySQL-compatible instance names and summary fields. If the count changes or a newer instance appears, confirm the scope before revising the inventory. The first report should be checked against the known production and demo resources.
+The former MySQL databases, production Aurora and the standalone demo instance, are retired. **Verify production SQLite backup coverage** runs daily at 19:43 UTC with the read-only storage audit role. It reports backup metadata and fails if any MySQL-compatible RDS instance exists in us-east-2. It no longer reads CloudWatch metrics. The rest of this page is kept as a record of the review that came before retirement.
 
 ## Manual client review
 
