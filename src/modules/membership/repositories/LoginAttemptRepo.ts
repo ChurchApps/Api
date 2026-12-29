@@ -38,6 +38,18 @@ export class LoginAttemptRepo {
     return Number(row?.attemptCount ?? 0);
   }
 
+  /** Keys starting with the prefix that were counted inside the current window. */
+  public async loadKeys(prefix: string, windowSeconds: number): Promise<string[]> {
+    const rows = await getDb()
+      .selectFrom("loginAttempts")
+      .select("attemptKey")
+      .where("attemptKey", "like", prefix + "%")
+      .where("windowStart", ">", sql<Date>`DATE_SUB(NOW(), INTERVAL ${windowSeconds} SECOND)`)
+      .execute();
+    // LIKE ignores case and treats "_" as any character, and both occur in ids.
+    return rows.map((row) => row.attemptKey).filter((key) => key.startsWith(prefix));
+  }
+
   /**
    * Adds one attempt to the key, rolling the window over when the existing row has expired.
    * A single upsert so concurrent Lambda containers cannot lose each other's increments.

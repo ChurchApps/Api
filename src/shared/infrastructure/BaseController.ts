@@ -5,6 +5,7 @@ import { reactivateChurch } from "./demo/churchArchive.js";
 import { AuthenticatedUser, CustomBaseController } from "@churchapps/apihelper";
 import { RepoManager } from "./RepoManager.js";
 import { KyselyPool } from "./KyselyPool.js";
+import { ManyChurchesWatch } from "./ManyChurchesWatch.js";
 import express from "express";
 import { Kysely } from "kysely";
 import { WebhookDispatcher } from "../webhooks/WebhookDispatcher.js";
@@ -345,9 +346,23 @@ export class BaseController extends CustomBaseController {
         }
       }
 
+      await this.watchManyChurches(au, result);
+
       // Return empty object instead of null for single entity queries
       return result === null ? {} : result;
     })));
+  }
+
+  // Never fails the request: a missed alert must not break a page.
+  private async watchManyChurches(au: AuthenticatedUser, result: unknown) {
+    if (!au.id || !au.churchId || au.churchId === "0") return;
+    try {
+      if (unwrapResult(result).statusCode >= 400 || !ManyChurchesWatch.isNew(au.id, au.churchId)) return;
+      const repos = this.moduleName === "membership" ? (this as this & WithRepos<MembershipRepos>).repos : await RepoManager.getRepos<MembershipRepos>("membership");
+      await ManyChurchesWatch.record(repos, au.id, au.email, au.churchId);
+    } catch (e) {
+      console.error("Many churches check failed:", e);
+    }
   }
 
   // A missing/invalid JWT still yields an AuthenticatedUser (built from an empty Principal), so

@@ -108,6 +108,18 @@ export class RolePermissionRepo {
     return getDb().selectFrom("rolePermissions").selectAll().where("churchId", "=", churchId).execute();
   }
 
+  /** Reads only the server-wide roles, never a church's. */
+  public async isServerAdmin(userId: string): Promise<boolean> {
+    const load = () => getDb().selectFrom("roleMembers as rm")
+      .innerJoin("rolePermissions as rp", (join) => join.onRef("rp.roleId", "=", "rm.roleId").onRef("rp.churchId", "=", "rm.churchId"))
+      .select("rm.id")
+      .where("rm.userId", "=", userId).where("rm.churchId", "=", "0")
+      .where("rp.contentType", "=", "Server").where("rp.action", "=", "Admin")
+      .limit(1).executeTakeFirst();
+    const store = demoStore();
+    return !!await (store ? store.run("", load) : load());
+  }
+
   public async loadForUser(userId: string, removeUniversal: boolean, unavailable?: Set<string>, login?: LoginChurchReader): Promise<LoginUserChurch[]> {
     const store = demoStore();
     const roleEngine = productionChurchStorageEnabled() ? sql`` : sql`AND s.engine='sqlite2'`;
