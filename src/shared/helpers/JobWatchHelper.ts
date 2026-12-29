@@ -48,6 +48,7 @@ export class JobWatchHelper {
     reapStaleConnections: EVERY_HALF_HOUR,
     conversationCleanup: EVERY_HALF_HOUR,
     watchGithubJobs: EVERY_HALF_HOUR,
+    testRestores: EVERY_HALF_HOUR,
     indexNightlyWork: DAILY,
     expandReminders: DAILY,
     remindGroupAttendance: DAILY,

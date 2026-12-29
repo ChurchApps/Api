@@ -1,0 +1,59 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Restores a few church backups every week to prove they work. Reads the backup buckets and nothing else.
+Parameters:
+  CodeBucket: {Type: String}
+  CodeKey: {Type: String}
+Resources:
+  Role:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - {Effect: Allow, Principal: {Service: lambda.amazonaws.com}, Action: 'sts:AssumeRole'}
+      Policies:
+        - PolicyName: ReadBackups
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}'
+                Condition: {StringLike: {'s3:prefix': 'production/*'}}
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource:
+                  - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/churches/*'
+                  - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/weekly/*'
+                  - !Sub 'arn:aws:s3:::api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}/production/biweekly/*'
+                  - !Sub 'arn:aws:s3:::api-prod-directory-${AWS::AccountId}-${AWS::Region}/production/shared.sqlite'
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub '${Logs.Arn}'
+  Logs:
+    Type: AWS::Logs::LogGroup
+    Properties: {LogGroupName: /aws/lambda/api-prod-restore-test, RetentionInDays: 90}
+  Function:
+    Type: AWS::Lambda::Function
+    DependsOn: Logs
+    Properties:
+      FunctionName: api-prod-restore-test
+      Runtime: nodejs24.x
+      Handler: restore.handler
+      Role: !GetAtt Role.Arn
+      Code: {S3Bucket: !Ref CodeBucket, S3Key: !Ref CodeKey}
+      Timeout: 300
+      MemorySize: 2048
+      EphemeralStorage: {Size: 4096}
+      ReservedConcurrentExecutions: 1
+      Environment:
+        Variables:
+          BUCKET: !Sub 'api-prod-church-rolling-${AWS::AccountId}-${AWS::Region}'
+          DIRECTORY_BUCKET: !Sub 'api-prod-directory-${AWS::AccountId}-${AWS::Region}'
+  # The Api's timer starts the test and compares the copies with the live churches.
+  Permission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref Function
+      Action: lambda:InvokeFunction
+      Principal: !Sub 'arn:aws:iam::${AWS::AccountId}:role/api-Prod-sqlite-runtime'
