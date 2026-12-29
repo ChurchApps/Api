@@ -74,6 +74,8 @@ export interface MembershipModuleGateway {
   loadGroupsForCheckin(churchId: string, groupIds: string[]): Promise<CheckinGroup[]>;
   loadActiveGroupIds(churchId: string, ids: string[]): Promise<string[]>;
   loadHouseholdAdults(churchId: string, personIds: string[]): Promise<HouseholdAdult[]>;
+  // Everyone the households of these people have marked as not allowed to pick up.
+  loadNotAuthorizedPickups(churchId: string, personIds: string[]): Promise<{ name: string; personId?: string }[]>;
   // The household's Head (other than the person), or null.
   loadHouseholdHead(churchId: string, personId: string): Promise<HouseholdHead | null>;
   anonymizePerson(churchId: string, personId: string): Promise<void>;
@@ -526,6 +528,25 @@ class MembershipModuleGatewayDb implements MembershipModuleGateway {
       mobilePhone: r.mobilePhone || "",
       smsOptedOut: r.smsOptedOut === true || r.smsOptedOut === 1
     }));
+  }
+
+  // Removed people are included: a child still checked in keeps the household's restrictions.
+  public async loadNotAuthorizedPickups(churchId: string, personIds: string[]): Promise<{ name: string; personId?: string }[]> {
+    if (personIds.length === 0) return [];
+    const people = (await this.getDb().selectFrom("people")
+      .select("householdId")
+      .where("churchId", "=", churchId)
+      .where("id", "in", personIds)
+      .execute()) as { householdId: string }[];
+    const householdIds = [...new Set(people.map((p) => p.householdId).filter((id) => !!id))];
+    if (householdIds.length === 0) return [];
+    const rows = (await this.getDb().selectFrom("householdPickupPeople")
+      .select(["name", "personId"])
+      .where("churchId", "=", churchId)
+      .where("householdId", "in", householdIds)
+      .where("status", "=", "notAuthorized")
+      .execute()) as { name: string; personId?: string | null }[];
+    return rows.map((r) => ({ name: r.name || "", personId: r.personId || undefined }));
   }
 
   public async loadHouseholdHead(churchId: string, personId: string): Promise<HouseholdHead | null> {

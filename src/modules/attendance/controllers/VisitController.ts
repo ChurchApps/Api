@@ -10,6 +10,7 @@ import type { GateGroup, GateCount, GateIncoming, GateResult, GateServiceTime } 
 import type { VisitRow } from "../repositories/VisitRepo.js";
 import { getMembershipModuleGateway } from "../../../shared/modules/index.js";
 import { CheckedInByHelper } from "../helpers/CheckedInByHelper.js";
+import { PickupMatchHelper } from "../helpers/PickupMatchHelper.js";
 import { CheckinPlanHelper } from "../helpers/CheckinPlanHelper.js";
 import { withAttendanceTransaction } from "../db/transaction.js";
 
@@ -324,6 +325,13 @@ export class VisitController extends AttendanceBaseController {
       else {
         const { visitIds, checkedOutBy, checkedOutById } = req.body;
         if (!visitIds || visitIds.length === 0) return [];
+        // The kiosk asks first, but its copy of the list can be out of date. Staff can still override, and that is recorded.
+        if (!checkedOutBy?.startsWith("OVERRIDE: ")) {
+          const leaving = await this.repos.visit.loadByIds(au.churchId, visitIds);
+          const blocked = await getMembershipModuleGateway().loadNotAuthorizedPickups(au.churchId, [...new Set(leaving.map((v) => v.personId).filter(Boolean))]);
+          // No name in the answer: kiosks log failed responses.
+          if (PickupMatchHelper.isBlocked(checkedOutBy ?? "", checkedOutById, blocked)) return this.json({ error: "Not authorized for pickup", notAuthorized: true }, 409);
+        }
         const source = au.apiName === "B1Station" ? "station" : "staff";
         const actor = checkedOutBy?.startsWith("OVERRIDE: ") ? checkedOutBy.slice(0, 210) + " [" + source + " " + au.id + "]" : checkedOutBy;
         await this.repos.visit.checkout(au.churchId, visitIds, actor, checkedOutById);
