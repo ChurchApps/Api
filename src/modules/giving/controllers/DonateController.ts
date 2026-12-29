@@ -9,6 +9,7 @@ import { ChargeRequest, DonationFundInput, DonationInterval, GatewayError, Gatew
 import { Environment } from "../../../shared/helpers/Environment.js";
 import { TransactionalEmailHelper } from "../../../shared/helpers/TransactionalEmailHelper.js";
 import { DunningHelper } from "../helpers/DunningHelper.js";
+import { MissingGiftHelper } from "../helpers/MissingGiftHelper.js";
 import { ReceiptHelper } from "../helpers/ReceiptHelper.js";
 import { DonationRequestGuard } from "../helpers/DonationRequestGuard.js";
 import { PawaPayGatewayProvider } from "../../../shared/helpers/gateways/PawaPayGatewayProvider.js";
@@ -683,6 +684,7 @@ export class DonateController extends GivingBaseController {
         else repeated = !(await this.finishAttempt(churchId, attempt.key, chargeResult.transactionId, chargeResult.data?.status));
 
         // Providers without a webhook confirmation flow log the donation immediately.
+        let awaitsGift = !GatewayService.logsDonationsImmediately(gateway) && chargeResult.data?.status !== "requires_action";
         if (GatewayService.logsDonationsImmediately(gateway) && !chargeResult.data?.alreadyRecorded) {
           try {
             const logData = {
@@ -699,7 +701,12 @@ export class DonateController extends GivingBaseController {
           } catch (logErr) {
             const err = logErr as Error | null;
             console.error("Charge: Failed to log donation:", err?.message || logErr, err?.stack);
+            awaitsGift = true;
           }
+        }
+        if (awaitsGift) {
+          const { transactionId } = chargeResult;
+          await MissingGiftHelper.expect({ churchId, transactionId, provider: gateway.provider, amount: donationData.amount, currency: normalizedCurrency }, chargeResult.data?.status === "processing", async () => !!(await this.repos.donation.loadByTransactionId(churchId, transactionId)));
         }
 
         try {

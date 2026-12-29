@@ -61,6 +61,7 @@ export class JobWatchHelper {
     purgeLoginAttempts: DAILY,
     dunningEmails: DAILY,
     dailyEmails: DAILY,
+    checkMissingGifts: DAILY,
     commonsNightly: DAILY,
     commonsWriterStats: DAILY,
     indexOverdueWork: DAILY,
