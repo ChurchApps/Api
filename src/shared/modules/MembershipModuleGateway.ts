@@ -36,6 +36,8 @@ export interface MembershipModuleGateway {
   loadGroupMemberPersonIds(churchId: string, groupId: string): Promise<string[]>;
   loadGroupLeaderPersonIds(churchId: string, groupId: string): Promise<string[]>;
   loadPersonIdsWithPermission(churchId: string, contentType: string, action: string): Promise<string[]>;
+  // Sign-in emails of everyone who can change church settings, whether or not they are linked to a person.
+  loadSettingsAdminEmails(churchId: string): Promise<string[]>;
   loadHouseholdPeople(churchId: string, personIds: string[]): Promise<{ id: string; householdId: string }[]>;
   loadChurch(churchId: string): Promise<{ id: string; name: string; subDomain: string; timeZone?: string; country?: string } | null>;
   // The first campus (lowest id) with a time zone, for churches whose own timeZone was never set.
@@ -258,6 +260,23 @@ class MembershipModuleGatewayDb implements MembershipModuleGateway {
       .where("leader", "=", 1)
       .execute()) as { personId: string }[];
     return rows.map((r) => r.personId).filter((id) => !!id);
+  }
+
+  public async loadSettingsAdminEmails(churchId: string): Promise<string[]> {
+    const store = demoStore();
+    const loadRoleUsers = () => sql<{ userId: string }>`
+      SELECT DISTINCT rm.userId
+      FROM roleMembers rm
+      INNER JOIN roles r ON r.id = rm.roleId AND r.churchId = rm.churchId
+      INNER JOIN rolePermissions rp ON rp.churchId = rm.churchId AND (rp.roleId = r.id OR rp.roleId IS NULL)
+      WHERE rm.churchId = ${churchId}
+        AND ((rp.contentType = 'Domain' AND rp.action = 'Admin') OR (rp.contentType = 'Settings' AND rp.action = 'Edit'))
+    `.execute(this.getDb());
+    const { rows } = (await store?.assigned(churchId)) ? await store.run(churchId, loadRoleUsers) : await loadRoleUsers();
+    const userIds = rows.map(({ userId }) => userId).filter(Boolean);
+    if (userIds.length === 0) return [];
+    const users = (await this.getDb().selectFrom("users").select("email").where("id", "in", userIds).execute()) as { email: string }[];
+    return [...new Set(users.map(({ email }) => email?.trim().toLowerCase()).filter(Boolean))];
   }
 
   public async loadPersonIdsWithPermission(churchId: string, contentType: string, action: string): Promise<string[]> {

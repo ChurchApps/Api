@@ -5,6 +5,7 @@ import { Gateway } from "../models/index.js";
 import { GatewayService } from "../../../shared/helpers/GatewayService.js";
 import { EncryptionHelper } from "@churchapps/apihelper";
 import { Permissions } from "../../../shared/helpers/Permissions.js";
+import { GatewayAlertHelper } from "../helpers/GatewayAlertHelper.js";
 import { GatewayInput } from "./types.js";
 
 @controller("/giving/gateways")
@@ -69,6 +70,7 @@ export class GatewayController extends GivingBaseController {
               const webhookKey = typeof gateway.webhookKey === "string" ? gateway.webhookKey : "";
               // B1Admin never gets the stored keys back, so a resave of the same provider sends them blank: keep them.
               const stored = !privateKey || !webhookKey ? await this.loadSameProviderGateway(au.churchId, gateway.id, gateway.provider) : null;
+              const before = gateway.id ? await this.repos.gateway.load(au.churchId, gateway.id) : await this.loadSameProviderGateway(au.churchId, undefined, gateway.provider);
 
               // Encrypt secrets immediately so downstream helpers receive encrypted values
               const encryptedGateway: Gateway = {
@@ -112,7 +114,9 @@ export class GatewayController extends GivingBaseController {
                 encryptedGateway.productId = productId;
               }
 
-              return this.repos.gateway.save(encryptedGateway);
+              const saved = await this.repos.gateway.save(encryptedGateway);
+              await GatewayAlertHelper.notify(au.churchId, au.email, before, saved);
+              return saved;
             })
           );
 
@@ -168,6 +172,7 @@ export class GatewayController extends GivingBaseController {
           }
 
           await this.repos.gateway.save(updatedGateway);
+          await GatewayAlertHelper.notify(au.churchId, au.email, existing, updatedGateway);
           const refreshed = await this.repos.gateway.load(au.churchId, id);
           return this.repos.gateway.convertToModel(au.churchId, refreshed);
         } catch (error) {
@@ -187,6 +192,7 @@ export class GatewayController extends GivingBaseController {
           await GatewayService.deleteWebhooks(gateway, au.churchId);
         }
         await this.repos.gateway.delete(au.churchId, id);
+        await GatewayAlertHelper.notify(au.churchId, au.email, gateway, null);
         return this.json({});
       }
     });
