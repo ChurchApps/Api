@@ -22,13 +22,19 @@ def without_rotation(role):
     return "".join(line for line in head.splitlines(True) if "/biweekly/" not in line)
 
 
+def as_installed(role):
+    """The production role in the stack's first template. Verse uploads were then
+    added to the live role directly, so the stored template never listed them."""
+    return "".join(line for line in without_rotation(role).splitlines(True) if "/verses.sqlite" not in line)
+
+
 def patch(live, reviewed):
     before, deployed, after = split(live)
     role = split(reviewed)[1]
     if deployed.split() == role.split():
         return live
     # Never drop a permission somebody added to the live role.
-    if deployed.split() != without_rotation(role).split():
+    if deployed.split() not in (without_rotation(role).split(), as_installed(role).split()):
         raise SystemExit("The live directory role differs from the reviewed one. Compare them before updating.")
     return before + START + role + END + after
 
