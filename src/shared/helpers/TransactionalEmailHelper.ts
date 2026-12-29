@@ -1,7 +1,7 @@
 import { EmailHelper } from "@churchapps/apihelper";
 import { Environment } from "./Environment.js";
 
-// Allowlist: auth codes, password resets, invites, receipts ONLY — everything else goes through the notification funnel.
+// Allowlist: auth codes, password resets, invites, receipts, security alerts ONLY — everything else goes through the notification funnel.
 export class TransactionalEmailHelper {
   // `"Church Name" <support@…>` so inboxes show the church instead of "support". Same address, so SES identity/SPF/DKIM are unchanged.
   static fromAddress(displayName?: string | null, address: string = Environment.supportEmail || "support@churchapps.org"): string {

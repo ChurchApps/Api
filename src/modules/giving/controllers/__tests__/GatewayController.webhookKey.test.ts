@@ -17,6 +17,8 @@ mock.module("../../../../shared/helpers/ExchangeRateHelper.js", { exports: { Exc
 mock.module("../../../../shared/helpers/GatewayService.js", { exports: { GatewayService: { validateCredentials: async () => {}, createProduct: (...args: unknown[]) => createProduct(...args), deleteWebhooks: (...args: unknown[]) => deleteWebhooks(...args), createWebhook: (...args: unknown[]) => createWebhook(...args) } } });
 mock.module("@churchapps/apihelper", { exports: { EncryptionHelper: { encrypt: (v: string) => "enc:" + v } } });
 mock.module("../../../../shared/helpers/Permissions.js", { exports: { Permissions: { settings: { edit: "settingsEdit" } } } });
+const notify = mock.fn(async (..._args: unknown[]): Promise<void> => undefined);
+mock.module("../../helpers/GatewayAlertHelper.js", { exports: { GatewayAlertHelper: { notify } } });
 mock.module("../../repositories/index.js", { exports: {} });
 mock.module("../../models/index.js", { exports: {} });
 
@@ -128,5 +130,15 @@ describe("GatewayController keeps stored keys it is not given", () => {
     await patch({ privateKey: "", webhookKey: "" });
     await patch({ provider: "stripe", privateKey: "new-sk", webhookKey: "" });
     assert.deepEqual(save.mock.calls.map((c) => [c.arguments[0].privateKey, c.arguments[0].webhookKey]), [["enc:stored-priv", "enc:stored-key"], ["enc:new-sk", ""]]);
+  });
+
+  it("and tells the administrators what was stored before", async () => {
+    notify.mock.resetCalls();
+    const { controller, save } = make();
+    await controller.update("g1", { body: { publicKey: "new-pub" } } as never, {} as express.Response);
+    const [churchId, , before, after] = notify.mock.calls[0].arguments;
+    assert.equal(churchId, "CHU1");
+    assert.equal(before, stored);
+    assert.equal(after, save.mock.calls[0].arguments[0]);
   });
 });

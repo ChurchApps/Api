@@ -14,6 +14,7 @@ const validateCredentials = mock.fn(async () => {});
 mock.module("../../../../shared/helpers/GatewayService.js", { exports: { GatewayService: { validateCredentials, createProduct: mock.fn(async (): Promise<null> => null), deleteWebhooks: mock.fn(), createWebhook: mock.fn() } } });
 mock.module("@churchapps/apihelper", { exports: { EncryptionHelper: { encrypt: (v: string) => "enc:" + v } } });
 mock.module("../../../../shared/helpers/Permissions.js", { exports: { Permissions: { settings: { edit: "settingsEdit" } } } });
+mock.module("../../helpers/GatewayAlertHelper.js", { exports: { GatewayAlertHelper: { notify: mock.fn(async () => {}) } } });
 mock.module("../../repositories/index.js", { exports: {} });
 mock.module("../../models/index.js", { exports: {} });
 
