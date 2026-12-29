@@ -38,6 +38,11 @@ class JobHealthTest(unittest.TestCase):
         self.assertEqual(len(self.problems(scanReminders=runs("scanReminders", (5, "failed"), (35, "failed")))), 1)
         self.assertEqual(len(self.problems(webhookDeliveries=runs("webhookDeliveries", (20, "success")))), 1)
 
+    def test_weekend_job_may_rest_all_week_but_not_skip_one(self):
+        jobs = {"screenReadiness": health.WEEKEND}
+        self.assertEqual(health.problems(jobs, runs("screenReadiness", (118 * 60, "success")), NOW), [])
+        self.assertIn("screenReadiness is overdue", health.problems(jobs, runs("screenReadiness", (7 * 24 * 60, "success")), NOW)[0])
+
     def test_unreleased_job_is_not_an_alert_but_no_records_at_all_is(self):
         self.assertEqual(self.problems(scanReminders=[]), [])
         self.assertEqual(health.problems(JOBS, [], NOW), ["No scheduled job has run"])
@@ -49,6 +54,7 @@ class JobHealthTest(unittest.TestCase):
         self.assertEqual(set(jobs), named)
         self.assertEqual(jobs["scheduledNotifications"], health.MINUTE)
         self.assertEqual(jobs["scanReminders"], health.HALF_HOUR)
+        self.assertEqual(jobs["screenReadiness"], health.WEEKEND)
         self.assertEqual(jobs["commonsNightly"], health.DAY)
         self.assertEqual(jobs["workflowOverdue"], health.DAY)
 
