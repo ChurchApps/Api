@@ -10,6 +10,7 @@ const OUTSIDE_SERVICES: Record<string, string> = {
   "api.hubapi.com": "HubSpot",
   "exp.host": "Expo",
   "www.googleapis.com": "Google",
+  "analyticsdata.googleapis.com": "Google",
   "oauth2.googleapis.com": "Google",
   "accounts.google.com": "Google",
   "www.google.com": "Google",

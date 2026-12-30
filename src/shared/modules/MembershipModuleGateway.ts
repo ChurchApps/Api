@@ -40,6 +40,8 @@ export interface MembershipModuleGateway {
   loadSettingsAdminEmails(churchId: string): Promise<string[]>;
   loadHouseholdPeople(churchId: string, personIds: string[]): Promise<{ id: string; householdId: string }[]>;
   loadChurch(churchId: string): Promise<{ id: string; name: string; subDomain: string; timeZone?: string; country?: string } | null>;
+  // Notes in the login records that a church used one of our apps, with or without someone signed in.
+  logAppUse(churchId: string, appName: string): Promise<void>;
   // The first campus (lowest id) with a time zone, for churches whose own timeZone was never set.
   loadCampusTimeZone(churchId: string): Promise<string | null>;
   // Every campus that has a time zone, keyed by campus id.
@@ -350,6 +352,10 @@ class MembershipModuleGatewayDb implements MembershipModuleGateway {
       .orderBy("id")
       .executeTakeFirst();
     return (row?.timezone as string) || null;
+  }
+
+  public async logAppUse(churchId: string, appName: string) {
+    await (await this.repos()).accessLog.create({ churchId, appName });
   }
 
   public async loadCampusTimeZones(churchId: string) {

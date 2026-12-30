@@ -5,13 +5,15 @@ import type express from "express";
 
 mock.module("../DoingBaseController.js", { exports: { DoingBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } } });
 mock.module("../../../../shared/helpers/index.js", { exports: { Permissions: { plans: { edit: "plansEdit" } } } });
-const device = { id: "d1", deviceId: "tv1", churchId: "c1", secret: "s", contentType: "freeplayScreen", contentId: "G", status: {} as Record<string, unknown> };
+const device = { id: "d1", deviceId: "tv1", churchId: "c1", secret: "s", contentType: "freeplayScreen", contentId: "G", status: {} as Record<string, unknown>, lastActiveDate: undefined as Date | undefined };
+const logAppUse = mock.fn(async (..._args: unknown[]): Promise<void> => undefined);
 mock.module("../../../../shared/modules/index.js", {
   exports: {
     getMessagingModuleGateway: () => ({
       loadDeviceByDeviceId: async () => device,
-      saveDeviceStatus: async (_c: string, _id: string, status: Record<string, unknown>) => { device.status = status; }
-    })
+      saveDeviceStatus: async (_c: string, _id: string, status: Record<string, unknown>) => { Object.assign(device, { status, lastActiveDate: new Date() }); }
+    }),
+    getMembershipModuleGateway: () => ({ logAppUse })
   }
 });
 let incomplete = false;
@@ -66,5 +68,22 @@ describe("ScreenController.manifest for a TV that can't handle unresolved events
     assert.equal((device.status.served as { configHash: string }).configHash, "h1");
     await fetchManifest({ unresolved: "1" });
     assert.equal(configState.mock.callCount(), 1);
+  });
+});
+
+describe("ScreenController counts a church's screens", () => {
+  const report = () => controller.status("tv1", request({ body: {} }), {} as express.Response) as Promise<{ configHash?: string }>;
+  beforeEach(() => { logAppUse.mock.resetCalls(); device.lastActiveDate = new Date(Date.now() - 86400000); incomplete = false; });
+
+  it("once a day for each TV, whether it reports or fetches first", async () => {
+    await fetchManifest();
+    await report();
+    await report();
+    assert.deepEqual(logAppUse.mock.calls.map((c) => c.arguments), [["c1", "FreePlay"]]);
+  });
+
+  it("without failing the TV when the record can't be written", async () => {
+    logAppUse.mock.mockImplementationOnce(async () => { throw new Error("directory is down"); });
+    assert.equal((await report()).configHash, configHash);
   });
 });

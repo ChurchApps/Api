@@ -1,0 +1,61 @@
+{
+  "keyName": "scorecard",
+  "displayName": "Scorecard",
+  "description": "Active churches each month, by product, and how many new churches stay, up to the last full month. Counted from login records, with FreeShow estimated from Google Analytics.",
+  "queries": [
+    {
+      "depth": 0,
+      "keyName": "main",
+      "db": "membership",
+      "sqlLines": [
+        "with recent as (",
+        "select substr(loginTime,1,7) as month, churchId,",
+        "max(appName in ('Chums','B1Admin')) as b1Admin, max(appName='B1') as b1, max(appName='Lessons.church') as lessons, max(appName='FreePlay') as freeplay",
+        "from accessLogs where loginTime>=date('now','start of month','-12 months') and loginTime<date('now','start of month') and churchId<>'' group by 1,2",
+        "), active as (",
+        "select r.month, count(*) as churches, sum(r.b1Admin) as b1Admin, sum(r.b1) as b1, sum(r.lessons) as lessons, sum(r.freeplay) as freeplay,",
+        "count(distinct case when c.country in ('us','usa','united states of america') then 'united states' else nullif(c.country,'') end) as countries",
+        "from recent r left join (select id, lower(trim(replace(country,'.',''))) as country from churches) c on c.id=r.churchId group by r.month",
+        "), signups as (",
+        "select c.id, substr(c.registrationDate,1,7) as month, count(distinct substr(l.loginTime,1,10)) as days",
+        "from churches c left join accessLogs l on l.churchId=c.id and l.loginTime>=date('now','start of month','-12 months') and l.loginTime<datetime(c.registrationDate,'+90 days')",
+        "where c.registrationDate>=date('now','start of month','-12 months') group by c.id, 2",
+        "), fresh as (select month, count(*) as newChurches, sum(days>=5) as stayed from signups group by month)",
+        "select a.month,a.churches as signedIn,a.b1Admin,a.b1,a.lessons,a.freeplay,a.countries,coalesce(f.newChurches,0) as newChurches,",
+        "case when date(a.month||'-01','+1 month','+90 days')<=date('now') then coalesce(f.stayed,0)||' of '||coalesce(f.newChurches,0) end as stayed",
+        "from active a left join fresh f on f.month=a.month order by a.month"
+      ]
+    }
+  ],
+  "parameters": [],
+  "outputs": [
+    {
+      "outputType": "barChart",
+      "columns": [
+        { "header": "Month", "value": "month", "formatter": "string" },
+        { "header": "Active Churches", "value": "churches", "formatter": "string" }
+      ]
+    },
+    {
+      "outputType": "table",
+      "columns": [
+        { "header": "Month", "value": "month", "formatter": "string" },
+        { "header": "Active Churches", "value": "churches", "formatter": "number" },
+        { "header": "Signed In", "value": "signedIn", "formatter": "number" },
+        { "header": "B1 Admin", "value": "b1Admin", "formatter": "number" },
+        { "header": "B1", "value": "b1", "formatter": "number" },
+        { "header": "Lessons", "value": "lessons", "formatter": "number" },
+        { "header": "FreePlay", "value": "freeplay", "formatter": "number" },
+        { "header": "FreeShow", "value": "freeshow", "formatter": "number" },
+        { "header": "Countries", "value": "countries", "formatter": "number" },
+        { "header": "New Churches", "value": "newChurches", "formatter": "number" },
+        { "header": "New That Stayed", "value": "stayed", "formatter": "string" },
+        { "header": "Cost Per Church", "value": "costPerChurch", "formatter": "dollars" },
+        { "header": "Equivalent Per Church", "value": "equivalentPerChurch", "formatter": "dollars" }
+      ]
+    }
+  ],
+  "permissions": [
+    { "requireOne": [{ "api": "MembershipApi", "contentType": "Server", "action": "Admin" }] }
+  ]
+}
