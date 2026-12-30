@@ -12,6 +12,7 @@ on:
         default: inventory
 permissions:
   contents: read
+  id-token: write
 concurrency:
   # A read-only metadata review must not cancel queued deployments.
   group: ${{ inputs.operation == 'rds-consumers' && 'rds-consumer-review' || inputs.stage == 'Prod' && 'deploy-prod' || 'demo-church-store' }}
@@ -58,15 +59,21 @@ jobs:
         if: inputs.stage == 'demo'
         uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a
         with:
-          aws-access-key-id: ${{ secrets.STAGING_AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.STAGING_AWS_SECRET_ACCESS_KEY }}
+          # With the switch on, access that expires with the job. With it off, the stored keys.
+          role-to-assume: ${{ vars.DEMO_MAINTENANCE_ROLE == 'on' && 'arn:aws:iam::428019619026:role/github-api-demo-maintenance' || '' }}
+          role-session-name: maintenance-${{ github.run_id }}
+          aws-access-key-id: ${{ !(vars.DEMO_MAINTENANCE_ROLE == 'on') && secrets.STAGING_AWS_ACCESS_KEY_ID || '' }}
+          aws-secret-access-key: ${{ !(vars.DEMO_MAINTENANCE_ROLE == 'on') && secrets.STAGING_AWS_SECRET_ACCESS_KEY || '' }}
           aws-region: us-east-2
       - name: Production credentials
         if: inputs.stage == 'Prod'
         uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a
         with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          # With the switch on, access that expires with the job. With it off, the stored keys.
+          role-to-assume: ${{ vars.PROD_MAINTENANCE_ROLE == 'on' && 'arn:aws:iam::428019619026:role/github-api-Prod-maintenance' || '' }}
+          role-session-name: maintenance-${{ github.run_id }}
+          aws-access-key-id: ${{ !(vars.PROD_MAINTENANCE_ROLE == 'on') && secrets.AWS_ACCESS_KEY_ID || '' }}
+          aws-secret-access-key: ${{ !(vars.PROD_MAINTENANCE_ROLE == 'on') && secrets.AWS_SECRET_ACCESS_KEY || '' }}
           aws-region: us-east-2
       - name: Apply requested operation
         run: |

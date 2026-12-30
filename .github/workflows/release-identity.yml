@@ -14,6 +14,8 @@ concurrency:
 jobs:
   provision:
     if: github.repository == 'ChurchApps/Api' && github.ref == 'refs/heads/main'
+    # The only job that still needs stored keys. Keep them in this environment, with a person approving each run.
+    environment: identity
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
