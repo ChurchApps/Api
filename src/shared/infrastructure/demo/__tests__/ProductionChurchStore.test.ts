@@ -192,6 +192,9 @@ test("production SQLite routes canonical assignments and preserves the isolated 
   assert.equal(await store.owns("97"), true);
   assert.equal(await store.owns(ironwoodId), true);
   assert.deepEqual(await store.sqliteChurches(true, false, "domainPairs"), [active, indexed]);
+  // Bounces and complaints only concern churches approved to send church-written mail.
+  service.db.prepare("update churches set emailApprovedDate='2026-12-01 00:00:00' where id in (?, ?, ?, ?)").run(active, inactive, paused, pilotChurch);
+  assert.deepEqual(await store.sqliteChurches(false, false, "feedback"), [active]);
   assert.deepEqual(await store.sqliteChurches(false, false, "owned"), ["97", active, indexed, negativeCached, ironwoodId]);
   assert.deepEqual(await store.sqliteChurches(false, false, "workflowSnoozed"), ["97", active, ironwoodId]);
   service.db.prepare("update demoOwnedRoutes set entityId=? where kind='emptyScan' and routeKey=?")

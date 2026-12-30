@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import { checkpoints, copyObject, source } from "./gateway-host.mjs";
 
 const week = 7 * 86400000;
@@ -80,6 +81,52 @@ test("the directory seeds two copies, then moves the old weekly copy before each
   store.advance(week);
   await store.start().save();
   assert.deepEqual([store.rows(biweekly), store.rows(weekly)], [["first", "second"], ["first", "second", "third"]]);
+});
+
+test("a snapshot under steady writes copies the file once and the next checkpoint sees those writes", async (t) => {
+  const home = process.cwd();
+  const dir = mkdtempSync(join(tmpdir(), "checkpoint-writes-"));
+  process.chdir(dir);
+  const db = new DatabaseSync("shared.sqlite");
+  db.exec("PRAGMA journal_mode=WAL; CREATE TABLE t(id TEXT); CREATE TABLE filler(b BLOB)");
+  // Several 1,024-page steps, so commits land between them.
+  db.exec("WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<8000) INSERT INTO filler SELECT zeroblob(3900) FROM c");
+  const src = source("shared", "shared.sqlite");
+  t.after(() => {
+    src.read.close();
+    db.close();
+    process.chdir(home);
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const counts = [];
+  const { save, status } = checkpoints({
+    sources: [src], service: { writes: 0 }, bucket: "test", prefix: "production", verify: async () => {},
+    async upload(_bucket, _key, file) {
+      const copy = new DatabaseSync(file, { readOnly: true });
+      try {
+        assert.equal(copy.prepare("PRAGMA quick_check").get().quick_check, "ok");
+        counts.push(copy.prepare("SELECT count(*) AS n FROM t").get().n);
+      } finally { copy.close(); }
+    },
+    copy: async () => {},
+  });
+  let writing = true, commits = 0;
+  const writer = (async () => {
+    while (writing) {
+      db.exec("INSERT INTO t VALUES('x')");
+      commits++;
+      await new Promise(setImmediate);
+    }
+  })();
+  const outcome = await Promise.race([save().then(() => "saved"), sleep(10000, "restarting", { ref: false })]);
+  writing = false;
+  await writer;
+  assert.equal(outcome, "saved");
+  assert(commits > 0 && !src.read.isTransaction);
+  assert.equal(status().clean, false);
+  await save();
+  assert.equal(counts.at(-1), commits);
+  assert(status().clean);
 });
 
 test("a failed copy never stops the directory or replaces the weekly copy", async (t) => {

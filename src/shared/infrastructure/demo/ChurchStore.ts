@@ -116,7 +116,10 @@ export async function missingPublicChurch(error: unknown, church: unknown) {
 // loadPairs already requires the exact directory route before publishing a
 // host. Restrict candidate churches before opening any files, while retaining
 // the per-domain ownership check, inactive hints and canonical assignments.
-function domainCandidates(scan?: string) {
+function scanCandidates(scan?: string) {
+  // ChurchEmailLimiter lets only approved churches send the mail SES feedback is matched to. Opening
+  // every church file for each bounce outlasts the Lambda.
+  if (scan === "feedback") return sql`and c.emailApprovedDate is not null`;
   if (scan !== "domainPairs" && scan !== "domainSites") return sql``;
   // Only a church with a site address can send a domain anywhere but its own address.
   return sql`and s.churchId in (select churchId from ${directoryTables.routes} where kind='domain')
@@ -181,7 +184,7 @@ export class ChurchStore {
 
   async sqliteChurches(ownedOnly = false, includeArchived = false, scan?: string) {
     const { rows } = await sql<{churchId: string}>`select s.churchId from ${directoryTables.assignments} s join churches c on c.id=s.churchId
-      where s.engine in ('sqlite','sqlite2') ${domainCandidates(scan)} ${ownedOnly || this.sqliteDirectory ? sql`and s.engine='sqlite2'` : sql``}
+      where s.engine in ('sqlite','sqlite2') ${scanCandidates(scan)} ${ownedOnly || this.sqliteDirectory ? sql`and s.engine='sqlite2'` : sql``}
       ${this.sqliteDirectory ? sql`and not exists(select 1 from ${directoryTables.routes} where kind='cold' and routeKey=s.churchId)` : sql``}
       ${includeArchived ? sql`` : sql`and c.archivedDate is null`} order by s.churchId`.execute(this.directory());
     return rows.map(row => row.churchId);
@@ -355,7 +358,7 @@ class ProductionChurchStore extends ChurchStore {
       : sql`concat(convert(s.churchId using utf8mb4) collate utf8mb4_bin,'/',${hint})`;
     const { rows } = await sql<{ churchId: string }>`
       select s.churchId from ${directoryTables.assignments} s join churches c on c.id=s.churchId
-      where s.engine='sqlite2' ${domainCandidates(scan)} ${includeArchived ? sql`` : sql`and c.archivedDate is null`}
+      where s.engine='sqlite2' ${scanCandidates(scan)} ${includeArchived ? sql`` : sql`and c.archivedDate is null`}
         and not exists(select 1 from ${directoryTables.routes} where kind='cold' and routeKey=s.churchId)
         and (not exists(select 1 from ${directoryTables.routes} i where i.kind='inactive' and i.routeKey=s.churchId)
           or exists(select 1 from ${directoryTables.routes} a where a.kind='scan' and a.routeKey=${scanKey}))
