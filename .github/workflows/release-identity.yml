@@ -38,4 +38,5 @@ jobs:
       - name: Limit deployment permissions to the current stack resources
         env:
           TIER: ${{ inputs.tier }}
+          GH_TOKEN: ${{ github.token }}
         run: python3 -B deploy/identity/roles.py "$TIER"

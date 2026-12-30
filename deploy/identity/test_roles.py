@@ -32,6 +32,20 @@ class TestRole(unittest.TestCase):
                         self.assertIn(f"/{app}-{stage}-", rule["Resource"])
                         self.assertEqual(rule["Condition"]["StringEquals"]["iam:PassedToService"], "lambda.amazonaws.com")
 
+    def test_web_deployers(self):
+        for name, site in roles.WEB.items():
+            result = roles.web_role(name, 22, 11)["Properties"]
+            self.assertEqual(result["RoleName"], f"github-{name}-release")
+            subjects = result["AssumeRolePolicyDocument"]["Statement"][0]["Condition"]["StringLike"][roles.PROVIDER + ":sub"]
+            self.assertIn(f"repo:ChurchApps/{site['repo']}:ref:refs/heads/main", subjects)
+            self.assertIn(f"repo:ChurchApps@11/{site['repo']}@22:ref:refs/heads/main", subjects)
+            self.assertEqual(any("refs/tags/" in s for s in subjects), site["tier"] == "Prod")
+            for rule in result["Policies"][0]["PolicyDocument"]["Statement"]:
+                self.assertIn(rule["Resource"].removesuffix("/*").split(":")[-1],
+                              [site["bucket"], "distribution/" + site["distribution"], "function/" + site.get("function", "")])
+                self.assertFalse([a for a in rule["Action"] if "*" in a or a.startswith("iam:")])
+                self.assertEqual("s3:DeleteObject" in rule["Action"], "s3:PutObject" in rule["Action"] and bool(site.get("prune")))
+
     def test_monitor(self):
         perms = roles.audit_role()["Properties"]["Policies"][0]["PolicyDocument"]
         self.assertNotIn("GetObject", json.dumps(perms))

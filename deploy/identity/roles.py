@@ -13,6 +13,13 @@ PROVIDER = "token.actions.githubusercontent.com"
 PROVIDER_ARN = f"arn:aws:iam::{ACCOUNT}:oidc-provider/{PROVIDER}"
 TARGETS = {"api": ("Api", ("demo", "Prod")), "ask-api": ("AskApi", ("Demo", "Staging", "Prod")),
            "lessons-api": ("LessonsApi", ("Prod",))}
+# Sites that release by copying files to a bucket and refreshing its CDN. Keyed by role name.
+WEB = {
+    "b1admin-demo": {"repo": "B1Admin", "tier": "demo", "bucket": "demo-chums-app", "distribution": "E2A9G7SSZ01FRB"},
+    "b1admin-Prod": {"repo": "B1Admin", "tier": "Prod", "bucket": "chums-app", "distribution": "E2OZ4STEUZXHZZ"},
+    "worshipcommons-Prod": {"repo": "WorshipCommons", "tier": "Prod", "bucket": "worshipcommons-app",
+                            "distribution": "E363E9V6GH4TVJ", "prune": True, "function": "worshipcommons-apex-redirect"},
+}
 CFN = f"arn:aws:cloudformation:{REGION}:{ACCOUNT}:stack/"
 LAMBDA = f"arn:aws:lambda:{REGION}:{ACCOUNT}:"
 IAM = f"arn:aws:iam::{ACCOUNT}:role/"
@@ -104,6 +111,31 @@ def resource(app, stage, resources):
         "Policies": [{"PolicyName": "Release", "PolicyDocument": doc}]}}
 
 
+def web_role(name, repo_id, owner_id):
+    site = WEB[name]
+    # GitHub puts the owner and repository ids in the subject for repositories created after July 15, 2026.
+    names = [f"ChurchApps/{site['repo']}", f"ChurchApps@{int(owner_id)}/{site['repo']}@{int(repo_id)}"]
+    refs = ["refs/heads/main"] + (["refs/tags/*"] if site["tier"] == "Prod" else [])
+    trust = {"Effect": "Allow", "Principal": {"Federated": PROVIDER_ARN}, "Action": "sts:AssumeRoleWithWebIdentity",
+             "Condition": {"StringEquals": {PROVIDER + ":aud": "sts.amazonaws.com"},
+                           "StringLike": {PROVIDER + ":sub": [f"repo:{n}:ref:{r}" for n in names for r in refs]}}}
+    bucket = "arn:aws:s3:::" + site["bucket"]
+    cdn = f"arn:aws:cloudfront::{ACCOUNT}:"
+    invalidate = ["cloudfront:CreateInvalidation", "cloudfront:GetInvalidation"]
+    configure = ["cloudfront:GetDistributionConfig", "cloudfront:UpdateDistribution"] if "function" in site else []
+    statements = [
+        {"Effect": "Allow", "Action": ["s3:ListBucket"], "Resource": bucket},
+        {"Effect": "Allow", "Action": ["s3:PutObject"] + (["s3:DeleteObject"] if site.get("prune") else []), "Resource": bucket + "/*"},
+        {"Effect": "Allow", "Action": invalidate + configure, "Resource": cdn + "distribution/" + site["distribution"]}]
+    if "function" in site:
+        statements.append({"Effect": "Allow", "Action": ["cloudfront:" + a + "Function" for a in
+                           ("Describe", "Get", "Update", "Test", "Publish")], "Resource": cdn + "function/" + site["function"]})
+    return {"Type": "AWS::IAM::Role", "Properties": {
+        "RoleName": "github-" + name + "-release",
+        "AssumeRolePolicyDocument": {"Version": "2012-10-17", "Statement": [trust]},
+        "Policies": [{"PolicyName": "Release", "PolicyDocument": {"Version": "2012-10-17", "Statement": statements}}]}}
+
+
 def audit_role():
     # Neither object contents nor application credentials are accessible.
     buckets = [f"arn:aws:s3:::api-prod-{kind}-{ACCOUNT}-{REGION}" for kind in ("church-rolling", "directory")]
@@ -141,6 +173,11 @@ def deploy(tier):
             resources = {r["LogicalResourceId"]: r for r in current["StackResourceSummaries"]}
             roles[stack.replace("-", "")] = resource(app, stage, resources)
             print("Prepared scoped role for", stack)
+    for name, site in WEB.items():
+        if site["tier"] == tier:
+            repo = json.loads(subprocess.check_output(["gh", "api", "repos/ChurchApps/" + site["repo"]]))
+            roles[name.replace("-", "")] = web_role(name, repo["id"], repo["owner"]["id"])
+            print("Prepared scoped role for", name)
     if tier == "Prod":
         roles["StorageAudit"] = audit_role()
     with tempfile.TemporaryDirectory() as d:
