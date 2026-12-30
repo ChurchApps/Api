@@ -101,7 +101,15 @@ export function checkpoints({ sources, service, bucket, prefix, verify, upload =
     const tmp = src.name + ".snapshot.tmp";
     rmSync(tmp, { force: true });
     try {
-      await backup(src.read, tmp, { rate: 1024 });
+      // A commit on any other connection restarts a backup from its first page. Under steady writes that
+      // copies the file several times over and starves the live database's disk. Hold one read snapshot.
+      src.read.exec("BEGIN");
+      try {
+        src.read.prepare("SELECT count(*) FROM sqlite_schema").get();
+        await backup(src.read, tmp, { rate: 1024 });
+      } finally {
+        src.read.exec("ROLLBACK");
+      }
       await verify(tmp);
       const key = (slot) => prefix + "/" + slot + src.name + ".sqlite";
       await upload(bucket, key(""), tmp);

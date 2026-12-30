@@ -54,7 +54,7 @@ jobs:
         run: |
           yarn install --immutable
           bash -n deploy/prod-directory/install.sh
-          node --check deploy/prod-directory/relay.cjs
+          node --test deploy/prod-directory/relay.test.cjs
           python3 -B -m compileall -q deploy/prod-directory
           python3 -B -m unittest discover -s deploy/prod-directory
           node --import tsx --test tools/shared-trial/{schema,language,reader}.test.mjs deploy/demo-directory/service.test.mjs
