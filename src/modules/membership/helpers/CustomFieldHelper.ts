@@ -9,8 +9,10 @@ const KEY_MAX = 100;
 const MAX_VALUE_LENGTH = 10000;
 /** Keys a field's config may carry (legacyChoices is the raw text of a migrated person field's choices). */
 export const CONFIG_KEYS = [
-  "choices", "validation", "permissions", "defaultValue", "placeholder", "helperText", "required", "legacyChoices"
+  "choices", "validation", "permissions", "defaultValue", "placeholder", "helperText", "required", "memberApp", "legacyChoices"
 ];
+// Field types the member app's profile page doesn't draw.
+const MEMBER_APP_UNSUPPORTED_TYPES = new Set(["personRef", "groupRef", "fundRef", "file"]);
 const REF_TYPES = new Set(["personRef", "groupRef", "fundRef"]);
 
 export class CustomFieldHelper {
@@ -81,6 +83,9 @@ export class CustomFieldHelper {
     for (const k of ["choices", "placeholder", "helperText", "defaultValue", "required", "validation", "permissions"] as const) {
       if (def[k] !== undefined) config[k] = def[k];
     }
+    // Cast until @churchapps/customizations is bumped to the release that types it.
+    const { memberApp } = def as { memberApp?: unknown };
+    if (memberApp !== undefined) config.memberApp = memberApp;
     return Object.keys(config).length ? JSON.stringify(config) : null;
   }
 
@@ -166,5 +171,15 @@ export class CustomFieldHelper {
     if (!perms || typeof perms !== "object") return {};
     const { view, edit } = perms as { view?: unknown; edit?: unknown };
     return { view: typeof view === "string" ? view : undefined, edit: typeof edit === "string" ? edit : undefined };
+  }
+
+  /**
+   * Whether a member sees ("view") or can also change ("edit") this field on their own profile in the member app;
+   * null when the church hasn't marked it. The mark is its own grant: config.permissions only governs staff.
+   */
+  public static memberAppMode(field: CustomField): "view" | "edit" | null {
+    if (field.entityType !== "person" || field.archived || MEMBER_APP_UNSUPPORTED_TYPES.has(field.fieldType)) return null;
+    const config = field.config ?? CustomFieldHelper.parseConfig(field.configJson);
+    return config?.memberApp === "view" || config?.memberApp === "edit" ? config.memberApp : null;
   }
 }

@@ -13,7 +13,9 @@ mock.module("../../../../shared/helpers/NotificationService.js", { exports: { No
 let approvalGroupId: string | null = "gApprovers";
 const loadSetting = mock.fn(async (..._a: unknown[]) => approvalGroupId);
 const loadGroupMemberPersonIds = mock.fn(async (..._a: unknown[]) => ["p1", "pStaff1", "", "pStaff2"]);
-mock.module("../../../../shared/modules/index.js", { exports: { getMembershipModuleGateway: () => ({ loadSetting, loadGroupMemberPersonIds }) } });
+// Stands in for the membership module: "size" is the only field members may edit.
+const keepMemberCustomChanges = mock.fn(async (_churchId: string, rows: { key: string; value: unknown }[]) => rows.filter((r) => r.key === "size").map((r) => ({ ...r, value: String(r.value) })));
+mock.module("../../../../shared/modules/index.js", { exports: { getMembershipModuleGateway: () => ({ loadSetting, loadGroupMemberPersonIds, keepMemberCustomChanges }) } });
 
 const { DirectoryUpdateHelper } = await import("../DirectoryUpdateHelper.js");
 
@@ -100,5 +102,35 @@ describe("DirectoryUpdateHelper.notifyReviewers", () => {
     createNotifications.mock.mockImplementationOnce(async () => { throw new Error("down"); });
     await DirectoryUpdateHelper.notifyReviewers({ id: "t1", churchId: "c1", status: "Open", title: "Photo", createdById: "p1" });
     assert.equal(createNotifications.mock.callCount(), 1);
+  });
+});
+
+// ChurchAppsSupport#1905: a member's own request can carry custom fields the church marked editable.
+describe("DirectoryUpdateHelper custom fields", () => {
+  beforeEach(() => keepMemberCustomChanges.mock.resetCalls());
+
+  const changes = [{ field: "custom.size", label: "Size", value: "M" }, { field: "name.first", label: "First", value: "Don" }, { field: "custom.secret", label: "Secret", value: "x" }];
+
+  it("keeps the rows the membership module accepts, in order, with their stored text", async () => {
+    const task: Task = { status: "Open", associatedWithId: "p1", createdById: "p1", data: JSON.stringify([{ ...changes[0], value: 5 }, ...changes.slice(1)]) };
+    await DirectoryUpdateHelper.handleDirectoryUpdate("c1", task);
+    assert.equal(keepMemberCustomChanges.mock.callCount(), 1);
+    assert.equal(keepMemberCustomChanges.mock.calls[0].arguments[0], "c1");
+    assert.deepEqual(JSON.parse(task.data), [{ field: "custom.size", label: "Size", value: "5" }, changes[1]]);
+  });
+
+  it("drops every custom row from a request about someone else", async () => {
+    for (const createdById of ["pParent", undefined]) {
+      const task: Task = { status: "Open", associatedWithId: "pChild", createdById, data: JSON.stringify(changes) };
+      await DirectoryUpdateHelper.handleDirectoryUpdate("c1", task);
+      assert.deepEqual(JSON.parse(task.data), [changes[1]]);
+    }
+    assert.equal(keepMemberCustomChanges.mock.callCount(), 0);
+  });
+
+  it("doesn't ask the membership module about a request with no custom rows", async () => {
+    const task: Task = { status: "Open", associatedWithId: "p1", createdById: "p1", data: JSON.stringify([changes[1]]) };
+    await DirectoryUpdateHelper.handleDirectoryUpdate("c1", task);
+    assert.equal(keepMemberCustomChanges.mock.callCount(), 0);
   });
 });

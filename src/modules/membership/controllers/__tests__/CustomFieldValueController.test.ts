@@ -103,3 +103,78 @@ describe("CustomFieldValueController", () => {
     assert.deepEqual(await repos.customFieldValue.loadForEntity(CHURCH_ID, "person", "p1"), []);
   });
 });
+
+// ChurchAppsSupport#1905: fields a church marks with config.memberApp are on the member's own profile in the app.
+describe("CustomFieldValueController /self", () => {
+  interface SelfView { fields: { key: string; mode: string; [k: string]: unknown }[]; values: Record<string, string> }
+  const SELF = ["People__Edit Self"];
+  let approvalGroup = "";
+
+  beforeEach(async () => {
+    const save = async (entityType: string, keyName: string, fieldType: string, sort: number, config: object, archived = false) => {
+      ids[keyName] = (await repos.customField.save({ churchId: CHURCH_ID, entityType, keyName, name: keyName, fieldType, sort, archived, configJson: JSON.stringify(config) })).id;
+    };
+    await save("person", "skills", "multiSelect", 12, { choices: ["Sound", "Greeting"], memberApp: "edit" });
+    await save("person", "size", "select", 11, { choices: ["S", "M"], helperText: "For the team shirt", memberApp: "edit", permissions: { view: "MembershipApi.People.Edit", edit: "MembershipApi.Roles.Edit" } });
+    await save("person", "oriented", "date", 13, { memberApp: "view" });
+    await save("person", "bad_mode", "text", 14, { memberApp: "yes" });
+    await save("person", "mentor", "personRef", 15, { memberApp: "edit" });
+    await save("person", "old", "text", 16, { memberApp: "edit" }, true);
+    await save("group", "room", "text", 17, { memberApp: "edit" });
+    const loadPublicSettings = async () => [{ keyName: "directoryApprovalGroupId", value: approvalGroup }];
+    Object.assign(repos, { setting: { loadPublicSettings, convertAllToModel: (_churchId: string, rows: unknown[]) => rows } });
+    approvalGroup = "";
+  });
+
+  const asPerson = (perms: string[], personId: string | undefined) => wire(new CustomFieldValueController(), repos, { ...testUser(perms), personId });
+  const stored = async (personId: string) => values(await repos.customFieldValue.loadForEntity(CHURCH_ID, "person", personId));
+
+  it("GET returns only the marked person fields, in order, with the caller's own values", async () => {
+    await repos.customFieldValue.upsert(CHURCH_ID, "person", "person1", ids.oriented, "oriented", "2026-02-01");
+    await repos.customFieldValue.upsert(CHURCH_ID, "person", "person1", ids.shirt, "shirt", "L");
+    await repos.customFieldValue.upsert(CHURCH_ID, "person", "p2", ids.size, "size", "M");
+    for (const perms of [[], SELF, ["People__View", "People__Edit", "Settings__Edit"]]) {
+      const view = (await controller(perms).getSelf(req(), res)) as SelfView;
+      assert.deepEqual(view.fields.map((f) => `${f.key}:${f.mode}`), ["size:edit", "skills:edit", "oriented:view"]);
+      assert.deepEqual(view.values, { oriented: "2026-02-01" });
+      assert.deepEqual(view.fields[0], { key: "size", label: "size", type: "select", mode: "edit", choices: ["S", "M"], helperText: "For the team shirt" });
+    }
+  });
+
+  it("GET is a 401 without a person and empty when nothing is marked", async () => {
+    assert.equal(((await asPerson(SELF, undefined).getSelf(req(), res)) as JsonResult).status, 401);
+    mockDb.reset();
+    assert.deepEqual(await controller(SELF).getSelf(req(), res), { fields: [], values: {} });
+  });
+
+  it("POST writes the caller's own editable fields, whatever entityId the body names, and clears on blank", async () => {
+    const c = controller(SELF);
+    const saved = (await c.saveSelf(req({ body: [{ fieldKey: "size", value: "M", entityId: "p2", entityType: "group" }, { fieldKey: "skills", value: ["Sound"] }] }), res)) as SelfView;
+    assert.deepEqual(saved.values, { size: "M", skills: "[\"Sound\"]" });
+    assert.deepEqual(await stored("person1"), ["person1.size=M", "person1.skills=[\"Sound\"]"]);
+    assert.deepEqual(await stored("p2"), []);
+    const cleared = (await c.saveSelf(req({ body: [{ fieldKey: "size", value: "" }] }), res)) as SelfView;
+    assert.deepEqual(cleared.values, { skills: "[\"Sound\"]" });
+  });
+
+  it("POST refuses view-only, unmarked, unsupported, archived, other-object and unknown fields, and writes nothing", async () => {
+    const c = controller([...SELF, "People__View", "People__Edit"]);
+    for (const fieldKey of [
+      "oriented", "shirt", "bad_mode", "mentor", "old", "room", "nope", undefined
+    ]) {
+      assert.equal(((await c.saveSelf(req({ body: [{ fieldKey: "size", value: "M" }, { fieldKey, value: "2026-01-01" }] }), res)) as JsonResult).status, 400, String(fieldKey));
+    }
+    assert.equal(((await c.saveSelf(req({ body: [{ fieldKey: "size", value: "M" }, { fieldKey: "skills", value: ["Juggling"] }] }), res)) as JsonResult).status, 400);
+    assert.equal(((await c.saveSelf(req({ body: [] }), res)) as JsonResult).status, 400);
+    assert.deepEqual(await stored("person1"), []);
+  });
+
+  it("POST needs Edit Self and a person, and is refused when the church reviews profile changes", async () => {
+    const body = [{ fieldKey: "size", value: "M" }];
+    assert.equal(((await controller(["People__View"]).saveSelf(req({ body }), res)) as JsonResult).status, 401);
+    assert.equal(((await asPerson(SELF, undefined).saveSelf(req({ body }), res)) as JsonResult).status, 401);
+    approvalGroup = "g1";
+    assert.equal(((await controller(SELF).saveSelf(req({ body }), res)) as JsonResult).status, 403);
+    assert.deepEqual(await stored("person1"), []);
+  });
+});

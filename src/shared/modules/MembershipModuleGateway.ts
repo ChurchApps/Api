@@ -7,6 +7,7 @@ import { WebhookDispatcher } from "../webhooks/WebhookDispatcher.js";
 import { GdprErasureHelper } from "../../modules/membership/helpers/GdprErasureHelper.js";
 import { HouseholdActorHelper, type ActForPerson, type ChildParent } from "../../modules/membership/helpers/HouseholdActorHelper.js";
 import { MembershipStatusHelper } from "../../modules/membership/helpers/MembershipStatusHelper.js";
+import { CustomFieldHelper } from "../../modules/membership/helpers/CustomFieldHelper.js";
 import { CustomFieldPermissionHelper } from "../../modules/membership/helpers/CustomFieldPermissionHelper.js";
 import type { AuthenticatedUser } from "@churchapps/apihelper";
 import type { Repos as MembershipRepos } from "../../modules/membership/repositories/index.js";
@@ -66,6 +67,9 @@ export interface MembershipModuleGateway {
   // Whether au may have an automation write these person fields: 400 for a custom field not in au's church,
   // 403 without the custom field's own edit permission, null when allowed (built-in fields are not checked here).
   personFieldWriteBlocked(au: AuthenticatedUser, fields: string[]): Promise<400 | 403 | null>;
+  // Of the custom field changes a member asked for on their own profile, the ones their church lets members make
+  // and whose value fits the field. Each kept row's value becomes the text that will be stored.
+  keepMemberCustomChanges<T extends { key: string; value?: unknown }>(churchId: string, rows: T[]): Promise<(T & { value: string })[]>;
   loadPeopleForAutomation(churchId: string): Promise<{ id: string; displayName: string; membershipStatus?: string; gender?: string; maritalStatus?: string }[]>;
   loadList(churchId: string, listId: string): Promise<{ id: string; name: string } | null>;
   loadListMemberPersonIds(churchId: string, listId: string): Promise<string[]>;
@@ -616,6 +620,15 @@ class MembershipModuleGatewayDb implements MembershipModuleGateway {
     const found = repos.customField.convertAllToModel(await repos.customField.loadByIds(au.churchId, ids));
     if (ids.some((id) => !found.some((f) => f.id === id && f.entityType === "person"))) return 400;
     return found.every((f) => CustomFieldPermissionHelper.canEditField(au, f)) ? null : 403;
+  }
+
+  public async keepMemberCustomChanges<T extends { key: string; value?: unknown }>(churchId: string, rows: T[]): Promise<(T & { value: string })[]> {
+    const repos = await this.repos();
+    const fields = repos.customField.convertAllToModel(await repos.customField.loadByChurch(churchId, "person"));
+    const editable = new Map(fields.filter((f) => CustomFieldHelper.memberAppMode(f) === "edit").map((f) => [f.keyName, f]));
+    return rows
+      .filter((r) => editable.has(r.key) && !CustomFieldHelper.validateValue(editable.get(r.key), r.value))
+      .map((r) => ({ ...r, value: CustomFieldHelper.valueToText(r.value) ?? "" }));
   }
 
   private async setCustomPersonField(churchId: string, personId: string, field: string, value: string): Promise<void> {
