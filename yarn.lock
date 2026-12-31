@@ -597,12 +597,12 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@churchapps/customizations@npm:^0.1.0":
-  version: 0.1.0
-  resolution: "@churchapps/customizations@npm:0.1.0"
+"@churchapps/customizations@npm:^0.2.0":
+  version: 0.2.0
+  resolution: "@churchapps/customizations@npm:0.2.0"
   bin:
     churchapps-customizations: dist/cli.cjs
-  checksum: 10c0/4baddd00e557180c301cd3a01c0f45d1be49c7657ba9f21f10aec53d17b15f838e4b620af91e6911688c41a7049b4623706d9769b4a0de76ab23aa18204afffb
+  checksum: 10c0/ded1eecc45709a77a5415f23a95a2d3fccde2f278b075003c8468a594a69ad775d0904fa988852a3458e64149a0e04dfe9e57255e37abdc58abefe77ad5f8d52
   languageName: node
   linkType: hard
 
@@ -1467,7 +1467,7 @@ __metadata:
     "@aws-sdk/s3-request-presigner": "npm:3.1057.0"
     "@churchapps/apihelper": "npm:^2.0.0"
     "@churchapps/content-providers": "npm:^0.18.4"
-    "@churchapps/customizations": "npm:^0.1.0"
+    "@churchapps/customizations": "npm:^0.2.0"
     "@churchapps/helpers": "npm:^2.18.3"
     "@churchapps/texting": "npm:^0.7.0"
     "@codegenie/serverless-express": "npm:^4.15.0"
