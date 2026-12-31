@@ -110,7 +110,12 @@ export class TaskController extends DoingBaseController {
   @httpGet("/")
   public async getForPerson(req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
-      return await this.repos.task.loadForPerson(au.churchId, au.personId, "Open", au.groupIds ?? []);
+      const personId = await HouseholdAccess.listPersonId(this.httpContext, au, req);
+      if (personId === null) return this.json({}, 401);
+      if (personId === au.personId) return await this.repos.task.loadForPerson(au.churchId, au.personId, "Open", au.groupIds ?? []);
+      // A parent sees what their child was asked to do, not what the child asked of staff.
+      const tasks = await this.repos.task.loadForPerson(au.churchId, personId, "Open", []) as Task[];
+      return tasks.filter((t) => t.assignedToType === "person" && t.assignedToId === personId);
     });
   }
 

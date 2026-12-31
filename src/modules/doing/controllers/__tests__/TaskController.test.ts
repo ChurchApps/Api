@@ -337,6 +337,14 @@ describe("TaskController cards for a parent", () => {
     assert.equal(((await controller.reassign("t1", req({ body: {} }), res)) as JsonOut).status, 401);
   });
 
+  it("lists the tasks a child was assigned, not the ones they created", async () => {
+    const { controller } = setup("kid");
+    const loadForPerson = newMock(async () => [{ id: "a", assignedToType: "person", assignedToId: "kid" }, { id: "b", assignedToType: "group", assignedToId: "g1" }]);
+    Object.assign(controller.repos.task, { loadForPerson });
+    assert.deepEqual(((await controller.getForPerson(req({ query: { personId: "kid" } }), res)) as Task[]).map((t) => t.id), ["a"]);
+    assert.equal(((await controller.getForPerson(req({ query: { personId: "stranger" } }), res)) as JsonOut).status, 401);
+  });
+
   it("refuses another person's cards", async () => {
     const { controller, loadCardsForPerson } = setup("stranger");
     assert.equal(((await controller.getMyCards(req({ query: { personId: "stranger" } }), res)) as JsonOut).status, 401);
