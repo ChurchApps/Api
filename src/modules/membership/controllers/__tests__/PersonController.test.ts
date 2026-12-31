@@ -1153,6 +1153,14 @@ describe("PersonController.addFamilyMember", () => {
     assertObjectContains(saved.name, { first: "Sam", last: "Clark" });
   });
 
+  it("only lets a household adult add another adult", async () => {
+    for (const [caller, expected] of [["Head", "Spouse"], ["Spouse", "Spouse"], ["Child", "Other"], ["Other", "Other"]]) {
+      const { controller, repos } = personController({ access: ["peopleEditSelf"], person: { id: "p1", householdId: "h9", householdRole: caller, name: { last: "Clark" } }, settings: [] });
+      await controller.addFamilyMember(makeReq({ body: { first: "Sam", householdRole: "Spouse" } }), res);
+      assert.equal((repos.person.save.mock.calls[0].arguments[0] as Person).householdRole, expected);
+    }
+  });
+
   it("refuses when the church reviews directory changes", async () => {
     const { controller, repos } = personController({ access: ["peopleEditSelf"], person: { id: "p1", householdId: "h9", name: {} }, settings: [{ keyName: "directoryApprovalGroupId", value: "g1" }] });
     const result = (await controller.addFamilyMember(makeReq({ body }), res)) as JsonOut;

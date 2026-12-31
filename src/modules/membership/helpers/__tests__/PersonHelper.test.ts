@@ -48,10 +48,12 @@ function mockRepos(rows: Person[] = [], opts: MockOpts = {}) {
     load: mock.fn(async (): Promise<Person> => opts.loaded ?? { id: "newP", churchId: "c1", removed: false, name: {} }),
     convertAllToModelWithPermissions: (_c: string, data: Person[]) => data.map((d) => ({ ...d })),
     convertToModel: (_c: string, d: Person) => (d ? { ...d } : null),
+    convertToModelWithPermissions: (_c: string, d: Person) => ({ ...d }),
     convertAllToModel: (_c: string, data: Person[]) => data.map((d) => ({ ...d })),
     findGuestMatch: mock.fn(async (_c: string, q: GuestMatchQuery) => (opts.guestMatch ? opts.guestMatch(q) : null)),
     loadByHousehold: mock.fn(async (_c: string, hId: string) => (opts.householdPeople ?? []).filter((p) => p.householdId === hId)),
     updateFieldsByIds: mock.fn(),
+    updateHousehold: mock.fn(),
     restore: mock.fn()
   };
   const household = { save: mock.fn(async (h: Household) => { h.id = "h1"; return h; }) };
@@ -143,6 +145,45 @@ describe("PersonHelper.claim", () => {
   });
 });
 
+describe("PersonHelper.claim login links", () => {
+  const au = { id: "u1", email: "mom@b.com", firstName: "Sarah", lastName: "Lee", churchId: "", personId: "", checkAccess: () => false } as unknown as AuthenticatedUser;
+  const mom = { id: "mom", churchId: "c1", email: "mom@b.com", firstName: "Sarah", lastName: "Lee", householdRole: "Spouse", removed: false } as Person;
+  const kid = { id: "kid", churchId: "c1", email: "mom@b.com", firstName: "Adam", lastName: "Lee", householdRole: "Child", removed: false } as Person;
+  function setup(rows: Person[], link: UserChurch | null, links: { userId: string; personId: string }[] = []) {
+    const repos = mockRepos(rows);
+    repos.person.load.mock.mockImplementation(async (...args: unknown[]) => rows.find((r) => r.id === args[1] && !r.removed) ?? { id: args[1] as string, churchId: "c1", removed: false, name: {} });
+    const userChurch = { loadByUserId: mock.fn(async () => link), save: mock.fn(async (uc: UserChurch) => uc), loadLinks: mock.fn(async () => links) };
+    getRepos.mock.mockImplementation(async () => ({ ...repos, userChurch }));
+    return { ...repos, userChurch };
+  }
+
+  it("keeps a login on its live person when the account email now matches someone else", async () => {
+    const own = { id: "own", churchId: "c1", email: "old@b.com", removed: false } as Person;
+    const { userChurch } = setup([mom, own], { id: "uc1", userId: "u1", churchId: "c1", personId: "own" });
+    assert.equal((await PersonHelper.claim(au, "c1")).person.id, "own");
+    assert.equal(userChurch.save.mock.callCount(), 0);
+  });
+
+  it("opens the parent, not the child, when a family shares an email", async () => {
+    setup([kid, mom], null);
+    assert.equal((await PersonHelper.claim(au, "c1")).person.id, "mom");
+    assert.equal((await PersonHelper.claim({ ...au, firstName: "Sally", checkAccess: () => false } as unknown as AuthenticatedUser, "c1")).person.id, "mom");
+  });
+
+  it("does not take over a relative's record that another login opens", async () => {
+    setup([mom], null, [{ userId: "u2", personId: "mom" }]);
+    const result = await PersonHelper.claim({ ...au, firstName: "Emma", checkAccess: () => false } as unknown as AuthenticatedUser, "c1");
+    assert.equal(result.person.id, "newP");
+  });
+
+  it("restores a removed person into a household of their own", async () => {
+    const { person } = setup([{ ...mom, removed: true, householdId: "family" }], null);
+    await PersonHelper.claim(au, "c1");
+    assertCalledWith(person.updateHousehold, { id: "mom", churchId: "c1", householdId: "h1", householdRole: "Head" });
+    assertCalledWith(person.restore, "c1", "mom");
+  });
+});
+
 describe("PersonHelper.registerGuestHousehold", () => {
   it("records every new person as a Visitor and writes the included profile fields", async () => {
     const saved: Person[] = [];
@@ -185,6 +226,17 @@ describe("PersonHelper.registerGuestHousehold household roles", () => {
     });
     assert.deepEqual(saved.map((p) => p.householdRole), ["Head", "Spouse", "Child", "Other"]);
     assert.equal(saved[1].contactInfo.mobilePhone, "555-0101");
+  });
+});
+
+describe("PersonHelper.registerGuestHousehold joining a family on file", () => {
+  it("does not let the open form add a Spouse to an existing household", async () => {
+    const pat = { id: "pat", churchId: "c1", householdId: "hOld", householdRole: "Head", membershipStatus: "Visitor", name: { first: "Pat" } } as Person;
+    const { person } = mockRepos([], { guestMatch: (q) => (q.firstName === "Pat" ? pat : null), householdPeople: [pat] });
+    await PersonHelper.registerGuestHousehold("c1", { members: [{ firstName: "Pat", lastName: "V", phone: "555-0100" }, { firstName: "Mal", lastName: "V", email: "mal@x.com", householdRole: "Spouse" }] });
+    const saved = person.save.mock.calls[0].arguments[0];
+    assert.equal(saved.householdId, "hOld");
+    assert.equal(saved.householdRole, "Other");
   });
 });
 

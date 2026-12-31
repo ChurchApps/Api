@@ -15,6 +15,7 @@ import { MembershipStatusHelper, type MembershipStatusConfig } from "../helpers/
 import { GuestRegistrationHelper, type GuestAddress, type GuestFieldModes, type GuestMember } from "../helpers/GuestRegistrationHelper.js";
 import { CustomFieldPermissionHelper } from "../helpers/CustomFieldPermissionHelper.js";
 import { MessagingSafetyHelper, type MessagingSafetyPerson } from "../../../shared/helpers/MessagingSafetyHelper.js";
+import { HouseholdRole } from "../../../shared/helpers/HouseholdRole.js";
 import { PhotoDataUrl } from "../../../shared/helpers/PhotoDataUrl.js";
 
 // Body of the anonymous contact-a-group-leader email.
@@ -599,7 +600,9 @@ export class PersonController extends MembershipBaseController {
       if (settings.some((s) => s.keyName === "directoryApprovalGroupId" && s.value)) return this.json({ error: "Family members are added through directory approval" }, 403);
       const self = this.repos.person.convertToModel(au.churchId, await this.repos.person.load(au.churchId, au.personId));
       if (!self?.householdId) return this.json({}, 401);
-      const role = clean(req.body?.householdRole, 10);
+      const requested = clean(req.body?.householdRole, 10);
+      // Household adults act for its children, so only one of them can add another; staff can change the role later.
+      const role = ["Head", "Spouse"].includes(requested) && !HouseholdRole.isAdult(self) ? "Other" : requested;
       const last = clean(req.body?.last, 50) || self.name?.last || "";
       const person: Person = {
         churchId: au.churchId,
