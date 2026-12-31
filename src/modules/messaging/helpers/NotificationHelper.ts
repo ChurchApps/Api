@@ -13,6 +13,7 @@ import { Environment } from "../../../shared/helpers/Environment.js";
 import { ChatFileRules } from "../../../shared/helpers/ChatFileRules.js";
 import { RepoManager } from "../../../shared/infrastructure/RepoManager.js";
 import { ChurchEmailLimiter } from "../../../shared/helpers/ChurchEmailLimiter.js";
+import { AppUrlHelper } from "../../../shared/helpers/AppUrlHelper.js";
 import { TransactionalEmailHelper } from "../../../shared/helpers/TransactionalEmailHelper.js";
 import { getMembershipModuleGateway } from "../../../shared/modules/MembershipModuleGateway.js";
 
@@ -843,8 +844,8 @@ export class NotificationHelper {
     }
 
     try {
-      const logo = options.churchAuthored ? await this.churchLogo(notification.churchId) : undefined;
-      await EmailHelper.sendTemplatedEmail(await this.churchFrom(notification.churchId), email, "B1.church", NotificationHelper.adminRoot(), subject, html, "ChurchEmailTemplate.html", undefined, logo);
+      if (options.churchAuthored) await this.sendAsChurch(notification.churchId, email, subject, html);
+      else await EmailHelper.sendTemplatedEmail(await this.churchFrom(notification.churchId), email, "B1.church", NotificationHelper.adminRoot(), subject, html, "ChurchEmailTemplate.html");
       if (reservationId) await ChurchEmailLimiter.settle(notification.churchId, reservationId, true);
       else await this.logDelivery(notification.churchId, notification.personId, "notification", notification.id, "email", true, email);
       notification.deliveryMethod = "complete";
@@ -867,7 +868,7 @@ export class NotificationHelper {
     const reservation = await ChurchEmailLimiter.reserve(churchId, "workflowEmail", [{ address: email, personId, contentId: taskId }]);
     if (!reservation) return "blocked (church email approval or daily limit)";
     try {
-      await EmailHelper.sendTemplatedEmail(await this.churchFrom(churchId), email, "B1.church", NotificationHelper.adminRoot(), subject, html, "ChurchEmailTemplate.html", undefined, await this.churchLogo(churchId));
+      await this.sendAsChurch(churchId, email, subject, html);
       await ChurchEmailLimiter.settle(churchId, reservation[0], true);
       return "sent";
     } catch (err) {
@@ -891,12 +892,16 @@ export class NotificationHelper {
     }
   }
 
-  private static async churchLogo(churchId: string): Promise<string | undefined> {
-    try {
-      return TransactionalEmailHelper.logoUrl(await getMembershipModuleGateway().loadSetting(churchId, "logoLight"));
-    } catch {
-      return undefined;
-    }
+  // Email the church wrote: its name, site and logo, with replies to its Support Contact. A failed lookup falls back to B1's.
+  private static async sendAsChurch(churchId: string, email: string, subject: string, html: string): Promise<void> {
+    const gateway = getMembershipModuleGateway();
+    const [church, logo, supportContact] = await Promise.all([
+      gateway.loadChurch(churchId).catch((): null => null),
+      gateway.loadSetting(churchId, "logoLight").catch((): null => null),
+      gateway.loadSetting(churchId, "supportContact").catch((): null => null)
+    ]);
+    const appUrl = church?.subDomain ? AppUrlHelper.b1AppUrl(church.subDomain) : this.adminRoot();
+    await EmailHelper.sendTemplatedEmail(TransactionalEmailHelper.fromAddress(church?.name), email, church?.name || "B1.church", appUrl, subject, html, "ChurchEmailTemplate.html", TransactionalEmailHelper.replyAddress(supportContact), TransactionalEmailHelper.logoUrl(logo));
   }
 
   // Legacy push paths (§4.5) route through gate so opt-outs/master-mute/quiet-hours honored.

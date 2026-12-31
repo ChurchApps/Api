@@ -28,7 +28,7 @@ const gateway = {
   deleteFormFiles: mock.fn(async () => {}),
   consumeFormUploadRate: mock.fn(async () => true)
 };
-mock.module("../../../../shared/modules/index.js", { exports: { getContentModuleGateway: () => gateway } });
+mock.module("../../../../shared/modules/index.js", { exports: { getMembershipModuleGateway: () => ({}), getContentModuleGateway: () => gateway } });
 
 const { FormSubmissionController } = await import("../FormSubmissionController.js");
 

@@ -21,10 +21,11 @@ mock.module("../../helpers/index.js", {
 const emit: AnyMock = mock.fn();
 mock.module("../../../../shared/webhooks/index.js", { exports: { WebhookDispatcher: { emit } } });
 const sendTransactional: AnyMock = mock.fn();
-mock.module("../../../../shared/helpers/TransactionalEmailHelper.js", { exports: { TransactionalEmailHelper: { sendTransactional, fromAddress: (name?: string) => (name ? `"${name}" <support@churchapps.org>` : "support@churchapps.org") } } });
+mock.module("../../../../shared/helpers/TransactionalEmailHelper.js", { exports: { TransactionalEmailHelper: { sendTransactional, fromAddress: (name?: string) => (name ? `"${name}" <support@churchapps.org>` : "support@churchapps.org"), replyAddress: (stored?: string | null) => (stored?.includes("@") ? stored : undefined) } } });
 const axiosPost: AnyMock = mock.fn();
 mock.module("axios", { exports: { default: { post: axiosPost }, post: axiosPost } });
-mock.module("../../../../shared/modules/index.js", { exports: { getContentModuleGateway: () => ({ loadEvent: mock.fn(async (): Promise<unknown> => null), loadEventsForGroup: mock.fn(async (): Promise<unknown[]> => []) }) } });
+const loadSetting: AnyMock = mock.fn();
+mock.module("../../../../shared/modules/index.js", { exports: { getMembershipModuleGateway: () => ({ loadSetting }), getContentModuleGateway: () => ({ loadEvent: mock.fn(async (): Promise<unknown> => null), loadEventsForGroup: mock.fn(async (): Promise<unknown[]> => []) }) } });
 const sharedEnv: { captchaEnforce: boolean } = { captchaEnforce: false };
 mock.module("../../../../shared/helpers/Environment.js", { exports: { Environment: sharedEnv } });
 const createNotifications: AnyMock = mock.fn();
@@ -32,6 +33,7 @@ mock.module("../../../../shared/helpers/NotificationService.js", { exports: { No
 
 const { FormSubmissionController } = await import("../FormSubmissionController.js");
 const { CaptchaPass } = await import("../../../../shared/helpers/CaptchaPass.js");
+const { ChurchEmailLimiter } = await import("../../../../shared/helpers/ChurchEmailLimiter.js");
 
 type TestUser = { churchId?: string; id?: string; personId?: string; checkAccess: () => boolean };
 type JsonResult = { obj: unknown; status: number };
@@ -450,4 +452,27 @@ describe("FormSubmissionController.save captcha", () => {
     await controller.save(saveRequest([{ formId: "f1" }]), res);
     assert.equal(repos.formSubmission.save.mock.callCount(), 1);
   });
+});
+
+describe("FormSubmissionController.sendFollowUp", () => {
+  const cases: [string, () => Promise<string | null>, string | undefined][] = [
+    ["sends replies to the church's Support Contact", async () => "office@grace.example", "office@grace.example"],
+    ["sets no reply address when the Support Contact is a link", async () => "grace.example/contact", undefined],
+    ["still sends when the Support Contact can't be loaded", async () => { throw new Error("db down"); }, undefined]
+  ];
+  for (const [name, setting, replyTo] of cases) {
+    it(`links to the church's site and ${name}`, async () => {
+      const { controller, repos } = formSubmissionController();
+      repos.church.loadById.mock.mockImplementation(async () => ({ id: "c1", name: "Grace Church", subDomain: "grace" }));
+      loadSetting.mock.mockImplementation(setting);
+      sendTransactional.mock.resetCalls();
+      const reserve = mock.method(ChurchEmailLimiter, "reserve", async () => ["R1"]);
+      const settle = mock.method(ChurchEmailLimiter, "settle", async () => {});
+      try {
+        await controller["sendFollowUp"]("c1", "donald@example.test", "Donald", "Thanks", "<p>Hi</p>", "");
+      } finally { reserve.mock.restore(); settle.mock.restore(); }
+      const args = sendTransactional.mock.calls[0].arguments;
+      assert.deepEqual([args[2], args[3], args[7]], ["Grace Church", "https://grace.b1.church", replyTo]);
+    });
+  }
 });

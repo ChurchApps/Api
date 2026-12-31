@@ -58,8 +58,9 @@ mock.module("../../../../shared/modules/ContentModuleGateway.js", { exports: { g
 // Membership gateway: the sender display name comes from the church record.
 const loadChurchMock = mock.fn<(churchId: string) => Promise<unknown>>(async () => ({ id: "CHU1", name: "Grace Church" }));
 const loadGroupMemberPersonIdsMock = mock.fn<(churchId: string, groupId: string) => Promise<string[]>>(async () => []);
+const loadSettingMock = mock.fn<(churchId: string, keyName: string) => Promise<string | null>>(async () => null);
 let parents: Partial<ChildParent>[] = [];
-mock.module("../../../../shared/modules/MembershipModuleGateway.js", { exports: { getMembershipModuleGateway: () => ({ loadChurch: loadChurchMock, loadGroupMemberPersonIds: loadGroupMemberPersonIdsMock, loadParents: async () => parents }) } });
+mock.module("../../../../shared/modules/MembershipModuleGateway.js", { exports: { getMembershipModuleGateway: () => ({ loadChurch: loadChurchMock, loadGroupMemberPersonIds: loadGroupMemberPersonIdsMock, loadParents: async () => parents, loadSetting: loadSettingMock }) } });
 
 // Doing gateway: task and card note titles come from the task (#1586).
 const loadTaskMock = mock.fn<(churchId: string, id: string) => Promise<unknown>>(async () => null);
@@ -823,6 +824,61 @@ describe("NotificationHelper.createNotifications emailImmediate", () => {
     assertCalledWithMatching(repos.deliveryLog.save, { success: false, errorMessage: "Daily email limit reached" });
     reserve.mock.restore();
     settle.mock.restore();
+  });
+
+  describe("who a church-written email is from", () => {
+    // [appName, appUrl, replyTo, logoUrl] as passed to the email template
+    const identity = () => { const a = sendTemplatedEmailMock.mock.calls.at(-1)!.arguments; return [a[2], a[3], a[7], a[8]]; };
+    const useChurch = (supportContact: string | null) => {
+      loadChurchMock.mock.mockImplementation(async () => ({ id: "CHU1", name: "Grace Church", subDomain: "grace" }));
+      loadSettingMock.mock.mockImplementation(async (_churchId, keyName) => ({ supportContact, logoLight: "https://cdn.example.org/logo.png" })[keyName] ?? null);
+    };
+    const sendStep = (churchAuthored: boolean) => {
+      getEmailDataSpy.mock.mockImplementation(recipientEmail);
+      return NotificationHelper.createNotifications(["PER1"], "CHU1", "email", "TPL1", "S", undefined, undefined, { emailImmediate: true, churchAuthored, emailByPerson: { PER1: { subject: "S", html: "<p>h</p>" } } });
+    };
+    const sendServingRequest = () => NotificationHelper.sendWorkflowEmail("CHU1", "PER1", "CARD1", "volunteer@example.test", "S", "<p>Body</p>");
+    let reserve: Mock<typeof ChurchEmailLimiter.reserve>, settle: Mock<typeof ChurchEmailLimiter.settle>;
+
+    beforeEach(() => {
+      NotificationHelper.init(asRepos(buildRepos()));
+      reserve = mock.method(ChurchEmailLimiter, "reserve", async () => ["R1"]);
+      settle = mock.method(ChurchEmailLimiter, "settle", async () => {});
+    });
+    afterEach(() => {
+      reserve.mock.restore();
+      settle.mock.restore();
+      loadChurchMock.mock.mockImplementation(async () => ({ id: "CHU1", name: "Grace Church" }));
+      loadSettingMock.mock.mockImplementation(async () => null);
+    });
+
+    for (const [name, send] of [["workflow email", () => sendStep(true)], ["serving request", sendServingRequest]] as const) {
+      it(`${name}: shows the church's name and site, and replies go to its Support Contact`, async () => {
+        useChurch("office@grace.example");
+        await send();
+        assert.deepEqual(identity(), ["Grace Church", "https://grace.b1.church", "office@grace.example", "https://cdn.example.org/logo.png"]);
+      });
+
+      it(`${name}: sets no reply address when the Support Contact is a link`, async () => {
+        useChurch("grace.example/contact");
+        await send();
+        assert.deepEqual(identity(), ["Grace Church", "https://grace.b1.church", undefined, "https://cdn.example.org/logo.png"]);
+      });
+
+      it(`${name}: still sends when the church and its settings can't be loaded`, async () => {
+        loadChurchMock.mock.mockImplementation(async () => { throw new Error("db down"); });
+        loadSettingMock.mock.mockImplementation(async () => { throw new Error("db down"); });
+        await send();
+        assert.equal(sendTemplatedEmailMock.mock.calls.at(-1)!.arguments[0], "support@churchapps.org");
+        assert.deepEqual(identity(), ["B1.church", "https://admin.example.org", undefined, undefined]);
+      });
+    }
+
+    it("keeps B1's own notices as B1.church with no reply address", async () => {
+      useChurch("office@grace.example");
+      await sendStep(false);
+      assert.deepEqual(identity(), ["B1.church", "https://admin.example.org", undefined, undefined]);
+    });
   });
 
   describe("copies to parents", () => {
