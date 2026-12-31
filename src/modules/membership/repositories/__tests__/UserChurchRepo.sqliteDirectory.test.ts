@@ -46,11 +46,11 @@ test("SQLite directory hydrates people only from assigned files and keeps server
     CREATE TABLE settings (id TEXT, churchId TEXT, userId TEXT, keyName TEXT, value TEXT, public INTEGER);
     CREATE TABLE groupMembers (personId TEXT, groupId TEXT, churchId TEXT, leader INTEGER);
     CREATE TABLE groups (id TEXT, churchId TEXT, name TEXT, tags TEXT, removed INTEGER);
-    CREATE TABLE people (id TEXT, churchId TEXT, firstName TEXT, lastName TEXT, displayName TEXT, membershipStatus TEXT, removed INTEGER);
+    CREATE TABLE people (id TEXT, churchId TEXT, firstName TEXT, lastName TEXT, displayName TEXT, membershipStatus TEXT, removed INTEGER, householdId TEXT, householdRole TEXT, birthDate TEXT);
     CREATE TABLE roles (id TEXT, churchId TEXT);
     CREATE TABLE roleMembers (roleId TEXT, churchId TEXT, userId TEXT);
     CREATE TABLE rolePermissions (roleId TEXT, churchId TEXT, apiName TEXT, contentType TEXT, contentId TEXT, action TEXT);
-    INSERT INTO people VALUES ('PERSON', '${first}', 'First', 'Person', 'First Person', 'Member', NULL),
+    INSERT INTO people (id, churchId, firstName, lastName, displayName, membershipStatus, removed) VALUES ('PERSON', '${first}', 'First', 'Person', 'First Person', 'Member', NULL),
       ('PERSON', '${second}', 'Second', 'Person', 'Second Person', 'Visitor', 1);
     INSERT INTO roles VALUES ('local', '${first}');
     INSERT INTO roleMembers VALUES ('local', '${first}', 'user');

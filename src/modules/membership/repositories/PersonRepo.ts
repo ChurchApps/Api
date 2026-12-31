@@ -1,3 +1,4 @@
+import { HouseholdActorHelper } from "../helpers/HouseholdActorHelper.js";
 import { loginPersonQuery } from "./LoginQueries.js";
 import { injectable } from "inversify";
 import { sql, type Selectable, type Updateable } from "kysely";
@@ -152,10 +153,10 @@ export class PersonRepo {
   }
 
   public async loadLoginPerson(churchId: string, personId: string) {
-    const rows = await loginPersonQuery(churchId, personId)
-      .execute();
+    const [rows, actFor] = await Promise.all([loginPersonQuery(churchId, personId).execute(), HouseholdActorHelper.loadActFor(churchId, personId)]);
     if (!rows.length) return null;
     return {
+      actFor,
       person: { id: rows[0].personId, membershipStatus: rows[0].membershipStatus },
       groups: rows.filter((row) => row.groupId).map((row) => ({ id: row.groupId, name: row.name, tags: row.tags, leader: row.leader }))
     };

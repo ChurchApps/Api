@@ -52,8 +52,12 @@ describe("VolunteerRequestHelper.send", () => {
   it("asks each person on the plan who has not been asked, once, and marks them notified", async () => {
     assert.deepEqual(await send(), { sent: 2, failed: [], unsaved: [] });
     assert.deepEqual(notify.mock.calls.map((c) => c.arguments), [
-      [["p1"], "c1", "assignment", "plan1", "Volunteer Requests: Sunday - Usher, Greeter. Please log in and confirm.", "https://grace.example.test/mobile/plans/plan1", "editor1"],
-      [["p2"], "c1", "assignment", "plan1", "Volunteer Requests: Sunday - Usher. Please log in and confirm.", "https://grace.example.test/mobile/plans/plan1", "editor1"]
+      [
+        ["p1"], "c1", "assignment", "plan1", "Volunteer Requests: Sunday - Usher, Greeter. Please log in and confirm.", "https://grace.example.test/mobile/plans/plan1", "editor1", { includeParents: true }
+      ],
+      [
+        ["p2"], "c1", "assignment", "plan1", "Volunteer Requests: Sunday - Usher. Please log in and confirm.", "https://grace.example.test/mobile/plans/plan1", "editor1", { includeParents: true }
+      ]
     ]);
     assert.deepEqual(notified(), ["a1", "a2", "a3", "a5"]);
     assert.deepEqual(await send(), { sent: 0, failed: [], unsaved: [] });

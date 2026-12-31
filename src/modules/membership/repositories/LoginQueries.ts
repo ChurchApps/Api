@@ -4,6 +4,7 @@ import { getDb } from "../db/index.js";
 import { demoStore } from "../../../shared/infrastructure/demo/ChurchStore.js";
 import type { Api, RolePermission } from "../models/index.js";
 import { MembershipStatusHelper } from "../helpers/MembershipStatusHelper.js";
+import { HouseholdActorHelper, actForQuery, type ActForRow } from "../helpers/HouseholdActorHelper.js";
 import { SettingRepo } from "./SettingRepo.js";
 
 export function loginPersonQuery(churchId: string, personId: string) {
@@ -71,6 +72,7 @@ async function snapshot(churchId: string, personId?: string, userId?: string) {
   const row = await getDb().selectNoFrom([
     jsonArrayFrom(settings).as("logos"),
     (personId ? jsonArrayFrom(loginPersonQuery(churchId, personId)) : sql<never[]>`'[]'`).as("profile"),
+    (personId ? jsonArrayFrom(actForQuery(churchId, personId)) : sql<never[]>`'[]'`).as("household"),
     (personId ? jsonArrayFrom(everyoneQuery([churchId])) : sql<never[]>`'[]'`).as("everyone"),
     (userId ? jsonArrayFrom(ownedPermissionsQuery(churchId, userId)) : sql<never[]>`'[]'`).as("grants")
   ]).executeTakeFirstOrThrow();
@@ -80,6 +82,7 @@ async function snapshot(churchId: string, personId?: string, userId?: string) {
     everyone: groupEveryone(decode(row.everyone)),
     settings: SettingRepo.keepOnePerKey(decode(row.logos).map(s => ({ ...s, public: Boolean(s.public) }))),
     details: people.length ? {
+      actFor: HouseholdActorHelper.children(decode(row.household) as ActForRow[]),
       person: { id: people[0].personId, membershipStatus: people[0].membershipStatus },
       groups: people.filter(g => g.groupId).map(g => ({ id: g.groupId, name: g.name, tags: g.tags, leader: g.leader == null ? g.leader : Boolean(g.leader) }))
     } : null

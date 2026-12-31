@@ -101,7 +101,7 @@ export class AssignmentWorkflowHelper {
     await repos.task.save(card);
     try {
       const context = data.assignment;
-      await NotificationService.createNotifications([card.associatedWithId], card.churchId, "assignment", context.planId, `Volunteer Requests: ${context.planName} - ${context.positionName}. Please log in and confirm.`, undefined, undefined, { appOnly: true, category: "serving_schedule" });
+      await NotificationService.createNotifications([card.associatedWithId], card.churchId, "assignment", context.planId, `Volunteer Requests: ${context.planName} - ${context.positionName}. Please log in and confirm.`, undefined, undefined, { appOnly: true, category: "serving_schedule", includeParents: true });
       StepActionHelper.appendHistory(card, "App alert requested (confirmation workflow owns email and text)");
     } catch {
       StepActionHelper.appendHistory(card, "App alert failed or outcome unknown; review notification history");
@@ -319,7 +319,24 @@ export class AssignmentWorkflowHelper {
     const firstName = (person.firstName || person.displayName || "").trim().split(" ")[0];
     const subject = name ? `Serving request for ${name}: ${summary}` : `Serving request: ${summary}`;
     const greetingHtml = firstName ? `<p>Hi ${esc(firstName)},</p>` : "";
-    const result = await getMessagingModuleGateway().sendServingWorkflowMessage(task.churchId, assignment.personId, task.id, channel, person, { subject, html: `${greetingHtml}<p>${esc(summary)}</p><p>${esc(message)}</p><p>${links}</p>`, text: `${summary}\n${message}\n${planUrl}` }, church?.name || "B1");
-    StepActionHelper.appendHistory(task, `${channel === "sms" ? "Text" : "Email"}: ${result}`);
+    const label = channel === "sms" ? "Text" : "Email";
+    const html = `${greetingHtml}<p>${esc(summary)}</p><p>${esc(message)}</p><p>${links}</p>`;
+    const text = `${summary}\n${message}\n${planUrl}`;
+    const messaging = getMessagingModuleGateway();
+    // A child's parents answer for them, so they get the request too. Family members sharing an address get it once.
+    const parents = await membership.loadParents(task.churchId, [assignment.personId]);
+    const reach = (p: { email?: string; mobilePhone?: string }) => (channel === "sms" ? (p.mobilePhone || "").replace(/\D/g, "") : (p.email || "").trim().toLowerCase());
+    if (!parents.some((p) => reach(p) && reach(p) === reach(person))) {
+      const result = await messaging.sendServingWorkflowMessage(task.churchId, assignment.personId, task.id, channel, person, { subject, html, text }, church?.name || "B1");
+      StepActionHelper.appendHistory(task, `${label}: ${result}`);
+    }
+    const sentTo = new Set<string>();
+    for (const parent of parents) {
+      const address = reach(parent);
+      if (address && sentTo.has(address)) continue;
+      const result = await messaging.sendServingWorkflowMessage(task.churchId, parent.personId, task.id, channel, parent, { subject, html, text: `For ${parent.childName}: ${text}` }, church?.name || "B1");
+      if (address && result === "sent") sentTo.add(address);
+      StepActionHelper.appendHistory(task, `${label} to ${parent.displayName || "parent"}: ${result}`);
+    }
   }
 }

@@ -9,6 +9,7 @@ export interface NotificationServiceOptions {
   emailByPerson?: Record<string, { subject: string; html: string }>;
   emailImmediate?: boolean;
   churchAuthored?: boolean;
+  includeParents?: boolean;
 }
 
 export type CreateNotificationsFn = (

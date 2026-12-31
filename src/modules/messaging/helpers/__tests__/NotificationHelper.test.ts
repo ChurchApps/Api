@@ -2,6 +2,7 @@
 // Mocks WebPushHelper, ExpoPushHelper, DeliveryHelper, apihelper (ESM), Environment, axios.
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
+import type { ChildParent } from "../../../../shared/modules/MembershipModuleGateway.js";
 import type { Mock } from "node:test";
 import { assertCalledWith, assertCalledWithMatching, assertObjectContains, callArgs, objectContains } from "../../../../__tests__/assertHelpers.js";
 import type { EmailHelper } from "@churchapps/apihelper";
@@ -57,7 +58,8 @@ mock.module("../../../../shared/modules/ContentModuleGateway.js", { exports: { g
 // Membership gateway: the sender display name comes from the church record.
 const loadChurchMock = mock.fn<(churchId: string) => Promise<unknown>>(async () => ({ id: "CHU1", name: "Grace Church" }));
 const loadGroupMemberPersonIdsMock = mock.fn<(churchId: string, groupId: string) => Promise<string[]>>(async () => []);
-mock.module("../../../../shared/modules/MembershipModuleGateway.js", { exports: { getMembershipModuleGateway: () => ({ loadChurch: loadChurchMock, loadGroupMemberPersonIds: loadGroupMemberPersonIdsMock }) } });
+let parents: Partial<ChildParent>[] = [];
+mock.module("../../../../shared/modules/MembershipModuleGateway.js", { exports: { getMembershipModuleGateway: () => ({ loadChurch: loadChurchMock, loadGroupMemberPersonIds: loadGroupMemberPersonIdsMock, loadParents: async () => parents }) } });
 
 // Doing gateway: task and card note titles come from the task (#1586).
 const loadTaskMock = mock.fn<(churchId: string, id: string) => Promise<unknown>>(async () => null);
@@ -821,6 +823,33 @@ describe("NotificationHelper.createNotifications emailImmediate", () => {
     assertCalledWithMatching(repos.deliveryLog.save, { success: false, errorMessage: "Daily email limit reached" });
     reserve.mock.restore();
     settle.mock.restore();
+  });
+
+  describe("copies to parents", () => {
+    const mom = { childId: "kid", childName: "Emma", childEmail: "Home@example.com", personId: "mom", email: "home@example.com" };
+    afterEach(() => { parents = []; });
+    const people = ["kid", "sib", "mom"].map((id) => ({ id, email: id === "sib" ? "sib@example.com" : "home@example.com" }));
+
+    it("emails the child's own schedule to the parent, once per shared address, only when asked", async () => {
+      parents = [mom];
+      NotificationHelper.init(asRepos(buildRepos()));
+      getEmailDataSpy.mock.mockImplementation(async () => people);
+      const opts = { emailImmediate: true, emailByPerson: { kid: { subject: "Your Serving Schedule", html: "<p>Emma's</p>" } } };
+      const saved = await NotificationHelper.createNotifications(["kid"], "CHU1", "plan", "M1", "Your serving schedule", undefined, undefined, { ...opts, includeParents: true });
+      assert.deepEqual(saved.map((n) => [n.personId, n.message]), [["kid", "Your serving schedule"], ["mom", "For Emma: Your serving schedule"]]);
+      assert.equal(sendTemplatedEmailMock.mock.callCount(), 1);
+      const [, to, , , subject, html] = sendTemplatedEmailMock.mock.calls[0].arguments;
+      assert.deepEqual([to, subject, html], ["home@example.com", "For Emma: Your Serving Schedule", "<p>Emma's</p>"]);
+      assert.equal((await NotificationHelper.createNotifications(["kid"], "CHU1", "plan", "M1", "Leader notice")).length, 1);
+    });
+
+    it("keeps a parent's own request and one per child apart, but doesn't repeat an unread one", async () => {
+      parents = [mom, { ...mom, childId: "sib", childName: "Noah" }];
+      const existing = [{ personId: "mom", message: "For Emma: Volunteer Requests: Sunday" }, { personId: "kid", message: "Volunteer Requests: Sunday" }];
+      NotificationHelper.init(asRepos(buildRepos({ existing: existing as Notification[] })));
+      const saved = await NotificationHelper.createNotifications(["kid", "sib", "mom"], "CHU1", "assignment", "P1", "Volunteer Requests: Sunday", undefined, undefined, { includeParents: true });
+      assert.deepEqual(saved.map((n) => [n.personId, n.message]).sort(), [["mom", "For Noah: Volunteer Requests: Sunday"], ["mom", "Volunteer Requests: Sunday"], ["sib", "Volunteer Requests: Sunday"]]);
+    });
   });
 
   it("bypasses the unread-dedup guard so an unread earlier row does not swallow an explicit send", async () => {

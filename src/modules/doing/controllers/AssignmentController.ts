@@ -4,6 +4,7 @@ import { DoingBaseController } from "./DoingBaseController.js";
 import { Assignment, Plan, Position, Time } from "../models/index.js";
 import { Repos } from "../repositories/index.js";
 import { PlanAuth, Permissions } from "../../../shared/helpers/index.js";
+import { HouseholdAccess } from "../../../shared/helpers/HouseholdAccess.js";
 import { DateHelper } from "../../../shared/helpers/DateHelper.js";
 import { InternalEventBus } from "../../../shared/events/InternalEventBus.js";
 import { PlanHelper } from "../helpers/PlanHelper.js";
@@ -17,7 +18,9 @@ export class AssignmentController extends DoingBaseController {
   @httpGet("/my")
   public async getMy(@requestParam("id") _id: string, req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
-      return await this.repos.assignment.loadByByPersonId(au.churchId, au.personId);
+      const personId = await HouseholdAccess.listPersonId(this.httpContext, au, req);
+      if (personId === null) return this.json({}, 401);
+      return await this.repos.assignment.loadByByPersonId(au.churchId, personId);
     });
   }
 
@@ -120,7 +123,7 @@ export class AssignmentController extends DoingBaseController {
     return this.actionWrapper(req, res, async (au) => {
       const assignment = (await this.repos.assignment.load(au.churchId, id)) as Assignment;
       if (!assignment) return this.json({}, 404);
-      if (assignment.personId !== au.personId) throw new Error("Invalid Assignment");
+      if (!await HouseholdAccess.canActFor(this.httpContext, au, assignment.personId)) throw new Error("Invalid Assignment");
       else {
         const reaccept = assignment.status === "Declined";
         if (reaccept && !await this.repos.assignment.reacceptIfOpen(au.churchId, assignment)) {
@@ -130,7 +133,7 @@ export class AssignmentController extends DoingBaseController {
         assignment.declineReason = null;
         const result = reaccept ? assignment : await this.repos.assignment.save(assignment);
         await InternalEventBus.publish(au.churchId, "assignment.updated", result);
-        await PlanHelper.notifyLeadersOfResponse(au.churchId, assignment, this.repos);
+        await PlanHelper.notifyLeadersOfResponse(au.churchId, assignment, this.repos, au.personId);
         return result;
       }
     });
@@ -141,7 +144,7 @@ export class AssignmentController extends DoingBaseController {
     return this.actionWrapper(req, res, async (au) => {
       const assignment = (await this.repos.assignment.load(au.churchId, id)) as Assignment;
       if (!assignment) return this.json({}, 404);
-      if (assignment.personId !== au.personId) throw new Error("Invalid Assignment");
+      if (!await HouseholdAccess.canActFor(this.httpContext, au, assignment.personId)) throw new Error("Invalid Assignment");
       else {
         assignment.status = "Declined";
         assignment.declineReason = cleanDeclineReason(req.body?.declineReason);
@@ -153,7 +156,7 @@ export class AssignmentController extends DoingBaseController {
           // A replacement failure must never block the decline itself.
           console.error("autoReplaceDeclined failed:", e);
         }
-        await PlanHelper.notifyLeadersOfResponse(au.churchId, assignment, this.repos);
+        await PlanHelper.notifyLeadersOfResponse(au.churchId, assignment, this.repos, au.personId);
         return result;
       }
     });

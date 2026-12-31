@@ -1,17 +1,23 @@
 import "reflect-metadata";
 import assert from "node:assert/strict";
 import { beforeEach, describe, it, mock } from "node:test";
+import type { interfaces } from "inversify-express-utils";
 import type express from "express";
 import type { AuthenticatedUser } from "@churchapps/apihelper";
 import type { Repos } from "../../repositories/index.js";
 import type { Assignment } from "../../models/index.js";
 import { assertCalledWith, objectContains } from "../../../../__tests__/assertHelpers.js";
 
+const loadActFor = mock.fn(async (): Promise<{ id: string; name: string }[]> => [{ id: "kid", name: "Emma" }]);
+mock.module("../../../../shared/modules/MembershipModuleGateway.js", { exports: { getMembershipModuleGateway: () => ({ loadActFor }) } });
+const session = { user: { details: { tokenType: "session" } } } as unknown as interfaces.HttpContext;
+const oauth = { user: { details: { tokenType: "oauth" } } } as unknown as interfaces.HttpContext;
 mock.module("../DoingBaseController.js", { exports: { DoingBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } } });
 mock.module("../../../../shared/helpers/index.js", { exports: { PlanAuth: { canEditPosition: async () => true }, Permissions: { plans: { edit: { contentType: "Plans", action: "Edit" } } } } });
 const publish = mock.fn((..._args: unknown[]) => undefined);
 mock.module("../../../../shared/events/InternalEventBus.js", { exports: { InternalEventBus: { publish: (...args: unknown[]) => publish(...args) } } });
-mock.module("../../helpers/PlanHelper.js", { exports: { PlanHelper: { autoReplaceDeclined: mock.fn(), notifyLeadersOfResponse: mock.fn() } } });
+const notifyLeadersOfResponse = mock.fn();
+mock.module("../../helpers/PlanHelper.js", { exports: { PlanHelper: { autoReplaceDeclined: mock.fn(), notifyLeadersOfResponse } } });
 mock.module("../../helpers/SignupDeadlineHelper.js", { exports: { SignupDeadlineHelper: {} } });
 mock.module("../../helpers/ServingFeedHelper.js", { exports: { ServingFeedHelper: {} } });
 const verify = mock.fn((..._args: unknown[]): unknown => undefined);
@@ -34,6 +40,7 @@ function fixture() {
     protected async getRepos<T>(): Promise<T> { return repos as T; }
   }
   const controller = new TestController();
+  Object.assign(controller, { httpContext: session });
   controller.repos = Object.assign({} as Repos, repos);
   controller.actionWrapper = async (_r, _s, action) => action({ churchId: "c1", personId: "p1" } as AuthenticatedUser);
   const response = Object.assign({} as express.Response, { status: mock.fn(function (this: unknown) { return this; }), send: mock.fn() });
@@ -47,6 +54,21 @@ for (const action of ["accept", "decline"] as const) {
   it(`publishes the signed-in ${action} response for the exact assignment`, async () => {
     const f = fixture(); await f.controller[action]("a1", req({}), res);
     assert.ok(calledWithEventContaining("assignment.updated", { id: "a1", status: action === "accept" ? "Accepted" : "Declined" }));
+  });
+}
+for (const action of ["accept", "decline"] as const) {
+  it(`lets a parent ${action} for their child and names the parent to the leaders`, async () => {
+    const f = fixture(); f.assignment.personId = "kid";
+    await f.controller[action]("a1", req({}), res);
+    assert.equal(f.repos.assignment.save.mock.callCount(), 1);
+    assert.equal(notifyLeadersOfResponse.mock.calls.at(-1).arguments[3], "p1");
+  });
+  it(`refuses to ${action} for someone else, or for a child through a connected app`, async () => {
+    const f = fixture(); f.assignment.personId = "stranger";
+    await assert.rejects(f.controller[action]("a1", req({}), res) as Promise<unknown>, /Invalid Assignment/);
+    f.assignment.personId = "kid"; Object.assign(f.controller, { httpContext: oauth });
+    await assert.rejects(f.controller[action]("a1", req({}), res) as Promise<unknown>, /Invalid Assignment/);
+    assert.equal(f.repos.assignment.save.mock.callCount(), 0);
   });
 }
 it("publishes a signed public reply but does not mutate on a link scanner GET", async () => {

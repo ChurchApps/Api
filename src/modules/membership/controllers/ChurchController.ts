@@ -4,6 +4,7 @@ import { withDemoChurch, demoStore, registrationStore } from "../../../shared/in
 import { controller, httpPost, httpGet, requestParam, httpDelete } from "inversify-express-utils";
 import { RegistrationRequest, Church, RegisterChurchRequest, LoginUserChurch, Group, RoleMember, User, Person } from "../models/index.js";
 import express from "express";
+import { HouseholdActorHelper, type ActForPerson } from "../helpers/HouseholdActorHelper.js";
 import { body, validationResult } from "express-validator";
 import { AuthenticatedUser } from "../auth/index.js";
 import { MembershipBaseController } from "./MembershipBaseController.js";
@@ -465,10 +466,12 @@ export class ChurchController extends MembershipBaseController {
 
   private async appendPersonInfo(userChurch: LoginUserChurch, au: AuthenticatedUser, churchId: string) {
     const uc = (await PersonHelper.claim(au, churchId)).userChurch;
-    const [p, groups] = await Promise.all([
+    const [p, groups, actFor] = await Promise.all([
       this.repos.person.load(uc.churchId, uc.personId),
-      this.repos.group.loadAllForPerson(uc.personId)
-    ]) as [Person, Group[]];
+      this.repos.group.loadAllForPerson(uc.personId),
+      HouseholdActorHelper.loadActFor(uc.churchId, uc.personId)
+    ]) as [Person, Group[], ActForPerson[]];
+    userChurch.actFor = actFor;
     if (p) {
       userChurch.person = {
         id: p.id,

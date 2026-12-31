@@ -24,6 +24,7 @@ mock.module("../../helpers/index.js", {
     GeoHelper: {}
   }
 });
+mock.module("../../helpers/HouseholdActorHelper.js", { exports: { HouseholdActorHelper: { loadActFor: async () => [{ id: "kid", name: "Emma" }] } } });
 mock.module("../../auth/index.js", { exports: { AuthenticatedUser } });
 mock.module("../../models/index.js", { exports: {} });
 mock.module("../../models/requests.js", { exports: {} });
