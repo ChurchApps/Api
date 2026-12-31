@@ -7,7 +7,37 @@ export interface FormContact {
   lastName?: string;
   email?: string;
   phone?: string;
+  address1?: string;
+  address2?: string;
+  city?: string;
+  state?: string;
+  zip?: string;
 }
+
+type AddressField = "address1" | "address2" | "city" | "state" | "zip";
+
+// Whole titles, never fragments: "Email Address" is not a street and "State your prayer request" is not a state.
+const ADDRESS_TITLES: Record<AddressField, string[]> = {
+  address1: ["address", "street", "street address", "home address", "mailing address", "address line 1", "address 1"],
+  address2: [
+    "address line 2", "address 2", "apartment", "apt", "suite", "unit", "apartment or suite", "apt/suite"
+  ],
+  city: ["city", "town", "city/town"],
+  state: ["state", "province", "state/province", "state or province"],
+  zip: ["zip", "zip code", "postal code", "zip/postal code", "postcode"]
+};
+// The people column sizes, as in GuestRegistrationHelper.
+const ADDRESS_LENGTHS: Record<AddressField, number> = { address1: 50, address2: 50, city: 30, state: 10, zip: 10 };
+const ADDRESS_FIELDS = Object.keys(ADDRESS_TITLES) as AddressField[];
+const NOT_ADDRESS_TYPES = [
+  "Heading", "Payment", "File Upload", "Checkbox", "Yes/No", "Date", "Email", "Phone Number"
+];
+
+const addressFieldFor = (q: Question): AddressField | undefined => {
+  if (NOT_ADDRESS_TYPES.includes(q.fieldType)) return undefined;
+  const title = (q.title || "").toLowerCase().trim().replace(/[\s:*]+$/, "");
+  return ADDRESS_FIELDS.find((f) => ADDRESS_TITLES[f].includes(title));
+};
 
 const escapeHtml = (value: unknown): string => {
   if (value === null || value === undefined) return "";
@@ -31,6 +61,9 @@ export class ConversationalFormHelper {
         const parts = v.split(/\s+/);
         contact.firstName = parts.shift();
         contact.lastName = parts.join(" ") || undefined;
+      } else {
+        const field = addressFieldFor(q);
+        if (field && !contact[field]) contact[field] = v.replace(/\s+/g, " ").slice(0, ADDRESS_LENGTHS[field]);
       }
     });
     return contact;
@@ -81,6 +114,7 @@ export class ConversationalFormHelper {
       contactInfo: { email }
     };
     if (contact.phone) person.contactInfo.mobilePhone = contact.phone;
+    ADDRESS_FIELDS.forEach((f) => { if (contact[f]) person.contactInfo[f] = contact[f]; });
     person = await repos.person.save(person);
     await WebhookDispatcher.emit(churchId, "person.created", person);
     return repos.person.convertToModel(churchId, await repos.person.load(person.churchId, person.id));

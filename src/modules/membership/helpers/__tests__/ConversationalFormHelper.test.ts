@@ -45,6 +45,64 @@ describe("ConversationalFormHelper.extractContact", () => {
   });
 });
 
+describe("ConversationalFormHelper.extractContact address", () => {
+  it("reads the address parts of a connect card", () => {
+    const questions = [
+      q("q1", "Textbox", "First Name"),
+      q("q2", "Textbox", "Last Name"),
+      q("q3", "Email", "Email"),
+      q("q4", "Phone Number", "Phone Number"),
+      q("q5", "Textbox", "Address"),
+      q("q6", "Textbox", "City"),
+      q("q7", "Textbox", "State"),
+      q("q8", "Textbox", "Zip")
+    ];
+    const answers = [
+      a("q1", "Jane"), a("q2", "Doe"), a("q3", "jane@doe.com"), a("q4", "555-1234"), a("q5", "12 Main St"), a("q6", "Tulsa"), a("q7", "OK"), a("q8", "74101")
+    ];
+    assert.deepEqual(ConversationalFormHelper.extractContact(questions, answers), {
+      firstName: "Jane",
+      lastName: "Doe",
+      email: "jane@doe.com",
+      phone: "555-1234",
+      address1: "12 Main St",
+      city: "Tulsa",
+      state: "OK",
+      zip: "74101"
+    });
+  });
+
+  it("reads the apartment and ignores a trailing colon or asterisk in the title", () => {
+    const questions = [q("q1", "Textbox", "Address:"), q("q2", "Textbox", "Apartment or Suite"), q("q3", "Textbox", "Zip Code *")];
+    const answers = [a("q1", "12 Main St"), a("q2", "Apt 4"), a("q3", "74101")];
+    assert.deepEqual(ConversationalFormHelper.extractContact(questions, answers), { address1: "12 Main St", address2: "Apt 4", zip: "74101" });
+  });
+
+  it("never reads an email question as the street address", () => {
+    const questions = [q("q1", "Textbox", "Email Address"), q("q2", "Textbox", "Confirm Email Address")];
+    const answers = [a("q1", "jane@doe.com"), a("q2", "jane@doe.com")];
+    assert.deepEqual(ConversationalFormHelper.extractContact(questions, answers), { email: "jane@doe.com" });
+  });
+
+  it("matches whole titles only and skips types that cannot hold an address", () => {
+    const questions = [q("q1", "Textbox", "State your prayer request"), q("q2", "Checkbox", "State"), q("q3", "Textbox", "City")];
+    const answers = [a("q1", "Healing"), a("q2", "OK,TX"), a("q3", "Tulsa")];
+    assert.deepEqual(ConversationalFormHelper.extractContact(questions, answers), { city: "Tulsa" });
+  });
+
+  it("keeps the first answered address", () => {
+    const questions = [q("q1", "Textbox", "Address"), q("q2", "Textbox", "Address"), q("q3", "Textbox", "Address")];
+    const answers = [a("q1", " "), a("q2", "12 Main St"), a("q3", "99 Other Rd")];
+    assert.deepEqual(ConversationalFormHelper.extractContact(questions, answers), { address1: "12 Main St" });
+  });
+
+  it("puts a multi-line address on one line and cuts values to the column size", () => {
+    const questions = [q("q1", "Text Area", "Address"), q("q2", "Textbox", "Address Line 2"), q("q3", "Textbox", "State")];
+    const answers = [a("q1", "12 Main St\r\nRear house"), a("q2", "x".repeat(80)), a("q3", "North Carolina")];
+    assert.deepEqual(ConversationalFormHelper.extractContact(questions, answers), { address1: "12 Main St Rear house", address2: "x".repeat(50), state: "North Caro" });
+  });
+});
+
 describe("ConversationalFormHelper.applyTokens", () => {
   it("replaces all occurrences of {firstName} and {churchName}", () => {
     const out = ConversationalFormHelper.applyTokens("Hi {firstName}, welcome to {churchName}! Thanks {firstName}.", {
@@ -137,5 +195,25 @@ describe("ConversationalFormHelper.findOrCreatePerson", () => {
     assert.equal(saved.householdId, "hh1");
     assert.deepEqual(saved.name, { first: "Pat", last: "Lee" });
     assert.deepEqual(saved.contactInfo, { email: "new@x.com", mobilePhone: "555" });
+  });
+
+  it("saves the address on a new person", async () => {
+    const repos = makeRepos([]);
+    await ConversationalFormHelper.findOrCreatePerson(repos, "ch1", { email: "new@x.com", phone: "555", address1: "12 Main St", city: "Tulsa", state: "OK", zip: "74101" });
+    assert.deepEqual(repos.person.save.mock.calls[0].arguments[0].contactInfo, {
+      email: "new@x.com",
+      mobilePhone: "555",
+      address1: "12 Main St",
+      city: "Tulsa",
+      state: "OK",
+      zip: "74101"
+    });
+  });
+
+  it("does not change an existing person when the form has an address", async () => {
+    const repos = makeRepos([{ id: "existing", email: "match@example.com" }]);
+    const result = await ConversationalFormHelper.findOrCreatePerson(repos, "ch1", { email: "match@example.com", phone: "555", address1: "12 Main St", zip: "74101" });
+    assert.deepEqual(result, { id: "existing", email: "match@example.com" });
+    assert.equal(repos.person.save.mock.callCount(), 0);
   });
 });
