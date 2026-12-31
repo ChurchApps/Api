@@ -32,7 +32,7 @@ export class VolunteerRequestHelper {
       if (assignments.length === 0) return;
       const roles = [...new Set(assignments.map((a) => positions.find((p) => p.id === a.positionId)?.name).filter(Boolean))].join(", ");
       try {
-        await NotificationService.createNotifications([personId], churchId, "assignment", planId, `Volunteer Requests: ${plan.name}${roles ? " - " + roles : ""}. Please log in and confirm.`, link, senderPersonId);
+        await NotificationService.createNotifications([personId], churchId, "assignment", planId, `Volunteer Requests: ${plan.name}${roles ? " - " + roles : ""}. Please log in and confirm.`, link, senderPersonId, { includeParents: true });
       } catch (e) {
         console.error("[VolunteerRequestHelper] request not sent", { churchId, planId, error: (e as Error)?.message });
         result.failed.push(personId);

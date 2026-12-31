@@ -3,13 +3,16 @@ import express from "express";
 import { DoingBaseController } from "./DoingBaseController.js";
 import { SchedulingPreference } from "../models/index.js";
 import { Permissions } from "../../../shared/helpers/index.js";
+import { HouseholdAccess } from "../../../shared/helpers/HouseholdAccess.js";
 
 @controller("/doing/schedulingPreferences")
 export class SchedulingPreferenceController extends DoingBaseController {
   @httpGet("/my")
   public async getMy(req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
-      return await this.repos.schedulingPreference.loadForPerson(au.churchId, au.personId);
+      const personId = await HouseholdAccess.listPersonId(this.httpContext, au, req);
+      if (personId === null) return this.json({}, 401);
+      return await this.repos.schedulingPreference.loadForPerson(au.churchId, personId);
     });
   }
 
@@ -33,16 +36,14 @@ export class SchedulingPreferenceController extends DoingBaseController {
   public async save(req: express.Request<{}, {}, SchedulingPreference[]>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
       const canEditOthers = au.checkAccess(Permissions.plans.edit);
-      const promises: Promise<SchedulingPreference>[] = [];
       for (const pref of req.body) {
         pref.churchId = au.churchId;
         if (!pref.personId) pref.personId = au.personId;
-        if (pref.personId !== au.personId && !canEditOthers) return this.json({}, 401);
+        if (!canEditOthers && !await HouseholdAccess.canActFor(this.httpContext, au, pref.personId)) return this.json({}, 401);
         // the repo upserts on personId, so a client-supplied id could only point at someone else's row
         if (!canEditOthers) delete pref.id;
-        promises.push(this.repos.schedulingPreference.save(pref));
       }
-      return await Promise.all(promises);
+      return await Promise.all(req.body.map((pref) => this.repos.schedulingPreference.save(pref)));
     });
   }
 
@@ -51,7 +52,7 @@ export class SchedulingPreferenceController extends DoingBaseController {
     return this.actionWrapper(req, res, async (au) => {
       const pref = (await this.repos.schedulingPreference.load(au.churchId, id)) as SchedulingPreference;
       if (!pref) return {};
-      if (pref.personId !== au.personId && !au.checkAccess(Permissions.plans.edit)) return this.json({}, 401);
+      if (!au.checkAccess(Permissions.plans.edit) && !await HouseholdAccess.canActFor(this.httpContext, au, pref.personId)) return this.json({}, 401);
       await this.repos.schedulingPreference.delete(au.churchId, id);
       return {};
     });

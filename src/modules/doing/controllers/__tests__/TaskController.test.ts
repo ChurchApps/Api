@@ -16,6 +16,7 @@ let appendHistory = newMock();
 mock.module("../../helpers/StepActionHelper.js", { exports: { StepActionHelper: { appendHistory: (...args: unknown[]) => appendHistory.apply(null, args) } } });
 mock.module("../../helpers/AssignmentWorkflowHelper.js", { exports: { AssignmentWorkflowHelper: { workflowType: "assignmentConfirmation", issuePlan: mock.fn(), validateWorkflow: mock.fn(), stopIfResolved: mock.fn(async () => false) } } });
 
+mock.module("../../../../shared/modules/MembershipModuleGateway.js", { exports: { getMembershipModuleGateway: () => ({ loadActFor: async () => [{ id: "kid", name: "Emma" }] }) } });
 mock.module("../DoingBaseController.js", { exports: { DoingBaseController: class { json(obj: unknown, status: number) { return { obj, status }; } } } });
 mock.module("../../../../shared/helpers/Permissions.js", { exports: { Permissions: { tasks: { edit: "tasksEdit", view: "tasksView" }, people: { edit: "peopleEdit" }, domain: { admin: "domainAdmin" } } } });
 // jest.requireActual: the real TaskAuth, loaded against the mocked Permissions above.
@@ -39,7 +40,7 @@ const snooze = mock.fn(async (task: Task, ..._rest: unknown[]) => task);
 const reassign = mock.fn(async (task: Task, ..._rest: unknown[]) => task);
 mock.module("../../helpers/index.js", {
   exports: {
-    WorkflowHelper: { snooze: (...args: Parameters<typeof snooze>) => snooze.apply(null, args), reassign: (...args: Parameters<typeof reassign>) => reassign.apply(null, args) },
+    WorkflowHelper: { complete: async (task: Task) => task, snooze: (...args: Parameters<typeof snooze>) => snooze.apply(null, args), reassign: (...args: Parameters<typeof reassign>) => reassign.apply(null, args) },
     DirectoryUpdateHelper: { handleDirectoryUpdate: mock.fn(), notifyReviewers: (...args: unknown[]) => notifyDirectoryReviewers.apply(null, args) },
     HouseholdEditHelper: { prepareRequest: (...args: unknown[]) => prepareHouseholdEdit.apply(null, args) },
     AccountDeletionHelper: {
@@ -315,6 +316,40 @@ describe("TaskController card snooze and reassign", () => {
   it("passes the signed-in person to reassign", async () => {
     await setup().reassign("t1", req({ body: { assignedToType: "person", assignedToId: "p1", assignedToLabel: "Donald Clark" } }), res);
     assert.equal(reassign.mock.calls[0].arguments[3], "p1");
+  });
+});
+
+describe("TaskController cards for a parent", () => {
+  function setup(assignedToId: string) {
+    const loadCardsForPerson = newMock(async () => []);
+    const repos: MockRepos = { task: { load: newMock(async () => ({ id: "t1", churchId: "c1", workflowId: "w1", assignedToType: "person", assignedToId })), loadCardsForPerson } };
+    const controller = makeController([], repos);
+    controller.canEditCard = () => false;
+    Object.assign(controller, { json: (obj: unknown, status: number) => ({ obj, status }), httpContext: { user: { details: { tokenType: "session" } } } });
+    return { controller, loadCardsForPerson };
+  }
+
+  it("lists and completes a child's cards but leaves the other card actions alone", async () => {
+    const { controller, loadCardsForPerson } = setup("kid");
+    await controller.getMyCards(req({ query: { personId: "kid" } }), res);
+    assert.equal(loadCardsForPerson.mock.calls[0].arguments[1], "kid");
+    assert.notEqual(((await controller.complete("t1", req({ body: {} }), res)) as JsonOut)?.status, 401);
+    assert.equal(((await controller.reassign("t1", req({ body: {} }), res)) as JsonOut).status, 401);
+  });
+
+  it("lists the tasks a child was assigned, not the ones they created", async () => {
+    const { controller } = setup("kid");
+    const loadForPerson = newMock(async () => [{ id: "a", assignedToType: "person", assignedToId: "kid" }, { id: "b", assignedToType: "group", assignedToId: "g1" }]);
+    Object.assign(controller.repos.task, { loadForPerson });
+    assert.deepEqual(((await controller.getForPerson(req({ query: { personId: "kid" } }), res)) as Task[]).map((t) => t.id), ["a"]);
+    assert.equal(((await controller.getForPerson(req({ query: { personId: "stranger" } }), res)) as JsonOut).status, 401);
+  });
+
+  it("refuses another person's cards", async () => {
+    const { controller, loadCardsForPerson } = setup("stranger");
+    assert.equal(((await controller.getMyCards(req({ query: { personId: "stranger" } }), res)) as JsonOut).status, 401);
+    assert.equal(((await controller.complete("t1", req({ body: {} }), res)) as JsonOut).status, 401);
+    assert.equal(loadCardsForPerson.mock.callCount(), 0);
   });
 });
 

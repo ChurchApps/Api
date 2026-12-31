@@ -27,6 +27,8 @@ export interface LoginResponse {
 }
 
 export interface LoginUserChurch {
+  /** Children this person may act for. A hint for showing buttons; the Api checks every request. */
+  actFor?: { id: string; name: string }[];
   deferred?: boolean;
   church: {
     id: string;

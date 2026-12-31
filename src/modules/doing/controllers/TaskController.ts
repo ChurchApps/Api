@@ -7,6 +7,7 @@ import { StepActionHelper } from "../helpers/StepActionHelper.js";
 import { Task } from "../models/index.js";
 import { WorkflowHelper, DirectoryUpdateHelper, AccountDeletionHelper, HouseholdEditHelper } from "../helpers/index.js";
 import { Permissions, TaskAuth } from "../../../shared/helpers/index.js";
+import { HouseholdAccess } from "../../../shared/helpers/HouseholdAccess.js";
 import { InternalEventBus } from "../../../shared/events/InternalEventBus.js";
 import { getMembershipModuleGateway, getMessagingModuleGateway } from "../../../shared/modules/index.js";
 
@@ -73,7 +74,9 @@ export class TaskController extends DoingBaseController {
   @httpGet("/cards/my")
   public async getMyCards(req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
-      return await this.repos.task.loadCardsForPerson(au.churchId, au.personId, "Open");
+      const personId = await HouseholdAccess.listPersonId(this.httpContext, au, req);
+      if (personId === null) return this.json({}, 401);
+      return await this.repos.task.loadCardsForPerson(au.churchId, personId, "Open");
     });
   }
 
@@ -107,7 +110,12 @@ export class TaskController extends DoingBaseController {
   @httpGet("/")
   public async getForPerson(req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
-      return await this.repos.task.loadForPerson(au.churchId, au.personId, "Open", au.groupIds ?? []);
+      const personId = await HouseholdAccess.listPersonId(this.httpContext, au, req);
+      if (personId === null) return this.json({}, 401);
+      if (personId === au.personId) return await this.repos.task.loadForPerson(au.churchId, au.personId, "Open", au.groupIds ?? []);
+      // A parent sees what their child was asked to do, not what the child asked of staff.
+      const tasks = await this.repos.task.loadForPerson(au.churchId, personId, "Open", []) as Task[];
+      return tasks.filter((t) => t.assignedToType === "person" && t.assignedToId === personId);
     });
   }
 
@@ -339,11 +347,11 @@ export class TaskController extends DoingBaseController {
   }
 
   // Single-card analogue of bulkApply: load, enforce per-card edit permission, run op.
-  private async withCard(req: express.Request, res: express.Response, id: string, op: (task: Task, au: AuthenticatedUser) => Promise<unknown>): Promise<unknown> {
+  private async withCard(req: express.Request, res: express.Response, id: string, op: (task: Task, au: AuthenticatedUser) => Promise<unknown>, parentsToo = false): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
       const task = (await this.repos.task.load(au.churchId, id)) as Task;
       if (!task) return this.json({}, 404);
-      if (!this.canEditCard(au, task)) return this.json({}, 401);
+      if (!this.canEditCard(au, task) && !(parentsToo && task.assignedToType === "person" && await HouseholdAccess.canActFor(this.httpContext, au, task.assignedToId))) return this.json({}, 401);
       return await this.assignmentOperation(task, (t) => op(t, au));
     });
   }
@@ -385,10 +393,10 @@ export class TaskController extends DoingBaseController {
     return this.withCard(req, res, id, (task) => WorkflowHelper.moveRelative(task, -1, this.repos));
   }
 
-  // authz-exempt: gated by withCard → canEditCard(au, task) (tasks.edit or assignee)
+  // authz-exempt: gated by withCard → canEditCard(au, task) (tasks.edit or assignee), or the assignee's parent
   @httpPost("/:id/complete")
   public async complete(@requestParam("id") id: string, req: express.Request<{}, {}, { routeId?: string }>, res: express.Response): Promise<unknown> {
-    return this.withCard(req, res, id, (task) => WorkflowHelper.complete(task, this.repos, req.body?.routeId));
+    return this.withCard(req, res, id, (task) => WorkflowHelper.complete(task, this.repos, req.body?.routeId), true);
   }
 
   // authz-exempt: gated by withCard → canEditCard(au, task) (tasks.edit or assignee)

@@ -18,7 +18,7 @@ mock.module("../MembershipBaseController.js", {
   }
 });
 const publicPersonAllow = mock.fn((..._args: unknown[]): boolean | Promise<boolean> => true);
-const UserHelper = { sendWelcomeEmail: mock.fn(), sendForgotEmail: mock.fn(), sendInviteEmail: mock.fn((..._args: unknown[]): unknown => undefined) };
+const UserHelper = { sendWelcomeEmail: mock.fn(), sendForgotEmail: mock.fn(), sendEmailChangeCode: mock.fn(async (..._args: unknown[]) => {}), sendInviteEmail: mock.fn((..._args: unknown[]): unknown => undefined) };
 const UserChurchHelper = { createForNewUser: mock.fn() };
 const Environment = { currentEnvironment: "test", isMailConfigured: true, emailOnRegistration: false };
 const AuditLogHelper = { getClientIp: () => "1.1.1.1", logLogin: mock.fn(), log: mock.fn() };
@@ -568,5 +568,59 @@ describe("UserController credential types", () => {
       assert.equal(result.status, 400);
       assert.equal(repos.user.loadByAuthGuid.mock.callCount() + repos.user.save.mock.callCount(), 0);
     }
+  });
+});
+
+describe("UserController updateEmail", () => {
+  function setup(checkAccess: () => boolean = () => false) {
+    const built = userController({ id: "u1", email: "old@b.com", firstName: "A" });
+    const { controller, repos, row } = built;
+    repos.user.loadByEmail = mock.fn(async (email: string) => (email === "taken@b.com" ? { id: "u2", email } : null)) as never;
+    repos.user.updateVerification = mock.fn(async (_id: string, code: string, expires: Date) => { Object.assign(row, { verificationCode: code, verificationExpires: expires, verificationAttempts: 0 }); }) as never;
+    repos.user.consumeVerification = mock.fn(async (_id: string, expected: string) => { if (row.verificationCode !== expected) return false; row.verificationCode = null; return true; }) as never;
+    Object.assign(controller, { actionWrapper: authed({ id: "u1", churchId: "c1", checkAccess } as Partial<ApiUser>), httpContext: { user: { details: { tokenType: "session" } } } });
+    const send = async (body: Record<string, string>) => await controller.updateEmail(req({ body }) as never, jsonRes) as Result;
+    return { ...built, send };
+  }
+  const sentCode = () => UserHelper.sendEmailChangeCode.mock.calls.at(-1).arguments[1] as string;
+  beforeEach(() => { Environment.isMailConfigured = true; UserHelper.sendEmailChangeCode.mock.resetCalls(); });
+
+  it("only changes the email after the code sent to it comes back", async () => {
+    const { send, row } = setup();
+    const first = await send({ email: "new@b.com" });
+    assert.equal(first.obj.codeSent, true);
+    assert.equal(first.obj.email, "old@b.com");
+    assert.equal(row.email, "old@b.com");
+    assert.equal(UserHelper.sendEmailChangeCode.mock.calls[0].arguments[0], "new@b.com");
+    const code = sentCode();
+    assert.equal((await send({ email: "new@b.com", code: code === "000000" ? "000001" : "000000" })).status, 400);
+    assert.equal((await send({ email: "new@b.com", code })).obj.email, "new@b.com");
+    assert.equal(row.email, "new@b.com");
+  });
+
+  it("does not let a code confirm a different address", async () => {
+    const { send, row } = setup();
+    await send({ email: "mine@b.com" });
+    assert.equal((await send({ email: "victim@b.com", code: sentCode() })).status, 400);
+    assert.equal(row.email, "old@b.com");
+  });
+
+  it("refuses a password-reset code, an expired code and a taken address", async () => {
+    const { send, row } = setup();
+    Object.assign(row, { verificationCode: bcrypt.hashSync("123456", 4), verificationExpires: new Date(Date.now() + 60000) });
+    assert.equal((await send({ email: "new@b.com", code: "123456" })).status, 400);
+    await send({ email: "new@b.com" });
+    row.verificationExpires = new Date(Date.now() - 1000);
+    assert.equal((await send({ email: "new@b.com", code: sentCode() })).status, 400);
+    assert.equal((await send({ email: "taken@b.com" })).status, 401);
+    assert.equal(row.email, "old@b.com");
+  });
+
+  it("still lets a server admin correct someone else's address directly", async () => {
+    const { send, row, repos } = setup(() => true);
+    repos.user.load = mock.fn(async () => ({ id: "u9", email: "x@b.com" })) as never;
+    assert.equal((await send({ email: "fixed@b.com", userId: "u9" })).obj.email, "fixed@b.com");
+    assert.equal(UserHelper.sendEmailChangeCode.mock.callCount(), 0);
+    assert.equal(row.verificationCode, undefined);
   });
 });

@@ -82,7 +82,7 @@ describe("MatrixEmailHelper.sendConsolidated", () => {
       { id: "P1", displayName: "Pat Person" },
       { id: "P2", displayName: "Sam Servant" }
     ]);
-    createNotificationsMock.mock.mockImplementation(async () => [{ id: "N1" }, { id: "N2" }]);
+    createNotificationsMock.mock.mockImplementation(async () => [{ id: "N1", personId: "A" }, { id: "N2", personId: "B" }, { id: "N3", personId: "mom", forPersonId: "A" }]);
   });
 
   const rows: OverviewEmailRow[] = [

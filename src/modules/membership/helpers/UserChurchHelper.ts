@@ -3,11 +3,19 @@ import { sql } from "kysely";
 import { Repos } from "../repositories/index.js";
 import { RepoManager } from "../../../shared/infrastructure/index.js";
 import { getDb } from "../db/index.js";
-import { Person } from "../models/index.js";
+import { Person, User } from "../models/index.js";
+import { PersonEmailMatcher } from "./PersonEmailMatcher.js";
 
 export class UserChurchHelper {
   private static async repos(): Promise<Repos> {
     return await RepoManager.getRepos<Repos>("membership");
+  }
+
+  // People can share an email, so the login only goes to the person it fits best.
+  private static async isBestMatch(repos: Repos, churchId: string, personId: string, user: User): Promise<boolean> {
+    const email = (user.email || "").trim().toLowerCase();
+    const people = (await repos.person.searchEmail(churchId, email)).filter((p) => (p.email || "").trim().toLowerCase() === email);
+    return people.length < 2 || PersonEmailMatcher.pick(people, user.firstName, user.lastName)?.id === personId;
   }
 
   // Scenario 1: When a person is added to a group, create userChurch if matching user exists
@@ -18,7 +26,7 @@ export class UserChurchHelper {
     const user = await repos.user.loadByEmail(person.email);
     if (!user) return;
     const existing = await repos.userChurch.loadByUserId(user.id, churchId);
-    if (!existing) await repos.userChurch.save({ userId: user.id, churchId, personId });
+    if (!existing && await this.isBestMatch(repos, churchId, personId, user)) await repos.userChurch.save({ userId: user.id, churchId, personId });
   }
 
   // Never enumerate other churches by email. Anonymous registration has no
@@ -59,6 +67,7 @@ export class UserChurchHelper {
     if (!groups?.length) return;
     const user = await repos.user.loadByEmail(email);
     if (!user || await repos.userChurch.loadByUserId(user.id, churchId)) return;
+    if (!await this.isBestMatch(repos, churchId, personId, user)) return;
     await repos.userChurch.save({ userId: user.id, churchId, personId });
   }
 }

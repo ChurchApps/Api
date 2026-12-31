@@ -5,7 +5,8 @@ import { ReminderAdapter, ReminderAdapterRegistry, ReminderEntity } from "./Remi
 import { TimezoneHelper } from "./TimezoneHelper.js";
 import { NotificationHelper, CreateNotificationOptions } from "./NotificationHelper.js";
 import { PreferenceGateHelper } from "./PreferenceGateHelper.js";
-import { getMembershipModuleGateway } from "../../../shared/modules/MembershipModuleGateway.js";
+import { getMembershipModuleGateway, type ChildParent } from "../../../shared/modules/MembershipModuleGateway.js";
+import { LEADER_GAPS_MODE } from "../models/ReminderDefinition.js";
 import { getMessagingModuleGateway } from "../../../shared/modules/MessagingModuleGateway.js";
 
 const HORIZON_DAYS = 14;
@@ -152,6 +153,9 @@ export class ReminderEngine {
         const message = adapter.renderMessage ? await adapter.renderMessage(entity, occ.occLocalISO!, occ.message || undefined, recipientMode) : (occ.message || "You have a reminder");
         const link = adapter.link(entity, occ.occLocalISO!) || undefined;
         const options: CreateNotificationOptions = { category: occ.category, deliveryStartLevel: 1 };
+        // A child's parents answer their serving requests, so they are reminded too. Leader notices stay with the leaders.
+        const includeParents = occ.category === "serving_schedule" && recipientMode !== LEADER_GAPS_MODE;
+        if (includeParents) options.includeParents = true;
         const channels: string[] = (def.channels || "").split(",").map((c: string) => c.trim());
         if (channels.includes("email")) {
           options.emailImmediate = true;
@@ -183,7 +187,7 @@ export class ReminderEngine {
           // so the shared ledger's dedup fence can't collide across sources.
           idempotencyKey: crypto.createHash("sha256").update(`${occ.entityType}:${occ.id}:${r.personId}`).digest("hex")
         })));
-        if (channels.includes("sms")) texts = await this.sendSms(occ, fresh.map((r) => r.personId), message);
+        if (channels.includes("sms")) texts = await this.sendSms(occ, fresh.map((r) => r.personId), message, includeParents);
       }
       await this.repos.reminderOccurrence.markSent(occ.id!, recipients.length);
       return { recipients: fresh.length, ...texts };
@@ -243,16 +247,25 @@ export class ReminderEngine {
   }
 
   // Opt-in texts through the church's own provider: allowSms + category gate, then skip opted-out people and missing numbers. Each recipient gets its own ledger row so a text failure never re-sends the push/email.
-  private static async sendSms(occ: ReminderOccurrence, personIds: string[], message: string): Promise<{ textsSent: number; textsSkipped: number }> {
+  private static async sendSms(occ: ReminderOccurrence, recipientIds: string[], message: string, includeParents = false): Promise<{ textsSent: number; textsSkipped: number }> {
     const churchId = occ.churchId!;
     const membership = getMembershipModuleGateway();
     const church = await membership.loadChurch(churchId);
+    const digits = (phone: string) => phone.replace(/\D/g, "");
+    const parents = includeParents ? await membership.loadParents(churchId, recipientIds) : [];
+    // A child on a parent's number is reached by the parent's text.
+    const covered = new Set(parents.filter((p) => digits(p.childMobilePhone) && digits(p.childMobilePhone) === digits(p.mobilePhone)).map((p) => p.childId));
+    const targets: { personId: string; forChild?: ChildParent }[] = [
+      ...recipientIds.filter((id) => !covered.has(id)).map((personId) => ({ personId })),
+      ...parents.map((p) => ({ personId: p.personId, forChild: p }))
+    ];
+    const personIds = [...new Set(targets.map((t) => t.personId))];
     const prefs = ((await this.repos.notificationPreference.loadByPersonIds(personIds)) || []).filter((p) => p.churchId === churchId);
     const overrides = ((await this.repos.notificationPreferenceOverride.loadByPersonIds(personIds)) || []).filter((o) => o.churchId === churchId);
-    const body = this.smsBody(church?.name || "", message);
     let noProvider = false;
     let textsSent = 0;
-    for (const personId of personIds) {
+    for (const { personId, forChild } of targets) {
+      const body = this.smsBody(church?.name || "", forChild ? `For ${forChild.childName}: ${message}` : message);
       let status = "sent";
       let reason: string | undefined;
       try {
@@ -286,11 +299,11 @@ export class ReminderEngine {
         category: occ.category,
         status,
         reason: reason?.slice(0, 40),
-        idempotencyKey: crypto.createHash("sha256").update(`${occ.entityType}:${occ.id}:${personId}:sms`).digest("hex")
+        idempotencyKey: crypto.createHash("sha256").update(`${occ.entityType}:${occ.id}:${personId}:sms${forChild ? ":" + forChild.childId : ""}`).digest("hex")
       });
       if (status === "sent") textsSent++;
     }
-    return { textsSent, textsSkipped: personIds.length - textsSent };
+    return { textsSent, textsSkipped: targets.length - textsSent };
   }
 
   static async cancelEntity(churchId: string, entityType: string, entityId: string): Promise<void> {

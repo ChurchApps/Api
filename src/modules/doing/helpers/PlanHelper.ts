@@ -186,7 +186,7 @@ export class PlanHelper {
       a.churchId = churchId;
       if (!plan.prepared && !plan.confirmationWorkflowId) {
         try {
-          await NotificationService.createNotifications([a.personId], churchId, "assignment", plan.id, `Volunteer Requests: ${plan.name} - ${position.name}. Please log in and confirm.`);
+          await NotificationService.createNotifications([a.personId], churchId, "assignment", plan.id, `Volunteer Requests: ${plan.name} - ${position.name}. Please log in and confirm.`, undefined, undefined, { includeParents: true });
           a.notified = new Date();
         } catch {
           // Notification delivery is best-effort; the assignment still saves.
@@ -215,7 +215,7 @@ export class PlanHelper {
     return { lastServed, sameDay };
   }
 
-  static async notifyLeadersOfResponse(churchId: string, assignment: Assignment, repositories?: Repos): Promise<void> {
+  static async notifyLeadersOfResponse(churchId: string, assignment: Assignment, repositories?: Repos, actorPersonId = assignment.personId): Promise<void> {
     try {
       const repos = repositories || (await RepoManager.getRepos<Repos>("doing"));
       const position = (await repos.position.load(churchId, assignment.positionId)) as Position;
@@ -225,25 +225,27 @@ export class PlanHelper {
 
       const gateway = getMembershipModuleGateway();
       const leaderIds = (await gateway.loadGroupLeaderPersonIds(churchId, plan.ministryId))
-        .filter((id) => id !== assignment.personId);
+        .filter((id) => id !== assignment.personId && id !== actorPersonId);
       if (leaderIds.length === 0) return;
 
-      const [[responder], church] = await Promise.all([
-        gateway.loadPeople(churchId, [assignment.personId]),
+      const [people, church] = await Promise.all([
+        gateway.loadPeople(churchId, [...new Set([assignment.personId, actorPersonId])]),
         gateway.loadChurch(churchId)
       ]);
       const planUrl = AppUrlHelper.b1AppUrl(church?.subDomain || "app") + `/mobile/plans/${plan.id}`;
       const dateStr = plan.serviceDate
         ? new Date(plan.serviceDate).toLocaleDateString("en-US", { weekday: "long", year: "numeric", month: "long", day: "numeric" })
         : "";
-      const name = responder?.displayName || "A volunteer";
+      const nameOf = (id: string) => people.find((p) => p.id === id)?.displayName;
+      const volunteer = nameOf(assignment.personId) || "A volunteer";
+      const name = actorPersonId === assignment.personId ? volunteer : `${nameOf(actorPersonId) || "A parent"} (for ${volunteer})`;
       const verb = assignment.status === "Accepted" ? "accepted" : "declined";
       const role = position.name ? ` as ${position.name}` : "";
       // Plain text; the email and push senders escape notification messages.
       const reason = assignment.status === "Declined" && assignment.declineReason ? `. Reason: ${assignment.declineReason}` : "";
       const message = `${name} ${verb} serving${role} for ${plan.name}${dateStr ? ` on ${dateStr}` : ""}${reason}`;
 
-      await NotificationService.createNotifications(leaderIds, churchId, "assignment", plan.id, message, planUrl, assignment.personId);
+      await NotificationService.createNotifications(leaderIds, churchId, "assignment", plan.id, message, planUrl, actorPersonId);
     } catch (e) {
       console.error("notifyLeadersOfResponse failed:", e);
     }

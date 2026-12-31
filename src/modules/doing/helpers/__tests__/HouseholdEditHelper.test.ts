@@ -11,6 +11,7 @@ let loadGroup = mock.fn<GatewayFn>();
 let loadPerson = mock.fn<GatewayFn>();
 mock.module("../../../../shared/modules/index.js", { exports: { getMembershipModuleGateway: () => ({ loadSetting: (...a: unknown[]) => loadSetting(...a), loadGroup: (...a: unknown[]) => loadGroup(...a), loadPerson: (...a: unknown[]) => loadPerson(...a) }) } });
 
+const { HouseholdRole } = await import("../../../../shared/helpers/HouseholdRole.js");
 const { HouseholdEditHelper } = await import("../HouseholdEditHelper.js");
 
 const now = new Date("2026-11-23T12:00:00Z");
@@ -139,10 +140,10 @@ describe("HouseholdEditHelper.prepareRequest approval", () => {
   });
 });
 
-describe("HouseholdEditHelper.age", () => {
+describe("HouseholdRole.age", () => {
   it("counts a birthday that has not come yet this year", () => {
-    assert.equal(HouseholdEditHelper.age(new Date("2008-11-24"), now), 17);
-    assert.equal(HouseholdEditHelper.age(new Date("2008-11-23"), now), 18);
-    assert.equal(HouseholdEditHelper.age(null, now), null);
+    assert.equal(HouseholdRole.age(new Date("2008-11-24"), now), 17);
+    assert.equal(HouseholdRole.age(new Date("2008-11-23"), now), 18);
+    assert.equal(HouseholdRole.age(null, now), null);
   });
 });
