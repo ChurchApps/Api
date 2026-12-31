@@ -92,6 +92,8 @@ const GROUP_FIELDS: TriggerFieldDef[] = [
   { key: "group.name", label: "Group Name", type: "string" }
 ];
 
+const SUBSCRIPTION_FUND_FIELD: TriggerFieldDef = { key: "subscriptionFund.fundId", label: "Fund", type: "select", optionsSource: "funds" };
+
 // The triggerable events. Each lists the fields a condition may reference; the
 // resolve() switch below must produce a matching fact for each key.
 const EVENT_DEFS: TriggerEventDef[] = [
@@ -115,10 +117,12 @@ const EVENT_DEFS: TriggerEventDef[] = [
     recordType: "subscription",
     fields: [
       { key: "subscription.amount", label: "Amount", type: "number" },
-      { key: "subscriptionFund.fundId", label: "Fund", type: "select", optionsSource: "funds" },
+      SUBSCRIPTION_FUND_FIELD,
       { key: "subscription.frequency", label: "Frequency", type: "select", options: FREQUENCY_OPTIONS }
     ]
   },
+  { eventType: "subscription.cancelled", label: "Recurring gift · Stopped", recordType: "subscription", fields: [SUBSCRIPTION_FUND_FIELD] },
+  { eventType: "subscription.paused", label: "Recurring gift · Paused", recordType: "subscription", fields: [SUBSCRIPTION_FUND_FIELD] },
   { eventType: "group.member.added", label: "Group · Member Joined", recordType: "group", fields: GROUP_FIELDS },
   { eventType: "group.member.removed", label: "Group · Member Left", recordType: "group", fields: GROUP_FIELDS },
   { eventType: "group.member.requested", label: "Group · Join Requested", recordType: "group", fields: GROUP_FIELDS },
@@ -297,6 +301,16 @@ export class EventTriggerHelper {
               "subscriptionFund.fundId": (payload.subscriptionFunds || []).map((f) => f.fundId),
               "subscription.frequency": EventTriggerHelper.frequencyKey(payload.interval)
             }
+          }
+        ];
+
+      case "subscription.cancelled":
+      case "subscription.paused":
+        if (!payload.personId) return [];
+        return [
+          {
+            subject: { type: "person", id: payload.personId },
+            facts: { "subscriptionFund.fundId": (payload.subscriptionFunds || []).map((f) => f.fundId) }
           }
         ];
 

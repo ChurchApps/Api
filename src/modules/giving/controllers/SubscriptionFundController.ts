@@ -43,10 +43,12 @@ export class SubscriptionFundController extends GivingBaseController {
   @httpDelete("/subscription/:id")
   public async deleteBySubscriptionId(@requestParam("id") id: string, req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
-      const permission = au.checkAccess(Permissions.donations.edit) || (!!au.personId && ((await this.repos.subscription.load(au.churchId, id)) as Subscription | null)?.personId === au.personId);
+      const subscription = (await this.repos.subscription.load(au.churchId, id)) as Subscription | null;
+      const permission = au.checkAccess(Permissions.donations.edit) || (!!au.personId && subscription?.personId === au.personId);
       if (!permission) return this.json(null, 401);
       else {
-        await this.repos.subscriptionFunds.deleteBySubscriptionId(au.churchId, id);
+        // Clients send this alongside the cancel. While the subscription is still there, the cancel needs these rows to announce the stop, and removes them after.
+        if (!subscription) await this.repos.subscriptionFunds.deleteBySubscriptionId(au.churchId, id);
         return this.json({});
       }
     });

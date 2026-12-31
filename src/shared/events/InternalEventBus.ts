@@ -5,6 +5,9 @@ export type InternalEventHandler = (churchId: string, event: string, payload: un
 // saved, because it had no donor or was not paid yet, now has a donor and is complete.
 export const DONATION_READY = "donation.ready";
 
+// Published on the bus only; no webhook carries it. A recurring gift was paused in B1.
+export const SUBSCRIPTION_PAUSED = "subscription.paused";
+
 export class InternalEventBus {
   private static handlers: InternalEventHandler[] = [];
 
