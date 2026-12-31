@@ -16,6 +16,9 @@ interface DirectoryUpdateField {
   value?: unknown;
 }
 
+// A requested change to a custom field is named "custom.<field key>".
+const CUSTOM_PREFIX = "custom.";
+
 // Published with sso.photoSubmitted by the membership module.
 interface PhotoSubmittedPayload {
   personId?: string;
@@ -49,7 +52,20 @@ export class DirectoryUpdateHelper {
     return JSON.stringify(member);
   }
 
-  // Rewrites any inline photo data URL in an Open directoryUpdate task to a stored file URL.
+  // Custom field rows survive only on a member's own request, and only as the membership module allows. The rest are
+  // dropped: a household edit or a hand-written request can't carry a field the church hasn't opened to members.
+  private static async keepAllowedCustomRows(churchId: string, task: Task, rows: DirectoryUpdateField[]): Promise<DirectoryUpdateField[]> {
+    const isCustom = (d: DirectoryUpdateField) => typeof d?.field === "string" && d.field.startsWith(CUSTOM_PREFIX);
+    const custom = rows.flatMap((d, index) => (isCustom(d) ? [{ key: d.field.slice(CUSTOM_PREFIX.length), value: d.value, index }] : []));
+    if (custom.length === 0) return rows;
+    const own = !!task.associatedWithId && task.associatedWithId === task.createdById;
+    const allowed = own ? await getMembershipModuleGateway().keepMemberCustomChanges(churchId, custom) : [];
+    const values = new Map(allowed.map((r) => [r.index, r.value]));
+    return rows.flatMap((d, index) => (!isCustom(d) ? [d] : values.has(index) ? [{ ...d, value: values.get(index) }] : []));
+  }
+
+  // Rewrites any inline photo data URL in an Open directoryUpdate task to a stored file URL, and drops custom
+  // field changes the member isn't allowed to ask for.
   public static async handleDirectoryUpdate(churchId: string, task: Task): Promise<void> {
     if (task.status === "Open") {
       const data = task.data
@@ -62,7 +78,7 @@ export class DirectoryUpdateHelper {
         })()
         : [];
       const kept: DirectoryUpdateField[] = [];
-      for (const d of (Array.isArray(data) ? data : []) as DirectoryUpdateField[]) {
+      for (const d of await this.keepAllowedCustomRows(churchId, task, Array.isArray(data) ? data : [])) {
         if (d?.field === "photo" && typeof d.value === "string" && d.value.startsWith("data:")) {
           if (!this.isAcceptablePhoto(d.value)) continue;
           d.value = await this.savePhoto(churchId, d.value, task.associatedWithId);

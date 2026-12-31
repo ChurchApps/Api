@@ -24,7 +24,7 @@ const MAX_FIELDS = 100;
 const MAX_CONFIG_LENGTH = 16_384;
 
 // Custom field definitions on any object type. Access follows the object's view/edit permission; a field's own
-// config.permissions narrows it. Pack-owned (source "manifest") fields, a field's config.permissions and purging
+// config.permissions narrows it. Pack-owned (source "manifest") fields, a field's config.permissions or memberApp and purging
 // need Settings Edit, so editing an object's fields can't be used to unlock or take over restricted ones.
 @controller("/membership/customfields")
 export class CustomFieldController extends MembershipBaseController {
@@ -109,15 +109,18 @@ export class CustomFieldController extends MembershipBaseController {
         if (configJson && configJson.length > MAX_CONFIG_LENGTH) return this.json({ error: `[${index}].config must be at most ${MAX_CONFIG_LENGTH} characters as JSON` }, 400);
 
         const fieldType = item.fieldType ?? current?.fieldType ?? "text";
-        if (config) {
-          const problems = CustomFieldHelper.validateConfig(fieldType, config);
-          if (problems.length) return this.json({ error: `[${index}] ${problems[0]}`, errors: problems }, 400);
-        }
         // Adding, changing or removing who may view/edit a field is a settings change, not a people edit.
         if (configJson !== undefined) {
           const before = current ? CustomFieldHelper.fieldPermissions(current) : {};
           const after = CustomFieldHelper.fieldPermissions({ configJson } as CustomField);
           if (!CustomFieldController.samePermissions(before, after) && !admin) return this.json({ error: `[${index}] changing a field's permissions needs Settings Edit` }, 403);
+          // So is showing it to members, or letting them change it.
+          const memberApp = (current?.config ?? null)?.memberApp;
+          if (memberApp !== config?.memberApp && !admin) return this.json({ error: `[${index}] changing what members see in the app needs Settings Edit` }, 403);
+        }
+        if (config) {
+          const problems = CustomFieldHelper.validateConfig(fieldType, config);
+          if (problems.length) return this.json({ error: `[${index}] ${problems[0]}`, errors: problems }, 400);
         }
 
         models.push({

@@ -81,6 +81,20 @@ describe("CustomFieldController", () => {
     assert.deepEqual(await controller([]).getAll(req(), res), []);
   });
 
+  it("needs Settings Edit to mark a field for the member app or change the mark", async () => {
+    const field = await repos.customField.save({ churchId: CHURCH_ID, entityType: "person", keyName: "size", name: "Size", fieldType: "text", configJson: JSON.stringify({ memberApp: "view" }) });
+    const c = controller(PEOPLE);
+    const denied = [
+      { id: field.id, config: null as object | null },
+      { id: field.id, configJson: JSON.stringify({ memberApp: "edit" }) },
+      { entityType: "person", name: "New", fieldType: "text", config: { memberApp: "edit" } }
+    ];
+    for (const body of denied) assert.equal(((await c.save(req({ body }), res)) as JsonResult).status, 403, JSON.stringify(body));
+    assert.equal((await repos.customField.loadById(CHURCH_ID, field.id)).configJson, JSON.stringify({ memberApp: "view" }));
+    const cleared = (await controller([...PEOPLE, "Settings__Edit"]).save(req({ body: denied[0] }), res)) as CustomField;
+    assert.equal(cleared.configJson, null);
+  });
+
   it("DELETE archives by default (values kept) and purges with ?purge=true (Settings Edit)", async () => {
     const c = controller(PEOPLE);
     const f = (await c.save(req({ body: { entityType: "person", name: "Temp" } }), res)) as CustomField;
