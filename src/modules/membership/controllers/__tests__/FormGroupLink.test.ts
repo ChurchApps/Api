@@ -21,7 +21,7 @@ mock.module("../../../../shared/webhooks/index.js", { exports: { WebhookDispatch
 mock.module("../../../../shared/helpers/TransactionalEmailHelper.js", { exports: { TransactionalEmailHelper: { sendTransactional: mock.fn() } } });
 mock.module("../../../../shared/helpers/NotificationService.js", { exports: { NotificationService: { createNotifications: mock.fn() } } });
 mock.module("../../../../shared/helpers/CaptchaPass.js", { exports: { CaptchaPass: { verify: () => true } } });
-mock.module("../../../../shared/modules/index.js", { exports: { getContentModuleGateway: () => contentGateway } });
+mock.module("../../../../shared/modules/index.js", { exports: { getMembershipModuleGateway: () => ({}), getContentModuleGateway: () => contentGateway } });
 
 const { MembershipBaseController } = await import("../MembershipBaseController.js");
 const { FormController } = await import("../FormController.js");

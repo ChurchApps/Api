@@ -17,6 +17,12 @@ export class TransactionalEmailHelper {
     return typeof stored === "string" && /^https:\/\//i.test(stored) ? stored : undefined;
   }
 
+  // A church's supportContact setting, when it is one email address. It may also be a link, and SES rejects the whole send on a bad Reply-To.
+  static replyAddress(stored?: string | null): string | undefined {
+    const address = (stored || "").trim();
+    return /^[\w!#$%&'*+/=?^`{|}~-]+(\.[\w!#$%&'*+/=?^`{|}~-]+)*@([a-z\d]([a-z\d-]*[a-z\d])?\.)+[a-z]{2,}$/i.test(address) ? address : undefined;
+  }
+
   static sendTransactional(
     from: string,
     to: string,

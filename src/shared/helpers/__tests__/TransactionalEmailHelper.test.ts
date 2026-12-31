@@ -68,3 +68,16 @@ describe("TransactionalEmailHelper.logoUrl", () => {
     assert.equal(TransactionalEmailHelper.logoUrl(null), undefined);
   });
 });
+
+describe("TransactionalEmailHelper.replyAddress", () => {
+  it("keeps a single email address, trimmed", () => {
+    assert.equal(TransactionalEmailHelper.replyAddress(" office@grace.example "), "office@grace.example");
+    assert.equal(TransactionalEmailHelper.replyAddress("first.o'last+help@mail.grace-church.org"), "first.o'last+help@mail.grace-church.org");
+  });
+
+  for (const stored of [
+    "https://grace.example/contact", "grace.example/contact", "https://grace.example/@office", "mailto:office@grace.example", "a@x.org, b@x.org", "a@x.org;b@x.org", "Office <office@x.org>", "a@x.org\r\nBcc: b@x.org", "office@grace", "office@.org", "a..b@x.org", "niño@x.org", "", null, undefined
+  ]) {
+    it(`drops ${JSON.stringify(stored)}`, () => assert.equal(TransactionalEmailHelper.replyAddress(stored), undefined));
+  }
+});

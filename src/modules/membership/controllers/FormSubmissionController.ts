@@ -6,12 +6,13 @@ import { Permissions, Environment, ConversationalFormHelper, UserChurchHelper } 
 import type { FormContact } from "../helpers/index.js";
 import { loadGrouped } from "../helpers/loadGrouped.js";
 import { WebhookDispatcher } from "../../../shared/webhooks/index.js";
+import { AppUrlHelper } from "../../../shared/helpers/AppUrlHelper.js";
 import { TransactionalEmailHelper } from "../../../shared/helpers/TransactionalEmailHelper.js";
 import { ChurchEmailLimiter } from "../../../shared/helpers/ChurchEmailLimiter.js";
 import { CaptchaPass } from "../../../shared/helpers/CaptchaPass.js";
 import { FormFileRules, FORM_FILE_QUESTION_TYPE } from "../../../shared/helpers/FormFileRules.js";
 import { NotificationService } from "../../../shared/helpers/NotificationService.js";
-import { getContentModuleGateway } from "../../../shared/modules/index.js";
+import { getContentModuleGateway, getMembershipModuleGateway } from "../../../shared/modules/index.js";
 import type { VerifiedFormUpload } from "../../../shared/modules/index.js";
 import type { AuthenticatedUser } from "@churchapps/apihelper";
 import { withDemoChurch } from "../../../shared/infrastructure/demo/ChurchStore.js";
@@ -484,8 +485,10 @@ export class FormSubmissionController extends MembershipBaseController {
     const tokens = { firstName: this.escapeHtml(firstName), churchName: this.escapeHtml(church?.name) };
     const resolvedSubject = ConversationalFormHelper.applyTokens(subject, tokens);
     const resolvedBody = ConversationalFormHelper.applyTokens(body, { ...tokens, answers: answersHtml });
+    const appUrl = church?.subDomain ? AppUrlHelper.b1AppUrl(church.subDomain) : Environment.b1AdminRoot;
+    const supportContact = await getMembershipModuleGateway().loadSetting(churchId, "supportContact").catch((): null => null);
     try {
-      await TransactionalEmailHelper.sendTransactional(TransactionalEmailHelper.fromAddress(church?.name), email, church?.name, Environment.b1AdminRoot, resolvedSubject, resolvedBody, "ChurchEmailTemplate.html");
+      await TransactionalEmailHelper.sendTransactional(TransactionalEmailHelper.fromAddress(church?.name), email, church?.name, appUrl, resolvedSubject, resolvedBody, "ChurchEmailTemplate.html", TransactionalEmailHelper.replyAddress(supportContact));
       await ChurchEmailLimiter.settle(churchId, reserved[0], true);
     } catch (err) {
       await ChurchEmailLimiter.settle(churchId, reserved[0], false, (err as { message?: string } | undefined)?.message || "Send failed");
