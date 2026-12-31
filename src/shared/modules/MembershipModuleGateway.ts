@@ -5,11 +5,14 @@ import { RepoManager } from "../infrastructure/RepoManager.js";
 import { DynamicDatabase, KyselyPool } from "../infrastructure/KyselyPool.js";
 import { WebhookDispatcher } from "../webhooks/WebhookDispatcher.js";
 import { GdprErasureHelper } from "../../modules/membership/helpers/GdprErasureHelper.js";
+import { HouseholdActorHelper, type ActForPerson, type ChildParent } from "../../modules/membership/helpers/HouseholdActorHelper.js";
 import { MembershipStatusHelper } from "../../modules/membership/helpers/MembershipStatusHelper.js";
 import { CustomFieldPermissionHelper } from "../../modules/membership/helpers/CustomFieldPermissionHelper.js";
 import type { AuthenticatedUser } from "@churchapps/apihelper";
 import type { Repos as MembershipRepos } from "../../modules/membership/repositories/index.js";
 import { demoStore } from "../infrastructure/demo/ChurchStore.js";
+
+export type { ChildParent };
 
 // Gateway contract; Db impl is swappable for HTTP if ever separate service.
 
@@ -80,6 +83,10 @@ export interface MembershipModuleGateway {
   loadNotAuthorizedPickups(churchId: string, personIds: string[]): Promise<{ name: string; personId?: string }[]>;
   // The household's Head (other than the person), or null.
   loadHouseholdHead(churchId: string, personId: string): Promise<HouseholdHead | null>;
+  // The children in this person's household they may act for; empty unless they are its Head or Spouse.
+  loadActFor(churchId: string, personId: string): Promise<ActForPerson[]>;
+  // The parents who may act for any of these people.
+  loadParents(churchId: string, personIds: string[]): Promise<ChildParent[]>;
   anonymizePerson(churchId: string, personId: string): Promise<void>;
 }
 
@@ -553,6 +560,14 @@ class MembershipModuleGatewayDb implements MembershipModuleGateway {
       .where("status", "=", "notAuthorized")
       .execute()) as { name: string; personId?: string | null }[];
     return rows.map((r) => ({ name: r.name || "", personId: r.personId || undefined }));
+  }
+
+  public async loadActFor(churchId: string, personId: string): Promise<ActForPerson[]> {
+    return HouseholdActorHelper.loadActFor(churchId, personId);
+  }
+
+  public async loadParents(churchId: string, personIds: string[]): Promise<ChildParent[]> {
+    return HouseholdActorHelper.loadParents(churchId, personIds);
   }
 
   public async loadHouseholdHead(churchId: string, personId: string): Promise<HouseholdHead | null> {

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { before, beforeEach, describe, it, mock } from "node:test";
 import { assertCalledWith } from "../../../../__tests__/assertHelpers.js";
 import type { NotificationHelper } from "../NotificationHelper.js";
+import type { ChildParent } from "../../../../shared/modules/MembershipModuleGateway.js";
 import type { MessagingModuleGateway } from "../../../../shared/modules/MessagingModuleGateway.js";
 import type { Repos } from "../../repositories/index.js";
 import type { NotificationPreference, NotificationPreferenceOverride, ReminderOccurrence, ReminderSentLog } from "../../models/index.js";
@@ -25,11 +26,13 @@ const people: Record<string, ForeignPersonRow> = {
   P4: { id: "P4", firstName: "Pat", lastName: "Jones", mobilePhone: "555-0104", smsOptedOut: false }
 };
 mock.module("../NotificationHelper.js", { exports: { NotificationHelper: { createNotifications: (...a: Parameters<typeof NotificationHelper.createNotifications>) => createNotificationsMock(...a) } } });
+let parents: Partial<ChildParent>[] = [];
 mock.module("../../../../shared/modules/MembershipModuleGateway.js", {
   exports: {
     getMembershipModuleGateway: () => ({
       loadChurch: async () => ({ name: "Grace Church", timeZone: "UTC" }),
-      loadPerson: async (_c: string, id: string) => people[id] || null
+      loadPerson: async (_c: string, id: string) => people[id] || null,
+      loadParents: async () => parents
     })
   }
 });
@@ -75,6 +78,27 @@ before(() => ReminderAdapterRegistry.register(adapter));
 beforeEach(() => {
   createNotificationsMock = mock.fn<typeof NotificationHelper.createNotifications>(async () => []);
   sendPersonTextMock = mock.fn<MessagingModuleGateway["sendPersonText"]>(async () => ({ ok: true }));
+});
+
+describe("ReminderEngine texts to parents", () => {
+  it("texts a child's parent, and a child on the parent's number only through the parent", async () => {
+    parents = [{ childId: "P1", childName: "Emma", childMobilePhone: "(555) 0101", personId: "P3", mobilePhone: "555-0101" }];
+    people.P3 = { ...people.P3, mobilePhone: "555-0101" };
+    try {
+      const repos = buildRepos("push,sms");
+      ReminderEngine.init(asRepos(repos));
+      await ReminderEngine.scan();
+      assert.equal(createNotificationsMock.mock.calls[0].arguments[7].includeParents, true);
+      const texts = sendPersonTextMock.mock.calls.map((c) => [c.arguments[1], c.arguments[3]]);
+      assert.equal(texts.some(([id]) => id === "P1"), false);
+      assert.ok(texts.some(([id, body]) => id === "P3" && String(body).startsWith("Grace Church: For Emma: Reminder")));
+      const keys = smsRows(repos).map((r) => r.idempotencyKey);
+      assert.equal(new Set(keys).size, keys.length);
+    } finally {
+      parents = [];
+      people.P3 = { ...people.P3, mobilePhone: "" };
+    }
+  });
 });
 
 describe("ReminderEngine.scan text channel", () => {

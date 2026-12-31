@@ -86,10 +86,12 @@ export class MatrixEmailHelper {
       category: "serving_schedule",
       deliveryStartLevel: 2,
       emailImmediate: true,
+      includeParents: true,
       emailByPerson
     });
 
-    const sent = Array.isArray(result) ? result.length : personIds.length;
+    // Copies to parents don't count: staff are told how many volunteers were sent their schedule.
+    const sent = Array.isArray(result) ? new Set(result.map((n: { personId?: string; forPersonId?: string }) => n.forPersonId || n.personId)).size : personIds.length;
     return { sent, failed: 0, capped };
   }
 }

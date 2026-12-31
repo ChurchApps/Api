@@ -11,6 +11,7 @@ mock.module("../DoingBaseController.js", { exports: { DoingBaseController: class
 // Permissions is imported by AssignmentController but unused here (jest gave undefined).
 mock.module("../../../../shared/helpers/index.js", { exports: { PlanAuth: { canEditPosition: async () => true }, Permissions: undefined } });
 mock.module("../../../../shared/events/InternalEventBus.js", { exports: { InternalEventBus: { publish: mock.fn() } } });
+mock.module("../../../../shared/helpers/HouseholdAccess.js", { exports: { HouseholdAccess: {} } });
 mock.module("../../helpers/PlanHelper.js", { exports: { PlanHelper: {} } });
 mock.module("../../helpers/SignupDeadlineHelper.js", { exports: { SignupDeadlineHelper: {} } });
 mock.module("../../helpers/ReminderTokenHelper.js", { exports: { ReminderTokenHelper: {} } });

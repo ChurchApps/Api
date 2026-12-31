@@ -358,6 +358,7 @@ export class UserController extends MembershipBaseController {
             ]);
             uc.person = details?.person ?? { id: "" };
             uc.groups = details?.groups ?? [];
+            uc.actFor = details?.actFor ?? [];
             uc.church.settings = settings.filter((setting) => logoKeys.includes(setting.keyName));
             if (details?.person.membershipStatus && !MembershipStatusHelper.isBuiltIn(details.person.membershipStatus)) {
               const config = settings.find((setting) => setting.keyName === MembershipStatusHelper.SETTING_KEY)?.value;

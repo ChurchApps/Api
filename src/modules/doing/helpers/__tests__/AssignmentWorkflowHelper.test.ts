@@ -15,10 +15,11 @@ mock.module("../../../../shared/helpers/Environment.js", { exports: { Environmen
 // Recreated in beforeEach (jest.clearAllMocks + mockResolvedValue("sent")); the module mocks call through these bindings.
 let delivery = mock.fn(async (..._args: unknown[]): Promise<string> => "sent");
 let notify = mock.fn(async (..._args: unknown[]): Promise<unknown[]> => []);
+let parents: object[] = [];
 mock.module("../../../../shared/helpers/NotificationService.js", { exports: { NotificationService: { createNotifications: (...args: unknown[]) => notify(...args) } } });
 mock.module("../../../../shared/modules/index.js", {
   exports: {
-    getMembershipModuleGateway: () => ({ loadGroupLeaderPersonIds: async (): Promise<string[]> => [], loadPerson: async (_c: string, id: string) => ({ id, displayName: "Sample Volunteer", email: "volunteer@example.test", mobilePhone: "+15555550123" }), loadChurch: async () => ({ name: "Sample Church", timeZone: "UTC", subDomain: "example" }) }),
+    getMembershipModuleGateway: () => ({ loadGroupLeaderPersonIds: async (): Promise<string[]> => [], loadPerson: async (_c: string, id: string) => ({ id, displayName: "Sample Volunteer", email: "volunteer@example.test", mobilePhone: "+15555550123" }), loadParents: async () => parents, loadChurch: async () => ({ name: "Sample Church", timeZone: "UTC", subDomain: "example" }) }),
     getMessagingModuleGateway: () => ({ sendServingWorkflowMessage: (...args: unknown[]) => delivery(...args) }),
     // Imported by other loaded files; undefined as under jest's factory mock.
     getAttendanceModuleGateway: undefined,
@@ -132,7 +133,7 @@ it("issues one durable card and app alert per request, even with concurrent issu
   await Promise.all([Followup.issuePlan("c1", "plan1", f.repos), Followup.issuePlan("c1", "plan1", f.repos)]);
   await Followup.issuePlan("c1", "plan1", f.repos); await Followup.processPending(f.repos);
   assert.equal(f.tasks.length, 1); assert.equal(delivery.mock.callCount(), 2); assert.equal(notify.mock.callCount(), 1);
-  assert.deepEqual(notify.mock.calls[0].arguments[7], { appOnly: true, category: "serving_schedule" });
+  assert.deepEqual(notify.mock.calls[0].arguments[7], { appOnly: true, category: "serving_schedule", includeParents: true });
   assert.deepEqual(f.tasks[0].snoozedUntil, new Date("2030-04-03T12:00:00Z"));
   assertObjectContains(JSON.parse(f.tasks[0].data).assignment, { planId: "plan1", positionId: "pos1", personId: "p1" });
 });
@@ -209,6 +210,17 @@ it("names the volunteer in the serving request email subject and greeting", asyn
   const email = delivery.mock.calls.map((c) => c.arguments[5] as { subject: string; html: string; text: string }).find((m) => m.subject.includes("Serving request"));
   assert.equal(email.subject, "Serving request for Sample Volunteer: Sample Service · Greeter · 2030-04-07");
   assert.match(email.html, /^<p>Hi Sample,<\/p>/);
+});
+
+it("sends a child's request to each parent, and once to an address the family shares", async () => {
+  parents = [{ childName: "Emma", personId: "mom", displayName: "Mom", email: "volunteer@example.test", mobilePhone: "+15555550199" }, { childName: "Emma", personId: "dad", displayName: "Dad", email: "dad@example.test", mobilePhone: "+15555550123" }];
+  try {
+    const f = fixture();
+    await Followup.issuePlan("c1", "plan1", f.repos);
+    const emails = delivery.mock.calls.filter((c) => c.arguments[3] === "email").map((c) => c.arguments[1]);
+    assert.ok(emails.length > 0);
+    assert.deepEqual([...new Set(emails)], ["mom", "dad"]);
+  } finally { parents = []; }
 });
 
 it("repairs a failure after durable issuance but before card creation", async () => {

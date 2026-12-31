@@ -305,7 +305,7 @@ describe("PlanHelper.autoReplaceDeclined", () => {
     assert.equal(saved[0].status, "Unconfirmed");
     assert.ok(saved[0].notified instanceof Date);
     // toHaveBeenCalledWith(["p2"], "c1", "assignment", "plan1", expect.stringContaining("Vocals"))
-    assert.ok(notifyMock.mock.calls.some(({ arguments: a }) => a.length === 5 && isDeepStrictEqual(a.slice(0, 4), [["p2"], "c1", "assignment", "plan1"]) && typeof a[4] === "string" && a[4].includes("Vocals")));
+    assert.ok(notifyMock.mock.calls.some(({ arguments: a }) => a.length === 8 && isDeepStrictEqual(a[7], { includeParents: true }) && isDeepStrictEqual(a.slice(0, 4), [["p2"], "c1", "assignment", "plan1"]) && typeof a[4] === "string" && a[4].includes("Vocals")));
   });
 
   it("issues replacements as fresh confirmation cases on an opted-in published plan", async () => {

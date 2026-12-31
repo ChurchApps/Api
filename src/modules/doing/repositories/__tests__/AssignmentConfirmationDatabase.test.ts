@@ -23,6 +23,7 @@ mock.module("../../../../shared/modules/index.js", {
     getAttendanceModuleGateway: undefined,
     getGivingModuleGateway: undefined,
     getMembershipModuleGateway: () => ({
+      loadParents: async (): Promise<never[]> => [],
       loadPerson: async (_c: string, id: string) => ({ id, displayName: "Sample Volunteer", email: "volunteer@example.test" }),
       loadChurch: async () => ({ name: "Sample Church", timeZone: "UTC" }),
       loadGroupLeaderPersonIds: async (): Promise<string[]> => []

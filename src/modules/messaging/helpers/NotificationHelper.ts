@@ -34,7 +34,11 @@ export interface CreateNotificationOptions {
   emailByPerson?: Record<string, { subject: string; html: string }>; // pre-rendered per-recipient email; only used when emailImmediate is set
   emailImmediate?: boolean; // send the rich email at creation time instead of the escalation/batch digest
   churchAuthored?: boolean; // emailByPerson carries church-written content, so it draws on ChurchEmailLimiter
+  includeParents?: boolean; // copy a child's parents in as "For Emma: ..."; for requests a parent may answer
 }
+
+// Starts a parent's copy of their child's notice.
+const CHILD_PREFIX = /^For [^:]+: /;
 
 export class NotificationHelper {
   private static repos: Repos;
@@ -716,6 +720,8 @@ export class NotificationHelper {
     }));
 
     if (notifications.length === 0) return [];
+    const copies = options?.includeParents ? await this.parentCopies(churchId, notifications) : null;
+    if (copies) notifications = [...notifications, ...copies.notifications];
 
     // Don't re-notify same event, except emailImmediate (reminders, staff "email all", workflow steps) where producers own dedup (ledger/intent).
     if (!options?.emailImmediate) {
@@ -725,11 +731,14 @@ export class NotificationHelper {
         const isNote = (text?: string) => (text || "").startsWith("New message");
         existing = existing.filter((n) => isNote(n.message) === isNote(message));
       }
-      const unread = new Set(existing.map(n => n.personId));
+      // A parent's own request, and one for each child, are separate notices about the same plan.
+      const key = (n: { personId?: string; message?: string }) => n.personId + "|" + ((n.message || "").match(CHILD_PREFIX)?.[0] || "");
+      const unread = new Set(existing.map(key));
       const suppressedPersonIds: string[] = [];
       if (unread.size) {
-        notifications = notifications.filter(({ personId }) => {
-          if (!unread.has(personId)) return true;
+        notifications = notifications.filter((n) => {
+          const { personId } = n;
+          if (!unread.has(key(n))) return true;
           suppressedPersonIds.push(personId);
           return false;
         });
@@ -753,8 +762,33 @@ export class NotificationHelper {
       }
     }
 
-    return Promise.all(notifications.map(n => this.saveAndDeliver(n, options, emailAddresses.get(n.personId))));
+    return Promise.all(notifications.map(async (n) => {
+      const forPersonId = copies?.childOf.get(n);
+      const saved = await this.saveAndDeliver(n, this.optionsFor(n, options, forPersonId, copies?.sharedEmail), emailAddresses.get(n.personId));
+      return forPersonId ? { ...saved, forPersonId } : saved;
+    }));
   };
+
+  // One copy per parent and child. A child whose email is also a parent's only gets the in-app copy, not a second email.
+  private static async parentCopies(churchId: string, notifications: Notification[]) {
+    const childOf = new Map<Notification, string>();
+    const sharedEmail = new Set<string>();
+    const parents = await getMembershipModuleGateway().loadParents(churchId, notifications.map((n) => n.personId));
+    for (const parent of parents) {
+      const own = notifications.find((n) => n.personId === parent.childId);
+      if (!own) continue;
+      childOf.set({ ...own, personId: parent.personId, message: `For ${parent.childName}: ${own.message}` }, parent.childId);
+      if (parent.childEmail && parent.childEmail.trim().toLowerCase() === parent.email.trim().toLowerCase()) sharedEmail.add(parent.childId);
+    }
+    return { notifications: [...childOf.keys()], childOf, sharedEmail };
+  }
+
+  private static optionsFor(n: Notification, options: CreateNotificationOptions | undefined, forPersonId?: string, sharedEmail?: Set<string>): CreateNotificationOptions | undefined {
+    if (!forPersonId) return sharedEmail?.has(n.personId) ? { ...options, appOnly: true, emailImmediate: false } : options;
+    const custom = options?.emailByPerson?.[forPersonId];
+    const prefix = n.message.match(CHILD_PREFIX)?.[0] || "";
+    return { ...options, emailByPerson: custom ? { [n.personId]: { ...custom, subject: prefix + custom.subject } } : undefined };
+  }
 
   private static async saveAndDeliver(entry: Notification, options?: CreateNotificationOptions, email?: string) {
     const notification = await this.repos.notification.save(entry);
