@@ -132,4 +132,16 @@ export class UserHelper {
       "<p style=\"color: #6b7280; font-size: 14px;\">This code expires in 10 minutes and works once. If you did not try to sign in, you can safely ignore this email.</p>";
     return TransactionalEmailHelper.sendTransactional(Environment.supportEmail, email, appName, appUrl, appName + " Sign-in Code", contents);
   }
+
+  static sendEmailChangeCode(email: string, code: string): Promise<void> {
+    const appName = "ChurchApps";
+    const appUrl = Environment.b1AdminRoot;
+
+    const contents =
+      "<h2>Confirm Your New Email</h2>" +
+      "<p>Enter this code in the app to start signing in with this address:</p>" +
+      `<p style="font-size: 28px; font-weight: bold; letter-spacing: 6px; text-align: center; font-family: monospace; padding: 16px; background: #f3f4f6; border-radius: 6px;">${code}</p>` +
+      "<p style=\"color: #6b7280; font-size: 14px;\">This code expires in 15 minutes. If you did not ask to change your email, ignore this message and don't share the code with anyone.</p>";
+    return TransactionalEmailHelper.sendTransactional(Environment.supportEmail, email, appName, appUrl, appName + " Email Change Code", contents);
+  }
 }

@@ -90,6 +90,15 @@ export class UserChurchRepo {
       .executeTakeFirst()) ?? null;
   }
 
+  /** The logins that open any of these people. */
+  public async loadLinks(churchId: string, personIds: string[]): Promise<{ userId: string; personId: string }[]> {
+    if (!personIds.length) return [];
+    return getDb().selectFrom("userChurches").select(["userId", "personId"])
+      .where("churchId", "=", churchId)
+      .where("personId", "in", personIds)
+      .execute();
+  }
+
   // Every login linked to a person in the church, oldest account first. Both tables live in the shared directory.
   public async loadLoginsForChurch(churchId: string): Promise<{ personId: string; email: string; registrationDate: Date }[]> {
     return getDb().selectFrom("userChurches as uc")

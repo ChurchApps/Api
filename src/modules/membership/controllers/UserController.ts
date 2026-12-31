@@ -51,7 +51,7 @@ const setDisplayNameValidation = [
   body("lastName").exists().withMessage("enter last name").not().isEmpty().trim().escape()
 ];
 
-const updateEmailValidation = [body("userId").optional().isString(), body("email").isEmail().trim().normalizeEmail({ gmail_remove_dots: false }).withMessage("enter a valid email address")];
+const updateEmailValidation = [body("userId").optional().isString(), body("code").optional().isString().isLength({ min: 6, max: 6 }).withMessage("enter a 6-digit code"), body("email").isEmail().trim().normalizeEmail({ gmail_remove_dots: false }).withMessage("enter a valid email address")];
 
 const REGISTER_MAX_PER_IP = 20;
 const INVITES_PER_ADDRESS = 5;
@@ -62,9 +62,12 @@ const VERIFICATION_CODE_TTL_MS = 15 * 60 * 1000;
 const VERIFICATION_MAX_ATTEMPTS = 5;
 // Sign-in codes share the users.verification* slot with reset codes; the prefix keeps each usable only on its own endpoint.
 const LOGIN_CODE_PREFIX = "login:";
+// An email-change code also names the address it was sent to, so it can't confirm a different one.
+const EMAIL_CODE_PREFIX = "email:";
 const LOGIN_CODE_TTL_MS = 10 * 60 * 1000;
 const CODE_ISSUE_BUCKET = "forgot:";
 const CODE_VERIFY_BUCKET = "verify:";
+const EMAIL_CHANGE_BUCKET = "emailchange:";
 
 // A throwaway hash at the same cost factor as real passwords. Compared against when the email is
 // unknown so both failure paths burn the same bcrypt time and cannot be told apart by response time.
@@ -652,7 +655,7 @@ export class UserController extends MembershipBaseController {
 
         const user = await this.loadByTypedEmail(req, req.body.email);
         if (user === null) return this.json({ errors: ["invalid code"] }, 400);
-        if (!user.verificationCode || !user.verificationExpires || user.verificationCode.startsWith(LOGIN_CODE_PREFIX)) return this.json({ errors: ["invalid code"] }, 400);
+        if (!user.verificationCode || !user.verificationExpires || user.verificationCode.startsWith(LOGIN_CODE_PREFIX) || user.verificationCode.startsWith(EMAIL_CODE_PREFIX)) return this.json({ errors: ["invalid code"] }, 400);
         if (new Date(user.verificationExpires).getTime() < Date.now()) return this.json({ errors: ["code expired"] }, 400);
 
         const attempts = await this.repos.user.incrementVerificationAttempts(user.id);
@@ -720,8 +723,10 @@ export class UserController extends MembershipBaseController {
     });
   }
 
+  // People are matched to church records by email, so a new address only counts once its owner proves it. Without a
+  // code this emails one and answers { codeSent: true }; the same request with the code makes the change.
   @httpPost("/updateEmail", ...updateEmailValidation)
-  public async updateEmail(req: express.Request<{}, {}, { email: string; userId?: string }>, res: express.Response): Promise<unknown> {
+  public async updateEmail(req: express.Request<{}, {}, { email: string; userId?: string; code?: string }>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
       if (isDelegated(this.httpContext)) return this.json(SESSION_REQUIRED, 403);
       const workingUserId = req.body.userId || au.id;
@@ -731,21 +736,51 @@ export class UserController extends MembershipBaseController {
         return res.status(400).json({ errors: errors.array() });
       }
 
+      const newEmail = req.body.email;
       let user = await this.repos.user.load(workingUserId);
-      if (user !== null) {
-        const oldEmail = user.email;
-        const existingUser = await this.repos.user.loadByEmail(req.body.email);
-        if (existingUser === null || existingUser.id === workingUserId) {
-          user.email = req.body.email;
-          user = await this.repos.user.save(user);
-          const ip = AuditLogHelper.getClientIp(req);
-          await AuditLogHelper.log(this.repos, au.churchId, au.id, "security", "email_changed", "user", workingUserId, { oldEmail, newEmail: req.body.email }, ip);
-        } else return this.denyAccess(["Access denied"]);
+      if (!user) return this.json({}, 404);
+      const oldEmail = user.email;
+      if ((oldEmail || "").toLowerCase() === newEmail.toLowerCase()) return this.json(this.publicUser(user), 200);
+      const existingUser = await this.repos.user.loadByEmail(newEmail);
+      if (existingUser !== null && existingUser.id !== workingUserId) return this.denyAccess(["Access denied"]);
+
+      if (workingUserId === au.id && Environment.isMailConfigured) {
+        const rateLimitIp = LoginRateLimiter.getClientIp(req);
+        const account = EMAIL_CHANGE_BUCKET + au.id;
+        if (!(await LoginRateLimiter.allow(this.repos, rateLimitIp, account, LoginRateLimiter.maxPerAccountStrict))) return this.json({ errors: ["Too many requests"] }, 429);
+        // Counts every code sent and every guess.
+        await LoginRateLimiter.recordFailure(this.repos, rateLimitIp, account);
+        if (!req.body.code) {
+          const code = generateVerificationCode();
+          await this.repos.user.updateVerification(user.id, EMAIL_CODE_PREFIX + bcrypt.hashSync(this.emailCodeKey(code, newEmail), 10), new Date(Date.now() + VERIFICATION_CODE_TTL_MS));
+          await UserHelper.sendEmailChangeCode(newEmail, code);
+          return this.json({ ...this.publicUser(user), codeSent: true }, 200);
+        }
+        if (!(await this.consumeEmailCode(user, req.body.code, newEmail))) return this.json({ errors: ["Invalid or expired code"] }, 400);
+        user = await this.repos.user.load(workingUserId);
       }
 
-      if (!user) return this.json({}, 404);
+      user.email = newEmail;
+      user = await this.repos.user.save(user);
+      const ip = AuditLogHelper.getClientIp(req);
+      await AuditLogHelper.log(this.repos, au.churchId, au.id, "security", "email_changed", "user", workingUserId, { oldEmail, newEmail }, ip);
       return this.json(this.publicUser(user), 200);
     });
+  }
+
+  private emailCodeKey(code: string, email: string) {
+    return crypto.createHash("sha256").update(code + ":" + email.toLowerCase()).digest("base64");
+  }
+
+  private async consumeEmailCode(user: User, code: string, email: string): Promise<boolean> {
+    const stored = user.verificationCode || "";
+    if (!stored.startsWith(EMAIL_CODE_PREFIX) || !user.verificationExpires || new Date(user.verificationExpires).getTime() < Date.now()) return false;
+    if ((await this.repos.user.incrementVerificationAttempts(user.id)) > VERIFICATION_MAX_ATTEMPTS) {
+      await this.repos.user.clearVerification(user.id);
+      return false;
+    }
+    if (!(await bcrypt.compare(this.emailCodeKey(code, email), stored.slice(EMAIL_CODE_PREFIX.length)))) return false;
+    return this.repos.user.consumeVerification(user.id, stored);
   }
 
   @httpPost("/updateOptedOut")

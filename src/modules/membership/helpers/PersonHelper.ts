@@ -6,6 +6,7 @@ import { AuthenticatedUser } from "../auth/index.js";
 import { Permissions } from "../../../shared/helpers/index.js";
 import { FileStorageHelper, PersonHelper as BasePersonHelper } from "@churchapps/apihelper";
 import { SsoHelper } from "./SsoHelper.js";
+import { PersonEmailMatcher } from "./PersonEmailMatcher.js";
 import { MembershipStatusHelper } from "./MembershipStatusHelper.js";
 import type { GuestMember, GuestRegistration } from "./GuestRegistrationHelper.js";
 import { WebhookDispatcher } from "../../../shared/webhooks/WebhookDispatcher.js";
@@ -19,14 +20,20 @@ export class PersonHelper extends BasePersonHelper {
   private static async repos(): Promise<Repos> {
     return await RepoManager.getRepos<Repos>("membership");
   }
-  public static async getPerson(churchId: string, email: string, firstName: string, lastName: string, canEdit: boolean, allowRestore = true) {
+  public static async getPerson(churchId: string, email: string, firstName: string, lastName: string, canEdit: boolean, allowRestore = true, userId?: string) {
     const repos = await this.repos();
     // searchEmail hides removed people, so a caller without allowRestore never even loads a deleted
     // person - it creates a fresh one instead. Only the restoring path looks at removed rows.
     const normalized = (email || "").trim().toLowerCase();
-    const data: PeopleRow[] = (allowRestore
+    const matches: PeopleRow[] = (allowRestore
       ? await repos.person.searchEmailIncludingRemoved(churchId, email)
       : await repos.person.searchEmail(churchId, email)).filter((p) => normalized && (p.email || "").trim().toLowerCase() === normalized);
+    const linked = new Set<string>();
+    if (userId && matches.length) {
+      for (const link of await repos.userChurch.loadLinks(churchId, matches.map((p) => p.id))) if (link.userId !== userId) linked.add(link.personId);
+    }
+    const match = PersonEmailMatcher.pick(matches, firstName, lastName, linked);
+    const data: PeopleRow[] = match ? [match] : [];
     if (data.length === 0) {
       const household: Household = { churchId, name: lastName };
       await repos.household.save(household);
@@ -46,7 +53,12 @@ export class PersonHelper extends BasePersonHelper {
     const person = result[0];
     if (allowRestore && person.removed) {
       person.removed = false;
-      await repos.person.restore(person.churchId, person.id);
+      // Staff removed them, so signing in again must not hand back their old place in a household.
+      const household = await repos.household.save({ churchId, name: person.name?.last || lastName });
+      person.householdId = household.id;
+      person.householdRole = "Head";
+      await repos.person.updateHousehold({ id: person.id, churchId, householdId: household.id, householdRole: "Head" });
+      await repos.person.restore(churchId, person.id);
     }
     return person;
   }
@@ -135,10 +147,12 @@ export class PersonHelper extends BasePersonHelper {
         await repos.household.save(household);
         newMemberHouseholdId = household.id;
       }
+      // This form is open to anyone, so it can't add a parent to a family that already exists.
+      const role = newMemberHouseholdId === matchedHouseholdId && m.householdRole === "Spouse" ? "Other" : m.householdRole;
       const person: Person = {
         churchId,
         householdId: newMemberHouseholdId,
-        householdRole: !joiningExisting ? "Head" : (i > 0 && m.householdRole) || "Other",
+        householdRole: !joiningExisting ? "Head" : (i > 0 && role) || "Other",
         name: { first: m.firstName, last: m.lastName },
         membershipStatus: "Visitor",
         contactInfo: { ...(registration.address || {}) }
@@ -212,15 +226,15 @@ export class PersonHelper extends BasePersonHelper {
   public static async claim(au: AuthenticatedUser, churchId: string) {
     if (reservedPilot(churchId) !== inPilot()) throw Error("Internal pilot membership only");
     if (au?.email) {
-      let person: Person = null;
-      if (au.personId && au.churchId === churchId) {
-        const repos = await this.repos();
-        const d = await repos.person.load(au.churchId, au.personId);
-        if (d === null) person = await this.getPerson(churchId, au.email, au.firstName, au.lastName, au.checkAccess(Permissions.people.edit));
-        else person = repos.person.convertToModelWithPermissions(au.churchId, d, au.checkAccess(Permissions.people.edit));
-      } else {
-        person = await this.getPerson(churchId, au.email, au.firstName, au.lastName, au.checkAccess(Permissions.people.edit));
-      }
+      const repos = await this.repos();
+      const canEdit = au.checkAccess(Permissions.people.edit);
+      let existing: UserChurch = await repos.userChurch.loadByUserId(au.id, churchId);
+      // A login that already opens a live person stays with them. Only staff can move it, never a new email address.
+      const linkedId = existing?.personId || (au.churchId === churchId ? au.personId : "");
+      const row = linkedId ? await repos.person.load(churchId, linkedId) : null;
+      const person: Person = row
+        ? repos.person.convertToModelWithPermissions(churchId, row, canEdit)
+        : await this.getPerson(churchId, au.email, au.firstName, au.lastName, canEdit, true, au.id);
 
       const userChurch: UserChurch = {
         userId: au.id,
@@ -228,8 +242,6 @@ export class PersonHelper extends BasePersonHelper {
         personId: person.id
       };
 
-      const repos = await this.repos();
-      let existing: UserChurch = await repos.userChurch.loadByUserId(au.id, churchId);
       if (!existing) {
         existing = await repos.userChurch.save(userChurch);
       } else {
