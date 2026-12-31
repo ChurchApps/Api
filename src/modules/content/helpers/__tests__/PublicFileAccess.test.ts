@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { isPublicFile, isPublicDiskFilePath } from "../PublicFileAccess.js";
+import { isFormFile, isPublicFile, isPublicDiskFilePath } from "../PublicFileAccess.js";
 
 describe("isPublicFile", () => {
   it("treats website files as public", () => {
@@ -20,6 +20,13 @@ describe("isPublicFile", () => {
     assert.equal(isPublicFile({ contentType: "groupLeader" }), false);
     assert.equal(isPublicFile({}), false);
     assert.equal(isPublicFile(null), false);
+  });
+});
+
+describe("isFormFile", () => {
+  it("keeps form answer and chat files away from the generic file routes", () => {
+    for (const contentType of ["formSubmission", "chatMessage", "ChatMessage ", "chatmessagé"]) assert.equal(isFormFile({ contentType }), true, contentType);
+    assert.equal(isFormFile({ contentType: "group" }), false);
   });
 });
 

@@ -15,8 +15,9 @@ export function isPrivateFile(file: { contentType?: string } | null | undefined)
   return PRIVATE_CONTENT_TYPES.includes(contentType);
 }
 
-// Files attached to form answers. Only the form's own routes may list, open or change them (see FormFileStorage).
-const FORM_CONTENT_TYPES = ["formsubmission"];
+// Files attached to form answers and chat messages. Only the form's or the chat's own routes may list, open or change
+// them (see FormFileStorage and ChatFileRules).
+const FORM_CONTENT_TYPES = ["formsubmission", "chatmessage"];
 
 export function isFormFile(file: { contentType?: string } | null | undefined): boolean {
   const contentType = (file?.contentType || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toLowerCase();
