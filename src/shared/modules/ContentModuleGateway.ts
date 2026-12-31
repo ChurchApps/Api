@@ -2,6 +2,7 @@ import type { RecurringEventSource } from "../helpers/RecurrenceHelper.js";
 import { RepoManager } from "../infrastructure/RepoManager.js";
 import { civilDate, civilISO, CivilOccurrence } from "../helpers/CivilDate.js";
 import { FormFileRules, FORM_FILE_CONTENT_TYPE, FORM_FILE_MAX_BYTES } from "../helpers/FormFileRules.js";
+import { ChatFileRules, CHAT_FILE_CONTENT_TYPE } from "../helpers/ChatFileRules.js";
 import type { Repos as ContentRepos } from "../../modules/content/repositories/index.js";
 import type { ContentDatabase } from "../../modules/content/db/DatabaseTypes.js";
 import type { RegistrationCharge, RegistrationCreditResult } from "../../modules/content/helpers/RegistrationCreditHelper.js";
@@ -35,6 +36,16 @@ export interface ContentModuleGateway {
   deleteFormFiles(churchId: string, submissionId: string, questionId?: string): Promise<void>;
   // Rate limit for signed-out uploads: per IP and per form. false when either bucket is full.
   consumeFormUploadRate(req: express.Request, formId: string): Promise<boolean>;
+  // Chat attachments (ChatFileRules), in the same connected storage. On Google Drive they are shared by link, because
+  // members cannot open the church's private Drive files; the caller checks who may read the conversation.
+  getChatUploadUrl(churchId: string, key: string, mimeType: string, size: number, origin?: string): Promise<PresignedPostData | null>;
+  verifyChatUpload(churchId: string, key: string, fileName: string): Promise<FormUploadCheck>;
+  saveChatFile(churchId: string, conversationId: string, key: string, fileName: string, verified: VerifiedFormUpload): Promise<File>;
+  loadChatFile(churchId: string, fileId: string): Promise<File | null>;
+  getChatFileUrl(file: File): Promise<string | null>;
+  // All of a conversation's files, or only the given ids and only those the given person uploaded.
+  deleteChatFiles(churchId: string, conversationId: string, fileIds?: string[], uploaderPersonId?: string): Promise<void>;
+  consumeChatUploadRate(personId: string): Promise<boolean>;
   // Credits an online payment to its registration, once however often it is reported, and finishes the sign-up it paid for.
   creditRegistrationPayment(churchId: string, charge: RegistrationCharge): Promise<RegistrationCreditResult>;
   hasRegistrationPayment(churchId: string, transactionIds: string[]): Promise<boolean>;
@@ -169,14 +180,14 @@ class ContentModuleGatewayDb implements ContentModuleGateway {
     return { FormFileStorage, StorageResolver, repos: await this.repos() };
   }
 
-  public async getFormUploadUrl(churchId: string, key: string, mimeType: string, size: number, origin?: string) {
+  private async connectedUploadUrl(churchId: string, key: string, mimeType: string, size: number, origin?: string) {
     const { FormFileStorage, repos } = await this.formFiles();
     const storage = await FormFileStorage.resolve(repos.storageProvider, churchId);
     if (!storage) return null;
     return storage.provider.getPrivateUploadUrl(key, mimeType, size, { origin });
   }
 
-  public async verifyFormUpload(churchId: string, key: string, fileName: string): Promise<FormUploadCheck> {
+  private async verifyConnectedUpload(churchId: string, key: string, fileName: string, shareByLink: boolean): Promise<FormUploadCheck> {
     const { FormFileStorage, repos } = await this.formFiles();
     const storage = await FormFileStorage.resolve(repos.storageProvider, churchId);
     if (!storage) return { error: "storage_not_connected" };
@@ -187,15 +198,16 @@ class ContentModuleGatewayDb implements ContentModuleGateway {
       await storage.provider.remove(info.externalId);
       return { error: "invalid_file" };
     }
+    if (shareByLink && storage.name === "googledrive") await storage.provider.confirmUpload(info.externalId);
     return { provider: storage.name, externalId: info.externalId, size: info.size };
   }
 
-  public async saveFormFile(churchId: string, submissionId: string, key: string, fileName: string, verified: VerifiedFormUpload) {
+  private async saveConnectedFile(contentType: string, churchId: string, contentId: string, key: string, fileName: string, verified: VerifiedFormUpload) {
     const { repos } = await this.formFiles();
-    await repos.file.save({
+    return repos.file.save({
       churchId,
-      contentType: FORM_FILE_CONTENT_TYPE,
-      contentId: submissionId,
+      contentType,
+      contentId,
       fileName,
       contentPath: key,
       fileType: FormFileRules.mimeTypeFor(fileName),
@@ -203,6 +215,32 @@ class ContentModuleGatewayDb implements ContentModuleGateway {
       provider: verified.provider,
       externalId: verified.externalId
     });
+  }
+
+  private async deleteConnectedFiles(churchId: string, contentType: string, contentId: string, matches: (file: File) => boolean) {
+    const { StorageResolver, repos } = await this.formFiles();
+    const files = await repos.file.loadForContent(churchId, contentType, contentId);
+    for (const file of files.filter(matches)) {
+      try {
+        const storage = await StorageResolver.forFile(repos.storageProvider, file);
+        if (storage && file.externalId) await storage.provider.remove(file.externalId);
+      } catch (e) {
+        console.error("Connected storage file removal failed (row deleted anyway):", e);
+      }
+      await repos.file.delete(churchId, file.id);
+    }
+  }
+
+  public async getFormUploadUrl(churchId: string, key: string, mimeType: string, size: number, origin?: string) {
+    return this.connectedUploadUrl(churchId, key, mimeType, size, origin);
+  }
+
+  public async verifyFormUpload(churchId: string, key: string, fileName: string) {
+    return this.verifyConnectedUpload(churchId, key, fileName, false);
+  }
+
+  public async saveFormFile(churchId: string, submissionId: string, key: string, fileName: string, verified: VerifiedFormUpload) {
+    await this.saveConnectedFile(FORM_FILE_CONTENT_TYPE, churchId, submissionId, key, fileName, verified);
   }
 
   public async getFormFileUrl(churchId: string, submissionId: string, questionId: string) {
@@ -216,17 +254,41 @@ class ContentModuleGatewayDb implements ContentModuleGateway {
   }
 
   public async deleteFormFiles(churchId: string, submissionId: string, questionId?: string) {
+    await this.deleteConnectedFiles(churchId, FORM_FILE_CONTENT_TYPE, submissionId, (f) => !questionId || FormFileRules.questionIdOf(f.contentPath) === questionId);
+  }
+
+  public async getChatUploadUrl(churchId: string, key: string, mimeType: string, size: number, origin?: string) {
+    return this.connectedUploadUrl(churchId, key, mimeType, size, origin);
+  }
+
+  public async verifyChatUpload(churchId: string, key: string, fileName: string) {
+    return this.verifyConnectedUpload(churchId, key, fileName, true);
+  }
+
+  public async saveChatFile(churchId: string, conversationId: string, key: string, fileName: string, verified: VerifiedFormUpload) {
+    return this.saveConnectedFile(CHAT_FILE_CONTENT_TYPE, churchId, conversationId, key, fileName, verified);
+  }
+
+  public async loadChatFile(churchId: string, fileId: string) {
+    const file = await (await this.repos()).file.load(churchId, fileId);
+    return file?.contentType === CHAT_FILE_CONTENT_TYPE ? file : null;
+  }
+
+  public async getChatFileUrl(file: File) {
+    if (!file.externalId) return null;
     const { StorageResolver, repos } = await this.formFiles();
-    const files = await repos.file.loadForContent(churchId, FORM_FILE_CONTENT_TYPE, submissionId);
-    for (const file of files.filter((f) => !questionId || FormFileRules.questionIdOf(f.contentPath) === questionId)) {
-      try {
-        const storage = await StorageResolver.forFile(repos.storageProvider, file);
-        if (storage && file.externalId) await storage.provider.remove(file.externalId);
-      } catch (e) {
-        console.error("Form file removal failed (row deleted anyway):", e);
-      }
-      await repos.file.delete(churchId, file.id);
-    }
+    const storage = await StorageResolver.forFile(repos.storageProvider, file);
+    return (await storage?.provider.getDownloadUrl?.(file.externalId)) ?? null;
+  }
+
+  public async deleteChatFiles(churchId: string, conversationId: string, fileIds?: string[], uploaderPersonId?: string) {
+    await this.deleteConnectedFiles(churchId, CHAT_FILE_CONTENT_TYPE, conversationId, (f) =>
+      (!fileIds || fileIds.includes(f.id)) && (!uploaderPersonId || ChatFileRules.uploaderOf(f.contentPath) === uploaderPersonId));
+  }
+
+  public async consumeChatUploadRate(personId: string) {
+    const { AnonymousRateLimiter } = await import("../../modules/content/helpers/AnonymousRateLimiter.js");
+    return AnonymousRateLimiter.consume([AnonymousRateLimiter.keyBucket("chatUpload", personId, 60)]);
   }
 
   public async creditRegistrationPayment(churchId: string, charge: RegistrationCharge): Promise<RegistrationCreditResult> {

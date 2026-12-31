@@ -34,16 +34,25 @@ export class FormFileRules {
   }
 
   static buildKey(churchId: string, formId: string, questionId: string, token: string, fileName: string): string | null {
-    if (![churchId, formId, questionId].every((id) => SAFE_ID.test(id || "")) || !UPLOAD_TOKEN.test(token || "")) return null;
+    return this.buildKeyFor(FORM_FILE_CONTENT_TYPE, churchId, formId, questionId, token, fileName);
+  }
+
+  static buildKeyFor(contentType: string, churchId: string, contentId: string, ownerId: string, token: string, fileName: string): string | null {
+    if (![churchId, contentId, ownerId].every((id) => SAFE_ID.test(id || "")) || !UPLOAD_TOKEN.test(token || "")) return null;
     const name = this.safeFileName(fileName);
     if (!name || name === ".") return null;
-    return "/" + churchId + "/files/" + FORM_FILE_CONTENT_TYPE + "/" + formId + "/" + questionId + "/" + token + "/" + name;
+    return "/" + churchId + "/files/" + contentType + "/" + contentId + "/" + ownerId + "/" + token + "/" + name;
   }
 
   // contentPath holds the key, whose segment after the form id is the question id.
   static questionIdOf(key: string | undefined): string | null {
+    return this.ownerOf(FORM_FILE_CONTENT_TYPE, key);
+  }
+
+  // The id after the content id: the question of a form file, the uploader of a chat file (ChatFileRules).
+  static ownerOf(contentType: string, key: string | undefined): string | null {
     const parts = (key || "").split("/");
-    const i = parts.indexOf(FORM_FILE_CONTENT_TYPE);
+    const i = parts.indexOf(contentType);
     return i >= 0 && parts.length > i + 2 ? parts[i + 2] : null;
   }
 

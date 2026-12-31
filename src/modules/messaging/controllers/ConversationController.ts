@@ -488,6 +488,8 @@ export class ConversationController extends MessagingBaseController {
     return this.actionWrapper(req, res, async (au) => {
       if (!au.checkAccess(Permissions.content.edit)) return this.json({}, 401);
       if ((await this.repos.conversation.loadById(au.churchId, id))?.contentType === "privateMessage") return this.json({}, 401);
+      const { getContentModuleGateway } = await import("../../../shared/modules/ContentModuleGateway.js");
+      await getContentModuleGateway().deleteChatFiles(au.churchId, id);
       await this.repos.conversation.delete(au.churchId, id);
       return this.json({});
     });

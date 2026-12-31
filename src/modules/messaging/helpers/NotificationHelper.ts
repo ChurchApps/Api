@@ -10,6 +10,7 @@ import { PreferenceGateHelper } from "./PreferenceGateHelper.js";
 import { ForeignPersonRow, MembershipRepos } from "./ForeignRepos.js";
 import axios from "axios";
 import { Environment } from "../../../shared/helpers/Environment.js";
+import { ChatFileRules } from "../../../shared/helpers/ChatFileRules.js";
 import { RepoManager } from "../../../shared/infrastructure/RepoManager.js";
 import { ChurchEmailLimiter } from "../../../shared/helpers/ChurchEmailLimiter.js";
 import { TransactionalEmailHelper } from "../../../shared/helpers/TransactionalEmailHelper.js";
@@ -592,7 +593,7 @@ export class NotificationHelper {
           pm.notifyPersonId,
           0, // Start at socket level
           `New Message from ${message.displayName}`,
-          message.content,
+          ChatFileRules.previewText(message.content),
           "privateMessage",
           pm.id || conversation.id,
           { personId: senderPersonId, conversationId: conversation.id },

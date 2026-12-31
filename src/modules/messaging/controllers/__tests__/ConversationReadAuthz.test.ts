@@ -18,7 +18,7 @@ mock.module("../../helpers/DeliveryHelper.js", { exports: { DeliveryHelper: { se
 mock.module("../../helpers/NotificationHelper.js", { exports: { NotificationHelper: { checkShouldNotify: mock.fn() } } });
 mock.module("../../../../shared/helpers/Permissions.js", { exports: { Permissions: { content: { edit: "contentEdit" }, tasks: { view: "tasksView" }, chat: { host: "chatHost" }, people: { edit: "peopleEdit", viewConfidentialNotes: "peopleViewConfidentialNotes" }, groups: { edit: "groupsEdit" }, groupMembers: { view: "groupMembersView" }, calendars: { admin: "calendarsAdmin" } } } });
 const mockLoadEvent = mock.fn(async (..._args: unknown[]): Promise<EventRow | null> => null);
-mock.module("../../../../shared/modules/ContentModuleGateway.js", { exports: { getContentModuleGateway: () => ({ loadEvent: (...args: unknown[]) => mockLoadEvent(...args) }) } });
+mock.module("../../../../shared/modules/ContentModuleGateway.js", { exports: { getContentModuleGateway: () => ({ loadEvent: (...args: unknown[]) => mockLoadEvent(...args), deleteChatFiles: async () => {} }) } });
 mock.module("../../../../shared/modules/MembershipModuleGateway.js", { exports: { getMembershipModuleGateway: () => ({ loadChurch: mock.fn(async () => ({ id: "c1" })) }) } });
 
 // workflowCard notes check the card through the doing gateway (lazy import in the controller).

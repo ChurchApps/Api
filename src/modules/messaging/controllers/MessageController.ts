@@ -7,6 +7,8 @@ import { DeliveryHelper } from "../helpers/DeliveryHelper.js";
 import { NotificationHelper } from "../helpers/NotificationHelper.js";
 import { MessagePostTimer } from "../helpers/MessagePostTimer.js";
 import { Permissions } from "../../../shared/helpers/Permissions.js";
+import { FormFileRules } from "../../../shared/helpers/FormFileRules.js";
+import { ChatFileRules, CHAT_FILE_CONVERSATION_TYPES } from "../../../shared/helpers/ChatFileRules.js";
 
 const contentRoom = (contentType?: string, contentId?: string) =>
   contentType && contentId ? `content-${contentType}-${contentId}` : null;
@@ -16,6 +18,9 @@ interface MemberPost {
   user: AuthenticatedUser;
   previous?: Message;
 }
+
+interface AttachmentUploadBody { conversationId: string; fileName: string; mimeType: string; size: number }
+interface AttachmentBody { conversationId: string; uploadToken: string; fileName: string }
 
 @controller("/messaging/messages")
 export class MessageController extends MessagingBaseController {
@@ -129,11 +134,102 @@ export class MessageController extends MessagingBaseController {
           if (!message.id) message.displayName = [au.firstName, au.lastName].filter(Boolean).join(" ") || message.displayName;
           return this.saveAndDeliver(message, timer, { req, user: au, previous: previous.get(message.id) });
         }));
+        for (const message of result) {
+          const before = previous.get(message.id);
+          if (!before || typeof message.content !== "string") continue;
+          const kept = ChatFileRules.attachmentIds(message.content);
+          await this.removeAttachments(before, ChatFileRules.attachmentIds(before.content).filter((id) => !kept.includes(id)));
+        }
         return this.repos.message.convertAllToModel(result);
       } finally {
         timer.finish();
       }
     });
+  }
+
+  // A chat attachment uploads straight from the browser to the church's own connected storage. The member asks for an
+  // upload link here, uploads, then registers the file with POST /attachments and links to it in the message text.
+  @httpPost("/attachments/uploadUrl")
+  public async attachmentUploadUrl(req: express.Request<{}, {}, AttachmentUploadBody>, res: express.Response): Promise<unknown> {
+    return this.actionWrapper(req, res, async (au) => {
+      const { conversationId, fileName: rawName, mimeType, size } = req.body || ({} as AttachmentUploadBody);
+      if (!(await this.canAttach(au, conversationId))) return this.json({}, 401);
+      const fileName = FormFileRules.safeFileName(rawName);
+      const typeError = FormFileRules.checkType(fileName, mimeType, Number(size));
+      if (typeError) return this.json({ error: typeError }, 400);
+      const gateway = await this.contentGateway();
+      if (!(await gateway.consumeChatUploadRate(au.personId))) return this.json({ error: "Too many uploads. Please try again later." }, 429);
+      const uploadToken = FormFileRules.newToken();
+      const key = ChatFileRules.buildKey(au.churchId, conversationId, au.personId, uploadToken, fileName);
+      if (!key) return this.json({ error: "invalid_file" }, 400);
+      try {
+        const upload = await gateway.getChatUploadUrl(au.churchId, key, mimeType.toLowerCase(), Number(size), req.headers?.origin);
+        if (!upload) return this.json({ error: "storage_not_connected" }, 400);
+        return { upload, uploadToken, fileName };
+      } catch (e) {
+        console.error("Chat upload link failed:", e);
+        return this.json({ error: "storage_provider_error" }, 400);
+      }
+    });
+  }
+
+  @httpPost("/attachments")
+  public async attach(req: express.Request<{}, {}, AttachmentBody>, res: express.Response): Promise<unknown> {
+    return this.actionWrapper(req, res, async (au) => {
+      const { conversationId, uploadToken, fileName: rawName } = req.body || ({} as AttachmentBody);
+      if (!(await this.canAttach(au, conversationId))) return this.json({}, 401);
+      const fileName = FormFileRules.safeFileName(rawName);
+      const key = ChatFileRules.buildKey(au.churchId, conversationId, au.personId, uploadToken, fileName);
+      if (!key) return this.json({ error: "invalid_file" }, 400);
+      const gateway = await this.contentGateway();
+      try {
+        const verified = await gateway.verifyChatUpload(au.churchId, key, fileName);
+        if ("error" in verified) return this.json({ error: verified.error }, 400);
+        const file = await gateway.saveChatFile(au.churchId, conversationId, key, fileName, verified);
+        return { id: file.id, fileName: file.fileName, fileType: file.fileType, size: file.size };
+      } catch (e) {
+        console.error("Chat upload check failed:", e);
+        return this.json({ error: "storage_provider_error" }, 400);
+      }
+    });
+  }
+
+  // Only people who can read the conversation get a link to its files.
+  @httpGet("/attachments/:fileId/link")
+  public async attachmentLink(@requestParam("fileId") fileId: string, req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
+    return this.actionWrapper(req, res, async (au) => {
+      if (!this.isAuthenticated(au) || !au.personId) return this.json({}, 401);
+      const gateway = await this.contentGateway();
+      const file = await gateway.loadChatFile(au.churchId, fileId);
+      if (!file) return this.json({}, 404);
+      const conv = this.repos.conversation.convertToModel(await this.repos.conversation.loadById(au.churchId, file.contentId));
+      if (!(await this.canReadConversation(au, conv))) return this.json({}, 401);
+      try {
+        const url = await gateway.getChatFileUrl(file);
+        return url ? { url, fileName: file.fileName, fileType: file.fileType } : this.json({}, 404);
+      } catch (e) {
+        console.error("Chat file link failed:", e);
+        return this.json({}, 404);
+      }
+    });
+  }
+
+  private async canAttach(au: AuthenticatedUser, conversationId: string): Promise<boolean> {
+    if (!this.isAuthenticated(au) || !au.personId || typeof conversationId !== "string" || !conversationId) return false;
+    const conv = this.repos.conversation.convertToModel(await this.repos.conversation.loadById(au.churchId, conversationId));
+    return CHAT_FILE_CONVERSATION_TYPES.includes(conv?.contentType) && this.canPost(au, conv);
+  }
+
+  // Removes only files the message's author uploaded, so naming someone else's file in your own message cannot delete it.
+  private async removeAttachments(message: Message, fileIds: string[]) {
+    if (fileIds.length === 0 || !message.personId) return;
+    await (await this.contentGateway()).deleteChatFiles(message.churchId, message.conversationId, fileIds, message.personId);
+  }
+
+  // Lazy import, as in MessagingBaseController.
+  private async contentGateway() {
+    const { getContentModuleGateway } = await import("../../../shared/modules/ContentModuleGateway.js");
+    return getContentModuleGateway();
   }
 
   private async saveAndDeliver(message: Message, timer: MessagePostTimer, member?: MemberPost): Promise<Message> {
@@ -293,6 +389,7 @@ export class MessageController extends MessagingBaseController {
         action: "deleteMessage",
         data: { id }
       }));
+      await this.removeAttachments(message, ChatFileRules.attachmentIds(message.content));
 
       return this.json({ message: "Message deleted successfully" }, 200);
     });
