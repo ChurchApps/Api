@@ -4,9 +4,10 @@ import { isDeepStrictEqual } from "node:util";
 import { assertCalledWith, callArgs } from "../../../../__tests__/assertHelpers.js";
 
 const loadPersonMock = mock.fn(async (..._args: unknown[]) => ({ membershipStatus: "Visitor" }));
+const loadPeopleMock = mock.fn(async (..._args: unknown[]) => [{ displayName: "Donald Clark" }]);
 mock.module("../../../../shared/modules/index.js", {
   exports: {
-    getMembershipModuleGateway: () => ({ loadPerson: loadPersonMock }),
+    getMembershipModuleGateway: () => ({ loadPerson: loadPersonMock, loadPeople: loadPeopleMock }),
     getGivingModuleGateway: () => ({}),
     getAttendanceModuleGateway: () => ({})
   }
@@ -161,6 +162,46 @@ describe("EventTriggerHelper subscription.created", () => {
     assert.equal(startAndAttempt.mock.callCount(), 1);
     assert.ok(calledWithAnythingAt(startAndAttempt, 3, trigger, { type: "person", id: "p1", label: "Donald Clark" }, "subscription.created", undefined, undefined));
   });
+});
+
+describe("EventTriggerHelper subscription.cancelled and subscription.paused", () => {
+  beforeEach(() => restoreAllMocks());
+
+  it("lists Stopped and Paused right after Recurring gift · Created, with Fund as the only condition", () => {
+    const defs = EventTriggerHelper.fieldDefs();
+    const created = defs.findIndex(d => d.eventType === "subscription.created");
+    assert.deepEqual(defs.slice(created + 1, created + 3).map(d => [d.eventType, d.label, d.recordType]), [["subscription.cancelled", "Recurring gift · Stopped", "subscription"], ["subscription.paused", "Recurring gift · Paused", "subscription"]]);
+    for (const def of defs.slice(created + 1, created + 3)) assert.deepEqual(def.fields, [{ key: "subscriptionFund.fundId", label: "Fund", type: "select", optionsSource: "funds" }]);
+  });
+
+  for (const event of ["subscription.cancelled", "subscription.paused"]) {
+    it(`${event} resolves the donor as the subject with only the funds as facts`, async () => {
+      const result = await EventTriggerHelper["resolve"]("c1", event, { id: "sub_1", personId: "p1", currency: "usd", subscriptionFunds: [{ fundId: "f1", amount: 20 }, { fundId: "f2", amount: 10 }] } as Parameters<typeof EventTriggerHelper["resolve"]>[2]);
+      assert.deepEqual(result, [{ subject: { type: "person", id: "p1" }, facts: { "subscriptionFund.fundId": ["f1", "f2"] } }]);
+    });
+
+    it(`${event} has no subject when the recurring gift has no donor`, async () => {
+      assert.deepEqual(await EventTriggerHelper["resolve"]("c1", event, { id: "sub_1" }), []);
+    });
+
+    it(`${event} starts the workflow and keeps nothing about the gift`, async () => {
+      startAndAttempt.mock.resetCalls();
+      const trigger = { id: "t4", workflowId: "wf1", conditions: "[]" };
+      getRepos.mock.mockImplementation(async () => ({ workflowTrigger: { loadByEventType: mock.fn(async () => [trigger]) } }));
+      const matches = mock.fn((..._args: unknown[]) => true);
+      FilterMatcher.matches = matches;
+      FilterMatcher.parseConditions = (): unknown[] => [];
+      FilterMatcher.toBool = () => false;
+      loadPeopleMock.mock.resetCalls();
+      spyResolved("eventTypesForChurch", new Set([event]));
+
+      await EventTriggerHelper.onEvent("c1", event, { id: "sub_1", personId: "p1", subscriptionFunds: [{ fundId: "f1", amount: 20 }] });
+
+      assert.deepEqual(matches.mock.calls[0].arguments[0], { "subscriptionFund.fundId": ["f1"] });
+      assert.equal(startAndAttempt.mock.callCount(), 1);
+      assert.ok(calledWithAnythingAt(startAndAttempt, 3, trigger, { type: "person", id: "p1", label: "Donald Clark" }, event, undefined, undefined));
+    });
+  }
 });
 
 describe("EventTriggerHelper registration.cancelled", () => {
