@@ -655,6 +655,21 @@ describe("PublishHelper.syncOutput", () => {
     assertCalledWith(r.song.update, "asset000001", { scoreSource: "abc", confidence: "score" });
   });
 
+  it("keeps a score built from a machine-drafted tune.abc unchecked", async () => {
+    const DIR8 = "songs/en/new-song-asset000001";
+    asMock(ContentLibraryHelper.listLiveKeys).mock.mockImplementationOnce(async () => ([`commons/${DIR8}/output/composition/score.musicxml`]));
+    const manifest = { files: [{ file: "tune.abc", obtainedVia: "generated" }] };
+    asMock(ContentLibraryHelper.readKey).mock.mockImplementationOnce(async () => ({ buffer: Buffer.from(JSON.stringify(manifest)), contentType: "application/json" }));
+    const r = syncRepos({
+      assetFile: { loadLive: mock.fn(async () => [{ id: "lf1", name: `${DIR8}/song.json` }, { id: "lf2", name: `${DIR8}/sources/tune.abc` }]), create: mock.fn(async (f: AssetFile) => f), delete: mock.fn() },
+      submission: { loadHistory: mock.fn(async (): Promise<Submission[]> => []) },
+      song: { loadSatellite: mock.fn(async () => ({ assetId: "asset000001", confidence: "chart-only", hasChords: true, singTimeSeconds: 90 })), update: mock.fn(async () => {}) }
+    });
+    await PublishHelper.syncOutput(r, "asset000001");
+    assertCalledWith(r.song.update, "asset000001", { scoreSource: "midi", confidence: "generated-from-midi" });
+    assertCalledWith(ContentLibraryHelper.readKey, `commons/${DIR8}/sources/manifest.json`);
+  });
+
   it("drops no rows when the package's output/ lists empty (a takedown, not a retired build)", async () => {
     const DIR2 = "songs/ru/x-asset000001";
     const r = syncRepos({
