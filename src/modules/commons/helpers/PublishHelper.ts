@@ -163,6 +163,13 @@ export class PublishHelper {
     await repos.asset.update(asset.id || "", { status: "removed", removedReason: reason });
   }
 
+  /** The content repo's draft_score.py writes a tune.abc from the MIDI and marks its manifest row "generated" until a musician checks it. */
+  private static async isDraftAbc(id: string, name: string): Promise<boolean> {
+    const raw = await ContentLibraryHelper.readKey(ContentLibraryHelper.liveKey({ assetType: "song", id }, name.replace(/[^/]*$/, "manifest.json")));
+    const manifest = SongPackageHelper.parseJson<{ files?: { file: string; obtainedVia?: string }[] }>(raw?.buffer.toString("utf8"));
+    return !!manifest?.files?.some((f) => f.file === "tune.abc" && f.obtainedVia === "generated");
+  }
+
   /**
    * After the content repo's publish job pushed a song's output/: register every generated file that is there, drop
    * the rows of any that are gone, and fill what the new files tell the song row (a score built from tune.abc, the
@@ -194,7 +201,8 @@ export class PublishHelper {
       // (pack/build.py) — the catalog's generated-from-midi; an uploaded score was already "master" at approve
       if (!song.scoreSource && names.includes("score.musicxml")) {
         // output/composition/tune.abc is drawn from an uploaded score, so the upload is asked first
-        const scoreSource = files.some((f) => isUploadedScore(f.name)) ? "master" : files.some((f) => baseName(f.name) === "tune.abc") ? "abc" : "midi";
+        const abc = files.find((f) => baseName(f.name) === "tune.abc");
+        const scoreSource = files.some((f) => isUploadedScore(f.name)) ? "master" : abc && !(await PublishHelper.isDraftAbc(id, abc.name || "")) ? "abc" : "midi";
         fields.scoreSource = scoreSource;
         if (song.confidence !== "sunday-ready") fields.confidence = SongPackageHelper.baseConfidence({ hasScore: true, scoreSource, hasChords: !!song.hasChords });
       }

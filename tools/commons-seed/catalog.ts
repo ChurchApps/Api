@@ -338,7 +338,7 @@ function packageColumns(repoDir: string, rec: any, pkg: Package, served: Record<
   const seconds = Number(duration?.seconds);
   const pinned = Array.isArray(pkg.song?.pipeline?.publishedKeys) ? pkg.song.pipeline.publishedKeys : null;
   const hasChords = CHORD.test(rec.chordPro || "");
-  const scoreSource = masterScore ? "master" : served["score.musicxml"] ? "abc" : null;
+  const scoreSource = masterScore ? "master" : !served["score.musicxml"] ? null : rec.confidence === "generated-from-midi" ? "midi" : "abc";
   const computed = served["score.musicxml"] ? "score" : hasChords ? "chart-only" : "lyrics-only";
   const stored = rec.confidence ?? computed;
   return {
