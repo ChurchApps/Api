@@ -39,8 +39,8 @@ jobs:
     with:
       stage: demo
     secrets:
-      maintenance_id: ${{ secrets.STAGING_AWS_ACCESS_KEY_ID }}
-      maintenance_secret: ${{ secrets.STAGING_AWS_SECRET_ACCESS_KEY }}
+      maintenance_id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      maintenance_secret: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
   deploy:
     needs: storage
     if: >-
