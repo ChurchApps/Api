@@ -114,8 +114,8 @@ jobs:
       contents: read
       id-token: write
     secrets:
-      STAGING_AWS_ACCESS_KEY_ID: ${{ secrets.maintenance_id }}
-      STAGING_AWS_SECRET_ACCESS_KEY: ${{ secrets.maintenance_secret }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.maintenance_id }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.maintenance_secret }}
 
   production:
     needs: [changes, directory]

@@ -4,9 +4,9 @@ on:
   workflow_call:
     # Only needed while the maintenance roles are switched off.
     secrets:
-      STAGING_AWS_ACCESS_KEY_ID:
+      AWS_ACCESS_KEY_ID:
         required: false
-      STAGING_AWS_SECRET_ACCESS_KEY:
+      AWS_SECRET_ACCESS_KEY:
         required: false
 permissions:
   contents: read
@@ -40,8 +40,8 @@ jobs:
           # With the switch on, access that expires with the job. With it off, the stored keys.
           role-to-assume: ${{ vars.DEMO_MAINTENANCE_ROLE == 'on' && 'arn:aws:iam::428019619026:role/github-api-demo-maintenance' || '' }}
           role-session-name: maintenance-${{ github.run_id }}
-          aws-access-key-id: ${{ !(vars.DEMO_MAINTENANCE_ROLE == 'on') && secrets.STAGING_AWS_ACCESS_KEY_ID || '' }}
-          aws-secret-access-key: ${{ !(vars.DEMO_MAINTENANCE_ROLE == 'on') && secrets.STAGING_AWS_SECRET_ACCESS_KEY || '' }}
+          aws-access-key-id: ${{ !(vars.DEMO_MAINTENANCE_ROLE == 'on') && secrets.AWS_ACCESS_KEY_ID || '' }}
+          aws-secret-access-key: ${{ !(vars.DEMO_MAINTENANCE_ROLE == 'on') && secrets.AWS_SECRET_ACCESS_KEY || '' }}
           aws-region: us-east-2
       - run: bash deploy/demo-directory/state.sh
       - name: Verify stored registration schema
