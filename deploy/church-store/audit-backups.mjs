@@ -72,7 +72,8 @@ async function verifyRecoveryCopy(result, church, desired, prefix) {
     const copy = new DatabaseSync(join(root, church + ".sqlite"), { readOnly: true });
     try {
       const current = lifecycle.verify(copy, church);
-      assert(!current.legacy && current.version === steps.length);
+      // A restore leaves optional indexes to the worker's index job. Every other step must be there.
+      assert(!current.legacy && steps.slice(current.version).every(step => step.indexes));
       if (archived) assert.deepEqual(current.layout, original.layout);
       else assert.equal(lifecycle.planUpgrade(church, current.layout, desired), null);
       return archived;
