@@ -9,6 +9,7 @@ import { parseContributors } from "../helpers/ContributorsHelper.js";
 import { audioKeysToAdd, baseName, packageDirFrom } from "../helpers/PackageLayout.js";
 import { CommonsMailHelper, ContentLibraryHelper, DuplicateHelper, isServerAdmin, PublishHelper, QualityHelper, ReviewerHelper, userNames, type Reviewer } from "../helpers/index.js";
 import { SongPackageHelper } from "../helpers/SongPackageHelper.js";
+import { parseSongScores } from "../helpers/SongScoreHelper.js";
 import { CommonsMauticHelper } from "../helpers/CommonsMauticHelper.js";
 import { Repos } from "../repositories/index.js";
 
@@ -478,6 +479,25 @@ export class CommonsAdminController extends CommonsBaseController {
       const out: Record<string, { added: number; removed: number } | null> = {};
       for (const id of ids) out[id] = await PublishHelper.syncOutput(this.repos, id);
       return out;
+    });
+  }
+
+  /**
+   * Loads the scores the content repo computed (tools/scores.mjs push). Each song named has its rows replaced.
+   * A song this database does not hold is skipped and named in the reply.
+   */
+  @httpPost("/song-scores")
+  public async songScores(req: express.Request<{}, {}, { doctrine?: unknown; singability?: unknown }>, res: express.Response): Promise<unknown> {
+    return this.actionWrapper(req, res, async (au) => {
+      if (!au.checkAccess(Permissions.server.admin)) return this.adminOnly(au);
+      const { doctrine, singability, error } = parseSongScores(req.body);
+      if (error) return this.json({ errors: [error] }, 400);
+      const ids = [...new Set([...doctrine, ...singability].map((r) => r.songId))];
+      const known = new Set((await this.repos.asset.loadByIds(ids)).map((a) => a.id || ""));
+      const keep = <T extends { songId: string }>(rows: T[]) => rows.filter((r) => known.has(r.songId));
+      await this.repos.songScore.replaceDoctrine(keep(doctrine));
+      await this.repos.songScore.replaceSingability(keep(singability));
+      return { doctrine: keep(doctrine).length, singability: keep(singability).length, skipped: ids.filter((id) => !known.has(id)) };
     });
   }
 

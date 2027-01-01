@@ -192,4 +192,19 @@ describe("licenseUrlFor", () => {
     assert.equal(licenseUrlFor("PD"), undefined);
     assert.equal(licenseUrlFor("WC", "https://example.com/l"), "https://example.com/l");
   });
+
+  it("drops doctrine scores when the words change and singability when the melody does, never for a chord fix", async () => {
+    const run = async (chordPro: string, changed: string[]) => {
+      const songScore = { deleteDoctrine: mock.fn(async () => {}), deleteSingability: mock.fn(async () => {}) };
+      const repos = Object.assign(mockRepos(
+        { loadSatellite: mock.fn(async () => ({ assetId: "asset000001", chordPro: CHART })), upsert: mock.fn(async () => {}), loadById: mock.fn(async () => ({ id: "asset000001", title: "T" })) },
+        { loadIdByName: mock.fn(async () => "author00001"), findOrCreate: mock.fn(async () => "author00001"), loadById: mock.fn(async () => ({ id: "author00001" })), update: mock.fn(async () => {}) }
+      ), { songScore }) as unknown as Repos;
+      await songPublishHook.onPublish(hookCtx({ asset: { id: "asset000001", assetType: "song", license: "WC" }, submission: { id: "sub00000001", payload: {} }, detail: { writer: "Ada", chordPro }, files: [], filesChanged: changed.map((name) => ({ name, action: "add" })), version: 2, repos, writeFile: async () => {} }));
+      return [songScore.deleteDoctrine.mock.callCount(), songScore.deleteSingability.mock.callCount()];
+    };
+    assert.deepEqual(await run(CHART.replace("[G]", "[D]"), []), [0, 0]);
+    assert.deepEqual(await run(CHART.replace("sweet", "loud"), []), [1, 0]);
+    assert.deepEqual(await run(CHART, ["sources/tune.abc"]), [0, 1]);
+  });
 });

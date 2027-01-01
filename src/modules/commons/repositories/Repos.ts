@@ -4,6 +4,7 @@ import { AuthorRepo } from "./AuthorRepo.js";
 import { RatingRepo } from "./RatingRepo.js";
 import { ReportRepo } from "./ReportRepo.js";
 import { SongRepo } from "./SongRepo.js";
+import { SongScoreRepo } from "./SongScoreRepo.js";
 import { SubmissionRepo } from "./SubmissionRepo.js";
 
 export class Repos {
@@ -14,6 +15,7 @@ export class Repos {
   public submission: SubmissionRepo;
   public assetFile: AssetFileRepo;
   public rating: RatingRepo;
+  public songScore: SongScoreRepo;
 
   public static getCurrent = () => new Repos();
 
@@ -25,5 +27,6 @@ export class Repos {
     this.submission = new SubmissionRepo();
     this.assetFile = new AssetFileRepo();
     this.rating = new RatingRepo();
+    this.songScore = new SongScoreRepo();
   }
 }

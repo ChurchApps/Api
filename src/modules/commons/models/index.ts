@@ -248,6 +248,25 @@ export interface AssetRating {
   modifiedAt?: Date;
 }
 
+/** How well a song fits one denomination's teaching. Never in a public response: the site does not show scores yet. */
+export interface SongDoctrineScore {
+  songId: string;
+  /** core, cat, ort, sbc, lcms, pca, umc, tec, ag: the keys of the content repo's doctrine-key.json */
+  denominationKey: string;
+  /** 0-100; null when the song teaches nothing this denomination takes a position on */
+  agreement: number | null;
+  /** 0-100, how much doctrine the song teaches; the same on all of a song's rows */
+  substance: number;
+}
+
+/** How easy a melody is to sing, 0-100. A song with no row was not scored. Never in a public response. */
+export interface SongSingabilityScore {
+  songId: string;
+  score: number;
+  /** modern songs: the scorer had no modern songs to compare with */
+  lowReliability: boolean;
+}
+
 export interface AssetDownload {
   assetId?: string;
   ipHash?: string;

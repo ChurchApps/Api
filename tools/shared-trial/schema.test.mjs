@@ -100,7 +100,7 @@ test("v5 placement upgrade indexes case-insensitive probes without changing stor
       DROP TRIGGER shared_church_site_insert; DROP TRIGGER shared_church_site_update;
       DROP INDEX shared_site_domain_key;
       DROP INDEX shared_placement_nocase; DROP INDEX shared_role_lookup;
-      DROP TABLE assignmentLocks;
+      DROP TABLE assignmentLocks; DROP TABLE songDoctrineScores; DROP TABLE songSingabilityScores;
       DELETE FROM directoryMigrations WHERE version>=6;
       PRAGMA user_version=5;
       INSERT INTO demoChurchStorage(churchId,engine) VALUES('ABcd','sqlite2')`);

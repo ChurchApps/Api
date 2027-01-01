@@ -600,3 +600,29 @@ describe("admin reports and assets", () => {
     assert.equal(rows[0].possibleDuplicate, false);
   });
 });
+
+describe("POST /commons/admin/song-scores", () => {
+  const body = { doctrine: [{ songId: "YxPfAFYWOaG", denominationKey: "cat", agreement: 97, substance: 100 }, { songId: "notInHere01", denominationKey: "cat", agreement: 90, substance: 50 }], singability: [{ songId: "YxPfAFYWOaG", score: 77.4, lowReliability: false }] };
+  const scoreController = (admin: boolean) => {
+    const { controller, repos } = adminController({ asset: { loadByIds: mock.fn(async () => [{ id: "YxPfAFYWOaG" }]) } }, admin);
+    const songScore = { replaceDoctrine: mock.fn(async () => {}), replaceSingability: mock.fn(async () => {}) };
+    Object.assign(repos, { songScore });
+    Object.assign(controller, { adminOnly: () => ({ status: 401 }) });
+    return { controller, songScore };
+  };
+
+  it("stores the rows of songs this database holds and names the rest", async () => {
+    const { controller, songScore } = scoreController(true);
+    assert.deepEqual(await controller.songScores(req(body), res), { doctrine: 1, singability: 1, skipped: ["notInHere01"] });
+    assertCalledWith(songScore.replaceDoctrine, [body.doctrine[0]]);
+    assertCalledWith(songScore.replaceSingability, body.singability);
+  });
+
+  it("writes nothing for anyone but a server admin, or when a row is bad", async () => {
+    const denied = scoreController(false);
+    assert.equal((await denied.controller.songScores(req(body), res) as JsonOut).status, 401);
+    const bad = scoreController(true);
+    assert.equal((await bad.controller.songScores(req({ doctrine: [{ songId: "x" }] }), res) as JsonOut).status, 400);
+    for (const { songScore } of [denied, bad]) assert.equal(songScore.replaceDoctrine.mock.callCount(), 0);
+  });
+});
