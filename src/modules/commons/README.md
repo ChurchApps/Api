@@ -27,4 +27,6 @@ Packages written before 2026-09 (`songs/<lang>/<section>/<slug>-<id>/` with `mas
 
 **Listen gate.** `POST /commons/admin/songs/:id/listen { keys: string[] }` (reviewer, see `helpers/ReviewerHelper.ts`) records the keys heard; covering every `publishedKeys` entry on a package that serves a score, chords and slides makes it `sunday-ready`, and `{ keys: [] }` clears back to the computed tier.
 
+**Song scores (hidden).** `songDoctrineScores` (one row per song and denomination: `agreement`, `substance`) and `songSingabilityScores` (`score`, `lowReliability`; no row means not scored) are computed in the content repo from `sources/doctrine.json` and `sources/singability.json`, and loaded with `POST /commons/admin/song-scores` (server admin, up to 500 rows, replaces the rows of each song named; `node tools/scores.mjs push` there sends them). Nothing reads them back: no route, public or admin, returns a score. A publish that changes the words deletes the song's doctrine rows, and one that changes the melody files deletes its singability row, until the content repo scores the new version.
+
 Public routes stay unversioned (`/commons/...`); `/v1` is deliberately not introduced here.

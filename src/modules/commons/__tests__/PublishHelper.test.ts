@@ -10,6 +10,7 @@ import type { AssetRepo } from "../repositories/AssetRepo.js";
 import type { AssetFileRepo } from "../repositories/AssetFileRepo.js";
 import type { AuthorRepo } from "../repositories/AuthorRepo.js";
 import type { SongRepo } from "../repositories/SongRepo.js";
+import type { SongScoreRepo } from "../repositories/SongScoreRepo.js";
 import type { SubmissionRepo } from "../repositories/SubmissionRepo.js";
 
 mock.module("@churchapps/helpers", { exports: { ...(await import("../__mocks__/churchappsHelpers.js")) } });
@@ -62,6 +63,7 @@ type RepoFns = {
   assetFile: Pick<AssetFileRepo, "loadBySubmission" | "loadOne" | "loadLive" | "update" | "delete" | "upsert" | "deleteBySubmission" | "deleteByAsset">;
   song: Pick<SongRepo, "loadSatellite" | "upsert" | "loadById">;
   author: Pick<AuthorRepo, "loadIdByName" | "findOrCreate" | "loadById" | "update">;
+  songScore: Pick<SongScoreRepo, "deleteDoctrine" | "deleteSingability">;
 };
 type Mocked<T> = { [F in keyof T]: Mock<T[F] extends (...args: never[]) => unknown ? T[F] : never> };
 type RepoMocks = { [K in keyof RepoFns]: Mocked<RepoFns[K]> };
@@ -103,9 +105,10 @@ function repos(files: AssetFile[] = [], liveFiles: AssetFile[] = []) {
       deleteByAsset: mock.fn(async () => {})
     },
     song: { loadSatellite: mock.fn(async (): Promise<Song | undefined> => ({ assetId: "asset000001", hymnalCount: 3, contributors: null })), upsert: mock.fn(async () => {}), loadById: mock.fn(async () => ({ id: "asset000001", title: "New Name" })) },
-    author: { loadIdByName: mock.fn(async (): Promise<string | undefined> => undefined), findOrCreate: mock.fn(async () => "author00001"), loadById: mock.fn(async () => ({ id: "author00001", name: "Fanny Crosby" })), update: mock.fn(async () => {}) }
+    author: { loadIdByName: mock.fn(async (): Promise<string | undefined> => undefined), findOrCreate: mock.fn(async () => "author00001"), loadById: mock.fn(async () => ({ id: "author00001", name: "Fanny Crosby" })), update: mock.fn(async () => {}) },
+    songScore: { deleteDoctrine: mock.fn(async () => {}), deleteSingability: mock.fn(async () => {}) }
   };
-  // every repo function above is a mock.fn; PublishHelper only touches these five repos
+  // every repo function above is a mock.fn; PublishHelper only touches these six repos
   return r as RepoMocks & Repos;
 }
 

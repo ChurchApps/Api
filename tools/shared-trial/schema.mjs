@@ -80,6 +80,14 @@ const steps = [
   [
     "CREATE TABLE assignmentLocks(lockKey TEXT COLLATE NOCASE PRIMARY KEY NOT NULL, owner TEXT NOT NULL, expiresAt INTEGER NOT NULL)",
   ],
+  // Commons song scores, loaded by POST /commons/admin/song-scores. The reasoning stays in the content repo's JSON.
+  // agreement is NULL when the song teaches nothing to compare.
+  [
+    "CREATE TABLE songDoctrineScores(songId TEXT COLLATE NOCASE NOT NULL, denominationKey TEXT COLLATE NOCASE NOT NULL, agreement INTEGER, substance INTEGER NOT NULL, PRIMARY KEY(songId, denominationKey))",
+    "CREATE INDEX idx_commons_songDoctrineScores_denomination ON songDoctrineScores(denominationKey, agreement)",
+    "CREATE TABLE songSingabilityScores(songId TEXT COLLATE NOCASE PRIMARY KEY NOT NULL, score REAL NOT NULL, lowReliability BIT NOT NULL DEFAULT 0)",
+    "CREATE INDEX idx_commons_songSingabilityScores_score ON songSingabilityScores(score)",
+  ],
 ];
 export const latest = steps.length;
 const digest = (v) =>

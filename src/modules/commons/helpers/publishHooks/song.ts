@@ -25,6 +25,9 @@ export const licenseUrlFor = (license: string | undefined, existing?: string | n
 // a change to any of these invalidates the listen gate: what was heard is no longer what is served
 const SCORE_FILES = /^(score\.(musicxml|xml|mxl)|tune\.abc|tune\.mid|sheetPdf\.(xml|musicxml|mxl))$/;
 
+/** The words without chords or spacing, so a chord fix is not a change of words. */
+const sungWords = (chordPro?: string | null) => String(chordPro || "").replace(/\[[^\]]*\]/g, "").replace(/\s+/g, " ").trim();
+
 const has = (names: string[], re: RegExp) => names.some((n) => re.test(n));
 
 /** The submitter's credit line for this approval, plus the named translator / arranger when they differ. */
@@ -77,6 +80,9 @@ export const songPublishHook: PublishHook = {
     const masterLicense = typeof detail.masterLicense === "string" ? detail.masterLicense : undefined;
     Object.assign(song, packageFields(song, existing, asset.license || "", writer, ctx.files.map((f) => f.name || ""), (ctx.filesChanged || []).map((f) => f.name), masterLicense));
     await repos.song.upsert(song);
+    // scores describe the words and melody that were read; they come back when the content repo scores the new ones
+    if (existing && sungWords(existing.chordPro) !== sungWords(song.chordPro ?? existing.chordPro)) await repos.songScore.deleteDoctrine(asset.id || "");
+    if (existing && (ctx.filesChanged || []).some((f) => SCORE_FILES.test(baseName(f.name)))) await repos.songScore.deleteSingability(asset.id || "");
 
     // the two files a person is answerable for, placed by the package layout; the content repo export reads them
     const view = (await repos.song.loadById(asset.id || "")) as SongView;
