@@ -66,6 +66,18 @@ describe("packageFields", () => {
     assertObjectContains(gate, { confidence: "score", listenedKeys: null });
   });
 
+  it("a MusicXML score is the writer's own however it was named: zipped, .xml, or sent as sheet music", () => {
+    for (const name of ["sources/score.mxl", "sources/score.xml", "sources/sheetPdf.musicxml"]) {
+      assertObjectContains(packageFields({ chordPro: CHART }, undefined, "WC", "W", [name], [name]), { confidence: "score", scoreSource: "master" });
+    }
+    // replacing a sketch the pipeline made from the recording
+    const sketch = { chordPro: CHART, scoreSource: "midi" as const, confidence: "generated-from-midi" as const };
+    assertObjectContains(packageFields({ chordPro: CHART }, sketch, "WC", "W", ["output/composition/score.musicxml", "sources/score.mxl"], ["sources/score.mxl"]), { scoreSource: "master", confidence: "score" });
+    // a PDF is not a score, and a rebuilt sketch is still a sketch
+    assertObjectContains(packageFields({ chordPro: CHART }, undefined, "WC", "W", ["sources/sheetPdf.pdf"], ["sources/sheetPdf.pdf"]), { scoreSource: null, confidence: "chart-only" });
+    assertObjectContains(packageFields({ chordPro: CHART }, sketch, "WC", "W", ["output/composition/score.musicxml"], []), { scoreSource: "midi" });
+  });
+
   it("keeps sunday-ready, the listen record, an approved form and a key pin when neither lyrics nor score files changed", () => {
     const existing = { chordPro: CHART, confidence: "sunday-ready", scoreSource: "abc", listenedKeys: '["G","F"]', publishedKeys: '["G","F"]', form: '{"status":"approved","sections":[{"label":"Verse 1","lyric":1}],"defaultOrder":["Verse 1"]}', rights: '{"text":{"license":"PD","basis":"published 1779","holder":"John Newton"},"tune":null}' };
     const f = packageFields({ chordPro: CHART, songKey: "G", bpm: 90 }, existing, "PD", "John Newton", ["score.musicxml", "demoAudio.mp3"], ["demoAudio.mp3"]);
