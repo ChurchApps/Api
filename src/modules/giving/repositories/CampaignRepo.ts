@@ -2,6 +2,7 @@ import { injectable } from "inversify";
 import { sql } from "kysely";
 import { getDb } from "../db/index.js";
 import { UniqueIdHelper } from "@churchapps/apihelper";
+import { ChurchDateHelper } from "../../../shared/helpers/ChurchDateHelper.js";
 import { DateHelper } from "../../../shared/helpers/DateHelper.js";
 import { Campaign } from "../models/index.js";
 import { GivingTotal } from "../helpers/CampaignHelper.js";
@@ -66,13 +67,18 @@ export class CampaignRepo {
   }
 
   public async loadPublic(churchId: string): Promise<CampaignRow[]> {
-    const today = DateHelper.today();
+    // A day early, because a church west of UTC is still on the campaign's last day; the filter below decides by the church's own date.
+    const from = DateHelper.subtractDays(new Date(), 1).slice(0, 10);
     const result = await sql<CampaignRow>`
       SELECT * FROM campaigns
       WHERE churchId = ${churchId} AND removed = 0 AND showPublic = 1
-        AND (endDate IS NULL OR endDate >= ${today})
+        AND (endDate IS NULL OR endDate >= ${from})
       ORDER BY date(startDate), name`.execute(getDb());
-    return result.rows;
+    const lastDay = (row: CampaignRow) => DateHelper.toMysqlDateOnly(row.endDate);
+    const utcToday = new Date().toISOString().slice(0, 10);
+    if (!result.rows.some((r) => r.endDate && lastDay(r)! <= utcToday)) return result.rows;
+    const today = await ChurchDateHelper.toChurchDate(churchId, new Date());
+    return result.rows.filter((r) => !r.endDate || lastDay(r)! >= today);
   }
 
   public async loadGivingTotals(churchId: string, campaignId?: string, personId?: string): Promise<GivingTotal[]> {
