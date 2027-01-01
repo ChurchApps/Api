@@ -261,7 +261,7 @@ describe("new songs must say how the tune goes", () => {
   it("refuses chords and words alone, accepts any melody file or a video link", () => {
     assert.ok(validateSubmission(song, bare, [], []).includes(NO_MELODY_MESSAGE));
     assert.ok((validateSubmission(song, bare, [file("art.jpg")], [])).includes(NO_MELODY_MESSAGE));
-    for (const name of ["demoAudio.mp3", "sheetPdf.pdf", "tune.mid"]) assert.ok(!(validateSubmission(song, { ...bare, detail: { ...bare.detail, recordingOwned: true } }, [file(name)], [])).includes(NO_MELODY_MESSAGE));
+    for (const name of ["demoAudio.mp3", "sheetPdf.pdf", "score.mxl", "tune.mid"]) assert.ok(!(validateSubmission(song, { ...bare, detail: { ...bare.detail, recordingOwned: true } }, [file(name)], [])).includes(NO_MELODY_MESSAGE));
     assert.deepEqual(validateSubmission(song, goodSong, [], []), []);
     assert.ok(validateSubmission(song, { ...bare, detail: { ...bare.detail, videoUrl: "youtube dot com" } }, [], []).includes("Video link must be a web address starting with https://"));
   });

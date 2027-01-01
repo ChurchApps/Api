@@ -10,7 +10,7 @@ export const MIN_NOTE_LENGTH = 10;
 export const NO_DERIVATIVES_MESSAGE = "The original's license does not allow translations or arrangements";
 export const NO_MELODY_MESSAGE = "Add a way to learn the melody: a demo recording, sheet music, a MIDI file or a video link";
 /** Roles that let a church hear or read the tune; chords and words alone don't. */
-const MELODY_ROLES = ["demoAudio", "master", "sheetPdf", "midi", "abc", "stemsZip"];
+const MELODY_ROLES = ["demoAudio", "master", "sheetPdf", "score", "midi", "abc", "stemsZip"];
 export const NO_COMMUNITY_EDITS_MESSAGE = "This song's license keeps all changes with the writer, so it does not accept proposed edits";
 
 /** Lifetime new-song cap for a user: COMMONS_SONG_LIMITS override, else the default. Raise by editing the env; 0 bans. */

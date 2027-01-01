@@ -4,7 +4,7 @@ import { CommonsMailHelper } from "./CommonsMailHelper.js";
 import { ContentLibraryHelper } from "./ContentLibraryHelper.js";
 import { manifestHook, PUBLISH_HOOKS, PublishContext } from "./publishHooks/index.js";
 import { userNames } from "./NamesHelper.js";
-import { baseName, findByBase, isLegacyDir, outputKeys, packageDirFrom, packageKey, packageRole, songPackageDir } from "./PackageLayout.js";
+import { baseName, findByBase, isLegacyDir, isUploadedScore, outputKeys, packageDirFrom, packageKey, packageRole, songPackageDir } from "./PackageLayout.js";
 import { SongPackageHelper } from "./SongPackageHelper.js";
 import { DeclinedFile } from "./ReviewerHelper.js";
 import { normalizeTags } from "./SubmitValidation.js";
@@ -200,8 +200,9 @@ export class PublishHelper {
       // a built score comes from sources/tune.abc (generate.mjs) or, with no ABC, is transcribed from the master recording
       // (pack/build.py) — the catalog's generated-from-midi; an uploaded score was already "master" at approve
       if (!song.scoreSource && names.includes("score.musicxml")) {
+        // output/composition/tune.abc is drawn from an uploaded score, so the upload is asked first
         const abc = files.find((f) => baseName(f.name) === "tune.abc");
-        const scoreSource = abc && !(await PublishHelper.isDraftAbc(id, abc.name || "")) ? "abc" : "midi";
+        const scoreSource = files.some((f) => isUploadedScore(f.name)) ? "master" : abc && !(await PublishHelper.isDraftAbc(id, abc.name || "")) ? "abc" : "midi";
         fields.scoreSource = scoreSource;
         if (song.confidence !== "sunday-ready") fields.confidence = SongPackageHelper.baseConfidence({ hasScore: true, scoreSource, hasChords: !!song.hasChords });
       }

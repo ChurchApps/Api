@@ -670,6 +670,19 @@ describe("PublishHelper.syncOutput", () => {
     assertCalledWith(ContentLibraryHelper.readKey, `commons/${DIR8}/sources/manifest.json`);
   });
 
+  it("registers the sheet music drawn from an uploaded score, and calls it the writer's own", async () => {
+    const DIR9 = "songs/en/new-song-asset000001";
+    asMock(ContentLibraryHelper.listLiveKeys).mock.mockImplementationOnce(async () => ([`commons/${DIR9}/output/composition/score.musicxml`, `commons/${DIR9}/output/composition/tune.abc`]));
+    const r = syncRepos({
+      assetFile: { loadLive: mock.fn(async () => [{ id: "lf1", name: `${DIR9}/song.json` }, { id: "lf2", name: `${DIR9}/sources/score.mxl` }]), create: mock.fn(async (f: AssetFile) => f), delete: mock.fn() },
+      submission: { loadHistory: mock.fn(async (): Promise<Submission[]> => []) },
+      song: { loadSatellite: mock.fn(async () => ({ assetId: "asset000001", confidence: "chart-only", hasChords: true, singTimeSeconds: 90 })), update: mock.fn(async () => {}) }
+    });
+    assert.deepEqual(await PublishHelper.syncOutput(r, "asset000001"), { added: 2, removed: 0 });
+    assertCalledWith(r.assetFile.create, { assetId: "asset000001", name: `${DIR9}/output/composition/tune.abc`, action: "add" });
+    assertCalledWith(r.song.update, "asset000001", { scoreSource: "master", confidence: "score" });
+  });
+
   it("drops no rows when the package's output/ lists empty (a takedown, not a retired build)", async () => {
     const DIR2 = "songs/ru/x-asset000001";
     const r = syncRepos({

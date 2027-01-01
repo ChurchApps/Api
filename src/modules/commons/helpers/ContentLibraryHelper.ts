@@ -24,7 +24,8 @@ const UPLOAD_TTL_SEC = 3600;
 export const UPLOAD_FIELDS = ["demoAudio", "sheetPdf", "stemsZip", "master"] as const;
 // when two files share a role the freshest wins: sources/lyrics.chordpro is rewritten on every publish while
 // output/composition/chart.chordpro waits for the pipeline (an uploaded art-thumb is renamed onto the generated thumb, so no rule)
-const PREFERRED = new Set(["lyrics.chordpro"]);
+// and score.musicxml is the plain copy of an uploaded score.mxl or score.xml
+const PREFERRED = new Set(["lyrics.chordpro", "score.musicxml"]);
 // song.json status follows the asset; anything not taken down exports as approved
 const SONG_JSON_STATUS: Record<string, string> = { unpublished: "unpublished", removed: "removed" };
 
