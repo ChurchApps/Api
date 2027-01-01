@@ -46,6 +46,7 @@ const FOLDERS = {
 // inherited from its work); lyrics.chordpro is not, so fileUrls keeps naming the pipeline chart until the
 // publish hook rewrites it.
 const MASTERS = ["song.json", "score.musicxml"];
+const UPLOADED_SCORES = ["score.xml", "score.mxl", "sheetPdf.musicxml", "sheetPdf.xml", "sheetPdf.mxl"];
 // generated files registered when the package has them
 // score.mid is the engraving the pipeline emits when a package has no proofread score.musicxml
 const DERIVATIVES = ["score.musicxml", "score.mid", "slides.json", "chart.chordpro", "chart.pdf", "attribution.txt", "duration.json", "cover-thumb.webp", "sources.txt"];
@@ -268,6 +269,8 @@ export function buildCatalog(repoDir: string) {
       const rel = packageFile(repoDir, pkg, "master", name);
       if (rel) { addFile(rel); served[name] = rel; masterScore = masterScore || name === "score.musicxml"; }
     }
+    // the same score uploaded zipped or under another name: generate.mjs unpacked it into output/ as score.musicxml
+    masterScore ||= UPLOADED_SCORES.some((name) => !!packageFile(repoDir, pkg, "master", name));
     for (const name of DERIVATIVES) {
       const rel = packageFile(repoDir, pkg, "derivative", name);
       if (rel && !seen.has(name)) { addFile(rel); served[name] = rel; }

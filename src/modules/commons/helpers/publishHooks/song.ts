@@ -1,7 +1,7 @@
 import { Contributor, FormMap, RightsLayer, RightsMap, Song, SongView } from "../../models/index.js";
 import { ContentLibraryHelper } from "../ContentLibraryHelper.js";
 import { appendContributors, parseContributors } from "../ContributorsHelper.js";
-import { baseName } from "../PackageLayout.js";
+import { baseName, isUploadedScore } from "../PackageLayout.js";
 import { SongPackageHelper } from "../SongPackageHelper.js";
 import { SUBMISSION_TYPE_LABELS, SubmissionType } from "../SubmitValidation.js";
 import type { PublishContext, PublishHook } from "./index.js";
@@ -23,7 +23,7 @@ const LICENSE_URLS: Record<string, string> = {
 export const licenseUrlFor = (license: string | undefined, existing?: string | null) => LICENSE_URLS[license || ""] || existing || undefined;
 
 // a change to any of these invalidates the listen gate: what was heard is no longer what is served
-const SCORE_FILES = /^(score\.musicxml|tune\.abc|tune\.mid|sheetPdf\.(xml|musicxml))$/;
+const SCORE_FILES = /^(score\.(musicxml|xml|mxl)|tune\.abc|tune\.mid|sheetPdf\.(xml|musicxml|mxl))$/;
 
 const has = (names: string[], re: RegExp) => names.some((n) => re.test(n));
 
@@ -92,10 +92,11 @@ export function packageFields(song: Song, existing: Song | undefined, license: s
   const chordPro = song.chordPro ?? existing?.chordPro ?? "";
   const lyricsChanged = !!existing && (existing.chordPro || "") !== chordPro;
   const scoreChanged = changed.some((n) => SCORE_FILES.test(n));
-  const hasScore = fileNames.includes("score.musicxml");
+  const uploadedScore = liveNames.some(isUploadedScore);
+  const hasScore = uploadedScore || fileNames.includes("score.musicxml");
   const hasChords = SongPackageHelper.hasChords(chordPro);
   // ponytail: no server-side abc2xml — a score.musicxml here was either seeded (scoreSource kept) or uploaded as a master
-  const scoreSource = hasScore ? (changed.includes("score.musicxml") || !existing?.scoreSource ? "master" : existing.scoreSource) : null;
+  const scoreSource = hasScore ? (changedNames.some(isUploadedScore) || !existing?.scoreSource ? "master" : existing.scoreSource) : null;
   const invalidated = lyricsChanged || scoreChanged;
   const base = SongPackageHelper.baseConfidence({ hasScore, scoreSource, hasChords });
   const out: Partial<Song> = {

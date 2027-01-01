@@ -154,7 +154,13 @@ export function completedPackageName(name: string | null | undefined): string {
 
 // what the content repo's generators write that a consumer reads (the seed registers the same set), plus the lyric
 // timings its publish job aligns to the recording — kept in sources/ like every other song's timing.json
-const OUTPUT_FILE = /^(output\/(composition\/(score\.musicxml|score\.mid|slides\.json|chart\.chordpro|chart\.pdf|attribution\.txt|duration\.json|cover-thumb\.webp|sources\.txt)|composition\.zip|audio\.zip|audio\/[^/]+\.(zip|m4a))|sources\/timing\.json)$/i;
+const OUTPUT_FILE = /^(output\/(composition\/(score\.musicxml|score\.mid|tune\.abc|slides\.json|chart\.chordpro|chart\.pdf|attribution\.txt|duration\.json|cover-thumb\.webp|sources\.txt)|composition\.zip|audio\.zip|audio\/[^/]+\.(zip|m4a))|sources\/timing\.json)$/i;
+
+/** A MusicXML score someone uploaded, by basename: the content repo's UPLOADED_SCORES (tools/lib.mjs). Its generate.mjs draws the sheet music from it. */
+export const UPLOADED_SCORE = /^(score|sheetPdf)\.(musicxml|xml|mxl)$/;
+
+/** True for a live file that is an upload of its own, not the pipeline's output/composition/score.musicxml. */
+export const isUploadedScore = (name: string | null | undefined): boolean => UPLOADED_SCORE.test(baseName(name)) && !/(^|\/)(output|derivatives)\//.test(name || "");
 
 /** The registrable catalog keys in a listing of a package's generated files (full storage keys or catalog keys). */
 export function outputKeys(packageDir: string, listed: string[]): string[] {
