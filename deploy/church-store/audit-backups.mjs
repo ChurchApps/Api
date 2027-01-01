@@ -1,6 +1,7 @@
 // Verify demo recovery material from a separate host. Never log tenant rows.
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -32,14 +33,18 @@ async function getRecoveryCopy(church, prefix) {
   }
 }
 
-async function verifyRecoveryCopy(result, church, desired) {
+async function verifyRecoveryCopy(result, church, desired, prefix) {
   assert.equal(result.ServerSideEncryption, "AES256");
   assert.equal(result.VersionId, undefined);
   const bytes = await result.Body.transformToByteArray();
   const work = mkdtempSync(join(temp, "recovery-"));
   try {
     const file = join(work, "recovery.sqlite");
-    await unpackRolling(file, bytes, result.ChecksumSHA256);
+    if (prefix === "archive") {
+      // Cold storage holds the SQLite file itself, not a gzip of it.
+      assert.equal(createHash("sha256").update(bytes).digest("base64"), result.ChecksumSHA256);
+      writeFileSync(file, bytes, { flag: "wx", mode: 0o600 });
+    } else await unpackRolling(file, bytes, result.ChecksumSHA256);
     const db = new DatabaseSync(file, { readOnly: true });
     let steps, original;
     try {
@@ -87,7 +92,7 @@ async function inventory(assignments) {
   for await (const page of paginateListObjectsV2({ client: s3 }, { Bucket: rollingBucket, Prefix: "demo/" })) {
     for (const item of page.Contents ?? []) {
       if (process.env.DEMO_DIRECTORY_ACTIVE === "1" && ["demo/shared.sqlite", "demo/weekly/shared.sqlite", "demo/biweekly/shared.sqlite"].includes(item.Key)) continue;
-      const match = /^demo\/(?:churches|(?:bi)?weekly)\/([a-zA-Z0-9_-]{11})\.sqlite$/.exec(item.Key);
+      const match = /^demo\/(?:churches|(?:bi)?weekly|archive)\/([a-zA-Z0-9_-]{11})\.sqlite$/.exec(item.Key);
       assert(match && item.Size > 0, "Unexpected demo backup key or size");
       ids.add(match[1]);
     }
@@ -129,7 +134,9 @@ async function run() {
   const additional = desired ? await inventory(directory.assignments) : [];
   const graceStart = Date.now() - 90 * 60 * 1000;
   let failed = 0;
-  for (const [label, prefix] of [["current", "churches"], ["weekly", "weekly"], ["two-week", "biweekly"]]) {
+  const slots = [["current", "churches"], ["weekly", "weekly"], ["two-week", "biweekly"]];
+  if (desired) slots.push(["cold storage", "archive"]);
+  for (const [label, prefix] of slots) {
     let verified = 0;
     let activeVerified = 0;
     let waiting = 0;
@@ -143,12 +150,14 @@ async function run() {
       if (!result) {
         // Created by a church's first weekly rotation, never by its first sweep.
         if (prefix === "biweekly") notRotated++;
+        // Only churches idle for 180 days are in cold storage.
+        else if (prefix === "archive") continue;
         else if (Number(since) > graceStart) waiting++;
         else missing++;
         continue;
       }
       try {
-        if (await verifyRecoveryCopy(result, churchId, desired)) archived++;
+        if (await verifyRecoveryCopy(result, churchId, desired, prefix)) archived++;
       } catch (err) {
         const reason = (isActive ? "active " : "other ") + problem(err);
         failures.set(reason, (failures.get(reason) ?? 0) + 1);
