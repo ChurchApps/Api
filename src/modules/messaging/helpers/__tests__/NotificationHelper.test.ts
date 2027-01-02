@@ -833,9 +833,9 @@ describe("NotificationHelper.createNotifications emailImmediate", () => {
       loadChurchMock.mock.mockImplementation(async () => ({ id: "CHU1", name: "Grace Church", subDomain: "grace" }));
       loadSettingMock.mock.mockImplementation(async (_churchId, keyName) => ({ supportContact, logoLight: "https://cdn.example.org/logo.png" })[keyName] ?? null);
     };
-    const sendStep = (churchAuthored: boolean) => {
+    const sendStep = (from: { churchAuthored?: boolean; asChurch?: boolean }) => {
       getEmailDataSpy.mock.mockImplementation(recipientEmail);
-      return NotificationHelper.createNotifications(["PER1"], "CHU1", "email", "TPL1", "S", undefined, undefined, { emailImmediate: true, churchAuthored, emailByPerson: { PER1: { subject: "S", html: "<p>h</p>" } } });
+      return NotificationHelper.createNotifications(["PER1"], "CHU1", "email", "TPL1", "S", undefined, undefined, { emailImmediate: true, ...from, emailByPerson: { PER1: { subject: "S", html: "<p>h</p>" } } });
     };
     const sendServingRequest = () => NotificationHelper.sendWorkflowEmail("CHU1", "PER1", "CARD1", "volunteer@example.test", "S", "<p>Body</p>");
     let reserve: Mock<typeof ChurchEmailLimiter.reserve>, settle: Mock<typeof ChurchEmailLimiter.settle>;
@@ -852,7 +852,7 @@ describe("NotificationHelper.createNotifications emailImmediate", () => {
       loadSettingMock.mock.mockImplementation(async () => null);
     });
 
-    for (const [name, send] of [["workflow email", () => sendStep(true)], ["serving request", sendServingRequest]] as const) {
+    for (const [name, send] of [["workflow email", () => sendStep({ churchAuthored: true })], ["scheduled reminder", () => sendStep({ asChurch: true })], ["serving request", sendServingRequest]] as const) {
       it(`${name}: shows the church's name and site, and replies go to its Support Contact`, async () => {
         useChurch("office@grace.example");
         await send();
@@ -876,8 +876,15 @@ describe("NotificationHelper.createNotifications emailImmediate", () => {
 
     it("keeps B1's own notices as B1.church with no reply address", async () => {
       useChurch("office@grace.example");
-      await sendStep(false);
+      await sendStep({});
       assert.deepEqual(identity(), ["B1.church", "https://admin.example.org", undefined, undefined]);
+    });
+
+    it("sends a scheduled reminder without drawing on the church's email allowance", async () => {
+      useChurch("office@grace.example");
+      await sendStep({ asChurch: true });
+      assert.equal(identity()[0], "Grace Church");
+      assert.equal(reserve.mock.callCount(), 0);
     });
   });
 

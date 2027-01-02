@@ -104,7 +104,7 @@ describe("MatrixEmailHelper.sendConsolidated", () => {
     assert.equal(churchId, "CHU1");
     assert.equal(contentType, "plan");
     assert.equal(contentId, "MIN1");
-    assertObjectContains(options, { category: "serving_schedule", deliveryStartLevel: 2, emailImmediate: true });
+    assertObjectContains(options, { category: "serving_schedule", deliveryStartLevel: 2, emailImmediate: true, asChurch: true });
     assert.deepEqual(Object.keys(options.emailByPerson).sort(), ["P1", "P2"]);
     assert.ok(options.emailByPerson.P1.html.includes("Pat"));
     assert.deepEqual(result, { sent: 2, failed: 0, capped: false });
