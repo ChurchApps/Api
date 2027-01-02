@@ -39,6 +39,10 @@ describe("DonationRepo.loadByPersonId", () => {
     await db.insertInto("funds" as never).values({ id: "tst1248f", churchId: CHURCH_ID, name: "Test Fund", taxDeductible: false } as never).execute();
     await db.insertInto("donations" as never).values({ id: "tst1248d", churchId: CHURCH_ID, personId: PERSON_ID, donationDate: "2026-09-20", amount: 2, method: "Check", entryTime: "2026-09-20 10:00:00" } as never).execute();
     await db.insertInto("fundDonations" as never).values({ id: "tst1248fd", churchId: CHURCH_ID, donationId: "tst1248d", fundId: "tst1248f", amount: 2 } as never).execute();
+    // Issue #1928: a bank gift stays pending for days before it settles.
+    for (const status of ["pending", "failed", "refunded"]) {
+      await db.insertInto("donations" as never).values({ id: "tst1928" + status[0], churchId: CHURCH_ID, personId: PERSON_ID, donationDate: "2026-09-21", amount: 30, method: "ACH", entryTime: "2026-09-21 10:00:00", status } as never).execute();
+    }
   });
 
   after(async () => {
@@ -65,6 +69,16 @@ describe("DonationRepo.loadByPersonId", () => {
     const rows = await new DonationRepo().loadByPersonId(CHURCH_ID, PERSON_ID, true);
     const ids = rows.map((r) => r.id);
     for (const id of ["tst1087da", "tst1087db", "tst1248d"]) assert.ok(ids.includes(id), id);
+  });
+
+  it("leaves out gifts that have not settled by default (giving statements)", async () => {
+    const rows = await new DonationRepo().loadByPersonId(CHURCH_ID, PERSON_ID);
+    assert.deepEqual(rows.map((r) => r.id).sort(), ["tst1087da", "tst1087db"]);
+  });
+
+  it("returns pending gifts when asked, but never failed or refunded ones (member history)", async () => {
+    const rows = await new DonationRepo().loadByPersonId(CHURCH_ID, PERSON_ID, false, true);
+    assert.deepEqual(rows.map((r) => r.id).sort(), ["tst1087da", "tst1087db", "tst1928p"]);
   });
 
   it("stays scoped to the church", async () => {
