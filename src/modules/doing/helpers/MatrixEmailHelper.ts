@@ -86,6 +86,7 @@ export class MatrixEmailHelper {
       category: "serving_schedule",
       deliveryStartLevel: 2,
       emailImmediate: true,
+      asChurch: true,
       includeParents: true,
       emailByPerson
     });
