@@ -441,7 +441,10 @@ export interface SubscriptionResult {
   success: boolean;
   subscriptionId: string;
   data: GatewayObject;
+  error?: string;
   outcomeUnknown?: boolean;
+  // The bank account could not be charged yet, most likely because it still has to be verified. Not a decline.
+  needsVerification?: boolean;
 }
 
 export interface GatewayConfig {

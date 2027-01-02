@@ -46,6 +46,7 @@ const inChurch = <T>(fn: () => Promise<T>) => demoStore().runOwned(church, fn) a
 
 const realCharge = GatewayService.processCharge.bind(GatewayService);
 const charge = mock.method(GatewayService, "processCharge", async (): Promise<ChargeResult> => ({ success: true, transactionId: "pi_1", data: { id: "pi_1", status: "succeeded" } }));
+const realCreateSubscription = GatewayService.createSubscription.bind(GatewayService);
 const createSubscription = mock.method(GatewayService, "createSubscription", async (): Promise<SubscriptionResult> => ({ success: true, subscriptionId: "sub_1", data: { id: "sub_1", status: "active" } }));
 const cancelSubscription = mock.method(GatewayService, "cancelSubscription", async () => undefined);
 
@@ -196,6 +197,43 @@ describe("a gift from a bank account Stripe has not verified", () => {
       charge.mock.mockImplementation(async () => ({ success: true, transactionId: "pi_1", data: { id: "pi_1", status: "succeeded" } }));
     }
   }));
+});
+
+describe("a recurring gift from a bank account Stripe could not charge", () => {
+  const start = (voidInvoice: () => Promise<never>) => inChurch(async () => {
+    provider = "stripe";
+    const mocks = [
+      mock.method(StripeHelper, "createSubscription", async () => ({ id: "sub_1", status: "incomplete", latest_invoice: "in_1" }) as never),
+      mock.method(StripeHelper, "deleteSubscription", async () => ({ id: "sub_1", status: "canceled" }) as never),
+      mock.method(StripeHelper, "voidInvoice", voidInvoice),
+      mock.method(DonationRateLimiter, "recordDecline", async () => undefined)
+    ];
+    createSubscription.mock.mockImplementation(realCreateSubscription as never);
+    try {
+      const answer = await subscribe({ type: "bank" });
+      const rows = await db().selectFrom("subscriptions").selectAll().execute();
+      return { answer, rows: rows.length, kept: (await attempts()).length, declines: mocks[3].mock.callCount() };
+    } finally {
+      for (const m of mocks) m.mock.restore();
+      createSubscription.mock.mockImplementation(async () => ({ success: true, subscriptionId: "sub_1", data: { id: "sub_1", status: "active" } }));
+    }
+  });
+
+  it("is refused without being saved, receipted or counted as a decline", async () => {
+    const { answer, rows, kept, declines } = await start(async () => ({ id: "in_1", status: "void" }) as never);
+    assert.equal(receipts.mock.callCount(), 0);
+    assert.equal(answer.status, 400);
+    assert.match(answer.obj.error, /could not be started from this bank account/);
+    assert.deepEqual([rows, kept, declines], [0, 0, 0]);
+  });
+
+  it("is not called canceled when Stripe could still collect it", async () => {
+    const { answer, rows } = await start(async () => { throw new Error("gateway down"); });
+    assert.equal(receipts.mock.callCount(), 0);
+    assert.equal(answer.status, 409);
+    assert.equal(answer.obj.uncertain, true);
+    assert.equal(rows, 0);
+  });
 });
 
 describe("a new recurring gift", () => {

@@ -483,6 +483,11 @@ export class StripeHelper {
     return STRIPE_ZERO_DECIMAL_CURRENCIES.has((currency || "").toLowerCase()) ? Math.round(amount) : Math.trunc(Math.round(amount * 100));
   }
 
+  static async voidInvoice(secretKey: string, invoiceId: string) {
+    const stripe = StripeHelper.getStripeObj(secretKey);
+    return await stripe.invoices.voidInvoice(invoiceId);
+  }
+
   static async payInvoice(secretKey: string, invoiceId: string) {
     const stripe = StripeHelper.getStripeObj(secretKey);
     return await stripe.invoices.pay(invoiceId);

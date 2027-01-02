@@ -805,8 +805,8 @@ export class DonateController extends GivingBaseController {
         if (!subscriptionResult.success) {
           if (subscriptionResult.outcomeUnknown) return this.uncertain();
           await this.clearAttempt(churchId, attemptKey);
-          if (!canEdit) await DonationRateLimiter.recordDecline(req, isGuest ? undefined : au);
-          return this.json({ error: "Subscription creation failed" }, 400);
+          if (!canEdit && !subscriptionResult.needsVerification) await DonationRateLimiter.recordDecline(req, isGuest ? undefined : au);
+          return this.json({ error: subscriptionResult.error || "Subscription creation failed" }, 400);
         }
 
         // The gift is live at the gateway from here on, so it is either saved or canceled, never left charging unseen.
