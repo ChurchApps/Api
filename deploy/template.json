@@ -2174,6 +2174,7 @@
             "EDGE"
           ]
         },
+        "MinimumCompressionSize": 1024,
         "Policy": ""
       }
     },
