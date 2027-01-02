@@ -433,6 +433,8 @@ export interface ChargeResult {
   error?: string;
   // The gateway did not give a clear answer, so money may have moved.
   outcomeUnknown?: boolean;
+  // The bank account still has to be verified. Nothing was charged, and it is not a decline.
+  needsVerification?: boolean;
 }
 
 export interface SubscriptionResult {

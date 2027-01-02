@@ -228,6 +228,11 @@ export class StripeHelper {
     return await stripe.paymentIntents.retrieve(paymentIntentId);
   }
 
+  static async cancelPaymentIntent(secretKey: string, paymentIntentId: string) {
+    const stripe = StripeHelper.getStripeObj(secretKey);
+    return await stripe.paymentIntents.cancel(paymentIntentId);
+  }
+
   static async createPaymentMethod(secretKey: string, paymentMethodData: Stripe.PaymentMethodCreateParams) {
     const stripe = StripeHelper.getStripeObj(secretKey);
     return await stripe.paymentMethods.create(paymentMethodData);

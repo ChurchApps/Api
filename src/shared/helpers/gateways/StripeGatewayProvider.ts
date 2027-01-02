@@ -30,6 +30,7 @@ interface StripeErrorLike {
   code?: string;
 }
 
+const UNVERIFIED_BANK = "This bank account has not been verified yet, so no payment was made. Please verify it first, or pay with a card.";
 const DONATION_EVENTS = ["charge.succeeded", "invoice.paid", "payment_intent.succeeded", "payment_intent.processing"];
 
 const DAY_SECONDS = 24 * 60 * 60;
@@ -192,6 +193,7 @@ export class StripeGatewayProvider implements IGatewayProvider {
       // Check if 3DS authentication is required
       // Only a PaymentIntent can be requires_action.
       const intent = result as Stripe.PaymentIntent;
+      if (result?.status === "requires_action" && donationData.type === "bank") return await this.refuseUnverifiedBank(config, result.id);
       if (result?.status === "requires_action" && intent?.client_secret) {
         const data: StripeChargeData = {
           ...result,
@@ -221,6 +223,16 @@ export class StripeGatewayProvider implements IGatewayProvider {
         outcomeUnknown: paymentOutcomeUnknown(err)
       };
     }
+  }
+
+  // Nothing here can finish this payment, so it is canceled: Stripe's own verification link could otherwise complete it days after the donor was told it failed.
+  private async refuseUnverifiedBank(config: GatewayConfig, paymentIntentId: string): Promise<ChargeResult> {
+    try {
+      await StripeHelper.cancelPaymentIntent(config.privateKey, paymentIntentId);
+    } catch (err) {
+      console.error(`Could not cancel unverified bank payment ${paymentIntentId}:`, (err as Error)?.message || err);
+    }
+    return { success: false, transactionId: "", data: null, error: UNVERIFIED_BANK, needsVerification: true };
   }
 
   async createSubscription(config: GatewayConfig, subscriptionData: GatewayPaymentRequest): Promise<SubscriptionResult> {
