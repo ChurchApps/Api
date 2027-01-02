@@ -88,7 +88,8 @@ export class DonationController extends GivingBaseController {
   @httpGet("/my")
   public async getMy(req: express.Request<{}, {}, null>, res: express.Response): Promise<unknown> {
     return this.actionWrapper(req, res, async (au) => {
-      const result = await this.repos.donation.loadByPersonId(au.churchId, au.personId);
+      // Opt-in: statements and older copies of the app add up every row they get.
+      const result = await this.repos.donation.loadByPersonId(au.churchId, au.personId, false, req.query.includePending === "1");
       return this.repos.donation.convertAllToModel(au.churchId, result);
     });
   }

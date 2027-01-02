@@ -200,17 +200,19 @@ export class DonationRepo {
       .executeTakeFirst()) ?? null;
   }
 
-  public async loadByPersonId(churchId: string, personId: string, includeNonDeductible = false) {
+  public async loadByPersonId(churchId: string, personId: string, includeNonDeductible = false, includePending = false) {
     // LEFT JOIN, not INNER: a donation whose fund allocation was never written still
     // belongs in the donor's history. An INNER JOIN silently dropped those rows.
     // Giving statements leave out non-deductible funds; the admin person record asks for every gift.
     const deductible = includeNonDeductible ? sql`` : sql`AND (f.taxDeductible = 1 OR f.taxDeductible IS NULL)`;
+    // Pending gifts are not money received yet; only the member's own history asks for them. Failed and refunded never show.
+    const pending = includePending ? sql`OR d.status = 'pending'` : sql``;
     const result = await sql<DonationRow>`
       SELECT d.*, f.id as fundId, IFNULL(f.name, 'Unkown') as fundName, fd.amount as fundAmount
       FROM donations d
       LEFT JOIN fundDonations fd on fd.donationId = d.id
       LEFT JOIN funds f on f.id = fd.fundId
-      WHERE d.churchId = ${churchId} AND d.personId = ${personId} AND (d.status IS NULL OR d.status = 'complete') ${deductible}
+      WHERE d.churchId = ${churchId} AND d.personId = ${personId} AND (d.status IS NULL OR d.status = 'complete' ${pending}) ${deductible}
       ORDER BY d.donationDate DESC`.execute(getDb());
     return result.rows;
   }
