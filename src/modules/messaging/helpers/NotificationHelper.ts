@@ -35,7 +35,8 @@ export interface CreateNotificationOptions {
   category?: string; // preference opt-out axis (architecture §2.6); derived if omitted
   emailByPerson?: Record<string, { subject: string; html: string }>; // pre-rendered per-recipient email; only used when emailImmediate is set
   emailImmediate?: boolean; // send the rich email at creation time instead of the escalation/batch digest
-  churchAuthored?: boolean; // emailByPerson carries church-written content, so it draws on ChurchEmailLimiter
+  churchAuthored?: boolean; // emailByPerson carries church-written content, so it draws on ChurchEmailLimiter and is sent as the church
+  asChurch?: boolean; // show the church's name, logo and site, with replies to its Support Contact, without drawing on ChurchEmailLimiter
   includeParents?: boolean; // copy a child's parents in as "For Emma: ..."; for requests a parent may answer
 }
 
@@ -844,7 +845,7 @@ export class NotificationHelper {
     }
 
     try {
-      if (options.churchAuthored) await this.sendAsChurch(notification.churchId, email, subject, html);
+      if (options.churchAuthored || options.asChurch) await this.sendAsChurch(notification.churchId, email, subject, html);
       else await EmailHelper.sendTemplatedEmail(await this.churchFrom(notification.churchId), email, "B1.church", NotificationHelper.adminRoot(), subject, html, "ChurchEmailTemplate.html");
       if (reservationId) await ChurchEmailLimiter.settle(notification.churchId, reservationId, true);
       else await this.logDelivery(notification.churchId, notification.personId, "notification", notification.id, "email", true, email);
@@ -892,7 +893,7 @@ export class NotificationHelper {
     }
   }
 
-  // Email the church wrote: its name, site and logo, with replies to its Support Contact. A failed lookup falls back to B1's.
+  // Email from the church: its name, site and logo, with replies to its Support Contact. A failed lookup falls back to B1's.
   private static async sendAsChurch(churchId: string, email: string, subject: string, html: string): Promise<void> {
     const gateway = getMembershipModuleGateway();
     const [church, logo, supportContact] = await Promise.all([

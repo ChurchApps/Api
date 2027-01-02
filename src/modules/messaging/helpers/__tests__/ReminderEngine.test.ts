@@ -331,6 +331,24 @@ describe("ReminderEngine.scan channels->email wiring", () => {
     assertObjectContains(createNotificationsMock.mock.calls[0].arguments[7], { emailImmediate: true, churchAuthored: true });
   });
 
+  // [category, recipientMode, sent as the church]
+  for (const [category, recipientMode, asChurch] of [
+    ["serving_schedule", "auto", true],
+    ["event_reminders", "registrants", true],
+    ["tasks", "assignee", undefined],
+    ["serving_schedule", "leaderGaps", undefined]
+  ] as const) {
+    it(`${asChurch ? "sends" : "does not send"} a scheduled ${category} (${recipientMode}) email as the church, off its email allowance`, async () => {
+      const repos = buildRepos("email");
+      repos.reminderOccurrence.loadDue.mock.mockImplementation(async () => [{ ...occ, category }]);
+      repos.reminderDefinition.load.mock.mockImplementation(async () => ({ id: "D1", enabled: true, recipientMode, channels: "email" }));
+      ReminderEngine.init(asRepos(repos));
+      await ReminderEngine.scan();
+      const options = createNotificationsMock.mock.calls[0].arguments[7];
+      assert.deepEqual([options.emailImmediate, options.asChurch, options.churchAuthored], [true, asChurch, undefined]);
+    });
+  }
+
   it("leaves options identical to today when channels omit email", async () => {
     const repos = buildRepos("push");
     ReminderEngine.init(asRepos(repos));

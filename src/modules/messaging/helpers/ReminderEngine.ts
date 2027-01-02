@@ -161,6 +161,8 @@ export class ReminderEngine {
           options.emailImmediate = true;
           // Send now rows can be made at will, so their emails draw on ChurchEmailLimiter like workflow email (also on a timer retry).
           if (this.isSendNowKey(occ.occurrenceKey)) options.churchAuthored = true;
+          // Reminders to volunteers and members come from the church; task and leader notices are about work in B1 Admin.
+          if (occ.category !== "tasks" && recipientMode !== LEADER_GAPS_MODE) options.asChurch = true;
           const emailByPerson = adapter.buildEmails ? await adapter.buildEmails(entity, occ.occLocalISO!, fresh, occ.message || undefined, recipientMode) : null;
           if (emailByPerson) options.emailByPerson = emailByPerson;
         }
