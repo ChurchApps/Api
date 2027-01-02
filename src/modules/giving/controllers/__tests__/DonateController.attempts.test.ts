@@ -28,6 +28,8 @@ const { WebhookDispatcher } = await import("../../../../shared/webhooks/index.js
 const { StripeHelper } = await import("../../../../shared/helpers/StripeHelper.js");
 const { GatewayService } = await import("../../../../shared/helpers/GatewayService.js");
 const { Repos } = await import("../../repositories/index.js");
+const { MissingGiftHelper } = await import("../../helpers/MissingGiftHelper.js");
+const { DonationRateLimiter } = await import("../../helpers/DonationRateLimiter.js");
 const { DonateController } = await import("../DonateController.js");
 
 type Row = Record<string, unknown>;
@@ -167,6 +169,30 @@ describe("one press of Give", () => {
       assert.deepEqual((await give({ idempotencyKey: "another-key-0123456789" })).obj, { error: "Your card was declined." });
     } finally {
       donate.mock.restore();
+      charge.mock.mockImplementation(async () => ({ success: true, transactionId: "pi_1", data: { id: "pi_1", status: "succeeded" } }));
+    }
+  }));
+});
+
+describe("a gift from a bank account Stripe has not verified", () => {
+  it("is refused without a receipt, a missing-gift watch or a counted decline", () => inChurch(async () => {
+    provider = "stripe";
+    const donate = mock.method(StripeHelper, "donate", async () => ({ id: "pi_1", status: "requires_action", client_secret: "s" }) as never);
+    const cancel = mock.method(StripeHelper, "cancelPaymentIntent", async () => ({ id: "pi_1", status: "canceled" }) as never);
+    const expect = mock.method(MissingGiftHelper, "expect", async () => undefined);
+    const decline = mock.method(DonationRateLimiter, "recordDecline", async () => undefined);
+    charge.mock.mockImplementation(realCharge as never);
+    try {
+      const answer = await give({ type: "bank" });
+      assert.equal(receipts.mock.callCount(), 0);
+      assert.equal(answer.status, 400);
+      assert.match(answer.obj.error, /bank account has not been verified/);
+      assert.equal(cancel.mock.callCount(), 1);
+      assert.equal(expect.mock.callCount(), 0);
+      assert.equal(decline.mock.callCount(), 0);
+      assert.equal((await attempts()).length, 0);
+    } finally {
+      for (const m of [donate, cancel, expect, decline]) m.mock.restore();
       charge.mock.mockImplementation(async () => ({ success: true, transactionId: "pi_1", data: { id: "pi_1", status: "succeeded" } }));
     }
   }));

@@ -124,3 +124,44 @@ describe("StripeGatewayProvider donor memo", () => {
     assert.deepEqual(create.mock.calls[0].arguments[1].metadata, { memo: "Benevolence" });
   });
 });
+
+describe("StripeGatewayProvider.processCharge when Stripe asks for another step", () => {
+  const provider = new StripeGatewayProvider();
+  const config = { privateKey: "sk" } as GatewayConfig;
+  const waiting = { id: "pi_1", status: "requires_action", client_secret: "pi_1_secret" } as Stripe.Response<Stripe.PaymentIntent>;
+  const gift = (type: string) => ({ amount: 10, customerId: "cus_1", funds: [], type, id: "pm_1" });
+  afterEach(restoreSpies);
+
+  it("fails a gift from an unverified bank account and cancels the payment", async () => {
+    spy(mock.method(StripeHelper, "donate", async () => waiting));
+    const cancel = spy(mock.method(StripeHelper, "cancelPaymentIntent", async () => waiting));
+    const result = await provider.processCharge(config, gift("bank"));
+    assert.equal(result.success, false);
+    assert.equal(result.needsVerification, true);
+    assert.match(result.error, /bank account has not been verified/);
+    assert.deepEqual(cancel.mock.calls.map((c) => c.arguments), [["sk", "pi_1"]]);
+  });
+
+  it("still fails the bank gift when the cancel does not go through", async () => {
+    spy(mock.method(console, "error", () => undefined));
+    spy(mock.method(StripeHelper, "donate", async () => waiting));
+    spy(mock.method(StripeHelper, "cancelPaymentIntent", async () => { throw new Error("already canceled"); }));
+    const result = await provider.processCharge(config, gift("bank"));
+    assert.equal(result.success, false);
+    assert.match(result.error, /bank account has not been verified/);
+  });
+
+  it("hands a card's security check to the donor", async () => {
+    spy(mock.method(StripeHelper, "donate", async () => waiting));
+    const cancel = spy(mock.method(StripeHelper, "cancelPaymentIntent", async () => waiting));
+    const result = await provider.processCharge(config, gift("card"));
+    assert.equal(result.success, true);
+    assert.equal(result.data.client_secret, "pi_1_secret");
+    assert.equal(cancel.mock.callCount(), 0);
+  });
+
+  it("accepts a bank gift that is processing", async () => {
+    spy(mock.method(StripeHelper, "donate", async () => ({ id: "pi_1", status: "processing" } as Stripe.Response<Stripe.PaymentIntent>)));
+    assert.equal((await provider.processCharge(config, gift("bank"))).success, true);
+  });
+});

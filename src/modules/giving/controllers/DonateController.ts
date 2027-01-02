@@ -674,7 +674,7 @@ export class DonateController extends GivingBaseController {
         if (!chargeResult.success) {
           if (chargeResult.outcomeUnknown) return this.uncertain();
           await this.clearAttempt(churchId, attempt.key);
-          if (!canEdit) await DonationRateLimiter.recordDecline(req, isGuest ? undefined : au);
+          if (!canEdit && !chargeResult.needsVerification) await DonationRateLimiter.recordDecline(req, isGuest ? undefined : au);
           return this.json({ error: chargeResult.data?.error || chargeResult.error || "Charge processing failed" }, 400);
         }
 
