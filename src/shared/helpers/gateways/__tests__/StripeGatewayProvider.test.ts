@@ -165,3 +165,44 @@ describe("StripeGatewayProvider.processCharge when Stripe asks for another step"
     assert.equal((await provider.processCharge(config, gift("bank"))).success, true);
   });
 });
+
+describe("StripeGatewayProvider.createSubscription when Stripe cannot take the first payment", () => {
+  const provider = new StripeGatewayProvider();
+  const config = { privateKey: "sk", productId: "prod" } as GatewayConfig;
+  const gift = (type: string) => ({ amount: 10, customerId: "cus_1", type, id: "pm_1" });
+  const answer = (status: string, cancelSucceeds = true) => {
+    spy(mock.method(console, "error", () => undefined));
+    spy(mock.method(StripeHelper, "createSubscription", async () => ({ id: "sub_1", status, latest_invoice: "in_1" } as Stripe.Response<Stripe.Subscription>)));
+    return {
+      cancel: spy(mock.method(StripeHelper, "deleteSubscription", async () => { if (!cancelSucceeds) throw new Error("gateway down"); return {} as never; })),
+      voided: spy(mock.method(StripeHelper, "voidInvoice", async () => ({}) as never))
+    };
+  };
+  afterEach(restoreSpies);
+
+  it("cancels a bank gift and voids its first invoice", async () => {
+    const { cancel, voided } = answer("incomplete");
+    const result = await provider.createSubscription(config, gift("bank"));
+    assert.equal(result.success, false);
+    assert.equal(result.needsVerification, true);
+    assert.match(result.error, /could not be started from this bank account/);
+    assert.deepEqual(cancel.mock.calls.map((c) => c.arguments), [["sk", "sub_1"]]);
+    assert.deepEqual(voided.mock.calls.map((c) => c.arguments), [["sk", "in_1"]]);
+  });
+
+  it("still voids the invoice when the cancel fails, and does not claim it was canceled", async () => {
+    const { voided } = answer("incomplete", false);
+    const result = await provider.createSubscription(config, gift("bank"));
+    assert.equal(result.success, false);
+    assert.equal(result.outcomeUnknown, true);
+    assert.equal(voided.mock.callCount(), 1);
+  });
+
+  for (const [type, status] of [["bank", "active"], ["card", "incomplete"]]) {
+    it(`leaves a ${type} gift that is ${status} alone`, async () => {
+      const { cancel, voided } = answer(status);
+      assert.equal((await provider.createSubscription(config, gift(type))).success, true);
+      assert.equal(cancel.mock.callCount() + voided.mock.callCount(), 0);
+    });
+  }
+});

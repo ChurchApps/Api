@@ -31,6 +31,7 @@ interface StripeErrorLike {
 }
 
 const UNVERIFIED_BANK = "This bank account has not been verified yet, so no payment was made. Please verify it first, or pay with a card.";
+const RECURRING_BANK_REFUSED = "This recurring gift could not be started from this bank account, so it was canceled and nothing will be charged. If the account is new, please confirm it from Stripe's email first, or give with a card.";
 const DONATION_EVENTS = ["charge.succeeded", "invoice.paid", "payment_intent.succeeded", "payment_intent.processing"];
 
 const DAY_SECONDS = 24 * 60 * 60;
@@ -250,11 +251,32 @@ export class StripeGatewayProvider implements IGatewayProvider {
     };
 
     const result = await StripeHelper.createSubscription(config.privateKey, paymentData, subscriptionData.idempotencyKey);
+    // A bank payment that Stripe has accepted makes the subscription active, even before the money arrives.
+    if (result?.status === "incomplete" && subscriptionData.type === "bank") return await this.refuseUnpaidBankSubscription(config, result);
     return {
       success: !!result,
       subscriptionId: result?.id || "",
       data: result
     };
+  }
+
+  // Canceling leaves the first invoice open, and Stripe's verification link could still pay it, so that is voided too.
+  private async refuseUnpaidBankSubscription(config: GatewayConfig, subscription: Stripe.Subscription): Promise<SubscriptionResult> {
+    const invoice = subscription.latest_invoice;
+    const invoiceId = typeof invoice === "string" ? invoice : invoice?.id;
+    let stopped = true;
+    const attempt = async (step: () => Promise<unknown>) => {
+      try {
+        await step();
+      } catch (err) {
+        stopped = false;
+        console.error(`Could not fully cancel unpaid bank subscription ${subscription.id}:`, (err as Error)?.message || err);
+      }
+    };
+    await attempt(() => StripeHelper.deleteSubscription(config.privateKey, subscription.id));
+    if (invoiceId) await attempt(() => StripeHelper.voidInvoice(config.privateKey, invoiceId));
+    if (!stopped) return { success: false, subscriptionId: "", data: null, outcomeUnknown: true };
+    return { success: false, subscriptionId: "", data: null, error: RECURRING_BANK_REFUSED, needsVerification: true };
   }
 
   async updateSubscription(config: GatewayConfig, subscriptionData: GatewaySubscriptionUpdate): Promise<SubscriptionResult> {
